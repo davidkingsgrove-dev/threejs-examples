@@ -66,3 +66,10 @@ Hook 5 · Feel/juice 4 · Clarity 4 · Perf/robustness 4 · Craft 5 → **avg 4.
 - Physically correct edge colour: trace 3 wavelengths with slightly different M at the rim for a prismatic "glass" fringe.
 - Put a moving object (a ship or comet) in one universe, so its lensed image slides through the sphere.
 - Half-resolution march with upscale, for laptops. Adaptive pixel ratio is already in.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `46,996` B raw / **`17.1 KB` gz** (`17,061` B) · **`58.2 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: `HalfFloatType` `EffectComposer`; luminance-weighted shadow grain + minimal rest CA + prismatic dispersion at Einstein ring; real planet cylinder shadow on ringed ice giant; swirling throat filaments; lensed golden comet orbiting the rim.
+- **UI/UX & Mobile**: Portrait framing puts ringed ice giant clearly in frame on `390×844`; replaced DOM button with canvas **`HOLD TO TRAVERSE`** (radial charge ring, safe-area aware) + `STYLE`, `RESET`, `SOUND/MUTED` pills (`>= 40–46 CSS px` mobile); manual `drawSpaced()`; removed invisible 380 ms canvas-hold trap; signed proper distance `l` readout; drag interrupts emerge swing; pinch `d > 4` guard + 2-finger midpoint orbit; fixed `M` mute ramp/cold-start bugs; coarse DPR cap `<= 1.15`; `DEMO` yields cleanly.
+- **Pop-Culture Homages**: *Interstellar* "First Handshake" bulk ripple mid-throat; 3 Throat Styles (`T` / `STYLE`: *Crystal*, *2001 Slit-Scan Corridor*, *Time Vortex*); secret 3rd destination **Universe γ** (emerald binary pulsar + exact `1:4:9` obsidian monolith on every 3rd crossing or `Shift`+cross).

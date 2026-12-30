@@ -101,3 +101,10 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 86 | kinetic-orchestra | Kinetic Polyphony | Procedural 3D marble-and-pendulum Euclidean rhythm music machine with physical bounces, WebAudio chimes & live chord evolution | S–M | todo |
 | 83 | neural-reef | Neural Abyss | Evolving CTRNN artificial-life reef inside a GPU wave-caustics glass aquarium with clickable live firing Brain X-Ray HUD | M | shipped (2026-12-30) |
 | 84 | ik-strider | Obsidian Strider | Zero-keyframe 3-DOF analytical IK 8-legged biomechanical spider climbing sculpted stone ruins & arches with live IK gait telemetry | M | shipped (2026-12-30) |
+
+### 2026-12-30 Atelier Beauté Series (Luxury Beauty + Low-Memory Three.js)
+| 89 | parfum-atelier | Maison Lumière | Bespoke crystal parfum atelier: 3 procedural crystal flacons, sloshing Beer-Lambert elixir, 2D chromatic caustics, press-to-spray gossamer mist & petals, Top/Heart/Base accord composer | M | shipped (2026-12-30) |
+| 90 | velvet-swatch | Atelier Teint | Tactile 3D impasto cosmetics studio: dual 512×512 FBO height+finish marbling, 3D gold spatula, 5 luxury finishes (velvet matte, mirror lacquer, duochrome pearl, Voronoi diamond mica, foil), 3 slabs & 4 lamps | M | shipped (2026-12-30) |
+| 91 | pearl-serum | Éclat Elixir | 12.1 KB / 2-triangle pure-GLSL raymarched skincare studio: borosilicate glass dropper pipette, 14 chromatic-dispersed serum metaballs, 7 magnified iridescent nacre pearls & fluted glass caustics | S–M | shipped (2026-12-30) |
+| 92 | silk-bloom | Fleur de Soie | Procedural crystal-glass orchid & peony bloom unfurling with anisotropic liquid-silk ribbons & refractive morning dew caustics | S–M | todo |
+| 93 | chroma-vanity | L'Atelier Lumière | AI seasonal color-harmony & lighting vanity mirror: interactive porcelain bust/prism under 2700K–6500K studio lighting testing lip, blush & highlighter undertones in real time | M | todo |

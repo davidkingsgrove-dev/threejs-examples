@@ -2,20 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Wormhole</title>
 <link rel="icon" href="data:,">
 <style>
-html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#eae6f4;font-family:ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#eae6f4;overscroll-behavior:none;user-select:none;-webkit-user-select:none;touch-action:none;font-family:ui-sans-serif,system-ui,"Segoe UI",sans-serif}
 canvas{display:block;touch-action:none;cursor:grab}
 canvas:active{cursor:grabbing}
-#go{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);white-space:nowrap;padding:11px 22px;border-radius:999px;border:1px solid #ffffff40;background:#0006;color:#eae6f4;font:12px ui-sans-serif,system-ui,sans-serif;letter-spacing:.28em;text-transform:uppercase;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none;backdrop-filter:blur(4px);transition:background .3s,border-color .3s}
-#go.on{background:#ffffff22;border-color:#fff9}
+#sa{position:fixed;left:0;bottom:0;width:0;height:0;padding-bottom:env(safe-area-inset-bottom,0px);pointer-events:none}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
 <body>
-<button id="go" aria-label="Hold to fly through the wormhole">hold to traverse</button>
+<div id="sa" aria-hidden="true"></div>
 <script type="module">
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -25,117 +24,299 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
-const V3 = THREE.Vector3, PI = Math.PI;
+const V3 = THREE.Vector3, PI = Math.PI, Y = new V3(0, 1, 0);
 const clamp = THREE.MathUtils.clamp, ease = x => x * x * (3 - 2 * x);
-// wormhole shape (Thorne/DNEG): throat radius 1, cylinder half-length A, lensing mass M
+const touch = matchMedia('(pointer:coarse)').matches;
+const MAX_PR = touch ? 1.15 : Math.min(devicePixelRatio || 1, 2);
+let PR = Math.min(devicePixelRatio || 1, MAX_PR);
+
+// Thorne/DNEG wormhole shape: throat radius 1, cylinder half-length A, lensing mass M
 const A = .9, M = .14;
 const rr = l => { const x = Math.max(Math.abs(l) - A, 0) * 2 / (PI * M); return 1 + M * (x * Math.atan(x) - .5 * Math.log(1 + x * x)); };
 const dirOf = (az, el) => new V3(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
 
-// ---------- renderer / post ----------
+// ---------- renderer / HDR composer ----------
 const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance' });
-let PR = Math.min(devicePixelRatio, 2);
 renderer.setPixelRatio(PR);
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.08;
 renderer.autoClear = false;
 document.body.appendChild(renderer.domElement);
 
 const U = {
   uN: { value: new V3() }, uL: { value: 9 }, uF: { value: new V3() }, uR: { value: new V3() }, uU: { value: new V3() },
-  uTan: { value: .55 }, uAsp: { value: 1 }, uTime: { value: 0 }, uFar: { value: 40 },
-  uG: { value: dirOf(.26, .17) }, uP: { value: (() => { const f = dirOf(-.25, .1).negate(), r = new V3().crossVectors(f, new V3(0, 1, 0)).normalize(); return f.addScaledVector(r, .5).add(new V3(0, .1, 0)).normalize(); })() },
+  uTan: { value: .577 }, uAsp: { value: 1 }, uTime: { value: 0 }, uFar: { value: 40 }, uMinH: { value: .035 },
+  uStyle: { value: 0 }, uSkyP: { value: 0 }, uSkyN: { value: 1 }, uHS: { value: 0 },
+  uG: { value: dirOf(.26, .17) }, uP: { value: new V3() }, uC: { value: new V3() },
+  uBP: { value: new V3(0, 0, -1) }, uM: { value: new V3(-.25, 0, -.96).normalize() },
 };
 
 const frag = /* glsl */`
 precision highp float;
-uniform vec3 uN,uF,uR,uU,uG,uP; uniform float uL,uTan,uAsp,uTime,uFar;
+uniform vec3 uN,uF,uR,uU,uG,uP,uC,uBP,uM;
+uniform float uL,uTan,uAsp,uTime,uFar,uMinH,uStyle,uSkyP,uSkyN,uHS;
 varying vec2 vUv;
 #define A ${A.toFixed(3)}
 #define M ${M.toFixed(3)}
+#define TAU 6.2831853
+
 float h31(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
-vec3 h33(vec3 p){uvec3 v=uvec3(ivec3(p)+4096)*1664525u+1013904223u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;v^=v>>16u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;return vec3(v>>8u)/16777216.;}
+vec3 h33(vec3 p){
+ p=fract(p*vec3(.1031,.1030,.0973));
+ p+=dot(p,p.yxz+33.33);
+ return fract((p.xxy+p.yxx)*p.zyx);
+}
 float n3(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
  return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
             mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+1.),f.x),f.y),f.z);}
 float fbm(vec3 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*n3(p);p=p*2.03+vec3(1.7,9.2,3.1);a*=.5;}return s;}
 vec3 bb(float T){vec3 l=vec3(.61,.55,.465);vec3 b=1./(l*l*l*l*l*(exp(14388./(l*T))-1.));return b/max(b.r,max(b.g,b.b));}
-// shape function r(l) and dr/dl
 float rr(float l){float x=max(abs(l)-A,0.)*(2./(3.14159265*M));return 1.+M*(x*atan(x)-.5*log(1.+x*x));}
 float dr(float l){float x=max(abs(l)-A,0.)*(2./(3.14159265*M));return sign(l)*.63662*atan(x);}
 vec3 stars(vec3 d,float band,float T0,float T1,float dens){
  vec3 c=vec3(0);
- for(int i=0;i<3;i++){float s=float(i)*110.+70.; vec3 q=d*s, id=floor(q), o=h33(id);
-  float e=o.x>(dens-band*.16-float(i)*.02)?1.:0.; vec3 dd=fract(q)-.5-(o-.5)*.6;
-  c+=bb(T0+o.y*T1)*e*exp(-dot(dd,dd)*90.)*(.3+o.z*o.z*2.6)/(1.+float(i));}
+ for(int i=0;i<3;i++){float s=float(i)*110.+70.;vec3 q=d*s,id=floor(q),o=h33(id);
+  float e=o.x>(dens-band*.16-float(i)*.02)?1.:0.;vec3 dd=fract(q)-.5-(o-.5)*.6;
+  c+=bb(T0+o.y*T1)*e*exp(-dot(dd,dd)*90.)*(.32+o.z*o.z*2.9)/(1.+float(i));}
  return c;
 }
-vec2 proj(vec3 d,vec3 P,float s){vec3 X=normalize(cross(P,vec3(0,1,0))),Y=cross(X,P);return vec2(dot(d,X),dot(d,Y))/(dot(d,P)*s);}
-// universe alpha: blue-violet nebula + ringed ice giant
+vec2 proj(vec3 d,vec3 P,float s){vec3 X=normalize(cross(P,vec3(0,1,0))),Y=cross(X,P);return vec2(dot(d,X),dot(d,Y))/(max(dot(d,P),.1)*s);}
+
+// Universe α: blue-violet nebula, ringed ice giant with real cylinder shadow, drifting golden comet
 vec3 skyA(vec3 d){
- vec3 bn=normalize(vec3(0.,1.,.38)); float band=exp(-pow(dot(d,bn),2.)*6.);
- float n=fbm(d*2.1+3.), m=fbm(d*4.4-n*1.7+1.);
- vec3 c=(vec3(.34,.11,.62)*m*m*1.5+vec3(.04,.18,.45)*n*n*1.2)*(.14+band)*smoothstep(.28,.8,m);
- c+=vec3(.9,.35,.8)*pow(smoothstep(.58,.9,fbm(d*3.3+7.)),2.)*band*.35;
- c+=vec3(.45,.55,.9)*band*band*pow(fbm(d*15.),3.)*.35;
- c+=stars(d,band,6500.,16000.,.9);
- if(dot(d,uP)>.9){
-  vec2 q=proj(d,uP,.085); vec2 rq=mat2(.93,.36,-.36,.93)*q; float re=length(vec2(rq.x,rq.y/.3));
-  float ring=smoothstep(1.32,1.4,re)*smoothstep(2.25,2.1,re)*(.55+.45*sin(re*38.))*(.75+.25*sin(re*11.))*.8;
-  float pr=dot(q,q); vec3 L=normalize(vec3(-.75,.35,.55));
-  if(rq.y>0.) c=mix(c,vec3(.75,.8,.95)*.9,ring);
-  if(pr<1.){ vec3 N=vec3(q,sqrt(1.-pr)); float df=max(dot(N,L),0.), bd=sin(rq.y*14.+fbm(vec3(q*4.,2.))*3.);
-   vec3 pc=mix(vec3(.15,.45,.75),vec3(.55,.85,.95),.5+.5*bd)*df*1.4+vec3(.3,.6,1.)*pow(1.-N.z,3.)*(df+.15)*1.2;
-   c=mix(c,pc,smoothstep(1.,.97,pr)); }
-  if(rq.y<=0.) c=mix(c,vec3(.75,.8,.95)*.9*(pr<1.?1.:.9),ring);
+ vec3 bn=normalize(vec3(0.,1.,.38));float band=exp(-pow(dot(d,bn),2.)*6.);
+ float n=fbm(d*2.1+3.),m=fbm(d*4.4-n*1.7+1.);
+ vec3 c=(vec3(.34,.11,.64)*m*m*1.55+vec3(.04,.19,.48)*n*n*1.25)*(.12+band)*smoothstep(.28,.8,m);
+ c+=vec3(.9,.35,.82)*pow(smoothstep(.58,.9,fbm(d*3.3+7.)),2.)*band*.38;
+ c+=vec3(.45,.58,.95)*band*band*pow(max(fbm(d*15.),0.),3.)*.38;
+ c+=stars(d,band,6500.,16000.,.895);
+
+ // Slow-drifting golden comet whose twin Einstein arcs slide along the rim
+ if(dot(d,uC)>.92){
+  vec2 cq=proj(d,uC,.045);
+  vec2 td=normalize(vec2(.86,-.48));
+  float al=dot(cq,td),ac=dot(cq,vec2(-td.y,td.x)),cr=length(cq);
+  float head=exp(-cr*cr*34.),coma=exp(-cr*cr*5.2);
+  float dust=smoothstep(-.12,.24,al)*exp(-max(al,0.)*.72)*exp(-ac*ac*(12./(1.+max(al,0.)*2.2)));
+  float ion=smoothstep(-.05,.28,al)*exp(-max(al,0.)*.55)*exp(-ac*ac*42.);
+  c+=vec3(3.1,2.25,1.05)*head*1.15+vec3(1.15,.72,.24)*coma*.58
+    +vec3(1.0,.68,.22)*dust*.72+vec3(.45,.78,1.15)*ion*.4;
+ }
+
+ // Ringed ice giant with exact planet cylinder shadow on the rear rings + subtle ring shadow on clouds
+ if(dot(d,uP)>.89){
+  vec2 q=proj(d,uP,.082);
+  vec2 rq=mat2(.93,.36,-.36,.93)*q;
+  float re=length(vec2(rq.x,rq.y/.3));
+  float cassini=1.-.68*exp(-pow((re-1.84)/.055,2.));
+  float ring=smoothstep(1.32,1.4,re)*smoothstep(2.26,2.11,re)*(.58+.42*sin(re*42.))*(.76+.24*sin(re*13.))*cassini*.88;
+  float pr=dot(q,q);
+  vec3 L=normalize(vec3(-.75,.35,.55));
+  vec3 rCol=mix(vec3(.68,.78,.96),vec3(.88,.84,.76),clamp((re-1.35)/.85,0.,1.));
+  // 3D ring-plane point: un-rotate rq back to q-space, z from ring tilt sin(i)=0.3, cos(i)=0.95394
+  vec3 rp=vec3(mat2(.93,-.36,.36,.93)*rq,-rq.y*3.1798);
+  float rDotL=dot(rp,L);
+  float sDist=length(rp-L*rDotL);
+  float rShad=mix(1.,smoothstep(.95,1.08,sDist),smoothstep(.12,-.22,rDotL));
+  vec3 ringLit=rCol*(.035+.965*rShad);
+  if(rq.y>0.&&ring>.002) c=mix(c,ringLit,ring);
+  if(pr<1.){
+   vec3 N=vec3(q,sqrt(max(1.-pr,0.)));
+   float df=max(dot(N,L),0.),bd=sin(rq.y*15.+fbm(vec3(q*4.2,2.))*3.1);
+   vec3 rN=vec3(mat2(.93,-.36,.36,.93)*vec2(0.,.95394),.3);
+   float den=dot(L,rN),pRingS=1.;
+   if(abs(den)>.01){
+    float tp=-dot(N,rN)/den;
+    if(tp>0.){
+     float hr=length(N+tp*L);
+     float sr=smoothstep(1.32,1.4,hr)*smoothstep(2.26,2.11,hr)*(1.-.65*exp(-pow((hr-1.84)/.055,2.)));
+     pRingS=1.-sr*.62;
+    }
+   }
+   vec3 pc=mix(vec3(.13,.42,.74),vec3(.56,.86,.97),.5+.5*bd)*df*1.42*pRingS
+          +vec3(.32,.64,1.)*pow(max(1.-N.z,0.),3.)*(df+.14)*1.15;
+   c=mix(c,pc,smoothstep(1.,.97,pr));
+  }
+  if(rq.y<=0.&&ring>.002) c=mix(c,ringLit,ring);
  }
  return c;
 }
-// universe beta: golden dust field + spiral galaxy
+
+// Universe β: golden dust field + spiral galaxy
 vec3 skyB(vec3 d){
- vec3 bn=normalize(vec3(0.,.65,-1.)); float band=exp(-pow(dot(d,bn),2.)*4.5);
- float n=fbm(d*1.9+11.), m=fbm(d*4.8+n*1.5);
+ vec3 bn=normalize(vec3(0.,.65,-1.));float band=exp(-pow(dot(d,bn),2.)*4.5);
+ float n=fbm(d*1.9+11.),m=fbm(d*4.8+n*1.5);
  float dust=smoothstep(.42,.72,fbm(d*6.5-n*2.2+5.));
- vec3 c=(vec3(.62,.34,.09)*m*m*1.5+vec3(.32,.11,.04)*n*n)*(.1+band*1.1);
- c+=vec3(1.,.72,.38)*band*band*pow(fbm(d*16.),3.)*.6;
+ vec3 c=(vec3(.64,.35,.09)*m*m*1.55+vec3(.34,.11,.04)*n*n)*(.1+band*1.12);
+ c+=vec3(1.,.74,.38)*band*band*pow(max(fbm(d*16.),0.),3.)*.62;
  c*=1.-dust*(.3+band*.6);
  c+=stars(d,band,2400.,5200.,.88);
  if(dot(d,uG)>.75){
-  vec2 q=mat2(.8,-.6,.6,.8)*proj(d,uG,.36); q.y/=.5;
-  float r=length(q), a=atan(q.y,q.x), nn=fbm(vec3(q*5.,1.));
-  float arm=pow(.5+.5*cos(2.*a-5.*log(r+.03)),2.5), dk=exp(-r*3.4);
-  vec3 g=vec3(1.,.82,.55)*exp(-r*r*90.)*1.6+vec3(1.,.66,.33)*dk*(.18+arm*nn*1.5)
-        +vec3(.65,.75,1.)*arm*smoothstep(.52,.72,nn)*dk*.9+vec3(1.,.4,.5)*arm*smoothstep(.66,.75,fbm(vec3(q*14.,3.)))*dk*1.5;
+  vec2 q=mat2(.8,-.6,.6,.8)*proj(d,uG,.36);q.y/=.5;
+  float r=length(q),a=atan(q.y,q.x+1e-6),nn=fbm(vec3(q*5.,1.));
+  float arm=pow(max(.5+.5*cos(2.*a-5.*log(r+.03)),0.),2.5),dk=exp(-r*3.4);
+  vec3 g=vec3(1.1,.86,.56)*exp(-r*r*90.)*1.75+vec3(1.,.66,.33)*dk*(.18+arm*nn*1.5)
+        +vec3(.65,.78,1.)*arm*smoothstep(.52,.72,nn)*dk*.92+vec3(1.,.4,.5)*arm*smoothstep(.66,.75,fbm(vec3(q*14.,3.)))*dk*1.5;
   g*=1.-.75*smoothstep(.5,.78,fbm(vec3(q*8.,4.)))*arm*smoothstep(.04,.25,r);
   c+=g*smoothstep(1.2,.6,r);
  }
  return c;
 }
+
+// Universe γ (secret 3rd destination): emerald-teal binary pulsar + 1:4:9 obsidian monolith
+vec3 skyC(vec3 d){
+ vec3 bn=normalize(vec3(.25,.92,-.28));float band=exp(-pow(dot(d,bn),2.)*5.2);
+ float n=fbm(d*2.2+17.),m=fbm(d*4.9-n*1.4+6.);
+ vec3 c=(vec3(.02,.34,.28)*m*m*1.6+vec3(.03,.54,.48)*n*n*1.15)*(.13+band)*smoothstep(.24,.82,m);
+ c+=vec3(.12,.86,.72)*band*band*pow(max(fbm(d*14.),0.),3.)*.45;
+ c+=stars(d,band,8000.,20000.,.885)*vec3(.88,1.04,1.02);
+
+ // Binary pulsar with swirling accretion bridge & rotating lighthouse jets
+ if(dot(d,uBP)>.72){
+  vec2 pq=proj(d,uBP,.14);
+  float orb=uTime*1.15,sep=.24;
+  vec2 p1=vec2(cos(orb),sin(orb))*sep,p2=-p1;
+  float d1=length(pq-p1),d2=length(pq-p2);
+  // Tidal bridge
+  float br=exp(-abs(dot(pq,vec2(-p1.y,p1.x))/max(sep,.01))*9.)*smoothstep(sep*1.25,sep*.15,abs(dot(pq,p1/max(sep,.01))));
+  // Rotating twin relativistic jets
+  float ja=uTime*.65+.4;vec2 jd=vec2(cos(ja),sin(ja));
+  float jAlong=dot(pq-p1,jd),jPerp=dot(pq-p1,vec2(-jd.y,jd.x));
+  float jet1=exp(-jPerp*jPerp*(95./(1.+abs(jAlong)*1.8)))*exp(-abs(jAlong)*.7)*smoothstep(.04,.16,abs(jAlong))*(.7+.3*sin(uTime*14.));
+  float jb=-uTime*.48+1.9;vec2 je=vec2(cos(jb),sin(jb));
+  float kAlong=dot(pq-p2,je),kPerp=dot(pq-p2,vec2(-je.y,je.x));
+  float jet2=exp(-kPerp*kPerp*(120./(1.+abs(kAlong)*2.)))*exp(-abs(kAlong)*.85)*smoothstep(.04,.14,abs(kAlong))*(.7+.3*cos(uTime*11.));
+  c+=vec3(1.9,3.3,3.1)*exp(-d1*d1*260.)+vec3(.25,1.2,1.1)*exp(-d1*d1*16.)*.55;
+  c+=vec3(2.8,3.6,3.9)*exp(-d2*d2*340.)+vec3(.45,1.05,1.3)*exp(-d2*d2*18.)*.5;
+  c+=vec3(.18,.9,.78)*br*.42+vec3(.45,1.8,1.55)*(jet1*.7+jet2*.52);
+ }
+
+ // Crisp 1:4:9 obsidian monolith floating silently near the Einstein ring
+ if(dot(d,uM)>.8){
+  vec3 mc=uM*4.2;
+  vec3 mf=normalize(-uM);
+  vec3 mr=normalize(cross(mf,abs(mf.y)>.95?vec3(1.,0.,0.):vec3(0.,1.,0.)));
+  vec3 mu=cross(mr,mf);
+  // Silent 3/4 oblique presentation showing exact 1:4:9 slab silhouette
+  float yw=.58+.11*sin(uTime*.11),pt=.13+.03*cos(uTime*.08);
+  vec3 mx=cos(yw)*mr+sin(yw)*mf,mz0=-sin(yw)*mr+cos(yw)*mf;
+  vec3 my=cos(pt)*mu+sin(pt)*mz0,mz=-sin(pt)*mu+cos(pt)*mz0;
+  vec3 roL=vec3(dot(-mc,mx),dot(-mc,my),dot(-mc,mz));
+  vec3 rdL=vec3(dot(d,mx),dot(d,my),dot(d,mz));
+  vec3 inv=1./vec3(abs(rdL.x)<1e-6?1e-6:rdL.x,abs(rdL.y)<1e-6?1e-6:rdL.y,abs(rdL.z)<1e-6?1e-6:rdL.z);
+  vec3 b=vec3(.20,.45,.05); // 4 : 9 : 1 exact proportions
+  vec3 t0=(-b-roL)*inv,t1=(b-roL)*inv;
+  vec3 tn3=min(t0,t1),tf3=max(t0,t1);
+  float tn=max(max(tn3.x,tn3.y),tn3.z),tf=min(min(tf3.x,tf3.y),tf3.z);
+  if(tf>tn&&tn>0.){
+   vec3 hp=roL+rdL*tn,ah=abs(hp/b);
+   vec3 nL=ah.x>ah.y&&ah.x>ah.z?vec3(sign(hp.x),0.,0.):ah.y>ah.z?vec3(0.,sign(hp.y),0.):vec3(0.,0.,sign(hp.z));
+   vec3 nW=nL.x*mx+nL.y*my+nL.z*mz;
+   float fr=pow(max(1.-max(dot(nW,-d),0.),0.),4.);
+   float ed=smoothstep(.90,.985,max(max(min(ah.x,ah.y),min(ah.y,ah.z)),min(ah.x,ah.z)));
+   vec3 pDir=normalize(uBP-uM*.25);
+   float spec=pow(max(dot(reflect(d,nW),pDir),0.),28.);
+   float rim=max(dot(nW,pDir),0.)*.22;
+   // Pitch-black obsidian slab catching cold emerald-teal grazing light
+   vec3 mcCol=vec3(.006,.01,.012)+vec3(.18,.88,.76)*(fr*.52+ed*.32+spec*.75+rim);
+   c=mcCol;
+  }
+ }
+ return c;
+}
+
+vec3 sampleSky(vec3 d,float id){
+ if(id<.5) return skyA(d);
+ if(id<1.5) return skyB(d);
+ return skyC(d);
+}
+
 void main(){
  vec2 uv=vUv*2.-1.;
- vec3 d=normalize(uF+uv.x*uAsp*uTan*uR+uv.y*uTan*uU), n=uN;
- float l=uL, s=l<0.?-1.:1., dn=dot(d,n), pl=s*dn;
- vec3 t=d-dn*n; float st=length(t);
+ vec3 d=normalize(uF+uv.x*uAsp*uTan*uR+uv.y*uTan*uU),n=uN;
+ float l=uL,s=l<0.?-1.:1.,dn=dot(d,n),pl=s*dn;
+ vec3 t=d-dn*n;float st=length(t);
  vec3 e2=st>1e-5?t/st:normalize(cross(n,vec3(.3,1.,.2)));
- float r=rr(l), B=r*st, ph=0., ring=0.; bool esc=false;
- for(int i=0;i<420;i++){
-  float h=clamp(.035+.065*abs(l),.035,2.5), hb=.5*h, r0=r;
+ float r=rr(l),B=r*st,ph=0.,ring=0.,minR=r;
+ vec3 fil=vec3(0),hsCol=vec3(0);
+ bool esc=false;
+ float closeCam=smoothstep(4.2,1.3,abs(uL));
+ for(int i=0;i<400;i++){
+  float h=clamp(uMinH+.065*abs(l),uMinH,2.5),hb=.5*h,r0=r;
   pl+=hb*B*B*dr(l)/(r*r*r);
-  l+=h*pl; r=rr(l);
+  l+=h*pl;r=rr(l);
   pl+=hb*B*B*dr(l)/(r*r*r);
   ph+=hb*B*(1./(r0*r0)+1./(r*r));
-  ring+=h*exp(-(r-1.)*(r-1.)*30.);
+  minR=min(minR,r);
+  ring+=h*exp(-(r-1.)*(r-1.)*34.);
+
+  // Throat energy filaments + 3 selectable tunnel styles + First Handshake bulk ripple
+  if(abs(l)<1.85){
+   vec3 p3=cos(ph)*n+sin(ph)*e2;
+   float wx=dot(p3,uR),wy=dot(p3,uU);
+   float wall=exp(-l*l*.55)*(.18+.82*clamp(1.-abs(pl),0.,1.))*(.32+.68*closeCam);
+   float az=atan(wy,wx+1e-6);
+
+   if(uStyle<.5){
+    // 0: Interstellar Crystal — delicate curved helical ice-blue filaments
+    float tw=az+l*1.65-uTime*.52;
+    float s1=pow(max(0.,sin(tw*5.+sin(l*2.6-uTime*.75)*1.2)),7.);
+    float s2=pow(max(0.,cos(tw*3.-l*2.1+uTime*.38)),9.);
+    fil+=h*wall*(vec3(.38,.66,1.25)*s1*.09+vec3(.78,.56,1.2)*s2*.07);
+   }else if(uStyle<1.5){
+    // 1: 2001 Slit-Scan Corridor — vertical prismatic light planes streaking past flanking walls
+    float side=smoothstep(.16,.72,abs(wx));
+    float strip=pow(max(0.,sin(l*11.-uTime*4.2+abs(wy)*1.1)),5.);
+    float fine=.45+.55*sin(l*29.-uTime*9.5);
+    vec3 prism=.5+.5*cos(TAU*(wy*.95+l*.45-uTime*.28+vec3(0.,.33,.67)));
+    fil+=h*wall*side*strip*fine*prism*.22;
+   }else{
+    // 2: Time Vortex — swirling cyan-gold plasma tunnel
+    float tw=az*3.+l*3.1-uTime*2.5+sin(l*1.8+az*2.)*.85;
+    float w1=pow(max(0.,.5+.5*sin(tw)),3.);
+    float w2=pow(max(0.,.5+.5*cos(tw*1.6-l*2.4+uTime*1.3)),6.);
+    vec3 pCol=mix(vec3(.04,.82,1.1),vec3(1.15,.72,.14),smoothstep(.25,.85,w1));
+    fil+=h*wall*(pCol*w1*.11+vec3(1.3,.95,.42)*w2*.095);
+   }
+
+   // Interstellar "First Handshake" bulk ripple along the right side mid-throat (|l| < 0.6)
+   if(abs(l)<.62&&uHS>.01){
+    float hsSide=smoothstep(.12,.68,wx)*exp(-wy*wy*5.)*exp(-l*l*6.8);
+    float rip=sin(length(vec2(l*2.6,wy*3.2))*17.-uTime*10.5);
+    float crest=pow(max(.5+.5*rip,0.),4.);
+    ph+=h*hsSide*uHS*.26*rip;
+    hsCol+=h*hsSide*uHS*(vec3(1.25,.86,.32)*crest*.42+vec3(1.,.65,.18)*.08);
+   }
+  }
   if(abs(l)>uFar&&pl*sign(l)>0.){esc=true;break;}
  }
+
  vec3 col=vec3(0);
  if(esc){
-  vec3 N=cos(ph)*n+sin(ph)*e2, T=-sin(ph)*n+cos(ph)*e2;
-  vec3 o=normalize(sign(l)*pl*N+B/r*T);
-  col=l>0.?skyA(o):skyB(o);
+  vec3 N=cos(ph)*n+sin(ph)*e2,T=-sin(ph)*n+cos(ph)*e2;
+  float sl=sign(l),id=l>0.?uSkyP:uSkyN;
+  vec3 o=normalize(sl*pl*N+B/r*T);
+  // Subtle prismatic RGB dispersion strictly near the Einstein ring (r ≈ 1)
+  float graze=exp(-max(minR-1.,0.)*12.)*smoothstep(.28,1.25,abs(ph));
+  float disp=graze*.02;
+  if(disp>.0024){
+   vec3 oR=normalize(o-disp*T);
+   vec3 oB=normalize(o+disp*T);
+   col=vec3(sampleSky(oR,id).r,sampleSky(o,id).g,sampleSky(oB,id).b);
+   vec3 fringe=.5+.5*cos(TAU*(ph*.55+vec3(0.,.33,.67)));
+   col+=fringe*graze*.16;
+  }else{
+   col=sampleSky(o,id);
+  }
  }
- col+=vec3(.75,.8,1.)*min(ring*ring,20.)*.004;
- col/=1.+max(col.r,max(col.g,col.b))*.1;
+ // Clean HDR photon ring glow + filaments + golden handshake ripple
+ float prg=min(ring*ring,26.)*.0038;
+ vec3 pTint=uStyle<1.5?(uStyle<.5?vec3(.78,.86,1.18):vec3(.88,.94,1.1)):vec3(.45,.95,1.1);
+ col+=pTint*prg+min(fil,vec3(2.8))+min(hsCol,vec3(2.6));
+ // Gentle highlight shoulder above HDR threshold so photon rings & cores bloom cleanly
+ float mx=max(col.r,max(col.g,col.b));
+ if(mx>3.2) col*=(3.2+(mx-3.2)/(1.+(mx-3.2)*.35))/mx;
  gl_FragColor=vec4(col,1.);
 }`;
 
@@ -147,74 +328,329 @@ quad.frustumCulled = false;
 const scene = new THREE.Scene(); scene.add(quad);
 const cam0 = new THREE.Camera();
 
-const composer = new EffectComposer(renderer);
+const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, {
+  type: THREE.HalfFloatType,
+  minFilter: THREE.LinearFilter,
+  magFilter: THREE.LinearFilter,
+  depthBuffer: false,
+  stencilBuffer: false,
+});
+const composer = new EffectComposer(renderer, rt);
 composer.addPass(new RenderPass(scene, cam0));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .75, .14, .78);
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .52, .06, .88);
+if (bloom.compositeMaterial && bloom.compositeMaterial.uniforms && bloom.compositeMaterial.uniforms.bloomFactors) {
+  bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, .52, .24, .11, .04];
+}
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 const grain = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uW: { value: 0 }, uFl: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uW: { value: 0 }, uFl: { value: 0 }, uFlC: { value: new V3(.86, .9, 1) } },
   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader: `uniform sampler2D tDiffuse;uniform float uT,uW,uFl;varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse;uniform float uT,uW,uFl;uniform vec3 uFlC;varying vec2 vUv;
   float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
-  void main(){vec2 d=vUv-.5;float k=dot(d,d);vec2 o=d*k*(.018+uW*.09);vec3 c=vec3(0);
-  for(int i=0;i<8;i++){vec2 u=.5+d*(1.-float(i)*uW*.008);
-   c+=vec3(texture2D(tDiffuse,u-o).r,texture2D(tDiffuse,u).g,texture2D(tDiffuse,u+o).b);}
-  
-  c/=8.; c+=uFl*vec3(.85,.85,1.)*(1.-k*2.);
-  c*=1.-smoothstep(.12,.75,k)*.75; c+=(h(vUv*1e3+fract(uT)*91.)-.5)*.045;
-  gl_FragColor=vec4(c,1.);}`,
+  void main(){
+   vec2 d=vUv-.5;float k=dot(d,d);
+   // Minimal crisp rest CA (~0.003) expanding dynamically during warp transit
+   vec2 o=d*(.0028+k*.003)+d*k*uW*.072;
+   vec3 c;
+   if(uW<.015){
+    c=vec3(texture2D(tDiffuse,vUv-o).r,texture2D(tDiffuse,vUv).g,texture2D(tDiffuse,vUv+o).b);
+   }else{
+    c=vec3(0);
+    for(int i=0;i<8;i++){vec2 u=.5+d*(1.-float(i)*uW*.0075);
+     c+=vec3(texture2D(tDiffuse,u-o).r,texture2D(tDiffuse,u).g,texture2D(tDiffuse,u+o).b);}
+    c/=8.;
+   }
+   c+=uFl*uFlC*max(1.-k*1.6,0.);
+   c*=1.-smoothstep(.22,.88,k)*.46;
+   // Subtle luminance-weighted grain (~0.014 in deep shadows, fading cleanly in brights)
+   float lum=dot(c,vec3(.2126,.7152,.0722));
+   float gw=.014*(1.-smoothstep(.04,.62,lum));
+   c+=(h(vUv*1024.+fract(uT)*91.)-.5)*gw;
+   gl_FragColor=vec4(max(c,0.),1.);
+  }`,
 });
 composer.addPass(grain);
 
-// ---------- HUD drawn into the canvas (so it shows in the capture) ----------
+// ---------- HUD canvas (CSS-pixel scaled, sharp on all DPRs, captured in video) ----------
 const hc = document.createElement('canvas'), hx = hc.getContext('2d'), hudTex = new THREE.CanvasTexture(hc);
 hudTex.colorSpace = THREE.SRGBColorSpace; hudTex.generateMipmaps = false; hudTex.minFilter = THREE.LinearFilter;
 const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2); hudCam.position.z = 1;
 const hudMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
 hudMesh.frustumCulled = false; hudScene.add(hudMesh);
-let hudKey = '';
-const touch = matchMedia('(pointer:coarse)').matches;
-const TOUCH_HINT = 'drag to orbit · pinch to zoom · press & hold (or the button) to fly through';
-const HINT = touch ? TOUCH_HINT : 'drag to orbit · scroll to zoom · hold SPACE to fly through · M mute · R reset';
-const narrow = () => touch || innerWidth < 720;
-function hud(t, hintA) {
-  const s = L < 0 ? 'β' : 'α', key = [s, rr(L).toFixed(1), Math.round(hintA * 20), crossT > 0 ? Math.round(crossT * 10) : 0, hc.width].join();
-  if (key === hudKey) return; hudKey = key;
-  const w = hc.width, h = hc.height, k = w / innerWidth;
-  hx.clearRect(0, 0, w, h); hx.save(); hx.scale(k, k);
-  hx.shadowColor = '#000'; hx.shadowBlur = 12; hx.fillStyle = '#eae6f4'; hx.textBaseline = 'top';
-  hx.font = '200 30px ui-sans-serif,system-ui,"Segoe UI",sans-serif'; hx.letterSpacing = '12px';
-  hx.fillText('WORMHOLE', 28, 24);
-  hx.letterSpacing = '1px'; hx.font = '13px ui-sans-serif,system-ui,"Segoe UI",sans-serif';
-  hx.globalAlpha = .75 * hintA; const words = (narrow() ? TOUCH_HINT : HINT).split(' '); let line = '', y = 66;
-  for (const w of words) { const tl = line ? line + ' ' + w : w; if (hx.measureText(tl).width > innerWidth - 56 && line) { hx.fillText(line, 28, y); y += 18; line = w; } else line = tl; }
-  hx.fillText(line, 28, y);
-  hx.globalAlpha = .62; hx.font = '12px ui-monospace,Consolas,monospace'; hx.letterSpacing = '1.5px'; hx.textAlign = 'right';
-  hx.fillText(`universe ${s}  ·  ${L < 0 ? 'golden reach' : 'violet veil'}  ·  r ${rr(L).toFixed(1)} ρ`, innerWidth - 24, innerHeight - (narrow() ? 78 : 34));
-  if (crossT > 0) {
-    hx.textAlign = 'center'; hx.globalAlpha = Math.min(crossT, 1) * .85; hx.font = '200 15px ui-sans-serif,system-ui,sans-serif'; hx.letterSpacing = '9px';
-    hx.fillText(L < 0 ? 'ARRIVED · UNIVERSE β' : 'RETURNED · UNIVERSE α', innerWidth / 2, innerHeight * .2);
+const saProbe = document.getElementById('sa');
+let safeB = 0, hudKey = '', hoverPill = '', tapFlash = '', tapT = 0;
+let pills = [];
+
+const STYLES = ['CRYSTAL', 'SLIT-SCAN', 'VORTEX'];
+let styleIdx = 0;
+const U_META = [
+  { sym: 'α', name: 'violet veil', arr: 'RETURNED · UNIVERSE α', col: '#d4beff', fl: [.78, .72, 1.] },
+  { sym: 'β', name: 'golden reach', arr: 'ARRIVED · UNIVERSE β', col: '#ffd792', fl: [1., .84, .58] },
+  { sym: 'γ', name: 'monolith', arr: 'ANOMALY · UNIVERSE γ', col: '#7ef5dc', fl: [.46, 1., .88] },
+];
+let uPos = 0, uNeg = 1, travCount = 0;
+const curU = () => L >= 0 ? uPos : uNeg;
+const homeL = () => U.uAsp.value < 1 ? 10 : 9;
+
+function drawSpaced(text, x, y, spacing, align = 'left') {
+  const ch = [...text], ws = ch.map(c => hx.measureText(c).width);
+  let total = 0; for (let i = 0; i < ws.length; i++) total += ws[i] + (i < ws.length - 1 ? spacing : 0);
+  let cx = align === 'center' ? x - total * .5 : align === 'right' ? x - total : x;
+  const pa = hx.textAlign; hx.textAlign = 'left';
+  for (let i = 0; i < ch.length; i++) { hx.fillText(ch[i], cx, y); cx += ws[i] + spacing; }
+  hx.textAlign = pa; return total;
+}
+function roundRect(x, y, w, h, r) {
+  r = Math.min(r, w * .5, h * .5);
+  hx.beginPath();
+  hx.moveTo(x + r, y); hx.arcTo(x + w, y, x + w, y + h, r);
+  hx.arcTo(x + w, y + h, x, y + h, r); hx.arcTo(x, y + h, x, y, r);
+  hx.arcTo(x, y, x + w, y, r); hx.closePath();
+}
+function computeLayout(cw, ch) {
+  const mob = cw < 680;
+  const bh = mob ? 46 : 44;
+  const bw = Math.min(mob ? 248 : 254, cw - 36);
+  const bx = (cw - bw) * .5;
+  const by = ch - safeB - (mob ? 14 : 20) - bh;
+  const holdPill = { id: 'hold', x: bx, y: by, w: bw, h: bh };
+  if (mob) {
+    const sh = 40, gap = 8, tw = Math.min(358, cw - 24);
+    const wStyle = Math.round(tw * .43), wReset = Math.round(tw * .26), wMute = tw - wStyle - wReset - gap * 2;
+    const rx = (cw - tw) * .5, ry = by - 10 - sh;
+    pills = [holdPill,
+      { id: 'style', x: rx, y: ry, w: wStyle, h: sh },
+      { id: 'reset', x: rx + wStyle + gap, y: ry, w: wReset, h: sh },
+      { id: 'mute', x: rx + wStyle + wReset + gap * 2, y: ry, w: wMute, h: sh },
+    ];
+  } else {
+    const sh = 36, gap = 8, wStyle = 128, wReset = 76, wMute = 88;
+    const rx = cw - 28 - (wStyle + wReset + wMute + gap * 2), ry = 22;
+    pills = [holdPill,
+      { id: 'style', x: rx, y: ry, w: wStyle, h: sh },
+      { id: 'reset', x: rx + wStyle + gap, y: ry, w: wReset, h: sh },
+      { id: 'mute', x: rx + wStyle + wReset + gap * 2, y: ry, w: wMute, h: sh },
+    ];
   }
-  hx.restore(); hudTex.needsUpdate = true;
+  return { mob, holdPill };
+}
+function hitPill(cx, cy) {
+  for (const p of pills) if (cx >= p.x && cx <= p.x + p.w && cy >= p.y && cy <= p.y + p.h) return p.id;
+  return '';
+}
+function drawPillIcon(id, cx, cy, col, soundOn) {
+  hx.save(); hx.strokeStyle = col; hx.fillStyle = col; hx.lineWidth = 1.4; hx.lineCap = 'round'; hx.lineJoin = 'round';
+  if (id === 'mute') {
+    hx.beginPath(); hx.moveTo(cx - 5, cy - 2); hx.lineTo(cx - 2.5, cy - 2); hx.lineTo(cx + .8, cy - 5); hx.lineTo(cx + .8, cy + 5); hx.lineTo(cx - 2.5, cy + 2); hx.lineTo(cx - 5, cy + 2); hx.closePath(); hx.fill();
+    if (soundOn) {
+      hx.beginPath(); hx.arc(cx + 2, cy, 3.2, -.75, .75); hx.stroke();
+      hx.beginPath(); hx.arc(cx + 2, cy, 5.8, -.7, .7); hx.stroke();
+    } else {
+      hx.beginPath(); hx.moveTo(cx + 3.2, cy - 3); hx.lineTo(cx + 7.2, cy + 3); hx.moveTo(cx + 7.2, cy - 3); hx.lineTo(cx + 3.2, cy + 3); hx.stroke();
+    }
+  } else if (id === 'style') {
+    const sc = styleIdx === 0 ? '#9dc2ff' : styleIdx === 1 ? '#ff9ee0' : '#58f0d8';
+    hx.fillStyle = sc; hx.beginPath(); hx.arc(cx, cy, 3.3, 0, PI * 2); hx.fill();
+  }
+  hx.restore();
+}
+function hud(hintA) {
+  const cw = innerWidth, ch = innerHeight, hp = hc.width / Math.max(cw, 1);
+  const inTransit = Math.abs(L) < 4.3 || hold || emerge >= 0;
+  const charge = hold ? clamp(v / 7.5 + .08, 0, 1) : emerge >= 0 ? clamp(1 - emerge / 1.4, 0, 1) : clamp(v / 9, 0, 1);
+  const soundOn = !!(AC && !muted);
+  const meta = U_META[curU()];
+  const key = [cw, ch, Math.round(hp * 10), Math.round(safeB), curU(), styleIdx, inTransit ? L.toFixed(1) : rr(L).toFixed(1),
+    inTransit ? 1 : 0, Math.round(hintA * 20), crossT > 0 ? Math.round(crossT * 10) : 0, hold ? 1 : 0,
+    Math.round(charge * 28), soundOn ? 1 : 0, muted ? 1 : 0, hoverPill, tapT > 0 ? tapFlash : '', emerge >= 0 ? 1 : 0].join('|');
+  if (key === hudKey) return; hudKey = key;
+
+  const { mob, holdPill } = computeLayout(cw, ch);
+  hx.clearRect(0, 0, hc.width, hc.height);
+  hx.save(); hx.scale(hp, hp);
+  hx.textBaseline = 'top';
+  hx.shadowColor = 'rgba(0,0,0,.85)'; hx.shadowBlur = 10;
+
+  // Title
+  hx.fillStyle = '#f0ecfa';
+  const tSize = mob ? 20 : 28, tSp = mob ? 6.5 : 10.5, tx = mob ? 18 : 28, ty = mob ? 16 : 24;
+  hx.font = `200 ${tSize}px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+  drawSpaced('WORMHOLE', tx, ty, tSp, 'left');
+
+  // Hint (mobile shows touch-only hint >= 10.5px, fades out smoothly outside demo)
+  if (hintA > .02) {
+    hx.globalAlpha = .78 * hintA;
+    hx.font = `${mob ? 10.5 : 12}px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+    const hintText = mob ? 'drag to orbit · pinch zoom · hold button to cross' : 'drag to orbit · scroll to zoom · hold SPACE or button · T style · M mute · R reset';
+    const maxW = mob ? cw - 36 : Math.max(260, cw - 380);
+    let line = '', hy = ty + tSize + (mob ? 7 : 10);
+    for (const w of hintText.split(' ')) {
+      const tl = line ? line + ' ' + w : w;
+      if (hx.measureText(tl).width > maxW && line) { drawSpaced(line, tx, hy, .4); hy += mob ? 15 : 17; line = w; }
+      else line = tl;
+    }
+    if (line) drawSpaced(line, tx, hy, .4);
+    hx.globalAlpha = 1;
+  }
+
+  // Pills (Hold to Traverse + Style / Reset / Sound)
+  hx.shadowBlur = 6; hx.shadowColor = 'rgba(0,0,0,.7)';
+  for (const p of pills) {
+    const isHold = p.id === 'hold';
+    const active = (isHold && (hold || emerge >= 0)) || (p.id === 'mute' && soundOn) || (tapT > 0 && tapFlash === p.id);
+    const hover = hoverPill === p.id;
+    roundRect(p.x, p.y, p.w, p.h, p.h * .5);
+    hx.fillStyle = isHold
+      ? (active ? 'rgba(28,36,64,.68)' : hover ? 'rgba(24,26,44,.58)' : 'rgba(6,8,16,.48)')
+      : (active ? 'rgba(255,255,255,.16)' : hover ? 'rgba(255,255,255,.11)' : 'rgba(6,8,16,.46)');
+    hx.fill();
+
+    // Horizontal inner charge sweep inside Hold pill
+    if (isHold && charge > .01) {
+      hx.save(); roundRect(p.x, p.y, p.w, p.h, p.h * .5); hx.clip();
+      const grd = hx.createLinearGradient(p.x, 0, p.x + p.w, 0);
+      grd.addColorStop(0, curU() === 2 ? 'rgba(90,242,210,.28)' : 'rgba(130,175,255,.28)');
+      grd.addColorStop(1, 'rgba(255,212,130,.38)');
+      hx.fillStyle = grd; hx.fillRect(p.x, p.y, p.w * charge, p.h);
+      hx.restore();
+    }
+
+    roundRect(p.x, p.y, p.w, p.h, p.h * .5);
+    hx.lineWidth = active ? 1.35 : 1;
+    hx.strokeStyle = active
+      ? (p.id === 'mute' ? 'rgba(140,235,215,.85)' : 'rgba(255,255,255,.78)')
+      : (p.id === 'mute' && muted ? 'rgba(255,140,140,.42)' : hover ? 'rgba(255,255,255,.52)' : 'rgba(255,255,255,.26)');
+    hx.stroke();
+
+    hx.shadowBlur = 0; hx.textBaseline = 'middle';
+    const cy = p.y + p.h * .5;
+    if (isHold) {
+      // Explicit radial charge ring on the left of the Hold pill
+      const rx = p.x + 22, rad = 11.5;
+      hx.beginPath(); hx.arc(rx, cy, rad, 0, PI * 2);
+      hx.strokeStyle = 'rgba(255,255,255,.22)'; hx.lineWidth = 2; hx.stroke();
+      if (charge > .01) {
+        hx.beginPath(); hx.arc(rx, cy, rad, -PI * .5, -PI * .5 + charge * PI * 2);
+        hx.strokeStyle = emerge >= 0 ? '#ffd88c' : curU() === 2 ? '#7ef5dc' : '#b4d0ff'; hx.lineWidth = 2.4; hx.stroke();
+      } else {
+        hx.beginPath(); hx.arc(rx, cy, 3, 0, PI * 2); hx.fillStyle = 'rgba(255,255,255,.72)'; hx.fill();
+      }
+      hx.font = `500 ${mob ? 10.5 : 11}px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+      hx.fillStyle = active ? '#ffffff' : '#eae6f4';
+      const label = emerge >= 0 ? 'EMERGING' : hold ? 'TRAVERSING' : 'HOLD TO TRAVERSE';
+      drawSpaced(label, p.x + 24 + (p.w - 30) * .5, cy + .5, mob ? 1.8 : 2.1, 'center');
+    } else {
+      const fCol = p.id === 'mute' ? (soundOn ? '#e8fff9' : muted ? 'rgba(255,190,190,.72)' : 'rgba(234,230,244,.74)') : '#eae6f4';
+      hx.font = `500 ${mob ? 10.2 : 10.5}px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+      hx.fillStyle = fCol;
+      if (p.id === 'style') {
+        drawPillIcon('style', p.x + 15, cy, fCol, soundOn);
+        drawSpaced(STYLES[styleIdx], p.x + 16 + (p.w - 20) * .5, cy + .5, mob ? 1.1 : 1.3, 'center');
+      } else if (p.id === 'reset') {
+        drawSpaced('RESET', p.x + p.w * .5, cy + .5, mob ? 1.2 : 1.4, 'center');
+      } else if (p.id === 'mute') {
+        drawPillIcon('mute', p.x + 17, cy, fCol, soundOn);
+        drawSpaced(soundOn ? 'SOUND' : muted ? 'MUTED' : 'SOUND', p.x + 18 + (p.w - 22) * .5, cy + .5, mob ? .9 : 1.1, 'center');
+      }
+    }
+    hx.shadowBlur = 6;
+  }
+
+  // Telemetry readout (signed proper distance l during transit, r ρ at rest)
+  hx.textBaseline = 'top'; hx.shadowBlur = 8;
+  hx.font = `${mob ? 10.5 : 11.5}px ui-monospace,Consolas,monospace`;
+  hx.fillStyle = meta.col; hx.globalAlpha = .86;
+  const distTxt = inTransit ? `l ${L >= 0 ? '+' : '-'}${Math.abs(L).toFixed(1)}` : `r ${rr(L).toFixed(1)} ρ`;
+  const readTxt = inTransit
+    ? `${meta.sym}  ·  ${Math.abs(L) < .65 ? 'handshake' : Math.abs(L) < 1.8 ? 'throat' : 'transit'}  ·  ${distTxt}`
+    : `${mob ? '' : 'universe '}${meta.sym}  ·  ${meta.name}  ·  ${distTxt}`;
+  if (cw >= 960) drawSpaced(readTxt, cw - 28, ch - safeB - 31, 1.1, 'right');
+  else drawSpaced(readTxt, cw * .5, (mob ? pills[1].y : holdPill.y) - 24, .8, 'center');
+  hx.globalAlpha = 1;
+
+  // Arrival banner (guaranteed to fit cleanly on 390px via adaptive font & spacing)
+  if (crossT > 0) {
+    const a = Math.min(crossT, 1) * .92;
+    hx.globalAlpha = a; hx.fillStyle = meta.col; hx.shadowBlur = 14;
+    const bf = Math.min(15, Math.max(11.5, cw * .034)), bs = Math.min(7.5, Math.max(2.6, cw * .011));
+    hx.font = `300 ${bf}px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+    drawSpaced(meta.arr, cw * .5, ch * (mob ? .16 : .19), bs, 'center');
+    hx.globalAlpha = 1;
+  }
+
+  hx.restore();
+  hudTex.needsUpdate = true;
 }
 
 // ---------- camera / traversal state ----------
 const C = { az: -.45, el: .15, taz: -.45, tel: .15 };
-let L = 9, Lt = 9, v = 0, psi = 0, hold = false, emerge = -1, crossT = 0, shake = 0, flash = 0, lastInput = -1e9;
-const n = new V3(), F = new V3(), R = new V3(), UP = new V3(), Y = new V3(0, 1, 0), tmp = new V3();
+let L = innerWidth < innerHeight ? 10 : 9, Lt = L, v = 0, psi = 0, hold = false;
+let emerge = -1, swingActive = false, crossT = 0, shake = 0, flash = 0, lastInput = -1e9;
+let hsDone = false, hsPulse = 0, vworpDone = false, shiftHeld = false;
+const n = new V3(), F = new V3(), R = new V3(), UP = new V3(), tmp = new V3();
+
+function updatePlanetFraming() {
+  if (U.uAsp.value < 1) {
+    const f0 = dirOf(-.45, .15).negate(), r0 = new V3().crossVectors(f0, Y).normalize(), up0 = new V3().crossVectors(r0, f0).normalize();
+    U.uP.value.copy(f0).addScaledVector(r0, .17).addScaledVector(up0, .44).normalize();
+  } else {
+    const fp = dirOf(-.25, .1).negate(), rp = new V3().crossVectors(fp, Y).normalize();
+    U.uP.value.copy(fp).addScaledVector(rp, .40).add(new V3(0, .12, 0)).normalize();
+  }
+}
+function placeMonolith() {
+  const f0 = dirOf(C.az, C.el).negate();
+  const r0 = new V3().crossVectors(f0, Y).normalize();
+  const up0 = new V3().crossVectors(r0, f0).normalize();
+  if (U.uAsp.value < 1) {
+    U.uBP.value.copy(f0).addScaledVector(r0, .14).addScaledVector(up0, .42).normalize();
+    U.uM.value.copy(f0).addScaledVector(r0, -.20).addScaledVector(up0, -.32).normalize();
+  } else {
+    U.uBP.value.copy(f0).addScaledVector(r0, .36).addScaledVector(up0, .22).normalize();
+    U.uM.value.copy(f0).addScaledVector(r0, -.28).addScaledVector(up0, -.02).normalize();
+  }
+}
 function cross() {
-  emerge = 0; psi = PI; Lt = 6.5; crossT = 3.2; flash = .5; shake = .5; sfx(); setChord();
+  const enteringPos = L >= 0;
+  travCount++;
+  const wantGamma = shiftHeld || (travCount % 3 === 0);
+  if (wantGamma) {
+    if (enteringPos) uPos = 2; else uNeg = 2;
+    placeMonolith();
+  } else if (curU() === 2) {
+    if (enteringPos) uPos = 0; else uNeg = 1;
+  }
+  U.uSkyP.value = uPos; U.uSkyN.value = uNeg;
+  const fc = U_META[curU()].fl; grain.uniforms.uFlC.value.set(fc[0], fc[1], fc[2]);
+  emerge = 0; swingActive = true; psi = PI; Lt = U.uAsp.value < 1 ? 7.2 : 6.5;
+  crossT = 3.5; flash = .46; shake = .5;
+  sfx(); if (styleIdx === 2) vworpSfx(); setChord();
 }
 function updMotion(dt) {
   const s = L < 0 ? -1 : 1, prox = .2 + .8 * ease(clamp((Math.abs(L) - A * .5) / 3, 0, 1));
+  if (Math.abs(L) > 1.4) { hsDone = false; vworpDone = false; }
+  if (Math.abs(L) < 1.8 && styleIdx === 2 && !vworpDone && (hold || v > .3)) { vworpDone = true; vworpSfx(); }
+  if (Math.abs(L) < .6 && !hsDone && (hold || emerge >= 0 || v > .25)) {
+    hsDone = true; hsPulse = 1.; flash = Math.max(flash, .18);
+    grain.uniforms.uFlC.value.set(1., .8, .42); handshakeSfx();
+  }
   if (emerge >= 0) {
     emerge += dt; v *= Math.exp(-dt * 2.2);
     L += s * (v * prox * dt + (Lt - Math.abs(L)) * (1 - Math.exp(-dt * 1.2 * prox)));
-    psi = PI * (1 - ease(clamp((emerge - .7) / 2.3, 0, 1)));
-    if (emerge > 3.1) { emerge = -1; psi = 0; }
+    if (swingActive) {
+      psi = PI * (1 - ease(clamp((emerge - .7) / 2.3, 0, 1)));
+      if (emerge > 3.1) { emerge = -1; swingActive = false; psi = 0; }
+    } else if (emerge > 3.1 && Math.abs(Lt - Math.abs(L)) < .15) {
+      emerge = -1;
+    }
   } else {
-    if (hold) v = Math.min(v + dt * (2.4 + v * 1.7), 9); else v *= Math.exp(-dt * 3.5);
+    if (hold) {
+      v = Math.min(v + dt * (2.4 + v * 1.7), 9);
+      if (Math.abs(psi) > .01) psi *= Math.exp(-dt * 4.5);
+    } else {
+      v *= Math.exp(-dt * 3.5);
+    }
     const nl = L - s * v * prox * dt;
     if (nl * L <= 0) { L = nl === 0 ? -s * 1e-3 : nl; cross(); }
     else {
@@ -224,126 +660,297 @@ function updMotion(dt) {
     }
   }
 }
-function updCam(dt) {
-  const k = 1 - Math.exp(-dt * 4);
+function updCam(dt, t) {
+  const k = 1 - Math.exp(-dt * 4.5);
   C.az += (C.taz - C.az) * k; C.el += (C.tel - C.el) * k;
   n.copy(dirOf(C.az, C.el));
   F.copy(n).negate(); R.crossVectors(F, Y).normalize(); UP.crossVectors(R, F);
-  const ofs = (DEMO ? .2 + .08 * Math.sin(t * .4) : .14) * Math.min(1, U.uAsp.value) * (1 - clamp(v / 2, 0, 1)) * (emerge < 0 ? 1 : ease(clamp((emerge - 2) / 1.1, 0, 1)));
+  const ofs = (autoDemo ? .19 + .07 * Math.sin(t * .4) : .13) * Math.min(1, U.uAsp.value) * (1 - clamp(v / 2, 0, 1))
+    * (emerge < 0 ? 1 : (swingActive ? ease(clamp((emerge - 2) / 1.1, 0, 1)) : 0));
   const c = Math.cos(psi + ofs), sn = Math.sin(psi + ofs);
   tmp.copy(F).multiplyScalar(c).addScaledVector(R, sn); R.multiplyScalar(c).addScaledVector(F, -sn); F.copy(tmp);
-  if (shake > .01) { F.addScaledVector(R, (Math.random() - .5) * shake * .02).addScaledVector(UP, (Math.random() - .5) * shake * .02).normalize(); R.crossVectors(F, UP).normalize(); UP.crossVectors(R, F); }
+  if (shake > .01) {
+    F.addScaledVector(R, (Math.random() - .5) * shake * .018).addScaledVector(UP, (Math.random() - .5) * shake * .018).normalize();
+    R.crossVectors(F, UP).normalize(); UP.crossVectors(R, F);
+  }
   U.uN.value.copy(n); U.uL.value = L; U.uF.value.copy(F); U.uR.value.copy(R); U.uU.value.copy(UP);
   U.uFar.value = Math.max(40, Math.abs(L) + 12);
   const sp = clamp(v / 9, 0, 1);
-  U.uTan.value = Math.tan((30 + 16 * sp * sp) * PI / 180);
+  const baseTan = Math.tan((30 + 16 * sp * sp) * PI / 180);
+  // Portrait FOV lift keeps ice giant + monolith + wormhole generously framed on 390x844
+  const aspLift = U.uAsp.value < 1 ? clamp(Math.pow(1 / U.uAsp.value, .72), 1, 1.78) : 1;
+  U.uTan.value = baseTan * aspLift;
 }
 
-// ---------- audio ----------
-let AC, MG, gA, gB, wG, wF, NB, muted = false;
+// ---------- audio (zero first-click inversion, clean cancelScheduledValues mute) ----------
+let AC = null, MG = null, gA, gB, gC, gSlit, wG, wF, NB, muted = false;
 function audio() {
-  if (AC) { AC.resume(); return; }
-  AC = new (window.AudioContext || window.webkitAudioContext)();
-  MG = AC.createGain(); MG.gain.value = 0; MG.gain.linearRampToValueAtTime(muted ? 0 : .6, AC.currentTime + 4);
+  if (AC) { if (AC.state === 'suspended') AC.resume().catch(() => {}); return; }
+  const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return;
+  AC = new Ctx();
+  MG = AC.createGain(); MG.gain.setValueAtTime(0, AC.currentTime);
+  if (!muted) MG.gain.linearRampToValueAtTime(.62, AC.currentTime + 2.8);
   const comp = AC.createDynamicsCompressor(); MG.connect(comp).connect(AC.destination);
   const bus = AC.createGain(), dl = AC.createDelay(1), fb = AC.createGain(), lp = AC.createBiquadFilter();
-  dl.delayTime.value = .47; fb.gain.value = .5; lp.frequency.value = 1100;
+  dl.delayTime.value = .47; fb.gain.value = .5; lp.frequency.value = 1150;
   dl.connect(lp).connect(fb).connect(dl); lp.connect(MG); bus.connect(MG); bus.connect(dl); AC.bus = bus;
-  const chord = (fs, type, cut) => {
-    const g = AC.createGain(), f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = cut; f.Q.value = 4; f.connect(g).connect(bus); g.gain.value = 0;
-    fs.forEach((fr, i) => { const o = AC.createOscillator(), og = AC.createGain(); o.type = type; o.frequency.value = fr; o.detune.value = (i % 2 ? 6 : -6); og.gain.value = .06 / (1 + i * .35); o.connect(og).connect(f); o.start(); });
-    const l = AC.createOscillator(), lg = AC.createGain(); l.frequency.value = .07; lg.gain.value = cut * .45; l.connect(lg).connect(f.frequency); l.start();
+  const chord = (fs, type, cut, q = 3.5, vol = .06) => {
+    const g = AC.createGain(), f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = cut; f.Q.value = q;
+    f.connect(g).connect(bus); g.gain.value = 0;
+    fs.forEach((fr, i) => {
+      const o = AC.createOscillator(), og = AC.createGain();
+      o.type = type; o.frequency.value = fr; o.detune.value = (i % 2 ? 6 : -6);
+      og.gain.value = vol / (1 + i * .35); o.connect(og).connect(f); o.start();
+    });
+    const l = AC.createOscillator(), lg = AC.createGain(); l.frequency.value = .07; lg.gain.value = cut * .4;
+    l.connect(lg).connect(f.frequency); l.start();
     return g;
   };
-  gA = chord([73.42, 110, 146.83, 174.61, 220, 329.6], 'sawtooth', 420);     // D minor: cold violet
-  gB = chord([98, 146.83, 196, 246.94, 293.66, 370], 'triangle', 1400);       // G major: warm gold
-  const sub = AC.createOscillator(), sg = AC.createGain(); sub.frequency.value = 36.7; sg.gain.value = .18; sub.connect(sg).connect(bus); sub.start();
+  gA = chord([73.42, 110, 146.83, 174.61, 220, 329.6], 'sawtooth', 420);        // α: D minor
+  gB = chord([98, 146.83, 196, 246.94, 293.66, 370], 'triangle', 1400);         // β: G major
+  gC = chord([65.41, 98, 130.81, 185, 246.94, 311.13], 'triangle', 860, 4.2);   // γ: eerie quartal/tritone
+  gSlit = chord([1046.5, 1108.7, 1244.5, 1318.5, 1480], 'sine', 2600, 1.5, .022); // 2001 shimmering cluster
+  const sub = AC.createOscillator(), sg = AC.createGain(); sub.frequency.value = 36.7; sg.gain.value = .16; sub.connect(sg).connect(bus); sub.start();
   NB = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate); const nd = NB.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
-  const ns = AC.createBufferSource(); ns.buffer = NB; ns.loop = true; wF = AC.createBiquadFilter(); wF.type = 'bandpass'; wF.Q.value = 1.2; wF.frequency.value = 200;
+  const ns = AC.createBufferSource(); ns.buffer = NB; ns.loop = true; wF = AC.createBiquadFilter(); wF.type = 'bandpass'; wF.Q.value = 1.3; wF.frequency.value = 200;
   wG = AC.createGain(); wG.gain.value = 0; ns.connect(wF).connect(wG).connect(bus); ns.start();
   setChord(true);
 }
+function applyMute() {
+  if (!AC || !MG) return;
+  const t = AC.currentTime;
+  MG.gain.cancelScheduledValues(t);
+  MG.gain.setValueAtTime(MG.gain.value, t);
+  MG.gain.linearRampToValueAtTime(muted ? 0 : .62, t + .09);
+  if (wG) { wG.gain.cancelScheduledValues(t); wG.gain.setValueAtTime(wG.gain.value, t); if (muted) wG.gain.linearRampToValueAtTime(0, t + .05); }
+}
+function toggleSoundBtn() {
+  if (!AC) { muted = false; audio(); hudKey = ''; return; }
+  muted = !muted; applyMute(); hudKey = '';
+}
 function setChord(now) {
-  if (!AC) return; const t = AC.currentTime, b = L < 0, tc = now ? .01 : .9;
-  gA.gain.setTargetAtTime(b ? 0 : 1, t, tc); gB.gain.setTargetAtTime(b ? 1 : 0, t, tc);
+  if (!AC) return; const t = AC.currentTime, u = curU(), tc = now ? .01 : .95;
+  gA.gain.setTargetAtTime(u === 0 ? 1 : 0, t, tc);
+  gB.gain.setTargetAtTime(u === 1 ? 1 : 0, t, tc);
+  gC.gain.setTargetAtTime(u === 2 ? 1 : 0, t, tc);
 }
 function sfx() {
   if (!AC || muted) return;
-  const t = AC.currentTime;
-  [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => {
-    const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine'; o.frequency.value = f * (L < 0 ? 1 : .8909);
-    g.gain.setValueAtTime(0, t + i * .07); g.gain.linearRampToValueAtTime(.07, t + i * .07 + .02); g.gain.exponentialRampToValueAtTime(.001, t + i * .07 + 2.6);
+  const t = AC.currentTime, u = curU();
+  const notes = u === 2 ? [261.63, 369.99, 493.88, 622.25, 987.77] : [523.25, 659.25, 783.99, 1046.5, 1318.5];
+  const mul = u === 1 ? 1 : u === 2 ? 1 : .8909;
+  notes.forEach((f, i) => {
+    const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine'; o.frequency.value = f * mul;
+    g.gain.setValueAtTime(0, t + i * .07); g.gain.linearRampToValueAtTime(.065, t + i * .07 + .02); g.gain.exponentialRampToValueAtTime(.001, t + i * .07 + 2.6);
     o.connect(g).connect(AC.bus); o.start(t + i * .07); o.stop(t + 3);
   });
-  const o = AC.createOscillator(), g = AC.createGain(); o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(30, t + 1.4);
-  g.gain.setValueAtTime(.35, t); g.gain.exponentialRampToValueAtTime(.001, t + 1.5); o.connect(g).connect(AC.bus); o.start(t); o.stop(t + 1.6);
+  const o = AC.createOscillator(), g = AC.createGain(); o.frequency.setValueAtTime(u === 2 ? 72 : 90, t); o.frequency.exponentialRampToValueAtTime(28, t + 1.5);
+  g.gain.setValueAtTime(.32, t); g.gain.exponentialRampToValueAtTime(.001, t + 1.6); o.connect(g).connect(AC.bus); o.start(t); o.stop(t + 1.7);
+}
+function handshakeSfx() {
+  if (!AC || muted) return;
+  const t = AC.currentTime;
+  [587.33, 880, 1174.66, 1760].forEach((f, i) => {
+    const o = AC.createOscillator(), g = AC.createGain(); o.type = i === 0 ? 'triangle' : 'sine';
+    o.frequency.setValueAtTime(f, t); o.detune.setValueAtTime((i % 2 ? 5 : -5), t);
+    g.gain.setValueAtTime(0, t + i * .04); g.gain.linearRampToValueAtTime(.065 / (1 + i * .4), t + i * .04 + .06);
+    g.gain.exponentialRampToValueAtTime(.001, t + 3.2);
+    o.connect(g).connect(AC.bus); o.start(t + i * .04); o.stop(t + 3.4);
+  });
+}
+function vworpSfx() {
+  if (!AC || muted || !NB) return;
+  const t = AC.currentTime;
+  for (let i = 0; i < 2; i++) {
+    const s0 = t + i * .58, ns = AC.createBufferSource(); ns.buffer = NB;
+    const f = AC.createBiquadFilter(), g = AC.createGain();
+    f.type = 'bandpass'; f.Q.value = 5;
+    f.frequency.setValueAtTime(110, s0); f.frequency.exponentialRampToValueAtTime(640, s0 + .28); f.frequency.exponentialRampToValueAtTime(95, s0 + .56);
+    g.gain.setValueAtTime(0, s0); g.gain.linearRampToValueAtTime(.22, s0 + .24); g.gain.exponentialRampToValueAtTime(.001, s0 + .57);
+    ns.connect(f).connect(g).connect(AC.bus); ns.start(s0); ns.stop(s0 + .6);
+  }
 }
 
-// ---------- input ----------
-const cv = renderer.domElement, ptr = new Map(), go = document.getElementById('go');
-let pinch = 0, holdTimer = 0, moved = 0, canvasHold = false;
-const setHold = on => { hold = on; go.classList.toggle('on', on); if (on) audio(); };
-const pinchDist = () => { const [a, b] = [...ptr.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+// ---------- input (100% reliable orbit, pill hold + double-tap-hold, 2-finger midpoint orbit + pinch) ----------
+const cv = renderer.domElement, ptr = new Map();
+let autoDemo = DEMO, pillPtr = -1, pinch = 0, midX = 0, midY = 0;
+let lastTapUp = -1e9, lastTapX = 0, lastTapY = 0, dblHold = false, dblPtr = -1, dblMoved = 0, singleMoved = 0;
+const yieldDemo = () => { if (autoDemo) { autoDemo = false; if (hold && pillPtr < 0 && !dblHold) setHold(false); } };
+const setHold = on => { hold = on; if (on) audio(); hudKey = ''; };
+const flashPill = id => { tapFlash = id; tapT = .18; hudKey = ''; };
+const pinchInfo = () => { const [a, b] = [...ptr.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) * .5, my: (a.y + b.y) * .5 }; };
+const interruptSwing = () => { if (emerge >= 0 && swingActive) swingActive = false; };
+function cycleStyle() {
+  styleIdx = (styleIdx + 1) % 3; U.uStyle.value = styleIdx; flashPill('style');
+  if (styleIdx === 2) vworpSfx(); else if (styleIdx === 1 && AC && !muted) handshakeSfx();
+}
+function reset() {
+  L = Lt = homeL(); v = 0; psi = 0; emerge = -1; swingActive = false; crossT = 0; shake = 0; flash = 0; hsDone = false; hsPulse = 0; vworpDone = false;
+  uPos = 0; uNeg = 1; travCount = 0; U.uSkyP.value = 0; U.uSkyN.value = 1;
+  Object.assign(C, { taz: -.45, tel: .15 }); flashPill('reset'); setChord();
+}
+
 cv.addEventListener('pointerdown', e => {
-  audio(); cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, { x: e.clientX, y: e.clientY }); lastInput = performance.now();
-  moved = 0; clearTimeout(holdTimer);
-  if (ptr.size === 1) holdTimer = setTimeout(() => { if (moved < 10 && ptr.size === 1) { canvasHold = true; setHold(true); } }, 380);
-  if (ptr.size === 2) pinch = pinchDist();
+  e.preventDefault(); yieldDemo(); lastInput = performance.now();
+  const hit = hitPill(e.clientX, e.clientY);
+  if (hit) {
+    if (hit === 'hold') { pillPtr = e.pointerId; cv.setPointerCapture(e.pointerId); setHold(true); }
+    else if (hit === 'style') { audio(); cycleStyle(); }
+    else if (hit === 'reset') { audio(); reset(); }
+    else if (hit === 'mute') { flashPill('mute'); toggleSoundBtn(); }
+    return;
+  }
+  audio(); cv.setPointerCapture(e.pointerId);
+  ptr.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptr.size === 1) {
+    singleMoved = 0;
+    const dtTap = performance.now() - lastTapUp;
+    if (dtTap < 340 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 28) {
+      dblHold = true; dblPtr = e.pointerId; dblMoved = 0; setHold(true);
+    }
+  } else if (ptr.size === 2) {
+    if (dblHold) { dblHold = false; dblPtr = -1; if (pillPtr < 0) setHold(false); }
+    const p = pinchInfo(); pinch = p.d; midX = p.mx; midY = p.my;
+  }
 });
 cv.addEventListener('pointermove', e => {
+  if (!ptr.size && pillPtr < 0) {
+    const h = hitPill(e.clientX, e.clientY);
+    if (h !== hoverPill) { hoverPill = h; hudKey = ''; }
+    cv.style.cursor = h ? 'pointer' : 'grab';
+    return;
+  }
   const p = ptr.get(e.pointerId); if (!p) return;
-  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; lastInput = performance.now();
-  moved += Math.abs(dx) + Math.abs(dy);
-  if (ptr.size === 1 && !canvasHold) { C.taz += dx * .006; C.tel = clamp(C.tel + dy * .005, -1.4, 1.4); }
-  else if (ptr.size === 2) { const d = pinchDist(); Lt = clamp(Lt * pinch / d, 1.6, 30); pinch = d; }
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+  lastInput = performance.now();
+  if (ptr.size === 1) {
+    singleMoved += Math.abs(dx) + Math.abs(dy);
+    if (dblHold && e.pointerId === dblPtr) {
+      dblMoved += Math.abs(dx) + Math.abs(dy);
+      if (dblMoved > 14) { dblHold = false; dblPtr = -1; if (pillPtr < 0) setHold(false); }
+    }
+    if (!dblHold && (Math.abs(dx) + Math.abs(dy) > .1)) {
+      interruptSwing();
+      C.taz += dx * .006; C.tel = clamp(C.tel + dy * .005, -1.4, 1.4);
+    }
+  } else if (ptr.size === 2) {
+    const pi = pinchInfo();
+    if (pi.d > 4 && pinch > 4) Lt = clamp(Lt * pinch / pi.d, 1.6, 30);
+    const mdx = pi.mx - midX, mdy = pi.my - midY;
+    if (Math.abs(mdx) + Math.abs(mdy) > .1) {
+      interruptSwing();
+      C.taz += mdx * .005; C.tel = clamp(C.tel + mdy * .004, -1.4, 1.4);
+    }
+    pinch = pi.d; midX = pi.mx; midY = pi.my;
+  }
 });
-const up = e => { ptr.delete(e.pointerId); clearTimeout(holdTimer); if (canvasHold && !ptr.size) { canvasHold = false; setHold(false); } };
-cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
-cv.addEventListener('wheel', e => { e.preventDefault(); Lt = clamp(Lt * Math.exp(e.deltaY * .0012), 1.6, 30); lastInput = performance.now(); }, { passive: false });
-go.addEventListener('pointerdown', e => { e.preventDefault(); go.setPointerCapture(e.pointerId); setHold(true); lastInput = performance.now(); });
-['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => go.addEventListener(ev, () => setHold(false)));
-go.addEventListener('contextmenu', e => e.preventDefault());
-function reset() { L = 9; Lt = 9; v = 0; psi = 0; emerge = -1; crossT = 0; Object.assign(C, { taz: -.45, tel: .15 }); setChord(); }
+const up = e => {
+  if (e.pointerId === pillPtr) { pillPtr = -1; if (!dblHold) setHold(false); return; }
+  if (ptr.has(e.pointerId)) {
+    const wasSingle = ptr.size === 1;
+    const lp = ptr.get(e.pointerId);
+    ptr.delete(e.pointerId);
+    if (e.pointerId === dblPtr) { dblHold = false; dblPtr = -1; if (pillPtr < 0) setHold(false); }
+    else if (wasSingle && lp && singleMoved < 10) { lastTapUp = performance.now(); lastTapX = lp.x; lastTapY = lp.y; }
+    if (ptr.size === 2) { const pi = pinchInfo(); pinch = pi.d; midX = pi.mx; midY = pi.my; }
+  }
+};
+cv.addEventListener('pointerup', up);
+cv.addEventListener('pointercancel', up);
+cv.addEventListener('lostpointercapture', up);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('wheel', e => { e.preventDefault(); yieldDemo(); Lt = clamp(Lt * Math.exp(e.deltaY * .0012), 1.6, 30); lastInput = performance.now(); }, { passive: false });
+
 addEventListener('keydown', e => {
-  const k = e.key.toLowerCase(); audio(); lastInput = performance.now();
+  const k = e.key.toLowerCase();
+  if (e.key === 'Shift') { shiftHeld = true; return; }
+  yieldDemo(); lastInput = performance.now();
+  if (k === 'm') {
+    if (!AC) { muted = !muted; if (!muted) audio(); }
+    else { muted = !muted; applyMute(); }
+    hudKey = ''; return;
+  }
+  audio();
   if (k === ' ') { e.preventDefault(); if (!e.repeat) setHold(true); }
-  else if (k === 'm') { muted = !muted; if (MG) MG.gain.setTargetAtTime(muted ? 0 : .6, AC.currentTime, .1); }
+  else if (k === 't') { if (!e.repeat) cycleStyle(); }
   else if (k === 'r') reset();
-  else if (k === 'arrowleft') C.taz -= .2; else if (k === 'arrowright') C.taz += .2;
-  else if (k === 'arrowup') Lt = Math.max(1.6, Lt * .9); else if (k === 'arrowdown') Lt = Math.min(30, Lt * 1.1);
+  else if (k === 'arrowleft') { interruptSwing(); C.taz -= .2; }
+  else if (k === 'arrowright') { interruptSwing(); C.taz += .2; }
+  else if (k === 'arrowup') Lt = Math.max(1.6, Lt * .9);
+  else if (k === 'arrowdown') Lt = Math.min(30, Lt * 1.1);
 });
-addEventListener('keyup', e => { if (e.key === ' ') setHold(false); });
-addEventListener('blur', () => setHold(false));
+addEventListener('keyup', e => {
+  if (e.key === 'Shift') shiftHeld = false;
+  if (e.key === ' ' && pillPtr < 0 && !dblHold) setHold(false);
+});
+addEventListener('blur', () => { shiftHeld = false; pillPtr = -1; dblHold = false; dblPtr = -1; ptr.clear(); setHold(false); });
+
 function resize() {
-  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
-  composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
-  U.uAsp.value = innerWidth / innerHeight;
-  const hp = Math.min(devicePixelRatio, 1.5); hc.width = innerWidth * hp | 0; hc.height = innerHeight * hp | 0; hudTex.dispose(); hudKey = '';
+  const cw = innerWidth, ch = innerHeight;
+  renderer.setPixelRatio(PR); renderer.setSize(cw, ch);
+  composer.setPixelRatio(PR); composer.setSize(cw, ch);
+  bloom.resolution.set(Math.max(1, Math.round(cw * PR)), Math.max(1, Math.round(ch * PR)));
+  U.uAsp.value = cw / Math.max(ch, 1);
+  U.uMinH.value = touch ? .048 : .035;
+  safeB = parseFloat(getComputedStyle(saProbe).paddingBottom) || 0;
+  updatePlanetFraming();
+  const hp = Math.min(devicePixelRatio || 1, 2);
+  hc.width = Math.max(1, Math.round(cw * hp));
+  hc.height = Math.max(1, Math.round(ch * hp));
+  hudTex.dispose(); hudKey = '';
+  computeLayout(cw, ch);
 }
 addEventListener('resize', resize); resize();
 
-// ---------- loop ----------
-let last = performance.now(), t = 0, fAcc = 0, fN = 0, nextTrav = 5.4;
+// ---------- main loop ----------
+let last = performance.now(), t = 0, fAcc = 0, fN = 0, nextTrav = 5.2;
 function frame(now) {
   const dt = Math.min((now - last) / 1000, .05); last = now; t += dt;
-  if (DEMO) {
-    if (emerge < 0 && !hold) { C.taz += dt * (L > 0 ? .1 : .07); C.tel = .15 - .1 * Math.min(t / 5.4, 1) + .04 * Math.sin(t * .3); }
-    if (t < 5.4) Lt = 9 - 4.6 * ease(t / 5.4);
+  if (autoDemo) {
+    if (emerge < 0 && !hold) { C.taz += dt * (L > 0 ? .09 : .07); C.tel = .15 - .09 * Math.min(t / 5.2, 1) + .04 * Math.sin(t * .3); }
+    if (t < 5.2) Lt = homeL() - (homeL() - 4.5) * ease(t / 5.2);
     if (t > nextTrav && emerge < 0) { setHold(true); nextTrav += 14; }
     if (hold && emerge >= 0) setHold(false);
-    if (emerge >= 2.4 && t > 10) Lt = 4.6 + 2 * Math.sin((t - 10) * .35);
-  } else if (now - lastInput > 8000 && emerge < 0 && !hold) C.taz += dt * .03;
-  updMotion(dt); updCam(dt);
-  crossT = Math.max(0, crossT - dt);
+    if (emerge >= 2.4 && t > 10) Lt = 4.6 + 1.8 * Math.sin((t - 10) * .35);
+  } else if (now - lastInput > 8000 && emerge < 0 && !hold && !ptr.size) {
+    C.taz += dt * .03;
+  }
+
+  updMotion(dt); updCam(dt, t);
+  crossT = Math.max(0, crossT - dt); tapT = Math.max(0, tapT - dt);
+  hsPulse *= Math.exp(-dt * 1.15);
+
+  // Slow-drifting golden comet orbiting across the Einstein ring rim
+  U.uC.value.copy(dirOf(PI - .45 + Math.sin(t * .095 + .35) * .24, -.02 + Math.sin(t * .068) * .08));
+
   const prox = 1 - clamp(Math.abs(L) / 3, 0, 1);
-  shake = Math.max(shake * Math.exp(-dt * 3), clamp(v / 9, 0, 1) * prox * .6); flash *= Math.exp(-dt * 5);
-  U.uTime.value = t; grain.uniforms.uT.value = t; grain.uniforms.uW.value = clamp(v / 9, 0, 1) * (.3 + .7 * prox); grain.uniforms.uFl.value = flash;
-  if (wG) { const sp = clamp(v / 9, 0, 1); wG.gain.setTargetAtTime(muted ? 0 : sp * sp * .5, AC.currentTime, .08); wF.frequency.setTargetAtTime(180 + sp * 2200, AC.currentTime, .1); }
-  renderer.clear(); composer.render(dt);
-  hud(t, DEMO ? 1 : clamp(1.5 - t / 5, 0, 1)); renderer.render(hudScene, hudCam);
+  U.uHS.value = Math.max(hsPulse, clamp(1 - Math.abs(L) / .65, 0, 1) * .72);
+  shake = Math.max(shake * Math.exp(-dt * 3), clamp(v / 9, 0, 1) * prox * .55);
+  flash *= Math.exp(-dt * 5);
+  U.uTime.value = t;
+  grain.uniforms.uT.value = t;
+  grain.uniforms.uW.value = clamp(v / 9, 0, 1) * (.25 + .75 * prox);
+  grain.uniforms.uFl.value = flash;
+
+  if (wG && AC) {
+    const sp = clamp(v / 9, 0, 1), at = AC.currentTime;
+    wG.gain.setTargetAtTime(muted ? 0 : sp * sp * .48, at, .08);
+    wF.frequency.setTargetAtTime(180 + sp * 2200, at, .1);
+    if (gSlit) gSlit.gain.setTargetAtTime(muted ? 0 : (styleIdx === 1 ? (.25 + .75 * Math.max(prox, sp)) : 0), at, .22);
+  }
+
+  renderer.clear();
+  composer.render(dt);
+  hud(autoDemo ? 1 : clamp(1.5 - t / 5.2, 0, 1));
+  renderer.render(hudScene, hudCam);
   if (!window.__ready) window.__ready = true;
+
   fAcc += dt; fN++;
-  if (fAcc > 2) { const fps = fN / fAcc; if (fps < 42 && PR > .5) { PR = Math.max(.5, PR * .8); resize(); } fAcc = 0; fN = 0; }
+  if (fAcc > 2) {
+    const fps = fN / fAcc, minPR = touch ? .6 : .5;
+    if (fps < 42 && PR > minPR) { PR = Math.max(minPR, PR * .82); resize(); }
+    fAcc = 0; fN = 0;
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

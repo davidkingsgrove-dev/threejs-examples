@@ -144,3 +144,10 @@ Scores (v1 → v2): Hook 5 → 5 · Feel/juice 4 → 5 · Clarity 4 → 4 · Per
 - Kerr spin (D-shaped shadow, frame dragging), a faint volumetric corona, and a half-res march with depth-aware upscale for low-end GPUs.
 - Render more debris particles (or a ribbon via neighbour links) so the stream reads as one continuous filament even when it is
   foreshortened along the line of sight. It still shows some beading there.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `58,548` B raw / **`20.0 KB` gz** (`20,012` B) · **`59.0 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: `HalfFloatType` `EffectComposer` + tight `UnrealBloomPass` HDR bloom; flared volumetric accretion disk corona (`el ≈ 0` thickness); `NP = 384` (3 simultaneous stars) with smooth slot-reuse fade-out; 3 morphed presets (`1` **Gargantua**, `2` **M87* EHT** + sapphire relativistic polar jet, `3` **Cygnus X-1 / Quasar** + UV beams).
+- **UI/UX & Mobile**: Migrated DOM HUD to post-composer `CanvasTexture` (`hudTex.dispose()` on resize, CSS-pixel scaling, `>= 40–42 CSS px` pills, safe-area inset); portrait FOV/pullback framing; `touch-action: none` & coarse DPR cap `<= 1.1`; pinch-zoom `d > 4` guard + 2-finger midpoint orbit; intro camera yields immediately on drag; `DEMO` yields on input; fixed `M` mute `cancelScheduledValues` + cold-press burst + click inversion.
+- **Pop-Culture Homages**: *Interstellar* Miller's Planet + pipe-organ drawbar swell + 1.25 s metronome tick + `1 hr = 7 yrs Earth` readout; **Binary Star Drop** (`B` / chip) with twin lensed ribbons + double LIGO chirp; spinning *Endurance* 12-pod ring silhouette across the lensed arch.

@@ -38,3 +38,10 @@ Final capture: `ok: true`, `58.8 fps` (vsync-bound on RTX 5080), zero errors/war
 - Dynamic weather transitions (light drizzle → cyberpunk thunderstorm with lightning flashes illuminating the skyline).
 - Elevated cross-highway monorail train roaring overhead across the gantries.
 - Ghost-car replay of your personal best run stored in `localStorage`.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `68,912` B raw / **`25.0 KB` gz** (`24,951` B) · **`57.9 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: `HalfFloatType` `EffectComposer` HDR bloom; extruded wedge hover-coupe with antigrav thruster discs, sequential turn signals & rear wet-mist spray; `CURVE_APPLY` on trails/sparks/rain/cones/monorail/blimp; oncoming headlight cones; sheet lightning; elevated glowing **Maglev Monorail**.
+- **UI/UX & Mobile**: Fixed missing `hudTex.dispose()` on resize, `scheduleMusic()` tab-resume note storm, and `spawnTraffic` lane separation + swept hit checks; fixed microscopic portrait HUD (`>= 10 CSS px`) and widened portrait chase camera (3+ lanes visible); decoupled touch steering from boost with dedicated multi-touch `NITRO` button (`76 CSS px` mobile) & bottom-left `PAUSE` (`P`/`Esc` + `visibilitychange`); added clickable `CAM`/`THEME`/`RADIO`/`SND`/`RESET` pills (`>= 42 CSS px` mobile, safe-area aware); fixed first-click audio inversion & `cancelScheduledValues`; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.
+- **Pop-Culture Homages**: *Back to the Future* **88 MPH / 1.21 GIGAWATTS** twin blazing flame tracks + arc flash; **NEO-TOKYO RED (*Akira*)** & **THE GRID (*Tron: Legacy*)** bonus themes; *Blade Runner* off-world blimp with sweeping searchlights; **K.I.T.T.** red scanner sweep; 3-groove Synthwave Radio (`Nightcall 100`, `Outrun 118`, `Grid Pulse 128`).

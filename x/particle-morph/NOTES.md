@@ -83,3 +83,10 @@ Capture: 58.1 fps @1280×720 (RTX 5080, other GPU agents running), 0 errors/warn
 ### Next
 - Poster sometimes lands on the ghost-cursor sweep healing the "s"; could shift the first sweep later.
 - Multi-line wrap for long text on portrait phones; GLB/image-drop targets.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `47,168` B raw / **`18.0 KB` gz** (`18,468` B) · **`59.1 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: `HalfFloatType` `EffectComposer` + raised bloom threshold (`0.62`); `FloatType → HalfFloatType` `GPUComputationRenderer` probe fallback; real **3D bevelled text extrusion** via Manhattan SDF (`z ∈ [-0.24, 0.24]`) + crisp single-line portrait wrapping for words `<= 10` chars; faster spring morph settle (`k=28+26r`, `1.05 s`) & `3.8 s` demo dwell; **Attract Vortex** mode (`R-click`/`Alt`/`◎ Attract`).
+- **UI/UX & Mobile**: Replaced broken off-screen input with sleek visible **inline text bar** (`#tbar`), completely eliminating `m`/`R` typing hotkey collisions; accumulated drag-vs-click path distance, disabled repulsion while orbiting, held user orbit angles; fixed Mic `MediaStream` track leak; added post-composer `CanvasTexture` HUD (`hudTex.dispose()`, CSS-pixel scaling, `>= 42 CSS px` buttons, safe-area inset); 2-finger pinch-zoom + midpoint orbit; coarse DPR cap `<= 1.5`; fixed mute inversion & `cancelScheduledValues`; `DEMO` yields cleanly.
+- **Pop-Culture Homages**: Secret magic words (**`MATRIX`**, **`THANOS`/`SNAP`**, **`NYAN`/`RAINBOW`**, **`WARP`/`ENGAGE`**, **`42`**); 2 new shapes (`6/8`→`8/8`): **Death Star** and **4D Tesseract**.

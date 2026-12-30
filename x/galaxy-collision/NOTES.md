@@ -61,3 +61,10 @@ Final capture: `ok: true`, `59.2 fps` (vsync-locked), `worstFrameMs: 19.6`, `rea
 - Interactive mouse drag-aim mode (`Shift+drag`) to fire the second galaxy at any impact parameter and watch the live orbital preview arc before launch.
 - Optional time-scrub slider or ring-buffer snapshot rewind so users can scrub forward/backward across pericenter like an astrophysics playback tool.
 - Subtle volumetric dust-absorption pass (dark silhouetted dust lanes across the foreground disk) for even richer JWST depth when two cores overlap.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `85,155` B raw / **`26.3 KB` gz** (`26,255` B) · **`59.0 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: JWST-style dark foreground dust-lane sprite layer (`MAX_DUST = 10,500`); transient supernova pinpoints in high-starburst tidal bridges; mobile gas-cloud sprite cap; **Coalescence Quasar Burst** bipolar jets + equatorial shock ring + LIGO chirp callback.
+- **UI/UX & Mobile**: Responsive 2-row dock (`chipH >= 40 CSS px`, non-overlapping hitboxes, safe-area aware, CSS-pixel scaling, `hudTex.dispose()`); added `MUTE` pill & `CAM: COM/A/B` Core-Ride camera (`C`); displays `sc.sub` subtitles; chip clicks no longer leak into orbit; hover cursor/highlights; touch-only mobile hint; fixed `M` mute ramp/inversion bugs & `DEMO` yield; `touch-action: none` & coarse DPR cap `<= 1.5`.
+- **Pop-Culture Homages**: 5th scenario **`V · MILKOMEDA (+4.5 Gyr)`** (Andromeda + barred Milky Way with tracked **`SOL · YOU ARE HERE`** / `"DON'T PANIC"` marker flung into tidal tail); *Mass Effect*-style **Galaxy-Map Overlay** (`G` / `MAP`: orbital trajectories, pericenter crosshair, analog arpeggio).

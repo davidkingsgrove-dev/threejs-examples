@@ -130,3 +130,10 @@ A real (bent) shadow map is blocked by the curved-world patch, which also bends 
 
 ### Suggested manifest blurb update (for coordinator)
 `"Sculpted rainbow-maned unicorn runner in a candy world: dodge, jump, slide, and blast rainbow fart nitro through cupcakes!"`
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `78,382` B raw / **`29.3 KB` gz** (`29,260` B) · **`57.9 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: Per-material `patchBend` Rainbow Road sinusoidal lateral S-curves; animated purple mini-lightning under Grumpy Clouds; sky milestone progression (`Morning → Sunset → Starlight Twilight`); translucent iridescent **Pegasus boost wings**.
+- **UI/UX & Mobile**: Fixed missing `hudTex.dispose()` on resize; clamped `sched()` catch-up (no tab-resume note storm); added `P`/`Esc` Pause + `visibilitychange` auto-pause; made top-right `M ♪` & `||` clickable/tappable (`>= 44 CSS px`, stops jump propagation); 120 ms jump buffer + `pointerId` multi-touch tracking; playful wiggle/squeak on `<100%` boost tap; enlarged `54 CSS px` mobile Boost button above safe area; 2-line legible mobile title hint; `OUCH!` run stats + `PLAY AGAIN` pill + `NEW BEST!` arpeggio; `fairPat()` row-spawner fairness guard; coarse DPR cap `<= 1.5` & MSAA `0` on coarse pointers.
+- **Pop-Culture Homages**: *Nyan Cat* 16th-note hyper-arp & Star-Power rainbow rim during boost; *Robot Unicorn Attack* Twilight Easter Egg (`×15` combo or `U`, `"ALWAYS!"`/`"HARMONY!"`/`"NYAN!"` popups); glowing **Rainbow Dash Pad** chevrons (`+25%` Nitro).
