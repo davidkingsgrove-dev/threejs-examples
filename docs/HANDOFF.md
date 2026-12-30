@@ -2,7 +2,7 @@
 
 - **Owner**: automation "ThreeJS Experience Factory" (hourly 09:00–16:00 Europe/London) / main chat d1919bf6-e863-4e61-b33e-d0cccd95a3fa
 - **Updated**: 2026-12-30
-- **State**: 30 shipped (incl. full 16-model Clouds + GCSE/A-Level Classroom series: cloud-sculpt, water-cycle-river, plate-tectonics, coastal-landforms, em-wave-optics, wave-interference, electric-fields, orbital-mechanics, molecular-vsepr, cell-explorer, dna-transcription, heart-circulation, nuclear-fission, earth-seasons, enzyme-kinetics, projectile-motion). No active WIP.
+- **State**: 30 shipped (incl. full 16-model Clouds + GCSE/A-Level Classroom series). WIP (secondary chat, 2026-12-30): 10-Game Unique-Mechanic Mega-Batch (#56-#65: chronos-echo, grav-flip-cube, katamari-roll, echo-blind, ricochet-billiards, tether-swing, rhythm-tunnel, magnet-puck, shadow-stealth, stack-balance). Automation runs must skip these.
 - **User request (2026-12-30)**: a ☄ Celestial series of sibling experiences to Black Hole Lens. See the BACKLOG header; the series is interleaved with other categories.
 - **Decisions**: single-file HTML + three@0.188.0 CDN; GitHub Pages at davidkingsgrove-dev.github.io/threejs-examples; one experience per run, ≤ 2 polish passes; HUD drawn into canvas if it should appear in the video.
 - **Learned**: RTX 5080 headless Chrome holds ~59 fps (vsync); batch-1 builds took ~20 min each incl. 2 polish passes.
