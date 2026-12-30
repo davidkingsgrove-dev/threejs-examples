@@ -10,3 +10,4 @@
 | 2026-12-30 | cymatics | shipped | 13.2 KB gz · 59.4 fps · avg 5.0 (2 polish passes; 65k GPGPU 3D Chladni sand, square/circle morphing brass plate, synth + mic FFT) |
 | 2026-12-30 | v2 quality pass (main chat) | ok ×3 | user asked for higher quality: black-hole 4.2→4.6 (9.5 KB) · particle-morph 4.4→4.8 (262k particles, DoF; 9.9 KB) · unicorn-runner ~4.0→4.6 (contrast, readable unicorn, speed lines; 15.8 KB). AGENTS step 5 now requires a real playtest + critique |
 | 2026-12-30 | wave A (main chat) | shipped ×3 + v3 | unicorn-runner v3 26.7 KB avg 5.0 (sculpted hero unicorn + rainbow fart nitro) · voxel-wrecker 26.4 KB avg 4.9 (flood-fill demolition) · shadow-play 21.7 KB avg 4.7 (7 silhouettes, IoU matcher) · jelly-lab 30.5 KB avg 4.6 (SDF Verlet/PBD soft bodies) |
+| 2026-12-30 | clouds + classroom batch 1 | shipped ×3 | cloud-sculpt 21.0 KB 57.6 fps avg 4.8 · water-cycle-river 26.8 KB 59.1 fps avg 4.8 · plate-tectonics 23.6 KB 59.4 fps avg 5.0 |

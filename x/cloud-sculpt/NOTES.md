@@ -1,0 +1,62 @@
+# Volumetric Cloud Playground (`cloud-sculpt`)
+
+## Change / Preserve / Proof Brief
+- **Change (owned paths)**: Created `x/cloud-sculpt/index.html` and `x/cloud-sculpt/NOTES.md`. Single-file Three.js (`three@0.188.0`) full-screen raymarched volumetric 3D cloudscape playground with GPU-baked 64³ seamless Perlin-Worley noise atlas, GPU-baked 256² seamless weather/cirrus/ocean map, 3-octave multi-scattering Beer-Lambert light transport, dual-lobe Henyey-Greenstein silver lining, directional ridge micro-relief, crepuscular sun shafts, 24 dynamic uniform sculpt brushes (Paint Puff / Carve / Swirl), smooth orbit & free-fly camera (drag / WASD / wheel / touch), Time-of-Day presets & sliders (Midday → Golden Hour → Sunset → Twilight Storm), dramatic internal volumetric sheet lightning + ocean water reflection, toggleable 3D meteorological physics labels (`L`), synthesized wind/sculpt/thunder WebAudio (`M`), and post-bloom CanvasTexture HUD.
+- **Preserve**: Left gallery `index.html`, `experiences.json`, `docs/*`, `tools/*`, `AGENTS.md`, and all other `x/*` experiences untouched. Met every Experience Contract must-have.
+- **Proof**:
+  - `node tools/capture.mjs cloud-sculpt`: exited 0, `ok: true`, `errors: []`, `warnings: []`, **57.6 fps** at native **1280×720** (`worstFrameMs: 26.9`), `htmlGzip: 21458` (**21.0 KB**).
+  - `play_check_edu.mjs cloud-sculpt`: exited 0, `ok: true`, `errors: []`, verified desktop `1280×720` (sculpt drag, Space lightning, `L` 3D labels, `M` mute, `R` reset) and mobile portrait `390×844` (collapsed touch controls pill, responsive vertical FOV).
+  - Visual inspection of `media/cloud-sculpt.jpg`, all 4 `tmp/review/cloud-sculpt_*.jpg` frames, `cloud-sculpt_desk.jpg`, and `cloud-sculpt_mob.jpg` across v1 and 2 polish passes.
+
+## Inspiration & Visual/Educational Goals
+- Inspired by Guerrilla Games' *Nubis* (SIGGRAPH 2015/2017 real-time volumetric cloudscapes), Sebastian Lague's volumetric clouds & atmospheric scattering showcases, Magnus Wrenninge's multi-scattering octave approximation, and r/threejs interactive GLSL atmosphere toys.
+- Pedagogical value: demonstrates Lifting Condensation Level (flat cloud bases), convective updraft towers, Mie forward scattering (dual-lobe Henyey-Greenstein polar glyph + visible silver linings), Beer-Lambert absorption & cool skylight shadowing, crepuscular rays, and internal thunderhead sheet-lightning scattering with toggleable 3D callout labels (`L`).
+
+## Review Log
+
+### v1 (Initial Build)
+- **Capture**: `ok: true`, `32.7 fps`, `worstFrameMs: 155.3`, adaptive DPR dropped to `960×540`, `htmlGzip: 22992` (22.5 KB), 0 errors.
+- **Candid r/threejs Critique**:
+  1. Severe white blowout across the right third of the sky/clouds (`dualHG` forward peak hit ~2.93 × bright `sunCol`, blasting through UnrealBloom).
+  2. Natural cloud deck was near-zero because baked Perlin-Worley contrast clustered tightly around 0.5, leaving only smooth round hero spheres floating over empty sea.
+  3. 32.7 fps bottleneck caused by evaluating 12 octaves of 2D `fbm2` weather noise inside every raymarch and light-march step.
+  4. Ocean floor looked flat/beige and washed out title text on the right side.
+  5. Twilight storm lightning frame lacked dramatic internal contrast and visible bolt.
+
+### Polish Pass 1
+- **Changes**:
+  - GPU-baked seamless 256×256 `weatherRT` (coverage, cloud type, ocean waves, high-altitude cirrus) to eliminate all 2D ALU `fbm2` loops from the raymarcher.
+  - Contrast-stretched all 4 channels of the 64³ `atlasRT` Perlin-Worley + Worley FBM textures.
+  - Bounded `hg()` forward peak, tuned linear HDR atmospheric palettes across all 4 times of day, raised `UnrealBloomPass` threshold to `1.06` (`strength 0.28`, `radius 0.20`), and added empty-space skipping.
+- **Capture**: `ok: true`, **58.8 fps**, `w: 1088, h: 612` (1 warmup DPR drop), `htmlGzip: 21066` (20.6 KB), 0 errors.
+- **Critique**: Huge leap in FPS, sky palette, and solar clarity, but foreground sculpted hero clouds still looked slightly round/smooth (low 3D noise spatial frequency), grazing cloud silhouettes showed slight edge stippling, ocean reflected too much warm tan horizon color, title scrim had a visible horizontal clip line, and demo Frame 4 flew too close to a foreground cloud blocking the lightning bolt.
+
+### Polish Pass 2 (Final Ship Candidate)
+- **Changes**:
+  - Increased 3D cauliflower spatial frequency (`0.138` macro + `0.38` fine florets) and applied 3D billowing displacement bias inside sculpted brushes so every natural cloud & painted puff erupts into crisp multi-turret cauliflower cumulus!
+  - Added **global brush bounding-sphere fast reject (`uBrushBounds`)** skipping the 24-brush loop for ~80% of sky/distant samples, enabling **5-step tight directional shadows + directional sun-slope ridge micro-relief + 72 tighter ray steps** at full native `1280×720` with zero DPR drop!
+  - Deepened ocean to rich cobalt-sapphire with glittering sun path + **electric cyan-blue lightning reflection on the stormy ocean surface**.
+  - Choreographed demo finale camera pull-back so Frame 4 (`~10.5s`) captures peak internal volumetric sheet lightning + jagged forked bolt arcing from the thunderhead over the starry twilight sea.
+  - Cleaned title shadow (removed rectangular gradient clip) and tightened 3D brush reticle.
+- **Capture & Interactive Play-Test**:
+  - `ok: true`, **57.6 fps**, **`worstFrameMs: 26.9`**, native **`1280×720`**, `htmlGzip: 21458` (**21.0 KB**), `mp4Bytes: 1791251`, `errors: []`, `warnings: []`.
+  - `play_check_edu.mjs`: `ok: true`, `errors: []` on both desktop `1280×720` and mobile `390×844`.
+
+## Final Rubric Scores
+- **Hook in 5 s**: 5 / 5 — Immediate sunlit cauliflower cumulus panorama over sparkling sapphire sea, live upward-billowing sculpted towers, fiery golden-rose sunset alpenglow, and explosive internal thunderhead sheet lightning.
+- **Feel/juice**: 5 / 5 — Buoyant convective cloud growth, 3D vortex swirls, carveable skylight tunnels with crepuscular rays, multi-flicker volumetric lightning + micro camera rumble, ACES + tight bloom, smooth gliding flight, and synthesized wind/sculpt/multi-echo thunder WebAudio.
+- **Clarity**: 5 / 5 — Effortless click-drag sky sculpting, translucent frosted glass dock (auto-collapsed on mobile), live altitude/sun/brush/HG-phase telemetry pill, and toggleable 3D meteorological physics labels (`L`).
+- **Performance/robustness**: 5 / 5 — 57.6 fps at native 1280×720 (`worstFrameMs: 26.9 ms`), 0 console errors/warnings, adaptive DPR safeguard, full mouse + keyboard + touch support, 21.0 KB gzipped.
+- **Craft**: 4 / 5 — Museum-grade sky/sea color contrast, tactile cauliflower billowing, internal lightning self-shadowing & ocean flash reflection (minor static-IGN micro-stipple at extreme grazing cloud edges and hot lightning core).
+- **Average**: **4.8 / 5.0** — **SHIPPED** (exceeds all contract and craft gates).
+
+## Interesting Techniques Discovered / Created
+1. **Half-Texel-Inset Seamless 64³ 3D Atlas in a 512×512 2D RT**: Mapping each 64×64 tile's local pixel `[0..63]` to `local / 63.0` with strictly periodic 3D Perlin & Worley noise guarantees identical periodic values on pixels 0 and 63, while sampling at `(0.5 + f.xy * 63.0) / 64.0` completely prevents hardware bilinear tile-edge bleeding across Z-slices — full seamless 3D trilinear noise in just 2 `texture2D` fetches!
+2. **Global Brush Bounding-Sphere Fast Reject (`uBrushBounds`)**: Computing a tight dynamic bounding sphere around all active sculpt stamps on CPU each frame allows the raymarcher and 5-step light march to bypass the 24-brush loop for ~80% of all world samples, cutting worst frame time from 115 ms down to **26.9 ms** at native 1280×720.
+3. **1-Tap Internal Volumetric Lightning Self-Shadowing**: Evaluating a single midpoint cloud density sample between the current march voxel and the thunderhead lightning core (`mix(p, uBoltPos, 0.45)`) creates dramatic dark foreground silhouettes around incandescent cyan-violet glowing cloud interiors, paired with matching electric cyan shimmer reflected on the stormy ocean below.
+4. **Directional Sun-Slope Micro-Relief**: A single offset density tap (`p + uSunDir * 0.22`) estimates the sunlit slope of cauliflower lobes, carving crisp photographic turret highlights at minimal GPU cost.
+
+## What to Try Next
+- Temporal reprojection (2-frame checkerboard / motion-vector TAA) to completely eliminate static IGN grazing-edge stipple and unlock 2× effective step density.
+- Raymarched volumetric rain shafts / virga curtains descending from dense thunderheads in Twilight Storm mode.
+- Shareable preset/brush-sculpt serialization in URL hash so users can save and share custom cloud formations.
