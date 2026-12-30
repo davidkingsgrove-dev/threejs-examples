@@ -71,3 +71,10 @@
 - Add selectable demolition presets (wooden windmill, suspension bridge, stepped pyramid) alongside the 3 castle styles.
 - Add slow-motion toggle (`T`) to savor huge leaning chunk collapses and flying glass shards.
 - Add subtle scorch-mark decals baked onto the stone plaza after rocket detonations.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `90,105` B raw / **`28.6 KB` gz** (`29,258` B) · **`59.0 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: Unified sky horizon & ocean distance fog seam; offset crane azimuth cleanly left of castle; `18×18` rubble pile heightmap (no flat z-fighting); `0.35×` slow-mo kill-cam pulse on `>120`-voxel collapses; HDR fire-core puffs & glinting glass shards.
+- **UI/UX & Mobile**: Fixed mobile portrait pinch-zoom lock (`15..48` smooth range); prevented 2-finger pinch triggering `ballDrag`; fixed Ball drag aiming to real target offset & smooth crane lerp; moved `DEMOLISHED!` clear of crane with stats + **`NEXT STRUCTURE ▸`**; `wheel` cancels `autoDemo`; `Space` fires aimed rockets; CSS-pixel HUD scaling (`hudTex.dispose()`, `>= 42 CSS px` buttons, safe-area inset); fixed mute inversion & `cancelScheduledValues`; coarse DPR cap `<= 1.5`.
+- **Pop-Culture Homages**: *Teardown*-style **Sticky C4 Pack** (`4` / `DETONATE (N)` sequential blasts); 3 bonus structures: **Giant Jenga Tower**, **Leaning Tower of Pisa**, and **Pixel "?" Coin-Block Keep** (gold coin shower + chime).

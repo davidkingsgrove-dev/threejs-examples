@@ -60,3 +60,10 @@
 - Temporal reprojection (2-frame checkerboard / motion-vector TAA) to completely eliminate static IGN grazing-edge stipple and unlock 2× effective step density.
 - Raymarched volumetric rain shafts / virga curtains descending from dense thunderheads in Twilight Storm mode.
 - Shareable preset/brush-sculpt serialization in URL hash so users can save and share custom cloud formations.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `79,569` B raw / **`25.1 KB` gz** (`25,674` B) · **`55.6 fps`** (full 1280×720, RTX 5080, 0 errors).
+- **Graphics**: Eliminated static checkerboard stipple via golden-ratio animated IGN + 1-step cloud-entry bisection + softened grazing ramp + **ping-pong Temporal Reprojection (TAA)** (tuned `56` primary / `4` light steps to maintain `>= 55 fps` at full 1280×720); projected `weatherAt()` **cloud shadows onto the ocean** + 3rd capillary ripple octave; boosted crepuscular shafts & storm virga curtains.
+- **UI/UX & Mobile**: Fixed `?demo` lockout (`autoDemo` yields & reveals dock); fixed microscopic mobile HUD bug (`sc` from CSS px, `hudTex.dispose()`, `>= 10 CSS px`); capped coarse-pointer raymarch DPR `<= 1.0` immediately; fixed 2-finger pinch midpoint jitter (`d > 4` guard); removed sculpt camera drift & matched wind drift speed; added **`Undo` (`Z`)**, **`Brush Size`**, smart **`Clear`**, and mobile bottom quick-bar (`Paint/Carve/Swirl/Orbit/⚡/Undo/⚙`, `>= 44 CSS px`, safe-area aware); fixed first-click audio inversion & `cancelScheduledValues`.
+- **Pop-Culture Homages**: **Ghibli *Laputa / Porco Rosso* Summer** preset (cobalt sky, blazing white cumulus, floating island silhouette & circling crimson biplane); **Pareidolia Cloud Stamps** (`Bunny`, `Whale`, `Heart`); antisolar **Double Rainbow** after Twilight Storm clears.

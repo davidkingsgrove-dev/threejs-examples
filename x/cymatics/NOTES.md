@@ -40,3 +40,10 @@ Final capture: `ok: true`, `59.4 fps` (`worstFrameMs: 21.9`), zero errors/warnin
 - Real-time audio file drag-and-drop / chord polyphony mixing two simultaneous eigenmodes.
 - Subtle procedural micro-shadow projection of airborne grains onto the obsidian plate below.
 - Export high-res PNG mandala snapshot button (`P`) for wallpaper captures.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `61,159` B raw / **`21.0 KB` gz** (`21,457` B) · **`58.7 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: 3D spherical directional lighting on sand grains + soft airborne contact shadows onto obsidian plate; lowered camera pitch (`0.76`) showcasing brass driver coil pedestal; strobe-locked plate shimmer; laser-etched brass degree/Hz bezel + morphing corner bolts; 16-tap Jacobi–Anger Bessel circular modes.
+- **UI/UX & Mobile**: Fixed Mic synth-drone leak; fixed microscopic mobile HUD bug (`sc` from CSS px, `hudTex.dispose()`, `>= 10 CSS px`); unified `scrubberRect()` hit-vs-draw (`44 CSS px` tall above safe area); added clickable pills for all controls (`SQ/CIRC`, `PALETTE`, `PULSE`, `ORBIT/BRUSH`, `MIC`, `RESET`, `SOUND`, `SIGNAL`, `THUMP`, desktop `A–K` keys); fixed cold-`M` burst & audio inversion; unified Pointer Events 2-finger midpoint orbit + pinch (`d > 4`); wheel zooms smoothly; looping `?demo` yields cleanly; coarse DPR cap `<= 1.5`.
+- **Pop-Culture Homages**: *Close Encounters* 5-note signal (`C` / `SIGNAL`); *Dune* "Sandworm Thumper" (`T` / double-tap `PULSE`); playable pentatonic keys (`A–K`); 4th **TESLA COIL** electric-violet palette.

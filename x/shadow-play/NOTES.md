@@ -63,3 +63,10 @@ _v1 Rubric_: Hook 3.5 · Feel 3.5 · Clarity 4.0 · Perf 4.5 · Craft 3.0 → **
 
 ## What to Try Next
 - Optional multi-sculpture compound puzzles (two overlapping groups solving at different angles), subtle engraved shadow detail / inner relief patterns, or exporting a solved silhouette share card with `?seed=`.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `92,310` B raw / **`27.2 KB` gz** (`27,895` B) · **`58.5 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: Balanced bronze torso specular/bounce lighting; 4 gleaming museum **monofilament suspension wires** + brass ferrules; enlarged/brightened wall brass plaque; **Spotlight Gel Toggle** (`G` / `GEL`: *Warm Tungsten* / *Cool Museum* / *Film-Noir Venetian Blinds* gobo).
+- **UI/UX & Mobile**: Fixed `triggerReset()` stale `100%` IoU bug; defaulted `outlineOn = false` to preserve puzzle discovery (`H`/`O` reveals chalk); unbound `Space` from Next (`Space` = gentle hint pulse, `N`/`→` Next, `P`/`←` Prev, `WASD`/wheel roll); stopped abrupt 2.8 s auto-advance (pulsing `NEXT →` CTA); throttled `readRenderTargetPixels` to every 4th frame; added fading mobile hint + **`↺`/`↻` Z-roll pills** (`>= 42–44 CSS px`, CSS-pixel HUD, `hudTex.dispose()`, safe-area inset); removed `window.__reverbBus`; fixed mute inversion; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.
+- **Pop-Culture Homages**: 3 bonus silhouettes (`01/10`): **The Bat-Signal**, **Forest Spirit / Totoro**, and **Origami Unicorn** (*Blade Runner*).

@@ -77,3 +77,10 @@
 
 
 
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `76,946` B raw / **`22.5 KB` gz** (`23,034` B) · **`59.4 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: Fixed black crater pimple artifacts (`advVelMat` blur `0.84`, `vortMat.uAmount = 9.0`, gated `dimple`); tied luminous silk `glow` to ink gradients (`|∇mass|`); brighter machined inner chamfer catchlight; `0.8 s` palette-switch decay flush to avoid muddy mixing; GPU-advected **Kintsugi** gold/platinum mica flakes (`1,024` flakes with capability fallback).
+- **UI/UX & Mobile**: Fixed `C` Clear to wipe `dye` + `velocity` + `pressure` and pause idle auto-splat for `3.5 s`; `?demo` yields cleanly; deterministic `?seed=` PRNG; removed `"R reset"` from mobile hint; added `>= 40–42 CSS px` Canvas pills (`PALETTE`, `SYM`, `SWIRL/COMB`, `BURST/RING`, `PAUSE`, `CLEAR`, `AUDIO/MUTED`, `hudTex.dispose()`, safe-area inset); stopped touch drags tilting parallax; `dt`-normalized momentum; wheel zoom + right/Shift-drag/2-finger tilt; fixed mute inversion & `cancelScheduledValues`; coarse DPR cap `<= 1.5`.
+- **Pop-Culture Homages**: 5th palette **SYMBIOTE FERROFLUID** (chrome-obsidian mercury with raised pulsing ferromagnetic spikes + sub-bass hum); *Arrival* **Heptapod** circular ink-ring burst (`Space` in Symbiote); **Kaleidoscope Symmetry** (`S`: `1×/2×/4×/6×`); **Turkish Ebru Comb Rake** (`B`).

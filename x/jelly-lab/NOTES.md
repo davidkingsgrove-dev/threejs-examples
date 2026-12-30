@@ -73,3 +73,10 @@
 - Minifying comments/whitespace if wanting `htmlGzip` well under 25 KB (currently 30.5 KB).
 - Subtle procedural spring tether line curving from cursor orb to grabbed node.
 - Multi-jelly stacking presets (e.g., gummy pyramid / rainbow tower).
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `85,405` B raw / **`26.4 KB` gz** (`27,028` B — **down −4.2 KB gz from 30.55 KB!**) · **`59.1 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: Fixed washed-out cyclorama sky gradient ramp (`peach → milk → baby-blue`); brighter terrazzo tray contrast + luminous stained-glass caustic pools & contact AO; hidden idle `orbGroup` + **elastic taffy tether** while pulling; fixed caustic GLSL `pow()` NaN guard.
+- **UI/UX & Mobile**: Unified HUD onto post-composer `CanvasTexture` (`hudTex.dispose()`, CSS-pixel scaling, non-overlapping `2×4` `42 CSS px` mobile dock, safe-area inset); tightened portrait camera framing; fixed `?demo` lockout; fixed multi-touch teleport via `pointerId` + `setPointerCapture` + `+0.35m` touch Y-offset; blended Z-depth drag plane; quick-tap squish poke (`> <` + squeak + sparkles); fixed mute inversion, `cancelScheduledValues`, and cancellable shake timers; coarse DPR cap `<= 1.5`.
+- **Pop-Culture Homages**: **Japanese Caramel Purin** (*Pompompurin* / Ghibli pudding with dripping amber caramel glaze); **Sour Sugar-Crystal** glitter toggle (`S`); **Zero-G Candy Aquarium** (`G`); **Gummy Pyramid** (`P`).
