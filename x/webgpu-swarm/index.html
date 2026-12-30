@@ -1,0 +1,1023 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>TSL Prism Tide — WebGPU Swarm</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#03040c;touch-action:none;user-select:none;-webkit-user-select:none;font-family:system-ui,-apple-system,sans-serif}
+  canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+  "three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+  "three/tsl":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.tsl.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three/webgpu';
+import {
+  Fn, uniform, float, vec2, vec3, vec4,
+  sin, cos, pow, sqrt, abs, max, min, clamp, smoothstep, mix,
+  dot, cross, normalize, length, exp, floor, fract,
+  positionLocal, positionWorld, normalLocal, cameraPosition,
+  instanceIndex, varyingProperty, pass, transformNormalToView,
+  uv, texture, renderOutput
+} from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+
+// --- constants & palette ---
+const SHARD_COUNT = 12000;
+const MOTE_COUNT = 600;
+const FORM_NAMES = ['TORUS', 'HELIX', 'VORTEX', 'LOTUS'];
+const TAU = 6.28318530718;
+
+// --- renderer (WebGPU native with automatic WebGL2 fallback) ---
+const renderer = new THREE.WebGPURenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.appendChild(renderer.domElement);
+await renderer.init();
+
+const IS_WEBGPU = Boolean(renderer.backend && renderer.backend.isWebGPUBackend);
+const BACKEND_LABEL = IS_WEBGPU ? 'WEBGPU' : 'WEBGL2 FALLBACK';
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.2, 160);
+
+// --- shared TSL uniforms ---
+const uTime = uniform(0);
+const uW0 = uniform(1); // TORUS
+const uW1 = uniform(0); // HELIX
+const uW2 = uniform(0); // VORTEX
+const uW3 = uniform(0); // LOTUS
+const uMorph = uniform(0);
+const uPointer = uniform(new THREE.Vector3(0, 0, 0));
+const uPointerStrength = uniform(0);
+const uWaveR = uniform(-2);
+const uWaveAmp = uniform(0);
+const uWaveOrigin = uniform(new THREE.Vector3(0, 0, 0));
+
+// --- pure TSL cosine iridescence helper (dichroic glass sheen) ---
+const irisPalette = Fn(([t, a, b, c, d]) => {
+  return a.add(b.mul(cos(c.mul(t).add(d).mul(TAU))));
+});
+
+// fast precision-safe scalar hash [0, 1)
+const hash11 = Fn(([p]) => {
+  const x = fract(p.mul(0.1031)).toVar();
+  x.mulAssign(x.add(33.33));
+  x.mulAssign(x.add(x));
+  return fract(x);
+});
+
+// --- deep obsidian-indigo studio vignette sky dome (pure TSL, zero GLSL) ---
+const skyGeo = new THREE.SphereGeometry(85, 40, 28);
+const skyMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false });
+skyMat.colorNode = Fn(() => {
+  const dir = normalize(positionWorld);
+  const up = dir.y.mul(0.5).add(0.5);
+  const deep = vec3(0.0025, 0.0035, 0.012);
+  const indigo = vec3(0.008, 0.010, 0.032);
+  const abyss = vec3(0.003, 0.010, 0.024);
+  const auroraWave = sin(dir.x.mul(3.4).add(uTime.mul(0.14)))
+    .mul(cos(dir.z.mul(2.9).sub(uTime.mul(0.11))))
+    .mul(0.5).add(0.5);
+  const byBand = dir.y.add(0.06).mul(2.6);
+  const band = exp(byBand.mul(byBand).negate());
+  const base = mix(deep, indigo, smoothstep(float(0.08), float(0.88), up));
+  const glow = mix(abyss, vec3(0.018, 0.008, 0.044), auroraWave);
+  const radCenter = clamp(dot(dir, normalize(cameraPosition.negate())), float(0.0001), float(1.0));
+  const studioFalloff = pow(radCenter, float(2.8)).mul(0.028);
+  const studioTint = mix(vec3(0.028, 0.068, 0.145), vec3(0.085, 0.024, 0.125), uW3.add(uW1.mul(0.5)).clamp(0, 1));
+  return base.add(glow.mul(band).mul(0.42)).add(studioTint.mul(studioFalloff));
+})();
+const skyDome = new THREE.Mesh(skyGeo, skyMat);
+scene.add(skyDome);
+
+// --- calibrated studio lighting rig ---
+scene.add(new THREE.HemisphereLight(0x7cc8ff, 0x1c0b36, 0.62));
+const keyLight = new THREE.DirectionalLight(0xfff0d8, 2.85);
+keyLight.position.set(13, 17, 15);
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0x2ce0ff, 2.55);
+rimLight.position.set(-16, 7, -12);
+scene.add(rimLight);
+
+const underRim = new THREE.DirectionalLight(0xd948ff, 1.45);
+underRim.position.set(5, -14, -9);
+scene.add(underRim);
+
+const coreLight = new THREE.PointLight(0x66e8ff, 34, 28, 1.55);
+scene.add(coreLight);
+
+// --- Hero 1: Molten TSL Iridescent Liquid Core ---
+const coreGeo = new THREE.IcosahedronGeometry(1.42, 5);
+const vCoreDisp = varyingProperty('float', 'vCoreDisp');
+const vCoreN = varyingProperty('vec3', 'vCoreN');
+
+const coreDispAt = Fn(([p, t]) => {
+  const w1 = sin(p.x.mul(2.5).add(t.mul(1.05))).mul(cos(p.y.mul(2.3).sub(t.mul(0.85))));
+  const w2 = sin(p.z.mul(3.9).sub(t.mul(1.25))).mul(cos(p.x.mul(3.4).add(t.mul(0.95)))).mul(0.45);
+  const w3 = sin(p.y.mul(5.8).add(p.z.mul(4.7)).add(t.mul(1.8))).mul(0.2);
+  const pulse = sin(t.mul(2.2)).mul(0.035).add(uWaveAmp.mul(0.16));
+  return w1.add(w2).add(w3).mul(0.175).add(pulse);
+});
+
+const coreMat = new THREE.MeshPhysicalNodeMaterial({
+  roughness: 0.12,
+  metalness: 0.88,
+  clearcoat: 1.0,
+  clearcoatRoughness: 0.06,
+  envMapIntensity: 1.0
+});
+
+coreMat.positionNode = Fn(() => {
+  const n = normalize(positionLocal);
+  const d0 = coreDispAt(n, uTime);
+  // finite-difference surface normal on sphere tangent frame
+  const upRef = vec3(0.0, 1.0, 0.0);
+  const altRef = vec3(1.0, 0.0, 0.0);
+  const refVec = abs(n.y).greaterThan(0.92).select(altRef, upRef);
+  const t1 = normalize(cross(refVec, n));
+  const t2 = normalize(cross(n, t1));
+  const eps = float(0.045);
+  const n1 = normalize(n.add(t1.mul(eps)));
+  const n2 = normalize(n.add(t2.mul(eps)));
+  const baseR = float(1.42);
+  const p0 = n.mul(baseR.add(d0));
+  const p1 = n1.mul(baseR.add(coreDispAt(n1, uTime)));
+  const p2 = n2.mul(baseR.add(coreDispAt(n2, uTime)));
+  const dn = normalize(cross(p1.sub(p0), p2.sub(p0)));
+  vCoreDisp.assign(d0);
+  vCoreN.assign(dn);
+  return p0;
+})();
+
+coreMat.normalNode = transformNormalToView(normalize(vCoreN));
+
+coreMat.colorNode = Fn(() => {
+  const V = normalize(cameraPosition.sub(positionWorld));
+  const ndv = clamp(dot(normalize(vCoreN), V), float(0.0), float(1.0));
+  const fres = pow(max(float(1.0).sub(ndv), float(0.0001)), float(2.6));
+  const film = irisPalette(
+    ndv.mul(1.85).add(vCoreDisp.mul(2.4)).add(uTime.mul(0.18)),
+    vec3(0.16, 0.14, 0.24),
+    vec3(0.45, 0.42, 0.48),
+    vec3(1.0, 1.0, 1.0),
+    vec3(0.00, 0.30, 0.62)
+  );
+  const darkBody = vec3(0.025, 0.032, 0.068);
+  return mix(darkBody, film, fres.mul(0.85).add(0.12));
+})();
+
+coreMat.emissiveNode = Fn(() => {
+  const V = normalize(cameraPosition.sub(positionWorld));
+  const ndv = clamp(dot(normalize(vCoreN), V), float(0.0), float(1.0));
+  const rim = pow(max(float(1.0).sub(ndv), float(0.0001)), float(3.4));
+  const ridge = smoothstep(float(0.08), float(0.28), vCoreDisp);
+  const sheen = irisPalette(
+    ndv.mul(2.1).add(vCoreDisp.mul(3.1)).sub(uTime.mul(0.24)),
+    vec3(0.50, 0.50, 0.55),
+    vec3(0.50, 0.50, 0.45),
+    vec3(1.0, 1.0, 1.0),
+    vec3(0.05, 0.36, 0.68)
+  );
+  const wdCore = uWaveR.sub(1.6);
+  const shockFlash = uWaveAmp.mul(0.85).mul(exp(wdCore.mul(wdCore).mul(-0.9)));
+  return sheen.mul(rim.mul(1.35).add(ridge.mul(0.22)).add(shockFlash));
+})();
+
+const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+scene.add(coreMesh);
+
+// soft BackSide volumetric halo behind the core (fades to 0.0 at silhouette — zero edge AND zero haze over core!)
+const auraMat = new THREE.MeshBasicNodeMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.BackSide,
+  blending: THREE.AdditiveBlending
+});
+auraMat.colorNode = Fn(() => {
+  const n = normalize(positionWorld);
+  const V = normalize(cameraPosition.sub(positionWorld));
+  const f = pow(clamp(dot(n, V).negate(), float(0.0001), float(1.0)), float(4.8));
+  const tint = mix(vec3(0.08, 0.54, 0.98), vec3(0.76, 0.22, 0.98), sin(uTime.mul(0.55)).mul(0.5).add(0.5));
+  return tint.mul(f.mul(0.58).add(uWaveAmp.mul(f).mul(0.45)));
+})();
+const auraMesh = new THREE.Mesh(new THREE.SphereGeometry(2.65, 32, 24), auraMat);
+scene.add(auraMesh);
+
+// 2 delicate orbital TSL prism rings cradling the core
+const haloRings = [];
+for (let rIdx = 0; rIdx < 2; rIdx++) {
+  const rg = new THREE.TorusGeometry(rIdx === 0 ? 2.18 : 2.52, rIdx === 0 ? 0.018 : 0.012, 8, 128);
+  const rm = new THREE.MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  const phase = float(rIdx * 0.45);
+  rm.colorNode = Fn(() => {
+    const t = uv().x.mul(2.0).add(uTime.mul(rIdx === 0 ? 0.26 : -0.19)).add(phase);
+    const col = irisPalette(
+      t,
+      vec3(0.45, 0.48, 0.56),
+      vec3(0.48, 0.45, 0.44),
+      vec3(1.0, 1.0, 1.0),
+      vec3(0.0, 0.34, 0.66)
+    );
+    const dash = pow(max(sin(uv().x.mul(TAU * (rIdx === 0 ? 3.0 : 2.0)).sub(uTime.mul(1.6))).mul(0.5).add(0.5), float(0.0001)), float(2.2));
+    return col.mul(dash.mul(0.55).add(0.12).add(uWaveAmp.mul(0.4)));
+  })();
+  const mesh = new THREE.Mesh(rg, rm);
+  mesh.rotation.set(rIdx === 0 ? 1.15 : 0.55, rIdx === 0 ? 0.42 : -0.68, 0);
+  scene.add(mesh);
+  haloRings.push(mesh);
+}
+
+// --- Hero 2: 12,000 Instanced Iridescent Crystal Prisms (100% GPU TSL!) ---
+function createCrystalShardGeometry() {
+  // Elongated double-ended square-diamond bipyramid prism pointing along +Z
+  const positions = [];
+  const frontZ = 0.23;
+  const backZ = -0.23;
+  const midZ = 0.035;
+  const rx = 0.068;
+  const ry = 0.044;
+  const ring = [
+    [ rx,  0, midZ],
+    [  0, ry, midZ],
+    [-rx,  0, midZ],
+    [  0,-ry, midZ]
+  ];
+  const pushTri = (a, b, c) => positions.push(...a, ...b, ...c);
+  for (let i = 0; i < 4; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % 4];
+    pushTri([0, 0, frontZ], a, b);
+    pushTri([0, 0, backZ], b, a);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const shardGeo = createCrystalShardGeometry();
+const vShardN = varyingProperty('vec3', 'vShardN');
+const vShardData = varyingProperty('vec4', 'vShardData'); // x: phase, y: shock, z: ptrGlow, w: seed
+
+// analytical flow field evaluator at parametric coords (u, v, seed)
+const evalFormPos = Fn(([u, v, h1, h2, t]) => {
+  const angU = u.mul(TAU);
+  const fIdx = float(instanceIndex);
+
+  // 0: TORUS — seamless braided Hopf torus tide weaving diagonally
+  const strand = floor(v.mul(5.0));
+  const localV = fract(v.mul(5.0)).sub(0.5);
+  const phi = angU.add(t.mul(0.24)).add(strand.mul(0.24)).add(h1.sub(0.5).mul(0.28));
+  const theta = phi.mul(2.0).add(strand.mul(1.256637)).add(t.mul(0.48)).add(localV.mul(1.85)).add(h2.sub(0.5).mul(0.55));
+  const Rm = float(5.35).add(sin(phi.mul(3.0).sub(t.mul(0.68))).mul(0.42));
+  const rm = float(1.82).add(localV.mul(1.05)).add(cos(theta.mul(2.0).add(t.mul(0.85))).mul(0.28)).add(h1.sub(0.5).mul(0.42));
+  const tx0 = Rm.add(rm.mul(cos(theta))).mul(cos(phi));
+  const ty0 = rm.mul(sin(theta));
+  const tz0 = Rm.add(rm.mul(cos(theta))).mul(sin(phi));
+  // diagonal heroic tilt (~28° X, ~-18° Z)
+  const cx0 = cos(float(0.50)), sx0 = sin(float(0.50));
+  const tyA = ty0.mul(cx0).sub(tz0.mul(sx0));
+  const tzA = ty0.mul(sx0).add(tz0.mul(cx0));
+  const cz0 = cos(float(-0.30)), sz0 = sin(float(-0.30));
+  const pTorus = vec3(
+    tx0.mul(cz0).sub(tyA.mul(sz0)),
+    tx0.mul(sz0).add(tyA.mul(cz0)),
+    tzA
+  );
+
+  // 1: HELIX — bold iconic double-helix crystal DNA ribbons + 12 luminous bridge rungs
+  const isRung = smoothstep(float(0.72), float(0.74), v);
+  const sNorm = u.mul(2.0).sub(1.0);
+  const side = floor(fract(v.mul(2.0)).mul(2.0));
+  const hRibbonW = fract(v.mul(4.0)).sub(0.5);
+  const hAng = sNorm.mul(TAU * 0.92).add(t.mul(0.48)).add(side.mul(3.14159265));
+  const hRad = float(3.45).add(sin(sNorm.mul(3.8).sub(t.mul(1.1))).mul(0.26)).add(hRibbonW.mul(0.95));
+  const hY = sNorm.mul(5.85).add(h1.sub(0.5).mul(0.42)).add(hRibbonW.mul(0.32));
+  const pRibbon = vec3(cos(hAng).mul(hRad), hY, sin(hAng).mul(hRad));
+  // 12 crisp luminous bridge rungs linking strand A to strand B
+  const rungIdx = floor(u.mul(12.0));
+  const rungSNorm = rungIdx.div(11.0).mul(2.0).sub(1.0);
+  const rungAng = rungSNorm.mul(TAU * 0.92).add(t.mul(0.48));
+  const rungSpan = fract(v.mul(10.0)).mul(2.0).sub(1.0).mul(3.38);
+  const pRung = vec3(
+    cos(rungAng).mul(rungSpan),
+    rungSNorm.mul(5.85).add(h2.sub(0.5).mul(0.10)),
+    sin(rungAng).mul(rungSpan)
+  );
+  const pHelixRaw = mix(pRibbon, pRung, isRung);
+  // gentle diagonal tilt for iconic composition
+  const pHelix = vec3(
+    pHelixRaw.x.mul(0.94).sub(pHelixRaw.y.mul(0.32)),
+    pHelixRaw.x.mul(0.32).add(pHelixRaw.y.mul(0.94)),
+    pHelixRaw.z
+  );
+
+  // 2: VORTEX — open deep-sea sapphire & gold maelstrom funnel framing the molten core
+  const vRadT = pow(v.clamp(0.02, 1.0), float(0.84));
+  const vR = float(2.05).add(vRadT.mul(6.45)).add(h1.sub(0.5).mul(0.32));
+  const vSpin = angU.add(float(1.0).sub(vRadT.mul(0.65)).mul(5.4)).add(t.mul(float(1.05).sub(vRadT.mul(0.52))));
+  const vLip = smoothstep(float(0.68), float(1.0), vRadT).mul(sin(angU.mul(6.0).add(t.mul(1.9))).mul(0.55));
+  const vWave = sin(angU.mul(5.0).sub(vRadT.mul(10.0)).add(t.mul(1.7))).mul(float(0.18).add(vRadT.mul(0.36)));
+  const vY = float(-4.8).add(pow(vRadT, float(0.68)).mul(8.2)).add(vWave).add(vLip).add(h2.sub(0.5).mul(0.18));
+  const pVortex = vec3(cos(vSpin).mul(vR), vY, sin(vSpin).mul(vR));
+
+  // 3: LOTUS — blooming geometric Fibonacci mandala petals unfurling cleanly around core
+  const lFrac = fIdx.div(float(SHARD_COUNT));
+  const lTheta = fIdx.mul(2.399963229728653).add(t.mul(0.12));
+  const lRadT = sqrt(lFrac.clamp(0.002, 1.0));
+  const breath = sin(t.mul(0.70)).mul(0.07).add(0.94);
+  const petalOuter = pow(max(abs(cos(lTheta.mul(4.0).add(lRadT.mul(1.15)))), float(0.0001)), float(1.75));
+  const petalInner = pow(max(abs(sin(lTheta.mul(6.0).sub(lRadT.mul(1.8)))), float(0.0001)), float(1.9));
+  const petalMix = mix(petalInner, petalOuter, smoothstep(float(0.20), float(0.52), lRadT));
+  const lR = float(1.82).add(lRadT.mul(6.65)).mul(float(0.74).add(petalMix.mul(0.30))).mul(breath);
+  const lx = cos(lTheta).mul(lR);
+  const lz = sin(lTheta).mul(lR);
+  const ly = pow(lRadT, float(1.65)).mul(2.75).mul(float(0.26).add(petalMix.mul(0.96))).sub(1.15)
+    .add(sin(lRadT.mul(10.0).sub(t.mul(1.2))).mul(0.12));
+  // upright mandala crown angled gracefully toward viewer
+  const lc = cos(float(0.78)), ls = sin(float(0.78));
+  const pLotus = vec3(lx, ly.mul(lc).sub(lz.mul(ls)), ly.mul(ls).add(lz.mul(lc)));
+
+  const blended = pTorus.mul(uW0)
+    .add(pHelix.mul(uW1))
+    .add(pVortex.mul(uW2))
+    .add(pLotus.mul(uW3));
+
+  // morph swirl expansion arc so transitions untangle gracefully in 3D
+  const lenB = max(length(blended), float(0.1));
+  const radialDir = blended.div(lenB);
+  const swirlBoost = radialDir.mul(uMorph.mul(1.65)).add(
+    vec3(radialDir.z.negate(), sin(u.mul(TAU)).mul(0.5), radialDir.x).mul(uMorph.mul(1.25))
+  );
+  return blended.add(swirlBoost);
+});
+
+const shardMat = new THREE.MeshPhysicalNodeMaterial({
+  roughness: 0.14,
+  metalness: 0.72,
+  clearcoat: 1.0,
+  clearcoatRoughness: 0.08
+});
+
+shardMat.positionNode = Fn(() => {
+  const fIdx = float(instanceIndex);
+  const LAYERS = float(40.0);
+  const RINGS = float(SHARD_COUNT / 40.0);
+  const ia = floor(fIdx.div(LAYERS));
+  const ib = fIdx.sub(ia.mul(LAYERS));
+  const u = ia.div(RINGS);
+  const v = ib.div(LAYERS);
+
+  const h1 = hash11(fIdx.mul(1.37).add(1.13));
+  const h2 = hash11(fIdx.mul(2.91).add(7.41));
+  const h3 = hash11(fIdx.mul(5.17).add(13.7));
+
+  const p0 = evalFormPos(u, v, h1, h2, uTime).toVar();
+  const p1 = evalFormPos(fract(u.add(0.008)), v, h1, h2, uTime);
+
+  // sleek radial prism shockwave ripple outward from core (razor ring, zero whiteout!)
+  const distW = length(p0.sub(uWaveOrigin));
+  const dw = distW.sub(uWaveR);
+  const band = exp(dw.mul(dw).mul(-2.85)).mul(uWaveAmp);
+  const waveDir = normalize(p0.sub(uWaveOrigin).add(vec3(0.0, 0.0001, 0.0)));
+  p0.addAssign(waveDir.mul(band.mul(0.78)));
+
+  // pointer / touch hover smooth silky flow bend
+  const toPtr = p0.sub(uPointer);
+  const ptrD = length(toPtr);
+  const ptrFall = exp(ptrD.mul(ptrD).mul(-0.24)).mul(uPointerStrength);
+  const ptrPush = normalize(toPtr.add(vec3(0.0, 0.0001, 0.0)));
+  const ptrCurl = normalize(cross(ptrPush, vec3(0.0, 1.0, 0.0)).add(vec3(0.0001, 0.0, 0.0)));
+  p0.addAssign(ptrPush.mul(ptrFall.mul(1.05)).add(ptrCurl.mul(ptrFall.mul(0.75))));
+
+  // analytical orthonormal frame (T along stream, N outward, B binormal)
+  const T = normalize(p1.sub(p0).add(vec3(0.0001, 0.0, 0.0001)));
+  const refUp = abs(T.y).greaterThan(0.92).select(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+  const N0 = normalize(cross(refUp, T));
+  const B0 = cross(T, N0);
+
+  // gentle axial crystal tumble + shockwave spin
+  const roll = h3.mul(TAU).add(uTime.mul(float(0.65).add(h1.mul(0.9)))).add(band.mul(5.2));
+  const cr = cos(roll), sr = sin(roll);
+  const N = N0.mul(cr).add(B0.mul(sr));
+  const B = B0.mul(cr).sub(N0.mul(sr));
+
+  // shard scale (larger & punchier in crests, shockwave, and near pointer)
+  const baseSc = float(0.82).add(h2.mul(0.68));
+  const sc = baseSc.add(band.mul(0.45)).add(ptrFall.mul(0.22));
+  const lp = positionLocal.mul(vec3(sc, sc, sc.mul(1.12)));
+
+  // transform vertex & normal by exact same orthonormal basis
+  const worldOffset = N.mul(lp.x).add(B.mul(lp.y)).add(T.mul(lp.z));
+  const rotNorm = normalize(N.mul(normalLocal.x).add(B.mul(normalLocal.y)).add(T.mul(normalLocal.z)));
+
+  vShardN.assign(rotNorm);
+  vShardData.assign(vec4(u.add(v.mul(0.5)).add(h1.mul(0.18)), band, ptrFall, v));
+  return p0.add(worldOffset);
+})();
+
+shardMat.normalNode = transformNormalToView(normalize(vShardN));
+
+shardMat.roughnessNode = Fn(() => {
+  return clamp(float(0.19).sub(vShardData.y.mul(0.14)).sub(vShardData.z.mul(0.08)), float(0.05), float(0.28));
+})();
+
+shardMat.metalnessNode = Fn(() => {
+  return clamp(float(0.68).add(vShardData.w.mul(0.22)), float(0.55), float(0.95));
+})();
+
+shardMat.colorNode = Fn(() => {
+  const N = normalize(vShardN);
+  const V = normalize(cameraPosition.sub(positionWorld));
+  const ndv = clamp(abs(dot(N, V)), float(0.0), float(1.0));
+  const fres = pow(max(float(1.0).sub(ndv), float(0.0001)), float(2.2));
+  const ph = vShardData.x;
+
+  // distinct curated dichroic palettes per formation blended smoothly by weights
+  const palTorus = irisPalette(
+    ph.mul(1.5).add(ndv.mul(0.55)).sub(uTime.mul(0.08)),
+    vec3(0.28, 0.36, 0.56),
+    vec3(0.46, 0.42, 0.44),
+    vec3(1.0, 1.0, 1.0),
+    vec3(0.05, 0.38, 0.64)
+  );
+  const palHelixBase = irisPalette(
+    ph.mul(1.3).add(ndv.mul(0.45)),
+    vec3(0.32, 0.42, 0.48),
+    vec3(0.48, 0.40, 0.42),
+    vec3(1.0, 1.0, 1.0),
+    vec3(0.22, 0.52, 0.78)
+  );
+  const palHelix = mix(palHelixBase, vec3(1.0, 0.74, 0.28), smoothstep(float(0.72), float(0.75), vShardData.w));
+  const heightNorm = clamp(positionWorld.y.add(4.5).div(8.2), float(0.0), float(1.0));
+  const palVortex = mix(vec3(0.06, 0.24, 0.78), vec3(0.98, 0.72, 0.24), smoothstep(float(0.32), float(0.92), heightNorm));
+  const radNorm = clamp(length(positionWorld.xz).div(8.2), float(0.0), float(1.0));
+  const palLotus = mix(vec3(0.98, 0.66, 0.24), irisPalette(radNorm.mul(0.95).add(ndv.mul(0.35)), vec3(0.42, 0.26, 0.56), vec3(0.46, 0.38, 0.40), vec3(1.0, 1.0, 1.0), vec3(0.02, 0.42, 0.72)), smoothstep(float(0.18), float(0.75), radNorm));
+
+  const base = palTorus.mul(uW0)
+    .add(palHelix.mul(uW1))
+    .add(palVortex.mul(uW2))
+    .add(palLotus.mul(uW3));
+
+  const wavePrism = irisPalette(
+    uWaveR.mul(0.22).add(ph).add(ndv.mul(0.5)),
+    vec3(0.50, 0.46, 0.62),
+    vec3(0.48, 0.46, 0.42),
+    vec3(1.0, 1.0, 1.0),
+    vec3(0.02, 0.36, 0.72)
+  );
+  const ptrTint = irisPalette(
+    ph.mul(1.9).add(uTime.mul(0.25)),
+    vec3(0.42, 0.52, 0.66),
+    vec3(0.44, 0.42, 0.38),
+    vec3(1.0, 1.0, 1.0),
+    vec3(0.05, 0.42, 0.78)
+  );
+  return mix(base.mul(float(0.66).add(fres.mul(0.58))), ptrTint, vShardData.z.mul(0.28))
+    .add(wavePrism.mul(vShardData.y.mul(0.25)));
+})();
+
+shardMat.emissiveNode = Fn(() => {
+  const N = normalize(vShardN);
+  const V = normalize(cameraPosition.sub(positionWorld));
+  const ndv = clamp(abs(dot(N, V)), float(0.0), float(1.0));
+  const fres = pow(max(float(1.0).sub(ndv), float(0.0001)), float(2.8));
+  const ph = vShardData.x;
+
+  // sparkle crest glint on moving phase waves (reads crisply without washing out)
+  const glint = pow(max(sin(ph.mul(TAU * 4.0).sub(uTime.mul(2.1)).add(vShardData.w.mul(TAU))).mul(0.5).add(0.5), float(0.0001)), float(12.0));
+  const specTint = irisPalette(
+    ph.mul(1.8).add(fres.mul(0.7)).sub(uTime.mul(0.14)),
+    vec3(0.36, 0.42, 0.62),
+    vec3(0.52, 0.46, 0.42),
+    vec3(1.0, 1.0, 1.0),
+    vec3(0.04, 0.36, 0.68)
+  );
+  const goldVortexCrest = smoothstep(float(1.6), float(4.2), positionWorld.y).mul(uW2);
+  const helixRungGlow = smoothstep(float(0.72), float(0.75), vShardData.w).mul(uW1);
+  const waveCol = mix(vec3(0.12, 0.84, 1.0), vec3(1.0, 0.28, 0.84), clamp(vShardData.w, float(0.0), float(1.0)));
+  const shockE = waveCol.mul(vShardData.y.mul(0.68));
+  const ptrE = specTint.mul(vShardData.z.mul(0.36));
+  return specTint.mul(fres.mul(0.32).add(glint.mul(0.46)))
+    .add(vec3(1.0, 0.72, 0.22).mul(goldVortexCrest.mul(0.42).add(helixRungGlow.mul(0.48))))
+    .add(shockE)
+    .add(ptrE);
+})();
+
+const shardMesh = new THREE.InstancedMesh(shardGeo, shardMat, SHARD_COUNT);
+shardMesh.frustumCulled = false;
+scene.add(shardMesh);
+
+// --- Hero 3: 600 Instanced Star-Mote Dust (sleek micro-crystals, zero 1px Points bug on WebGPU!) ---
+const moteGeo = new THREE.OctahedronGeometry(0.025, 0);
+moteGeo.scale(0.8, 1.8, 0.8);
+const moteMat = new THREE.MeshBasicNodeMaterial({
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending
+});
+moteMat.positionNode = Fn(() => {
+  const fIdx = float(instanceIndex);
+  const a = hash11(fIdx.mul(3.13).add(0.4)).mul(TAU);
+  const b = hash11(fIdx.mul(7.17).add(1.9)).mul(2.0).sub(1.0);
+  const rad = float(10.5).add(hash11(fIdx.mul(11.31).add(4.2)).mul(16.0));
+  const sinT = sqrt(max(float(0.001), float(1.0).sub(b.mul(b))));
+  const drift = a.add(uTime.mul(float(0.022).add(hash11(fIdx).mul(0.026))));
+  const center = vec3(cos(drift).mul(sinT).mul(rad), b.mul(rad).mul(0.72), sin(drift).mul(sinT).mul(rad));
+  const tw = sin(uTime.mul(1.8).add(fIdx.mul(0.37))).mul(0.30).add(0.80);
+  return center.add(positionLocal.mul(tw));
+})();
+moteMat.colorNode = Fn(() => {
+  const fIdx = float(instanceIndex);
+  const twRaw = sin(uTime.mul(2.1).add(fIdx.mul(0.73))).mul(0.5).add(0.5);
+  const tw = twRaw.mul(twRaw);
+  const tint = mix(vec3(0.28, 0.68, 1.0), vec3(0.80, 0.38, 1.0), hash11(fIdx.mul(2.3)));
+  return tint.mul(tw.mul(0.32).add(0.06));
+})();
+const moteMesh = new THREE.InstancedMesh(moteGeo, moteMat, MOTE_COUNT);
+moteMesh.frustumCulled = false;
+scene.add(moteMesh);
+
+// --- In-Canvas Crisp HUD Texture (composited single-pass in TSL RenderPipeline!) ---
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.NoColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+hudTex.magFilter = THREE.LinearFilter;
+
+// --- WebGPU / WebGL2 TSL RenderPipeline + Selective Bloom + Untonemapped HUD ---
+const renderPipeline = new THREE.RenderPipeline(renderer);
+renderPipeline.outputColorTransform = false;
+const scenePass = pass(scene, camera);
+const scenePassColor = scenePass.getTextureNode('output');
+const bloomPass = bloom(scenePassColor, 0.26, 0.26, 1.24);
+const sceneOut = renderOutput(scenePassColor.add(bloomPass));
+const hudSample = texture(hudTex, vec2(uv().x, float(1.0).sub(uv().y)));
+renderPipeline.outputNode = vec4(mix(sceneOut.rgb, hudSample.rgb, hudSample.a), float(1.0));
+
+let hudW = 1280, hudH = 720, hudDpr = 1, hudDirty = true, hudButtons = [], hintAlpha = 1.0;
+
+function resizeHUD() {
+  hudDpr = Math.min(devicePixelRatio, 2);
+  hudW = innerWidth;
+  hudH = innerHeight;
+  hudCanvas.width = Math.max(1, Math.round(hudW * hudDpr));
+  hudCanvas.height = Math.max(1, Math.round(hudH * hudDpr));
+  hudDirty = true;
+}
+
+// --- formation, shockwave & audio state ---
+let activeForm = 0;
+const weights = [1, 0, 0, 0];
+let waveR = -2, waveAmp = 0, waveActive = false;
+let simTime = 0, realTime = 0;
+let muted = false;
+let demoStep = 0;
+
+// --- WebAudio crystalline pentatonic arpeggio ---
+let audioCtx = null, masterGain = null, droneFilter = null;
+function initAudio() {
+  if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  audioCtx = new AC();
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = muted ? 0 : 0.36;
+  masterGain.connect(audioCtx.destination);
+  droneFilter = audioCtx.createBiquadFilter();
+  droneFilter.type = 'lowpass';
+  droneFilter.frequency.value = 210;
+  droneFilter.Q.value = 1.8;
+  droneFilter.connect(masterGain);
+  for (const [f, gVal] of [[55, 0.20], [82.41, 0.12], [110.2, 0.08]]) {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = f; g.gain.value = gVal;
+    o.connect(g).connect(droneFilter); o.start();
+  }
+}
+
+function playShockwaveArpeggio() {
+  if (!audioCtx || muted) return;
+  const notes = [392.0, 493.88, 587.33, 783.99, 987.77, 1174.66];
+  const now = audioCtx.currentTime;
+  notes.forEach((f, idx) => {
+    const t = now + idx * 0.048;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = idx % 2 === 0 ? 'sine' : 'triangle';
+    o.frequency.setValueAtTime(f, t);
+    o.frequency.exponentialRampToValueAtTime(f * 1.008, t + 0.55);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.095 - idx * 0.008, t + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + 0.85);
+    o.connect(g).connect(masterGain);
+    o.start(t);
+    o.stop(t + 0.9);
+  });
+}
+
+function playFormChime(idx) {
+  if (!audioCtx || muted) return;
+  const chords = [
+    [220.0, 329.63, 440.0],
+    [261.63, 392.0, 523.25],
+    [196.0, 293.66, 392.0],
+    [293.66, 440.0, 587.33]
+  ];
+  const now = audioCtx.currentTime;
+  chords[idx].forEach((f, i) => {
+    const t = now + i * 0.06;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine';
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.075, t + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + 0.72);
+    o.connect(g).connect(masterGain);
+    o.start(t);
+    o.stop(t + 0.78);
+  });
+}
+
+function triggerShockwave(origin) {
+  waveR = 0.2;
+  waveAmp = 1.0;
+  waveActive = true;
+  if (origin) uWaveOrigin.value.copy(origin);
+  else uWaveOrigin.value.set(0, 0, 0);
+  playShockwaveArpeggio();
+}
+
+function setFormation(idx, silent = false) {
+  if (idx < 0 || idx > 3) return;
+  activeForm = idx;
+  hudDirty = true;
+  if (!silent) playFormChime(idx);
+}
+
+function drawHUD() {
+  const ctx = hudCtx;
+  ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+  ctx.clearRect(0, 0, hudW, hudH);
+  const compact = hudW < 560;
+  const pad = compact ? 14 : 26;
+
+  // Title block top-left
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = 'rgba(240,248,255,0.95)';
+  ctx.font = `650 ${compact ? 17 : 22}px system-ui,-apple-system,sans-serif`;
+  ctx.fillText('TSL PRISM TIDE', pad, pad);
+
+  const subY = pad + (compact ? 23 : 29);
+  ctx.font = `500 ${compact ? 9.5 : 11}px system-ui,-apple-system,sans-serif`;
+  const subText = `${SHARD_COUNT.toLocaleString()} SHARDS · PURE TSL · ${FORM_NAMES[activeForm]}`;
+  ctx.fillStyle = 'rgba(148,214,248,0.78)';
+  ctx.fillText(subText, pad, subY);
+
+  // Crisp backend pill badge (WEBGPU vs WEBGL2 FALLBACK)
+  const badgeText = BACKEND_LABEL;
+  ctx.font = `700 ${compact ? 8.5 : 9.5}px system-ui,-apple-system,sans-serif`;
+  const bw = Math.ceil(ctx.measureText(badgeText).width) + 18;
+  const bh = compact ? 18 : 20;
+  const bxBadge = compact ? pad : hudW - pad - bw;
+  const byBadge = compact ? subY + 17 : pad + 2;
+  ctx.beginPath();
+  ctx.roundRect(bxBadge, byBadge, bw, bh, bh / 2);
+  ctx.fillStyle = IS_WEBGPU ? 'rgba(14,72,68,0.78)' : 'rgba(62,42,14,0.78)';
+  ctx.fill();
+  ctx.strokeStyle = IS_WEBGPU ? 'rgba(56,245,212,0.72)' : 'rgba(255,196,72,0.72)';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+
+  // glowing dot
+  ctx.beginPath();
+  ctx.arc(bxBadge + 8.5, byBadge + bh / 2, 2.6, 0, TAU);
+  ctx.fillStyle = IS_WEBGPU ? '#48ffde' : '#ffc858';
+  ctx.fill();
+
+  ctx.fillStyle = IS_WEBGPU ? 'rgba(195,255,244,0.95)' : 'rgba(255,232,178,0.95)';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(badgeText, bxBadge + 15, byBadge + bh / 2 + 0.5);
+
+  // Bottom formation pills + action buttons
+  hudButtons = [];
+  const items = [
+    ...FORM_NAMES.map((name, i) => ({
+      label: compact ? name : `${i + 1} ${name}`,
+      active: activeForm === i,
+      action: () => setFormation(i)
+    })),
+    { label: 'PULSE', active: false, action: () => triggerShockwave() },
+    {
+      label: muted ? 'MUTED' : 'SOUND',
+      active: false,
+      action: () => {
+        muted = !muted;
+        if (masterGain) masterGain.gain.value = muted ? 0 : 0.36;
+        hudDirty = true;
+      }
+    }
+  ];
+
+  const pH = compact ? 27 : 30;
+  const gap = compact ? 5 : 7;
+  ctx.font = `600 ${compact ? 9 : 10.5}px system-ui,-apple-system,sans-serif`;
+  const widths = items.map(it => Math.ceil(ctx.measureText(it.label).width) + (compact ? 14 : 22));
+  const totalW = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
+  let bx = compact ? (hudW - totalW) * 0.5 : pad;
+  const by = hudH - pH - (compact ? 15 : 24);
+
+  items.forEach((it, idx) => {
+    const w = widths[idx];
+    ctx.beginPath();
+    ctx.roundRect(bx, by, w, pH, pH / 2);
+    ctx.fillStyle = it.active ? 'rgba(66,226,255,0.92)' : 'rgba(10,16,38,0.68)';
+    ctx.fill();
+    ctx.strokeStyle = it.active ? 'transparent' : 'rgba(140,210,255,0.28)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = it.active ? '#041022' : 'rgba(226,242,255,0.92)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, bx + w / 2, by + pH / 2 + 0.5);
+    hudButtons.push({ x: bx, y: by, w, h: pH, action: it.action });
+    bx += w + gap;
+  });
+
+  // One-line fading controls hint
+  if (hintAlpha > 0.02) {
+    ctx.save();
+    ctx.globalAlpha = hintAlpha;
+    ctx.font = `400 ${compact ? 9.5 : 11.5}px system-ui,-apple-system,sans-serif`;
+    ctx.fillStyle = 'rgba(186,224,250,0.82)';
+    ctx.textAlign = compact ? 'center' : 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(
+      compact
+        ? 'Touch to bend · Tap shockwave · Drag orbit · Pinch zoom'
+        : 'Move pointer to bend · Click / Space shockwave · Drag / Arrows orbit · 1–4 form · R reset · M mute',
+      compact ? hudW / 2 : pad,
+      by - 10
+    );
+    ctx.restore();
+  }
+
+  hudTex.needsUpdate = true;
+  hudDirty = false;
+}
+
+// --- orbit camera & input ---
+let az = 0.55, el = 0.26, dist = 23.6;
+let tAz = az, tEl = el, tDist = dist;
+function fitDist(d) {
+  const aspect = innerWidth / Math.max(1, innerHeight);
+  return aspect < 1 ? d * Math.min(2.45, 1.56 / aspect) : d;
+}
+
+const raycaster = new THREE.Raycaster();
+const ptrNdc = new THREE.Vector2();
+const ptrPlane = new THREE.Plane();
+const ptrHit = new THREE.Vector3();
+const camDir = new THREE.Vector3();
+let pointerHover = false;
+let pointerDown = false;
+let downX = 0, downY = 0, lastX = 0, lastY = 0, movedDist = 0;
+const pointers = new Map();
+let pinchPrev = 0;
+
+function updatePointerWorld(cx, cy) {
+  ptrNdc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ptrNdc, camera);
+  camera.getWorldDirection(camDir);
+  ptrPlane.setFromNormalAndCoplanarPoint(camDir.negate(), new THREE.Vector3(0, 0, 0));
+  if (raycaster.ray.intersectPlane(ptrPlane, ptrHit)) {
+    uPointer.value.lerp(ptrHit, 0.35);
+  }
+}
+
+function checkHudHit(cx, cy) {
+  for (const b of hudButtons) {
+    if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) {
+      b.action();
+      return true;
+    }
+  }
+  return false;
+}
+
+const dom = renderer.domElement;
+dom.addEventListener('pointerdown', e => {
+  initAudio();
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) {
+    if (checkHudHit(e.clientX, e.clientY)) return;
+    pointerDown = true;
+    pointerHover = true;
+    downX = lastX = e.clientX;
+    downY = lastY = e.clientY;
+    movedDist = 0;
+    updatePointerWorld(e.clientX, e.clientY);
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinchPrev = Math.hypot(a.x - b.x, a.y - b.y);
+    pointerDown = false;
+  }
+});
+
+dom.addEventListener('pointermove', e => {
+  pointerHover = true;
+  updatePointerWorld(e.clientX, e.clientY);
+  if (pointers.has(e.pointerId)) {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchPrev > 0) tDist = Math.max(9.5, Math.min(34.0, tDist * (pinchPrev / Math.max(20, d))));
+      pinchPrev = d;
+      return;
+    }
+  }
+  if (pointerDown) {
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    movedDist += Math.hypot(dx, dy);
+    tAz -= dx * 0.0065;
+    tEl = Math.max(-1.25, Math.min(1.25, tEl + dy * 0.0055));
+    lastX = e.clientX;
+    lastY = e.clientY;
+  }
+});
+
+dom.addEventListener('pointerup', e => {
+  if (pointerDown && movedDist < 8) {
+    triggerShockwave(new THREE.Vector3(0, 0, 0));
+  }
+  pointers.delete(e.pointerId);
+  pointerDown = false;
+  if (pointers.size < 2) pinchPrev = 0;
+});
+
+dom.addEventListener('pointerleave', () => { pointerHover = false; });
+dom.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); pointerDown = false; });
+dom.addEventListener('wheel', e => {
+  e.preventDefault();
+  tDist = Math.max(9.5, Math.min(34.0, tDist * (1 + e.deltaY * 0.001)));
+}, { passive: false });
+
+function resetView() {
+  setFormation(0);
+  tAz = 0.55; tEl = 0.26; tDist = 23.6;
+  triggerShockwave();
+}
+
+addEventListener('keydown', e => {
+  initAudio();
+  if (e.key >= '1' && e.key <= '4') setFormation(+e.key - 1);
+  else if (e.key === ' ') { e.preventDefault(); triggerShockwave(); }
+  else if (e.key === 'r' || e.key === 'R') resetView();
+  else if (e.key === 'm' || e.key === 'M') {
+    muted = !muted;
+    if (masterGain) masterGain.gain.value = muted ? 0 : 0.36;
+    hudDirty = true;
+  }
+  else if (e.key === 'ArrowLeft') tAz -= 0.16;
+  else if (e.key === 'ArrowRight') tAz += 0.16;
+  else if (e.key === 'ArrowUp') tEl = Math.min(1.25, tEl + 0.12);
+  else if (e.key === 'ArrowDown') tEl = Math.max(-1.25, tEl - 0.12);
+});
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  resizeHUD();
+}
+addEventListener('resize', onResize);
+onResize();
+
+// --- main loop ---
+let lastNow = performance.now();
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, (now - lastNow) / 1000);
+  lastNow = now;
+  realTime += dt;
+  simTime += dt;
+  uTime.value = simTime;
+
+  // scripted ?demo attract choreography
+  if (DEMO) {
+    const isLotus = demoStep >= 3;
+    tAz = isLotus ? 0.12 + (simTime - 10.2) * 0.16 : 0.44 + simTime * 0.22;
+    tEl = isLotus ? 0.28 + Math.sin(simTime * 0.4) * 0.06 : 0.24 + Math.sin(simTime * 0.42) * 0.16;
+    tDist = isLotus ? 24.4 : 22.8 + Math.sin(simTime * 0.35) * 1.1;
+    if (simTime > 2.6 && demoStep === 0) {
+      demoStep = 1;
+      triggerShockwave();
+    } else if (simTime > 6.2 && demoStep === 1) {
+      demoStep = 2;
+      setFormation(1, true); // HELIX
+    } else if (simTime > 10.2 && demoStep === 2) {
+      demoStep = 3;
+      setFormation(3, true); // LOTUS
+      triggerShockwave();
+    }
+    // subtle phantom pointer drift weaving across the torus in demo
+    const demoPtrX = Math.cos(simTime * 0.9) * 3.8;
+    const demoPtrY = Math.sin(simTime * 1.2) * 2.1;
+    uPointer.value.set(demoPtrX, demoPtrY, Math.sin(simTime * 0.6) * 2.5);
+    uPointerStrength.value += (0.55 - uPointerStrength.value) * Math.min(1, dt * 3.0);
+  } else {
+    if (!pointerDown) tAz += dt * 0.06;
+    const targetPtr = pointerHover ? 1.0 : 0.0;
+    uPointerStrength.value += (targetPtr - uPointerStrength.value) * Math.min(1, dt * 4.5);
+  }
+
+  // smooth formation weight interpolation + swirl morph energy peak
+  let wMax = 0;
+  for (let i = 0; i < 4; i++) {
+    const target = i === activeForm ? 1 : 0;
+    weights[i] += (target - weights[i]) * Math.min(1, dt * 2.8);
+    if (weights[i] > wMax) wMax = weights[i];
+  }
+  const wSum = weights[0] + weights[1] + weights[2] + weights[3] || 1;
+  uW0.value = weights[0] / wSum;
+  uW1.value = weights[1] / wSum;
+  uW2.value = weights[2] / wSum;
+  uW3.value = weights[3] / wSum;
+  uMorph.value = Math.max(0, Math.min(1, (1 - wMax) * 2.1));
+
+  // shockwave propagation
+  if (waveActive) {
+    waveR += dt * 7.8;
+    waveAmp *= Math.pow(0.24, dt);
+    if (waveR > 16 || waveAmp < 0.015) {
+      waveActive = false;
+      waveAmp = 0;
+    }
+  }
+  uWaveR.value = waveR;
+  uWaveAmp.value = waveAmp;
+  coreLight.intensity = 34 + waveAmp * 46 + Math.sin(simTime * 2.2) * 4;
+
+  // slow orbital spin of inner prism rings
+  haloRings[0].rotation.z += dt * 0.24;
+  haloRings[1].rotation.z -= dt * 0.18;
+
+  // smooth camera orbit & responsive aspect framing
+  const kCam = Math.min(1, dt * 5.8);
+  az += (tAz - az) * kCam;
+  el += (tEl - el) * kCam;
+  dist += (fitDist(tDist) - dist) * kCam;
+  camera.position.set(
+    Math.sin(az) * Math.cos(el) * dist,
+    Math.sin(el) * dist,
+    Math.cos(az) * Math.cos(el) * dist
+  );
+  camera.lookAt(0, 0, 0);
+
+  if (droneFilter) {
+    droneFilter.frequency.value += ((190 + uMorph.value * 420 + waveAmp * 580) - droneFilter.frequency.value) * 0.08;
+  }
+
+  // fade controls hint gently
+  const targetHint = DEMO ? (realTime < 3.4 ? 0.85 : 0.0) : (realTime < 6.5 ? 1.0 : 0.0);
+  const prevHint = hintAlpha;
+  hintAlpha += (targetHint - hintAlpha) * Math.min(1, dt * 1.4);
+  if (hudDirty || Math.abs(hintAlpha - prevHint) > 0.008) {
+    drawHUD();
+  }
+
+  renderPipeline.render();
+
+  if (!window.__ready) window.__ready = true;
+}
+
+drawHUD();
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

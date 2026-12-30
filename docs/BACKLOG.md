@@ -88,12 +88,12 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 75 | flash-qwop | 🕹 QWOP | 4-muscle Q/W/O/P Olympic ragdoll runner, 50m hurdle & sand pit in a floodlit 3D twilight Olympic stadium | M | shipped (2026-12-30) |
 | 76 | koi-pond | Sakura Koi Sanctuary | Floating Ghibli cutaway diorama: Voronoi caustics, live 16-slot ripple buffer, 16 articulated Nishikigoi, sakura cloud canopy & 3 moods | M | shipped (2026-12-30) |
 | 77 | particle-life-3d | Primordial Soup | 3D Particle Life emergent ecosystem (1,800 cells, 6,500 membrane bond filaments) with live clickable 6×6 DNA matrix | S–M | shipped (2026-12-30) |
-| 78 | portal-gallery | Impossible Monoliths | Zero-FBO hardware stencil-buffered non-Euclidean monolith opening into 4 full 3D worlds (Torii, Reef, Dune, Aurora) | M | shipped (2026-12-30) |
+| 78 | portal-gallery | Impossible Monoliths | Zero-FBO hardware stencil-buffered non-Euclidean monolith v2: walk-through glides, click-on-doorway raycasting, curved Torii, Reef, Dune & Aurora tarn | M | shipped (2026-12-30, v2) |
 
 ### 2026-12-30 AI + Three.js Research Refresh (new viral patterns)
-| 79 | wfc-cliff-town | Terracotta Tide | Townscaper-style constraint-solved coastal cliff town builder: click to snap arches, domes, stairs, awnings, lanterns & gulls over sunlit sea | M | wip (2026-12-30) |
+| 79 | wfc-cliff-town | Terracotta Tide | Townscaper-style constraint-solved coastal cliff town builder: click to snap arches, domes, stairs, awnings, lanterns & gulls over sunlit sea | M | shipped (2026-12-30) |
 | 80 | lenia-nca | Self-Healing Coral | Continuous Lenia / Neural Cellular Automata living organism you can slice/damage and watch regenerate itself in 3D | M | wip (2026-12-30) |
-| 81 | biolum-jellyfish | Abyssal Medusae | Translucent pulsing jellyfish with subsurface bell scatter, Verlet tentacles, marine snow & volumetric ocean god-rays | S–M | queued (2026-12-30, main chat) |
+| 81 | biolum-jellyfish | Abyssal Medusae | Translucent pulsing jellyfish with subsurface bell scatter, Verlet tentacles, marine snow & volumetric ocean god-rays | S–M | shipped (2026-12-30) |
 | 82 | ghibli-meadow | Wind Meadow | 100k GPU-instanced wind-rippling grass blades, rolling cloud shadows, wildflowers & cursor parting | S–M | queued (2026-12-30, chat 5122d2a0) |
 | 83 | neural-reef | Neural Abyss | Evolving CTRNN artificial-life reef inside a GPU wave-caustics glass aquarium with clickable live firing Brain X-Ray HUD | M | shipped (2026-12-30) |
 | 84 | ik-strider | Obsidian Strider | Zero-keyframe 3-DOF analytical IK 8-legged biomechanical spider climbing sculpted stone ruins & arches with live IK gait telemetry | M | shipped (2026-12-30) |
@@ -121,3 +121,5 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 102 | koi-caustics | Koi & Caustics Sanctuary | GPGPU shallow-water Kyoto Koi pond: 512² Snell-refracted RGB Jacobian caustics, two-pass refractive crystal water, 11 spine-kinematic Koi with 3-lobe & lily-pad shadows, Karesansui raked gravel & moonlit Toro lanterns | M | shipped (2026-12-30) |
 | 103 | koi-sanctuary | Koi Sanctuary | Kyoto temple koi & rain sanctuary: 256² GPU wave-equation refraction, wave-lensed chromatic caustics, 14 Nishikigoi with analytical floor shadows, bamboo shishi-odoshi, floating paper lanterns & 4 moods | M | shipped (2026-12-30) |
 | 104 | velvet-nail | Nacre Magnétique | Interactive 3D magnetic cat-eye & velvet-glass gel nail studio: 512² magnetic dipole FBO, 3-stratum optical parallax velvet shader, 3D gold bar magnet wand, 5 magnetic jewel shades & 365nm UV Cure beam | S–M | shipped (2026-12-30) |
+| 105 | ai-depth-relief | Depth Forge | Client-side AI photo-to-3D parallax relief studio: 4 instant procedural artworks, lazy Transformers.js (`depth-anything-v2-small`) upload, 6-step horizon shadows & Inferno X-Ray scan | S–M | shipped (2026-12-30) |
+| 106 | webgpu-swarm | TSL Prism Tide | Native `WebGPURenderer` + pure `three/tsl` (zero raw GLSL): 12,000 faceted dichroic crystal prisms & molten core morphing across Torus, Helix, Vortex & Lotus with automatic WebGL2 fallback | S–M | shipped (2026-12-30) |
