@@ -12,8 +12,8 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 1 | black-hole | Black Hole Lens | Raymarched gravitational lensing, Doppler-bright accretion disk, starfield; orbit camera | S | shipped (2026-12-30) |
 | 2 | particle-morph | Particle Morph + Sound | ~100k particles morph text→shapes with curl noise; mic/synth bass bursts | S | shipped (2026-12-30) |
 | 3 | unicorn-runner | Rainbow Unicorn Runner | js13k-style lane runner, rainbow ribbon trail, synth SFX | S | shipped (2026-12-30) |
-| 4 | wormhole | ☄ Wormhole | Ellis-wormhole ray tracing: a sphere showing a second lensed universe; fly through it (scroll/hold) and arrive on the other side; Interstellar vibe | S–M | wip (2026-12-30, main chat) |
-| 5 | neon-city-drive | Neon Infinite City Drive | Endless instanced cyberpunk city, shader-lit windows, fog, bloom; drive/hover | S–M | todo |
+| 4 | wormhole | ☄ Wormhole | Ellis-wormhole ray tracing: a sphere showing a second lensed universe; fly through it (scroll/hold) and arrive on the other side; Interstellar vibe | S–M | shipped (2026-12-30) |
+| 5 | neon-city-drive | Neon Infinite City Drive | Endless instanced cyberpunk city, shader-lit windows, fog, bloom; drive/hover | S–M | shipped (2026-12-30) |
 | 6 | pulsar | ☄ Pulsar / Magnetar | Spinning neutron star, dipole magnetic field lines, sweeping lighthouse beams, pulse clicks sonified in sync; spin-up/glitch & magnetar flare on click | S | todo |
 | 7 | tiny-planet | Tiny Planet Walker | Spherical gravity walker, light stars to form constellations | S–M | todo |
 | 8 | sun-surface | ☄ Living Star | Close-up star: granulation convection shader, limb darkening, prominence loops along magnetic arcs, click to trigger a flare + coronal mass ejection | M | todo |
