@@ -1,0 +1,986 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Skythread — Seeded Wingsuit Proximity Flyer</title><link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0c0a14;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+
+const qs=new URLSearchParams(location.search);
+const DEMO=qs.has('demo');
+let worldSeed=parseInt(qs.get('seed'),10);if(!Number.isFinite(worldSeed))worldSeed=7749;
+function makeRng(s){
+  let a=s|0;
+  return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};
+}
+let rng=makeRng(worldSeed);
+const hash2=(a,b)=>{let x=(Math.imul(a|0,374761393)+Math.imul(b|0,668265263))|0;x=(x^(x>>>13))*1274126177;return((x^(x>>>16))>>>0)/4294967296;};
+
+const PI=Math.PI,TAU=PI*2,abs=Math.abs,sin=Math.sin,cos=Math.cos,min=Math.min,max=Math.max,sqrt=Math.sqrt,hypot=Math.hypot;
+const clamp=(v,a,b)=>v<a?a:v>b?b:v,lerp=(a,b,t)=>a+(b-a)*t;
+
+// ---------- Atmosphere Biomes (1-3)
+const BIOMES=[
+  {name:'GOLDEN CANYON',fog:'#2c1a26',zen:[0.05,0.07,0.18],mid:[0.26,0.13,0.22],hor:[0.72,0.36,0.18],sun:0xffcf92,hemiA:0xffbe92,hemiB:0x221630,rockMid:[0.62,0.29,0.18],rockHi:[0.86,0.58,0.30],cloud:0xffd4b8},
+  {name:'ALPINE MIST',  fog:'#182c40',zen:[0.04,0.10,0.22],mid:[0.12,0.25,0.40],hor:[0.46,0.66,0.78],sun:0xfff4e4,hemiA:0xa8e0ff,hemiB:0x142234,rockMid:[0.30,0.44,0.56],rockHi:[0.78,0.88,0.94],cloud:0xd8eeff},
+  {name:'SOLAR ECLIPSE',fog:'#140c24',zen:[0.02,0.015,0.07],mid:[0.10,0.05,0.20],hor:[0.42,0.12,0.26],sun:0xff8462,hemiA:0xd484ff,hemiB:0x0e081c,rockMid:[0.32,0.14,0.36],rockHi:[0.82,0.32,0.46],cloud:0xd894b8},
+];
+let biomeIdx=0;
+
+// ---------- Renderer, Scene, Camera & Calibrated Post-Processing
+const renderer=new THREE.WebGLRenderer({powerPreference:'high-performance',antialias:true});
+let PR=min(devicePixelRatio,2);
+renderer.setPixelRatio(PR);renderer.setSize(innerWidth,innerHeight);
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.04;
+renderer.autoClear=false;
+document.body.appendChild(renderer.domElement);
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(BIOMES[0].fog);
+scene.fog=new THREE.FogExp2(BIOMES[0].fog,0.0028);
+
+const camera=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.35,850);
+
+// Three-quarter dramatic cross-sunlight + warm canyon bounce fill so faceted rock strata gleam!
+const hemiL=new THREE.HemisphereLight(BIOMES[0].hemiA,BIOMES[0].hemiB,0.88);
+scene.add(hemiL);
+const sunL=new THREE.DirectionalLight(BIOMES[0].sun,2.15);
+sunL.position.set(165,150,75);
+scene.add(sunL);
+const bounceL=new THREE.DirectionalLight(0x5ac8ff,0.85);
+bounceL.position.set(-140,-35,85);
+scene.add(bounceL);
+
+const composer=new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene,camera));
+const bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.28,0.16,1.12);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// ---------- Atmospheric Sky Dome with Sun Disc & Horizon Haze
+const skyUni={
+  uZen:{value:new THREE.Vector3(...BIOMES[0].zen)},
+  uMid:{value:new THREE.Vector3(...BIOMES[0].mid)},
+  uHor:{value:new THREE.Vector3(...BIOMES[0].hor)},
+};
+const skyMesh=new THREE.Mesh(
+  new THREE.SphereGeometry(680,32,20),
+  new THREE.ShaderMaterial({
+    side:THREE.BackSide,depthWrite:false,fog:false,uniforms:skyUni,
+    vertexShader:`varying vec3 vP;void main(){vP=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader:`uniform vec3 uZen;uniform vec3 uMid;uniform vec3 uHor;varying vec3 vP;
+    void main(){
+      vec3 d=normalize(vP);
+      float y=clamp(d.y*0.5+0.5,0.,1.);
+      vec3 c=mix(uHor,uMid,smoothstep(0.45,0.68,y));
+      c=mix(c,uZen,smoothstep(0.68,0.98,y));
+      vec3 sDir=normalize(vec3(0.46,0.30,-0.83));
+      float sd=max(0.,dot(d,sDir));
+      c+=uHor*0.60*pow(sd,9.0);
+      c+=vec3(1.12,0.94,0.74)*smoothstep(0.9968,0.9990,sd);
+      gl_FragColor=vec4(c,1.);
+    }`
+  })
+);
+scene.add(skyMesh);
+
+// ---------- Procedural Faceted Canyon Spire & Grounded Monumental Horseshoe Stone Arch!
+function createSpireGeometry(){
+  const segR=9,segH=14;
+  const g=new THREE.CylinderGeometry(0.42,1.16,1.0,segR,segH,false);
+  g.translate(0,0.5,0);
+  const pos=g.attributes.position;
+  for(let i=0;i<pos.count;i++){
+    let x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i);
+    const a=Math.atan2(z,x);
+    const ridge=0.80+0.20*sin(a*3+y*4.5)+0.12*cos(a*5-y*7.2);
+    const shelf=1.0+0.06*sin(y*22.0);
+    if(y>0.97)y+=0.04*cos(a*2);
+    pos.setXYZ(i,x*ridge*shelf,y,z*ridge*shelf);
+  }
+  const flat=g.toNonIndexed();
+  g.dispose();
+  flat.computeVertexNormals();
+  const fp=flat.attributes.position,fn=flat.attributes.normal;
+  const cols=new Float32Array(fp.count*3);
+  for(let i=0;i<fp.count;i++){
+    const y=clamp(fp.getY(i),0,1.05),ny=fn.getY(i);
+    const strata=0.86+0.18*sin(y*36.0);
+    const hi=clamp(y*0.80+max(0,ny)*0.40,0,1);
+    cols[i*3]=strata*(0.30+0.70*hi);
+    cols[i*3+1]=strata*(0.24+0.68*hi);
+    cols[i*3+2]=strata*(0.28+0.56*hi);
+  }
+  flat.setAttribute('color',new THREE.BufferAttribute(cols,3));
+  return flat;
+}
+
+function createArchGeometry(){
+  // Horseshoe Natural Canyon Bridge (NOT a floating bagel!): upper semicircular stone vault + twin massive pillars plunging into mist!
+  const uSeg=26,vSeg=10;
+  const posArr=[],idxArr=[];
+  const R=1.0,tubeBase=0.23;
+  for(let iu=0;iu<=uSeg;iu++){
+    // Angle u runs from -0.22*PI (right leg base) over top PI/2 to 1.22*PI (left leg base), then plunges straight down!
+    const f=iu/uSeg;
+    let cx,cy,tx,ty,legScale=1.0;
+    if(f<0.18){
+      // Right vertical cliff buttress leg plunging from y=-3.2 up to y=0
+      const lf=f/0.18;
+      cx=R*(1.18-0.18*lf);cy=-3.2*(1-lf);
+      tx=0;ty=1;legScale=1.55-0.55*lf;
+    }else if(f>0.82){
+      // Left vertical cliff buttress leg plunging from y=0 down to y=-3.2
+      const lf=(f-0.82)/0.18;
+      cx=-R*(1.0+0.18*lf);cy=-3.2*lf;
+      tx=0;ty=-1;legScale=1.0+0.55*lf;
+    }else{
+      // Upper horseshoe vault (0..PI)
+      const a=((f-0.18)/0.64)*PI;
+      cx=cos(a)*R;cy=sin(a)*R;
+      tx=-sin(a);ty=cos(a);
+    }
+    const nx=ty,ny=-tx; // outward radial normal in XY plane
+    for(let iv=0;iv<=vSeg;iv++){
+      const b=(iv/vSeg)*TAU;
+      const crag=1.0+0.10*sin(iu*1.9+iv*2.3)+0.06*cos(iu*3.7-iv*1.7);
+      const rXY=tubeBase*legScale*crag;
+      const rZ=tubeBase*(legScale*1.15)*crag;
+      const vx=cx+nx*cos(b)*rXY;
+      const vy=cy+ny*cos(b)*rXY;
+      const vz=sin(b)*rZ;
+      posArr.push(vx,vy,vz);
+    }
+  }
+  const stride=vSeg+1;
+  for(let iu=0;iu<uSeg;iu++){
+    for(let iv=0;iv<vSeg;iv++){
+      const a=iu*stride+iv,b=(iu+1)*stride+iv;
+      idxArr.push(a,b,a+1, a+1,b,b+1);
+    }
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(posArr,3));
+  g.setIndex(idxArr);
+  const flat=g.toNonIndexed();
+  g.dispose();
+  flat.computeVertexNormals();
+  const fp=flat.attributes.position,fn=flat.attributes.normal,cols=new Float32Array(fp.count*3);
+  for(let i=0;i<fp.count;i++){
+    const y=fp.getY(i),ny=fn.getY(i);
+    const h=clamp((y+2.2)/3.4,0,1);
+    const st=0.84+0.20*sin(y*16.0+fp.getX(i)*5.0);
+    const lit=clamp(h*0.72+max(0,ny)*0.38,0,1);
+    cols[i*3]=st*(0.36+0.64*lit);
+    cols[i*3+1]=st*(0.26+0.64*lit);
+    cols[i*3+2]=st*(0.26+0.54*lit);
+  }
+  flat.setAttribute('color',new THREE.BufferAttribute(cols,3));
+  return flat;
+}
+
+const rockMat=new THREE.MeshStandardMaterial({color:0xd87a4a,vertexColors:true,roughness:0.80,metalness:0.06,flatShading:true});
+const archMat=new THREE.MeshStandardMaterial({color:0xe89456,vertexColors:true,roughness:0.76,metalness:0.08,flatShading:true});
+const cloudMat=new THREE.MeshStandardMaterial({color:0xffd4b8,roughness:0.95,metalness:0.0,transparent:true,opacity:0.34,depthWrite:false});
+
+const N_SPIRES=42,N_ARCHES=10,N_RINGS=8,N_CLOUDS=48;
+const spireIM=new THREE.InstancedMesh(createSpireGeometry(),rockMat,N_SPIRES);
+spireIM.frustumCulled=false;scene.add(spireIM);
+
+const archIM=new THREE.InstancedMesh(createArchGeometry(),archMat,N_ARCHES);
+archIM.frustumCulled=false;scene.add(archIM);
+
+const ringIM=new THREE.InstancedMesh(
+  new THREE.TorusGeometry(1.0,0.065,8,28),
+  new THREE.MeshBasicMaterial({color:0xffd862}),
+  N_RINGS
+);
+ringIM.frustumCulled=false;scene.add(ringIM);
+
+const cloudIM=new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.0,1),cloudMat,N_CLOUDS);
+cloudIM.frustumCulled=false;scene.add(cloudIM);
+
+// ---------- Recycled Procedural Canyon Corridor Data Arrays
+const spX=new Float32Array(N_SPIRES),spY0=new Float32Array(N_SPIRES),spH=new Float32Array(N_SPIRES),spZ=new Float32Array(N_SPIRES),spR=new Float32Array(N_SPIRES),spRot=new Float32Array(N_SPIRES);
+const arX=new Float32Array(N_ARCHES),arY=new Float32Array(N_ARCHES),arZ=new Float32Array(N_ARCHES),arR=new Float32Array(N_ARCHES),arTube=new Float32Array(N_ARCHES),arPassed=new Uint8Array(N_ARCHES);
+const rgX=new Float32Array(N_RINGS),rgY=new Float32Array(N_RINGS),rgZ=new Float32Array(N_RINGS),rgR=new Float32Array(N_RINGS),rgUsed=new Uint8Array(N_RINGS);
+const clX=new Float32Array(N_CLOUDS),clY=new Float32Array(N_CLOUDS),clZ=new Float32Array(N_CLOUDS),clS=new Float32Array(N_CLOUDS);
+
+let nextSpireSeq=0,nextArchSeq=0,nextRingSeq=0,nextCloudSeq=0;
+const dummy=new THREE.Object3D();
+
+function canyonCenterX(z){return 28*sin(z*0.0085)+14*cos(z*0.019);}
+function canyonGlideY(z){return 34*sin(z*0.0055)+11*cos(z*0.013);}
+
+function nearAnyArchZ(z){
+  // Arches sit at z = -68 - k*58; keep central channel clear within 18m of every arch!
+  const rel=(-68-z)/58.0;
+  const k=Math.round(rel);
+  return k>=0&&abs(z-(-68-k*58.0))<19.0;
+}
+
+function placeSpire(i,seq){
+  const z=-28-seq*11.5;
+  const cx=canyonCenterX(z),cy=canyonGlideY(z);
+  const h1=hash2(worldSeed,seq*7+1),h2=hash2(worldSeed,seq*7+2),h3=hash2(worldSeed,seq*7+3);
+  const allowCenter=(seq%6===3)&&!nearAnyArchZ(z);
+  const side=allowCenter?((h1<0.5?-1:1)*(8.5+h2*5.5)):((seq%2===0?-1:1)*(17+h1*44));
+  const rad=5.2+h2*8.8;
+  const height=95+h3*115;
+  spX[i]=cx+side;
+  spZ[i]=z;
+  spR[i]=rad;
+  spH[i]=height;
+  spY0[i]=cy-height*0.64+(h2-0.5)*16;
+  spRot[i]=h1*TAU;
+
+  dummy.position.set(spX[i],spY0[i],spZ[i]);
+  dummy.rotation.set(0,spRot[i],0);
+  dummy.scale.set(rad,height,rad);
+  dummy.updateMatrix();
+  spireIM.setMatrixAt(i,dummy.matrix);
+}
+
+function placeArch(i,seq){
+  const z=-68-seq*58.0;
+  const h1=hash2(worldSeed+19,seq*5+1),h2=hash2(worldSeed+19,seq*5+2);
+  const majorR=14.5+h1*4.5;
+  arX[i]=canyonCenterX(z)+(h2-0.5)*10;
+  arY[i]=canyonGlideY(z)-2+(h1-0.5)*6;
+  arZ[i]=z;
+  arR[i]=majorR;
+  arTube[i]=majorR*0.24;
+  arPassed[i]=0;
+
+  dummy.position.set(arX[i],arY[i],arZ[i]);
+  dummy.rotation.set(0,0,0);
+  dummy.scale.setScalar(majorR);
+  dummy.updateMatrix();
+  archIM.setMatrixAt(i,dummy.matrix);
+}
+
+function placeRing(i,seq){
+  const z=-97-seq*58.0; // midway between arches!
+  const h1=hash2(worldSeed+53,seq*3+1),h2=hash2(worldSeed+53,seq*3+2);
+  rgX[i]=canyonCenterX(z)+(h1-0.5)*13;
+  rgY[i]=canyonGlideY(z)-1+(h2-0.5)*7;
+  rgZ[i]=z;
+  rgR[i]=5.2;
+  rgUsed[i]=0;
+}
+
+function placeCloud(i,seq){
+  const z=-15-seq*10.5;
+  const h1=hash2(worldSeed+97,seq*3+1),h2=hash2(worldSeed+97,seq*3+2);
+  clX[i]=canyonCenterX(z)+(h1-0.5)*195;
+  clY[i]=canyonGlideY(z)-46-h2*34;
+  clZ[i]=z;
+  clS[i]=14+h1*22;
+  dummy.position.set(clX[i],clY[i],clZ[i]);
+  dummy.rotation.set(0,h2*TAU,0);
+  dummy.scale.set(clS[i]*1.8,clS[i]*0.40,clS[i]*1.3);
+  dummy.updateMatrix();
+  cloudIM.setMatrixAt(i,dummy.matrix);
+}
+
+// ---------- Sculpted Articulated Wingsuit Flyer + Contrails + Proximity Lightning Tether
+const flyerGroup=new THREE.Group();
+scene.add(flyerGroup);
+{
+  const suitMat=new THREE.MeshStandardMaterial({color:0xff7426,roughness:0.36,metalness:0.14,side:THREE.DoubleSide});
+  const trimMat=new THREE.MeshStandardMaterial({color:0xffc44d,roughness:0.32,metalness:0.22,side:THREE.DoubleSide});
+  const darkMat=new THREE.MeshStandardMaterial({color:0x141928,roughness:0.30,metalness:0.45});
+  const visorMat=new THREE.MeshStandardMaterial({color:0x78f0ff,emissive:0x2ad4ff,emissiveIntensity:1.35,roughness:0.15});
+
+  const body=new THREE.Mesh(new THREE.CapsuleGeometry(0.19,0.96,6,10),darkMat);
+  body.rotateX(PI/2);flyerGroup.add(body);
+  const helm=new THREE.Mesh(new THREE.SphereGeometry(0.21,12,10),visorMat);
+  helm.position.set(0,0.06,-0.62);flyerGroup.add(helm);
+
+  const wVerts=new Float32Array([
+    -0.16,0.03,-0.46,  -1.42,-0.04,0.14,  -0.22,0.0,0.60,
+     0.16,0.03,-0.46,   0.22,0.0,0.60,     1.42,-0.04,0.14,
+    -0.20,0.0,0.34,    -0.48,-0.02,0.98,   0.48,-0.02,0.98,
+    -0.20,0.0,0.34,     0.48,-0.02,0.98,   0.20,0.0,0.34
+  ]);
+  const wGeo=new THREE.BufferGeometry();
+  wGeo.setAttribute('position',new THREE.BufferAttribute(wVerts,3));
+  wGeo.computeVertexNormals();
+  flyerGroup.add(new THREE.Mesh(wGeo,suitMat));
+
+  // Dorsal gold aero chevron + ivory leading-edge spars + twin ankle winglets
+  const chev=new THREE.Mesh(new THREE.BoxGeometry(0.12,0.08,0.68),trimMat);
+  chev.position.set(0,0.18,-0.05);flyerGroup.add(chev);
+  const sparMat=new THREE.MeshBasicMaterial({color:0xfff2dc});
+  const sL=new THREE.Mesh(new THREE.BoxGeometry(1.32,0.048,0.075),sparMat);
+  sL.position.set(-0.76,0.0,-0.16);sL.rotation.y=-0.43;
+  const sR=new THREE.Mesh(new THREE.BoxGeometry(1.32,0.048,0.075),sparMat);
+  sR.position.set(0.76,0.0,-0.16);sR.rotation.y=0.43;
+  flyerGroup.add(sL,sR);
+}
+
+const TRAIL_N=48;
+function makeTipRibbon(){
+  const pos=new Float32Array(TRAIL_N*2*3);
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  const idx=[];
+  for(let i=0;i<TRAIL_N-1;i++){const a=i*2,b=(i+1)*2;idx.push(a,b,a+1,a+1,b,b+1);}
+  g.setIndex(idx);
+  const mat=new THREE.MeshBasicMaterial({color:0x9ef0ff,side:THREE.DoubleSide,transparent:true,opacity:0.58,depthWrite:false});
+  const mesh=new THREE.Mesh(g,mat);
+  mesh.frustumCulled=false;scene.add(mesh);
+  return {mesh,mat,pos,pts:new Float32Array(TRAIL_N*3),head:0,count:0};
+}
+const tipL=makeTipRibbon(),tipR=makeTipRibbon();
+
+function updateTipRibbon(rib,wx,wy,wz,camR,width){
+  rib.pts[rib.head*3]=wx;rib.pts[rib.head*3+1]=wy;rib.pts[rib.head*3+2]=wz;
+  rib.head=(rib.head+1)%TRAIL_N;
+  if(rib.count<TRAIL_N)rib.count++;
+  for(let i=0;i<TRAIL_N;i++){
+    const si=i<rib.count?(rib.head-1-i+TRAIL_N)%TRAIL_N:(rib.head-1+TRAIL_N)%TRAIL_N;
+    const px=rib.pts[si*3],py=rib.pts[si*3+1],pz=rib.pts[si*3+2];
+    const w=width*(1-i/TRAIL_N),o=i*6;
+    rib.pos[o]=px-camR.x*w;rib.pos[o+1]=py-camR.y*w;rib.pos[o+2]=pz-camR.z*w;
+    rib.pos[o+3]=px+camR.x*w;rib.pos[o+4]=py+camR.y*w;rib.pos[o+5]=pz+camR.z*w;
+  }
+  rib.mesh.geometry.attributes.position.needsUpdate=true;
+}
+function clearTipRibbon(rib){rib.count=0;rib.head=0;rib.pos.fill(0);rib.mesh.geometry.attributes.position.needsUpdate=true;}
+
+// Crackling Proximity Lightning Tether
+const TETH_PTS=10;
+const tetherPos=new Float32Array(TETH_PTS*3);
+const tetherGeo=new THREE.BufferGeometry();
+tetherGeo.setAttribute('position',new THREE.BufferAttribute(tetherPos,3));
+const tetherMat=new THREE.LineBasicMaterial({color:0x64f6ff,transparent:true,opacity:0.92});
+const tetherLine=new THREE.Line(tetherGeo,tetherMat);
+tetherLine.frustumCulled=false;tetherLine.visible=false;
+scene.add(tetherLine);
+
+const proxOrb=new THREE.Mesh(new THREE.SphereGeometry(0.24,10,8),new THREE.MeshBasicMaterial({color:0xffd866}));
+proxOrb.visible=false;scene.add(proxOrb);
+
+// Crisp Golden Spark Pool (fine embers, never oversized blocks!)
+const MAX_SPARKS=140;
+const skX=new Float32Array(MAX_SPARKS),skY=new Float32Array(MAX_SPARKS),skZ=new Float32Array(MAX_SPARKS);
+const skVX=new Float32Array(MAX_SPARKS),skVY=new Float32Array(MAX_SPARKS),skVZ=new Float32Array(MAX_SPARKS),skL=new Float32Array(MAX_SPARKS);
+let skCur=0;
+const sparkIM=new THREE.InstancedMesh(
+  new THREE.OctahedronGeometry(0.08,0),
+  new THREE.MeshBasicMaterial({color:0xffcf60,transparent:true,opacity:0.9,depthWrite:false}),
+  MAX_SPARKS
+);
+sparkIM.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+sparkIM.frustumCulled=false;scene.add(sparkIM);
+
+function emitBurst(x,y,z,n=18){
+  for(let k=0;k<n;k++){
+    const i=skCur;skCur=(skCur+1)%MAX_SPARKS;
+    const a=rng()*TAU,sp=3.5+rng()*12;
+    skX[i]=x;skY[i]=y;skZ[i]=z;
+    skVX[i]=cos(a)*sp;skVY[i]=(rng()-0.3)*11;skVZ[i]=sin(a)*sp-10;
+    skL[i]=0.38+rng()*0.28;
+  }
+}
+
+// ---------- Exact Analytical 3D Distance & Closest Surface Point (True Outer Rock Envelope + Horseshoe Arch Pillars!)
+let nearDist=999,nearQX=0,nearQY=0,nearQZ=0;
+function evaluateProximitySDF(px,py,pz){
+  nearDist=999;
+  for(let i=0;i<N_SPIRES;i++){
+    const dz=pz-spZ[i];
+    if(abs(dz)>28)continue;
+    const dx=px-spX[i];
+    const hNorm=clamp((py-spY0[i])/max(1,spH[i]),0,1);
+    // True outer ridge envelope matches visual spire geometry (1.16 * 1.12 = 1.30) so flyer & camera never clip!
+    const effR=spR[i]*lerp(1.30,0.48,hNorm);
+    const r2d=hypot(dx,dz);
+    let d=r2d-effR;
+    const above=py-(spY0[i]+spH[i]);
+    if(above>0)d=hypot(max(0,d),above);
+    if(d<nearDist){
+      nearDist=d;
+      const inv=1/max(1e-4,r2d);
+      nearQX=spX[i]+dx*inv*effR;
+      nearQY=min(py,spY0[i]+spH[i]);
+      nearQZ=spZ[i]+dz*inv*effR;
+    }
+  }
+  // Horseshoe Stone Arch SDF: Upper semicircular vault (dy >= 0) + Twin Vertical Cliff Pillars (dy < 0)!
+  for(let i=0;i<N_ARCHES;i++){
+    const dz=pz-arZ[i];
+    if(abs(dz)>26)continue;
+    const dx=px-arX[i],dy=py-arY[i];
+    const R=arR[i];
+    let cx,cy,tube;
+    if(dy>=0){
+      const rXY=max(1e-4,hypot(dx,dy));
+      cx=(dx/rXY)*R;cy=(dy/rXY)*R;
+      tube=arTube[i]*1.12;
+    }else{
+      const legFrac=clamp(-dy/(R*3.2),0,1);
+      cx=(dx>=0?1:-1)*R*(1.0+0.18*legFrac);
+      cy=max(dy,-R*3.2);
+      tube=arTube[i]*(1.12+0.50*legFrac);
+    }
+    const tx=dx-cx,ty=dy-cy,tz=dz;
+    const tLen=max(1e-4,sqrt(tx*tx+ty*ty+tz*tz));
+    const d=tLen-tube;
+    if(d<nearDist){
+      nearDist=d;
+      nearQX=arX[i]+cx+(tx/tLen)*tube;
+      nearQY=arY[i]+cy+(ty/tLen)*tube;
+      nearQZ=arZ[i]+(tz/tLen)*tube;
+    }
+  }
+  return nearDist;
+}
+
+// ---------- Flyer State & Multi-Horizon Lookahead AI Daredevil Autopilot
+let fx=0,fy=6,fz=0,fYaw=0,fPitch=-0.05,fRoll=0,fSpd=54;
+let score=0,highScore=0,combo=1.0,proxMeter=0,archCount=0;
+let autoPilot=DEMO,crashedT=0,shakeAmp=0,paused=false;
+try{highScore=parseInt(localStorage.getItem('skythread_hi')||'0',10)||0;}catch(_){}
+
+function buildWorld(newSeed){
+  if(newSeed!==undefined)worldSeed=newSeed;
+  rng=makeRng(worldSeed);
+  nextSpireSeq=0;nextArchSeq=0;nextRingSeq=0;nextCloudSeq=0;
+  for(let i=0;i<N_SPIRES;i++)placeSpire(i,nextSpireSeq++);
+  for(let i=0;i<N_ARCHES;i++)placeArch(i,nextArchSeq++);
+  for(let i=0;i<N_RINGS;i++)placeRing(i,nextRingSeq++);
+  for(let i=0;i<N_CLOUDS;i++)placeCloud(i,nextCloudSeq++);
+  spireIM.instanceMatrix.needsUpdate=true;
+  archIM.instanceMatrix.needsUpdate=true;
+  cloudIM.instanceMatrix.needsUpdate=true;
+  respawnFlyer();
+}
+
+function respawnFlyer(){
+  fz=-18;
+  fx=canyonCenterX(fz);
+  fy=canyonGlideY(fz)+3.5;
+  fYaw=0;fPitch=-0.04;fRoll=0;fSpd=54;
+  score=0;combo=1.0;proxMeter=0;archCount=0;crashedT=0;shakeAmp=0;
+  clearTipRibbon(tipL);clearTipRibbon(tipR);
+}
+
+function computeAutopilot(){
+  let goalX=canyonCenterX(fz-44),goalY=canyonGlideY(fz-44)+1.5;
+  let bestZ=-1e9;
+  for(let i=0;i<N_ARCHES;i++){
+    if(arZ[i]<fz-3&&arZ[i]>fz-118&&arZ[i]>bestZ){
+      bestZ=arZ[i];
+      // Aim inside the horseshoe arch vault, offset 32% toward the inner stone wall for clean proximity tether!
+      goalX=arX[i]+(arR[i]-arTube[i])*0.34*sin(i*2.3+1.0);
+      goalY=arY[i]+(arR[i]-arTube[i])*0.24;
+    }
+  }
+  for(let i=0;i<N_RINGS;i++){
+    if(!rgUsed[i]&&rgZ[i]<fz-3&&rgZ[i]>fz-72&&rgZ[i]>bestZ){
+      bestZ=rgZ[i];goalX=rgX[i];goalY=rgY[i];
+    }
+  }
+
+  let bestCost=1e9,bestSX=0,bestSY=0;
+  const dz1=-fSpd*0.34,dz2=-fSpd*0.68;
+  for(let sx=-2;sx<=2;sx++){
+    for(let sy=-1;sy<=1;sy++){
+      const uX=sx*0.5,uY=sy;
+      const cYaw=clamp(fYaw+uX*0.48,-0.82,0.82);
+      const cPit=clamp(fPitch+uY*0.32,-0.52,0.46);
+      const p1x=fx-sin(cYaw)*abs(dz1),p1y=fy+sin(cPit)*abs(dz1),p1z=fz+dz1;
+      const p2x=fx-sin(cYaw)*abs(dz2),p2y=fy+sin(cPit)*abs(dz2),p2z=fz+dz2;
+      const c1=evaluateProximitySDF(p1x,p1y,p1z);
+      const c2=evaluateProximitySDF(p2x,p2y,p2z);
+      const minClear=min(c1,c2);
+
+      let cost=hypot(p2x-goalX,(p2y-goalY)*1.2)*0.85+abs(uX)*0.3+abs(uY)*0.3;
+      if(minClear<4.2)cost+=(4.2-minClear)*240.0; // guaranteed >= 4.2m camera & wing clearance!
+      else if(minClear<9.2)cost-=2.6;            // thrilling safe proximity bonus!
+      if(cost<bestCost){bestCost=cost;bestSX=uX;bestSY=uY;}
+    }
+  }
+  evaluateProximitySDF(fx,fy,fz);
+  const rawDx=clamp((goalX-fx)*0.030,-0.72,0.72);
+  const rawDy=clamp((goalY-fy)*0.035,-0.50,0.50);
+  return {
+    steerX:clamp(-rawDx*0.65+bestSX*0.68,-1,1),
+    steerY:clamp(rawDy*0.65+bestSY*0.65,-1,1)
+  };
+}
+
+// ---------- Controls & Aerodynamic WebAudio Synth
+const keys={};
+let ptrSteerX=0,ptrSteerY=0,ptrActive=false;
+
+let audioCtx=null,muted=false,windGain=null,windFilter=null,proxOsc=null,proxGain=null;
+function initAudio(){
+  if(audioCtx||DEMO)return;
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC)return;
+  audioCtx=new AC();
+  if(audioCtx.state==='suspended')audioCtx.resume();
+  const buf=audioCtx.createBuffer(1,audioCtx.sampleRate,audioCtx.sampleRate);
+  const d=buf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+  const ns=audioCtx.createBufferSource();ns.buffer=buf;ns.loop=true;
+  windFilter=audioCtx.createBiquadFilter();windFilter.type='bandpass';windFilter.frequency.value=420;windFilter.Q.value=1.8;
+  windGain=audioCtx.createGain();windGain.gain.value=0.0;
+  ns.connect(windFilter);windFilter.connect(windGain);windGain.connect(audioCtx.destination);
+  ns.start();
+
+  proxOsc=audioCtx.createOscillator();proxOsc.type='triangle';proxOsc.frequency.value=220;
+  proxGain=audioCtx.createGain();proxGain.gain.value=0;
+  proxOsc.connect(proxGain);proxGain.connect(audioCtx.destination);
+  proxOsc.start();
+}
+function updateWindAudio(){
+  if(!audioCtx||muted)return;
+  const t=audioCtx.currentTime,spdF=clamp((fSpd-42)/38,0,1);
+  windFilter.frequency.setTargetAtTime(340+spdF*780+proxMeter*920,t,0.06);
+  windGain.gain.setTargetAtTime((paused||crashedT>0)?0:(0.022+spdF*0.028+proxMeter*0.045),t,0.06);
+  proxOsc.frequency.setTargetAtTime(196+proxMeter*330,t,0.05);
+  proxGain.gain.setTargetAtTime((paused||crashedT>0)?0:(proxMeter*0.026),t,0.05);
+}
+function sfxChime(notes){
+  if(!audioCtx||muted)return;
+  notes.forEach((f,i)=>{
+    const t=audioCtx.currentTime+i*0.055,o=audioCtx.createOscillator(),g=audioCtx.createGain();
+    o.type='sine';o.frequency.value=f;
+    g.gain.setValueAtTime(0.05,t);g.gain.exponentialRampToValueAtTime(0.0001,t+0.32);
+    o.connect(g);g.connect(audioCtx.destination);o.start(t);o.stop(t+0.34);
+  });
+}
+
+// ---------- Canvas HUD Overlay (Post-Bloom, Responsive 2-Row Mobile Chips)
+const hudCanvas=document.createElement('canvas');
+const hctx=hudCanvas.getContext('2d');
+const hudTex=new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter=THREE.LinearFilter;hudTex.magFilter=THREE.LinearFilter;
+const hudScene=new THREE.Scene();
+const hudCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:hudTex,transparent:true,depthTest:false,depthWrite:false})));
+
+function syncHudSize(){
+  const w=max(1,Math.floor(innerWidth*PR)),h=max(1,Math.floor(innerHeight*PR));
+  if(hudCanvas.width!==w||hudCanvas.height!==h){hudCanvas.width=w;hudCanvas.height=h;}
+}
+syncHudSize();
+
+const buttons=[];
+let loadClock=0,calloutTxt='',calloutT=0;
+function showCallout(txt,dur=1.8){calloutTxt=txt;calloutT=dur;}
+
+function drawHUD(dt){
+  loadClock+=dt;if(calloutT>0)calloutT=max(0,calloutT-dt);
+  const W=innerWidth,H=innerHeight,mob=W<640,pad=mob?10:20;
+  hctx.setTransform(PR,0,0,PR,0,0);
+  hctx.clearRect(0,0,W,H);
+  buttons.length=0;
+
+  if(proxMeter>0.14){
+    hctx.save();
+    hctx.strokeStyle=`rgba(155,242,255,${(proxMeter*0.28).toFixed(2)})`;
+    hctx.lineWidth=1.4;
+    for(let i=0;i<16;i++){
+      const a=(i/16)*TAU+sin(loadClock*9+i)*0.04;
+      const r0=min(W,H)*(0.43-proxMeter*0.06),r1=max(W,H)*0.72;
+      hctx.beginPath();
+      hctx.moveTo(W*0.5+cos(a)*r0,H*0.5+sin(a)*r0);
+      hctx.lineTo(W*0.5+cos(a)*r1,H*0.5+sin(a)*r1);
+      hctx.stroke();
+    }
+    hctx.restore();
+  }
+
+  const cw=mob?192:258,ch=mob?78:88;
+  hctx.save();
+  hctx.fillStyle='rgba(12,10,20,0.76)';
+  hctx.strokeStyle='rgba(255,190,115,0.28)';
+  hctx.lineWidth=1;
+  hctx.beginPath();hctx.roundRect(pad,pad,cw,ch,10);hctx.fill();hctx.stroke();
+
+  hctx.fillStyle='#fff3e2';
+  hctx.font=`700 ${mob?13.5:16.5}px system-ui,Segoe UI,sans-serif`;
+  hctx.fillText('SKYTHREAD',pad+12,pad+(mob?21:25));
+
+  hctx.fillStyle='#ffbe5c';
+  hctx.font=`600 ${mob?10.5:12}px ui-monospace,Consolas,monospace`;
+  hctx.fillText(`${BIOMES[biomeIdx].name} · #${worldSeed}`,pad+12,pad+(mob?39:45));
+
+  hctx.fillStyle='rgba(235,222,210,0.80)';
+  hctx.font=`500 ${mob?9.5:11}px ui-monospace,Consolas,monospace`;
+  const clrStr=nearDist<25?`${max(0.1,nearDist).toFixed(1)}M`:'>25M';
+  hctx.fillText(`SPD ${(fSpd*3.6).toFixed(0)} KM/H · ROCK ${clrStr}`,pad+12,pad+(mob?57:66));
+  hctx.restore();
+
+  const sw=mob?154:204,sh=mob?78:88,sx=W-pad-sw,sy=pad;
+  hctx.save();
+  hctx.fillStyle='rgba(12,10,20,0.76)';
+  hctx.strokeStyle=proxMeter>0.25?'rgba(100,245,255,0.68)':'rgba(255,190,115,0.26)';
+  hctx.beginPath();hctx.roundRect(sx,sy,sw,sh,10);hctx.fill();hctx.stroke();
+
+  hctx.fillStyle='#ffffff';
+  hctx.font=`700 ${mob?17:22}px ui-monospace,Consolas,monospace`;
+  hctx.fillText(`${Math.floor(score).toLocaleString()}`,sx+12,sy+(mob?26:31));
+
+  hctx.fillStyle=combo>1.05?'#64f5ff':'rgba(230,215,200,0.74)';
+  hctx.font=`600 ${mob?10:11.5}px ui-monospace,Consolas,monospace`;
+  hctx.fillText(`COMBO ×${combo.toFixed(1)} · BEST ${Math.floor(highScore)}`,sx+12,sy+(mob?45:51));
+
+  const bx=sx+12,by=sy+(mob?55:63),bw=sw-24,bh2=8;
+  hctx.fillStyle='rgba(28,24,42,0.9)';hctx.fillRect(bx,by,bw,bh2);
+  if(proxMeter>0.01){
+    const grad=hctx.createLinearGradient(bx,0,bx+bw,0);
+    grad.addColorStop(0,'#48e5ff');grad.addColorStop(1,'#ffae38');
+    hctx.fillStyle=grad;hctx.fillRect(bx,by,bw*clamp(proxMeter,0,1),bh2);
+  }
+  hctx.restore();
+
+  if(calloutT>0){
+    const al=min(1,calloutT*2.4);
+    hctx.save();
+    hctx.font=`700 ${mob?12.5:15}px system-ui,Segoe UI,sans-serif`;
+    const tw=hctx.measureText(calloutTxt).width+28;
+    const cy2=mob?(pad+ch+12):(pad+12);
+    hctx.fillStyle=`rgba(14,12,26,${(0.84*al).toFixed(2)})`;
+    hctx.strokeStyle=`rgba(105,240,255,${(0.75*al).toFixed(2)})`;
+    hctx.beginPath();hctx.roundRect((W-tw)*0.5,cy2,tw,28,14);hctx.fill();hctx.stroke();
+    hctx.fillStyle=`rgba(235,252,255,${al.toFixed(2)})`;
+    hctx.textAlign='center';hctx.fillText(calloutTxt,W*0.5,cy2+19);
+    hctx.restore();
+  }
+
+  const chips=[
+    {id:'bio0',label:'1 CANYON',on:biomeIdx===0},
+    {id:'bio1',label:'2 ALPINE',on:biomeIdx===1},
+    {id:'bio2',label:'3 ECLIPSE',on:biomeIdx===2},
+    {id:'ai',label:autoPilot?'AI PILOT: ON':'AI PILOT',on:autoPilot,gold:true},
+    {id:'seed',label:'N NEW SEED',on:false},
+  ];
+  if(!DEMO)chips.push({id:'mute',label:muted?'UNMUTE':'MUTE',on:!muted});
+
+  hctx.save();
+  hctx.font=`600 ${mob?10.5:11.5}px system-ui,Segoe UI,sans-serif`;
+  const gap=mob?5:7,bh=mob?27:30,maxRowW=W-pad*2;
+  const rows=[[]];let curW=-gap;
+  for(const c of chips){
+    const w=Math.ceil(hctx.measureText(c.label).width)+(mob?15:20);
+    if(curW+w+gap>maxRowW&&rows[rows.length-1].length>0){rows.push([]);curW=-gap;}
+    rows[rows.length-1].push({...c,w});curW+=w+gap;
+  }
+  const totH=rows.length*bh+(rows.length-1)*5;
+  let cy=H-pad-totH;
+  for(const row of rows){
+    const rw=row.reduce((s,c)=>s+c.w,0)+gap*(row.length-1);
+    let cx=(W-rw)*0.5;
+    for(const c of row){
+      buttons.push({id:c.id,x:cx,y:cy,w:c.w,h:bh});
+      hctx.fillStyle=c.gold&&c.on?'rgba(255,175,55,0.28)':(c.on?'rgba(95,215,255,0.24)':'rgba(12,10,20,0.84)');
+      hctx.strokeStyle=c.gold&&c.on?'rgba(255,198,85,0.85)':(c.on?'rgba(120,230,255,0.75)':'rgba(195,175,165,0.28)');
+      hctx.beginPath();hctx.roundRect(cx,cy,c.w,bh,13.5);hctx.fill();hctx.stroke();
+      hctx.fillStyle=c.gold&&c.on?'#ffe5a4':(c.on?'#ebfcff':'rgba(232,220,212,0.84)');
+      hctx.textAlign='center';
+      hctx.fillText(c.label,cx+c.w*0.5,cy+bh*0.66);
+      cx+=c.w+gap;
+    }
+    cy+=bh+5;
+  }
+
+  const hAl=clamp(1-(loadClock-5.6)/2.2,0,1);
+  if(hAl>0.01){
+    hctx.fillStyle=`rgba(245,235,225,${(0.86*hAl).toFixed(2)})`;
+    hctx.font=`500 ${mob?11:13}px system-ui,Segoe UI,sans-serif`;
+    hctx.textAlign='center';
+    const msg=mob?'Drag to bank & dive · Skim cliffs & thread stone arches · Tap AI PILOT':'WASD / Arrows / Drag to carve · Space Dive Boost · Skim cliffs & thread stone arches · P AI Pilot · N New Seed';
+    hctx.fillText(msg,W*0.5,H-pad-totH-12);
+  }
+  hctx.restore();
+  hudTex.needsUpdate=true;
+}
+
+// ---------- Biome Switcher & Input Handlers
+function applyBiome(idx){
+  biomeIdx=idx;const b=BIOMES[idx];
+  scene.background.set(b.fog);scene.fog.color.set(b.fog);
+  skyUni.uZen.value.set(...b.zen);skyUni.uMid.value.set(...b.mid);skyUni.uHor.value.set(...b.hor);
+  sunL.color.setHex(b.sun);hemiL.color.setHex(b.hemiA);hemiL.groundColor.setHex(b.hemiB);
+  rockMat.color.setRGB(b.rockMid[0]*1.55,b.rockMid[1]*1.55,b.rockMid[2]*1.55);
+  archMat.color.setRGB(b.rockHi[0]*1.32,b.rockHi[1]*1.32,b.rockHi[2]*1.32);
+  cloudMat.color.setHex(b.cloud);
+}
+
+function handleAction(id){
+  initAudio();
+  if(id.startsWith('bio')){
+    applyBiome(parseInt(id.slice(3),10));
+    showCallout(`BIOME · ${BIOMES[biomeIdx].name}`);
+  }else if(id==='ai'){
+    autoPilot=!autoPilot;
+    showCallout(autoPilot?'AI DAREDEVIL AUTOPILOT ENGAGED':'MANUAL WINGSUIT CONTROL');
+  }else if(id==='seed'){
+    buildWorld(((worldSeed*1664525+1013904223)>>>0)%9000+1000);
+    showCallout(`NEW CANYON SEED #${worldSeed}`);
+  }else if(id==='mute'){
+    muted=!muted;if(muted&&windGain)windGain.gain.value=0;
+  }
+}
+
+let pStartX=0,pStartY=0;
+window.addEventListener('pointerdown',e=>{
+  initAudio();
+  const rect=renderer.domElement.getBoundingClientRect();
+  const x=e.clientX-rect.left,y=e.clientY-rect.top;
+  for(const b of buttons){
+    if(x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h){handleAction(b.id);return;}
+  }
+  ptrActive=true;pStartX=x;pStartY=y;ptrSteerX=0;ptrSteerY=0;
+  if(!DEMO)autoPilot=false;
+});
+window.addEventListener('pointermove',e=>{
+  if(!ptrActive)return;
+  const rect=renderer.domElement.getBoundingClientRect();
+  const x=e.clientX-rect.left,y=e.clientY-rect.top;
+  ptrSteerX=clamp((x-pStartX)/110,-1,1);
+  ptrSteerY=clamp(-(y-pStartY)/90,-1,1);
+});
+window.addEventListener('pointerup',()=>{ptrActive=false;ptrSteerX=0;ptrSteerY=0;});
+
+window.addEventListener('keydown',e=>{
+  initAudio();keys[e.code]=true;
+  if(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)){
+    if(!DEMO)autoPilot=false;
+  }
+  if(e.code==='Digit1')handleAction('bio0');
+  else if(e.code==='Digit2')handleAction('bio1');
+  else if(e.code==='Digit3')handleAction('bio2');
+  else if(e.code==='KeyP')handleAction('ai');
+  else if(e.code==='KeyN')handleAction('seed');
+  else if(e.code==='KeyM')handleAction('mute');
+  else if(e.code==='KeyR'){respawnFlyer();showCallout('WINGSUIT RESPAWNED');}
+});
+window.addEventListener('keyup',e=>{keys[e.code]=false;});
+
+window.addEventListener('resize',()=>{
+  PR=min(devicePixelRatio,2);
+  renderer.setPixelRatio(PR);renderer.setSize(innerWidth,innerHeight);
+  composer.setSize(innerWidth,innerHeight);bloom.setSize(innerWidth,innerHeight);
+  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+  syncHudSize();
+});
+
+// ---------- Main Simulation & Render Loop
+applyBiome(0);
+buildWorld(worldSeed);
+
+const camRight=new THREE.Vector3(),wTmp=new THREE.Vector3();
+let lastT=performance.now(),readySet=false,simT=0;
+
+function stepFlight(dt){
+  simT+=dt;
+  if(crashedT>0){
+    crashedT-=dt;
+    shakeAmp=max(0,shakeAmp-dt*2.4);
+    if(crashedT<=0)respawnFlyer();
+    return;
+  }
+
+  let inX=0,inY=0,dive=false;
+  if(autoPilot){
+    const ai=computeAutopilot();
+    inX=ai.steerX;inY=ai.steerY;
+  }else{
+    const kL=(keys.KeyA||keys.ArrowLeft)?1:0,kR=(keys.KeyD||keys.ArrowRight)?-1:0;
+    const kU=(keys.KeyW||keys.ArrowUp)?1:0,kD=(keys.KeyS||keys.ArrowDown)?-1:0;
+    inX=clamp((kL+kR)-ptrSteerX,-1,1);
+    inY=clamp((kU+kD)+ptrSteerY,-1,1);
+    dive=!!(keys.Space||keys.ShiftLeft);
+  }
+
+  const targetYaw=clamp(fYaw+inX*1.75*dt,-0.85,0.85);
+  fYaw=lerp(targetYaw,0,dt*0.65);
+  const targetPitch=dive?-0.44:clamp(inY*0.46-0.04,-0.54,0.44);
+  fPitch=lerp(fPitch,targetPitch,1-Math.exp(-6.8*dt));
+  fRoll=lerp(fRoll,clamp(inX*0.80,-0.82,0.82),1-Math.exp(-7.5*dt));
+
+  const targetSpd=clamp(55-sin(fPitch)*24+(dive?14:0),41,78);
+  fSpd=lerp(fSpd,targetSpd,1-Math.exp(-2.8*dt));
+
+  fx+=-sin(fYaw)*cos(fPitch)*fSpd*dt;
+  fy+= sin(fPitch)*fSpd*dt;
+  fz+=-cos(fYaw)*cos(fPitch)*fSpd*dt;
+
+  const floorY=canyonGlideY(fz)-32;
+  if(fy<floorY){fy=lerp(fy,floorY,dt*4);fPitch=max(fPitch,0.08);}
+
+  let spDirty=false,arDirty=false,clDirty=false;
+  for(let i=0;i<N_SPIRES;i++){if(spZ[i]>fz+26){placeSpire(i,nextSpireSeq++);spDirty=true;}}
+  for(let i=0;i<N_ARCHES;i++){if(arZ[i]>fz+24){placeArch(i,nextArchSeq++);arDirty=true;}}
+  for(let i=0;i<N_RINGS;i++){if(rgZ[i]>fz+20)placeRing(i,nextRingSeq++);}
+  for(let i=0;i<N_CLOUDS;i++){if(clZ[i]>fz+35){placeCloud(i,nextCloudSeq++);clDirty=true;}}
+  if(spDirty)spireIM.instanceMatrix.needsUpdate=true;
+  if(arDirty)archIM.instanceMatrix.needsUpdate=true;
+  if(clDirty)cloudIM.instanceMatrix.needsUpdate=true;
+
+  for(let i=0;i<N_RINGS;i++){
+    dummy.position.set(rgX[i],rgY[i],rgZ[i]);
+    dummy.rotation.set(0,0,simT*1.8+i);
+    dummy.scale.setScalar(rgUsed[i]?0.001:rgR[i]*(1+0.05*sin(simT*5+i)));
+    dummy.updateMatrix();
+    ringIM.setMatrixAt(i,dummy.matrix);
+    if(!rgUsed[i]&&abs(fz-rgZ[i])<2.4&&hypot(fx-rgX[i],fy-rgY[i])<rgR[i]+0.8){
+      rgUsed[i]=1;
+      fSpd=min(80,fSpd+14);fy+=2.0;fPitch=min(0.28,fPitch+0.18);
+      combo=min(9.9,combo+0.5);score+=350*combo;
+      emitBurst(fx,fy,fz-1.5,16);
+      sfxChime([587.33,783.99,1174.66]);
+      showCallout(`THERMAL BOOST! +${Math.round(350*combo)}`);
+    }
+  }
+  ringIM.instanceMatrix.needsUpdate=true;
+
+  // Horseshoe Stone Arch Threading Bonus (works through both upper semicircular vault and lower pillar span!)
+  for(let i=0;i<N_ARCHES;i++){
+    if(!arPassed[i]&&abs(fz-arZ[i])<2.3){
+      const holeR=arR[i]-arTube[i]*1.15;
+      const dx=abs(fx-arX[i]),dy=fy-arY[i];
+      const insideVault=(dy>=0&&hypot(dx,dy)<holeR)||(dy<0&&dy>-arR[i]*2.2&&dx<holeR);
+      if(insideVault){
+        arPassed[i]=1;archCount++;
+        combo=min(9.9,combo+1.0);
+        const pts=Math.round(600*combo);
+        score+=pts;
+        emitBurst(fx,fy,fz-2.5,15);
+        sfxChime([523.25,659.25,783.99,1046.5]);
+        showCallout(`CANYON ARCH THREAD! ×${combo.toFixed(1)} (+${pts})`);
+      }
+    }
+  }
+
+  const clr=evaluateProximitySDF(fx,fy,fz);
+  if(clr<0.55&&!DEMO){
+    crashedT=0.85;shakeAmp=0.95;
+    emitBurst(fx,fy,fz,28);
+    tetherLine.visible=false;proxOrb.visible=false;
+    showCallout('ROCK IMPACT — AUTO-REWINDING!',0.9);
+    sfxChime([180,110]);
+    return;
+  }
+
+  if(clr<11.5){
+    const intensity=clamp(1-clr/11.5,0,1);
+    proxMeter=lerp(proxMeter,intensity,1-Math.exp(-10*dt));
+    score+=(intensity*intensity*520*(dive?1.8:1.0)*combo)*dt;
+    combo=min(9.9,combo+intensity*0.28*dt);
+    shakeAmp=intensity*0.14;
+
+    tetherLine.visible=true;proxOrb.visible=true;
+    proxOrb.position.set(nearQX,nearQY,nearQZ);
+    proxOrb.scale.setScalar(0.55+intensity*0.80);
+    for(let k=0;k<TETH_PTS;k++){
+      const f=k/(TETH_PTS-1);
+      const jit=(k>0&&k<TETH_PTS-1)?(sin(simT*48+k*3.7)*0.28*intensity):0;
+      tetherPos[k*3]=lerp(fx,nearQX,f)+jit;
+      tetherPos[k*3+1]=lerp(fy,nearQY,f)+(k>0&&k<TETH_PTS-1?cos(simT*53+k*2.3)*0.25*intensity:0);
+      tetherPos[k*3+2]=lerp(fz,nearQZ,f);
+    }
+    tetherGeo.attributes.position.needsUpdate=true;
+  }else{
+    proxMeter=lerp(proxMeter,0,1-Math.exp(-5*dt));
+    combo=max(1.0,combo-0.12*dt);
+    shakeAmp=lerp(shakeAmp,0,1-Math.exp(-8*dt));
+    tetherLine.visible=false;proxOrb.visible=false;
+  }
+
+  if(score>highScore){
+    highScore=score;
+    try{localStorage.setItem('skythread_hi',String(Math.floor(highScore)));}catch(_){}
+  }
+
+  flyerGroup.position.set(fx,fy,fz);
+  flyerGroup.rotation.order='YXZ';
+  flyerGroup.rotation.set(fPitch,fYaw,fRoll);
+  flyerGroup.updateMatrixWorld();
+
+  camRight.set(1,0,0).applyQuaternion(camera.quaternion);
+  const ribW=0.07+proxMeter*0.08;
+  tipL.mat.color.setHex(proxMeter>0.28?0xffd460:0x9ef0ff);
+  tipR.mat.color.setHex(proxMeter>0.28?0xffd460:0x9ef0ff);
+  wTmp.set(-1.38,-0.04,0.14).applyMatrix4(flyerGroup.matrixWorld);
+  updateTipRibbon(tipL,wTmp.x,wTmp.y,wTmp.z,camRight,ribW);
+  wTmp.set( 1.38,-0.04,0.14).applyMatrix4(flyerGroup.matrixWorld);
+  updateTipRibbon(tipR,wTmp.x,wTmp.y,wTmp.z,camRight,ribW);
+}
+
+if(DEMO){
+  for(let i=0;i<22;i++)stepFlight(1/30);
+}
+
+let demoBioSwitched=false;
+function animate(now){
+  requestAnimationFrame(animate);
+  const dt=min(0.05,(now-lastT)*0.001);
+  lastT=now;
+
+  if(DEMO&&simT>7.2&&!demoBioSwitched){
+    demoBioSwitched=true;
+    applyBiome(1);
+    showCallout('ALPINE MIST · AI DAREDEVIL PROXIMITY RUN',2.4);
+  }
+
+  if(!paused)stepFlight(dt);
+  updateWindAudio();
+
+  for(let i=0;i<MAX_SPARKS;i++){
+    if(skL[i]<=0){
+      dummy.position.set(0,-9999,0);dummy.scale.setScalar(0.001);dummy.updateMatrix();
+      sparkIM.setMatrixAt(i,dummy.matrix);continue;
+    }
+    skL[i]-=dt;
+    skX[i]+=skVX[i]*dt;skY[i]+=skVY[i]*dt;skZ[i]+=skVZ[i]*dt;
+    dummy.position.set(skX[i],skY[i],skZ[i]);
+    dummy.rotation.set(skL[i]*8,skL[i]*6,0);
+    dummy.scale.setScalar(max(0.01,skL[i]*2.0));
+    dummy.updateMatrix();
+    sparkIM.setMatrixAt(i,dummy.matrix);
+  }
+  sparkIM.instanceMatrix.needsUpdate=true;
+
+  const mobBack=innerWidth<innerHeight?2.2:0;
+  const cBack=6.3+mobBack,cUp=2.1+mobBack*0.25;
+  const shX=(Math.random()-0.5)*shakeAmp,shY=(Math.random()-0.5)*shakeAmp;
+  camera.position.set(
+    fx+sin(fYaw)*cBack+shX,
+    fy+cUp-sin(fPitch)*2.1+shY,
+    fz+cos(fYaw)*cBack
+  );
+  camera.lookAt(fx-sin(fYaw)*18, fy+sin(fPitch)*14-0.4, fz-cos(fYaw)*18);
+  const goalFov=58+clamp((fSpd-45)/35,0,1)*11+proxMeter*8;
+  if(abs(camera.fov-goalFov)>0.08){
+    camera.fov=lerp(camera.fov,goalFov,1-Math.exp(-5*dt));
+    camera.updateProjectionMatrix();
+  }
+  skyMesh.position.copy(camera.position);
+
+  drawHUD(dt);
+
+  renderer.clear();
+  composer.render();
+  renderer.clearDepth();
+  renderer.render(hudScene,hudCam);
+
+  if(!readySet){readySet=true;window.__ready=true;}
+}
+requestAnimationFrame(animate);
+</script></body></html>

@@ -17,32 +17,32 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 4 | wormhole | ☄ Wormhole | Ellis-wormhole ray tracing: a sphere showing a second lensed universe; fly through it (scroll/hold) and arrive on the other side; Interstellar vibe | S–M | shipped (2026-12-30) |
 | 5 | neon-city-drive | Neon Infinite City Drive | Endless instanced cyberpunk city, shader-lit windows, fog, bloom; drive/hover | S–M | shipped (2026-12-30) |
 | 6 | pulsar | ☄ Pulsar / Magnetar | Spinning neutron star, dipole magnetic field lines, sweeping lighthouse beams, pulse clicks sonified in sync; spin-up/glitch & magnetar flare on click | S | wip (2026-12-30, main chat) |
-| 7 | tiny-planet | Tiny Planet Walker | Spherical gravity walker, light stars to form constellations | S–M | queued (2026-12-30, main chat) |
+| 7 | tiny-planet | Tiny Planet Walker | Spherical gravity walker, light stars to form constellations | S–M | wip (2026-12-30, chat 5122d2a0) |
 | 8 | sun-surface | ☄ Living Star | Close-up star: granulation convection shader, limb darkening, prominence loops along magnetic arcs, click to trigger a flare + coronal mass ejection | M | wip (2026-12-30, main chat) |
 | 9 | cymatics | Cymatics Plate | Particles settle to Chladni nodal lines; frequency slider / mic | S | shipped (2026-12-30) |
 | 10 | galaxy-collision | ☄ Galaxy Collision | GPU restricted N-body (Toomre-style): two spiral galaxies merge with tidal tails/bridges; drag to aim the second galaxy, time scrub | M | shipped (2026-12-30) |
 | 11 | voxel-wrecker | Voxel Wrecker | Instanced voxel building, wrecking ball/rockets, debris + falling chunks | M | shipped (2026-12-30) |
 | 12 | gas-giant | ☄ Gas Giant | Jupiter-like flow-advected bands, Great-Red-Spot vortex, particle-shaded rings casting shadows, transiting moons; fly-by camera | M | wip (2026-12-30, main chat) |
-| 13 | seed-planet | Seed Planet Generator | Seeded noise planet, biomes, atmosphere rim, moons | M | queued (2026-12-30, main chat) |
+| 13 | seed-planet | Seed Planet Generator | Seeded noise planet, biomes, atmosphere rim, moons | M | wip (2026-12-30, chat 5122d2a0) |
 | 14 | supernova | ☄ Supernova | Star core collapse → flash → volumetric expanding shock shell → Crab-like filament remnant; click to detonate, scrub time | M | wip (2026-12-30, main chat) |
-| 15 | grass-field | Grass Field | 100k instanced blades, vertex-shader wind, bend around cursor/player | S–M | queued (2026-12-30, main chat) |
+| 15 | grass-field | Grass Field | 100k instanced blades, vertex-shader wind, bend around cursor/player | S–M | wip (2026-12-30, chat 5122d2a0) |
 | 16 | nebula-flight | ☄ Nebula Fly-through | Raymarched emission + dust clouds (Pillars-of-Creation palette), embedded young stars, free-fly camera | M | wip (2026-12-30, main chat) |
-| 17 | flight-sim | Vibe Flight Sim | Arcade flight model, procedural terrain/clouds, HUD, rings | M | queued (2026-12-30, main chat) |
+| 17 | flight-sim | Vibe Flight Sim | Arcade flight model, procedural terrain/clouds, HUD, rings | M | wip (2026-12-30, chat 5122d2a0) |
 | 18 | comet | ☄ Comet | Keplerian orbit speeding up at perihelion; ion tail anti-sunward + curved dust tail, coma glow, outgassing jets; drag to set orbit | S | wip (2026-12-30, main chat) |
-| 19 | ocean-boat | Gerstner Ocean + Boat | Sum-of-Gerstner waves, buoyant boat, foam, storm slider | M | queued (2026-12-30, main chat) |
+| 19 | ocean-boat | Gerstner Ocean + Boat | Sum-of-Gerstner waves, buoyant boat, foam, storm slider | M | wip (2026-12-30, chat 5122d2a0) |
 | 20 | eclipse | ☄ Total Eclipse | Moon slides over the sun: corona streamers, Baily's beads, diamond ring, sky darkens over a procedural landscape | S | wip (2026-12-30, main chat) |
-| 21 | hand-particles | Hand-Tracked Particles | MediaPipe Hands (CDN) push/pull particles; mouse fallback; builds on #2 | S–M | queued (2026-12-30, main chat) |
+| 21 | hand-particles | Hand-Tracked Particles | MediaPipe Hands (CDN) push/pull particles; mouse fallback; builds on #2 | S–M | wip (2026-12-30, chat 5122d2a0) |
 | 22 | aurora | ☄ Aurora | Curtains of aurora (ray-marched sheets) over a snowy procedural landscape, solar-wind strength control; view from orbit toggle | S–M | wip (2026-12-30, main chat) |
-| 23 | slow-roads | Slow Roads Lite | Endless noise terrain + spline road, relaxing drive | M | queued (2026-12-30, main chat) |
+| 23 | slow-roads | Slow Roads Lite | Endless noise terrain + spline road, relaxing drive | M | wip (2026-12-30, chat 5122d2a0) |
 | 24 | binary-accretion | ☄ Binary Mass Transfer | Roche-lobe overflow stream spiralling onto a white dwarf's accretion disk; accumulate → nova flash | M | wip (2026-12-30, main chat) |
-| 25 | sdf-tiny | Tiny SDF Demo (≤2 KB) | Golfed raymarch scene: soft shadows, domain repetition | S | queued (2026-12-30, main chat) |
-| 26 | tank-arena | Tank Arena | Primitive tanks, bouncing shells, destructible crates, bots | S–M | queued (2026-12-30, main chat) |
-| 27 | mesh-slicer | Mesh Slicer | Swipe to slice meshes along a plane, cap & separate halves | M–L | queued (2026-12-30, main chat) |
-| 28 | domino-chain | Domino / Marble Chain | Chain reaction physics (custom solver or cannon-es CDN) | M | queued (2026-12-30, main chat) |
-| 29 | capybara-delivery | Capybara Delivery | Cozy low-poly town delivery loop with timer | M | queued (2026-12-30, main chat) |
-| 30 | clay-boulder | Clay Terrain + Boulder | Sculpt terrain, boulder rolls along slope | M | queued (2026-12-30, main chat) |
-| 31 | island-god | Island God Game | Hex island reshaped by choice cards | M | queued (2026-12-30, main chat) |
-| 32 | mini-rts | Mini RTS (cut scope) | Select/move units, gather, one bot | L | queued (2026-12-30, main chat) |
+| 25 | sdf-tiny | Tiny SDF Demo (≤2 KB) | Golfed raymarch scene: soft shadows, domain repetition | S | wip (2026-12-30, chat 5122d2a0) |
+| 26 | tank-arena | Tank Arena | Primitive tanks, bouncing shells, destructible crates, bots | S–M | wip (2026-12-30, chat 5122d2a0) |
+| 27 | mesh-slicer | Mesh Slicer | Swipe to slice meshes along a plane, cap & separate halves | M–L | wip (2026-12-30, chat 5122d2a0) |
+| 28 | domino-chain | Domino / Marble Chain | Chain reaction physics (custom solver or cannon-es CDN) | M | queued (2026-12-30, chat 5122d2a0) |
+| 29 | capybara-delivery | Capybara Delivery | Cozy low-poly town delivery loop with timer | M | queued (2026-12-30, chat 5122d2a0) |
+| 30 | clay-boulder | Clay Terrain + Boulder | Sculpt terrain, boulder rolls along slope | M | queued (2026-12-30, chat 5122d2a0) |
+| 31 | island-god | Island God Game | Hex island reshaped by choice cards | M | queued (2026-12-30, chat 5122d2a0) |
+| 32 | mini-rts | Mini RTS (cut scope) | Select/move units, gather, one bot | L | queued (2026-12-30, chat 5122d2a0) |
 | 33 | scale-zoom | ☄ Ocean Floor → Black Hole | Powers-of-ten scroll journey reusing black-hole / seed-planet / ocean / nebula | L | wip (2026-12-30, main chat) |
 | 34 | shadow-play | Shadow Play | Shadowmatic-style puzzle: rotate a procedurally generated abstract sculpture under a spotlight until its shadow snaps into a recognisable silhouette; seeded levels | S–M | shipped (2026-12-30) |
 | 35 | jelly-lab | Jelly Lab | Soft-body (Verlet + pressure/shape-matching) jelly creatures you poke, squish, fling and stack; wobbly shading, squelch audio | M | shipped (2026-12-30) |
@@ -94,7 +94,7 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 79 | wfc-cliff-town | Terracotta Tide | Townscaper-style constraint-solved coastal cliff town builder: click to snap arches, domes, stairs, awnings, lanterns & gulls over sunlit sea | M | wip (2026-12-30) |
 | 80 | lenia-nca | Self-Healing Coral | Continuous Lenia / Neural Cellular Automata living organism you can slice/damage and watch regenerate itself in 3D | M | wip (2026-12-30) |
 | 81 | biolum-jellyfish | Abyssal Medusae | Translucent pulsing jellyfish with subsurface bell scatter, Verlet tentacles, marine snow & volumetric ocean god-rays | S–M | queued (2026-12-30, main chat) |
-| 82 | ghibli-meadow | Wind Meadow | 100k GPU-instanced wind-rippling grass blades, rolling cloud shadows, wildflowers & cursor parting | S–M | queued (2026-12-30, main chat) |
+| 82 | ghibli-meadow | Wind Meadow | 100k GPU-instanced wind-rippling grass blades, rolling cloud shadows, wildflowers & cursor parting | S–M | queued (2026-12-30, chat 5122d2a0) |
 | 83 | neural-reef | Neural Abyss | Evolving CTRNN artificial-life reef inside a GPU wave-caustics glass aquarium with clickable live firing Brain X-Ray HUD | M | shipped (2026-12-30) |
 | 84 | ik-strider | Obsidian Strider | Zero-keyframe 3-DOF analytical IK 8-legged biomechanical spider climbing sculpted stone ruins & arches with live IK gait telemetry | M | shipped (2026-12-30) |
 | 85 | ferrofluid-lab | Ferrofluid Studio | 14 KB raymarched SDF magnetic liquid metal: conformal 3D Rosensweig spikes, necking orbiting droplets, thin-film bismuth, dual-pole & mic FFT | S–M | shipped (2026-12-30) |
@@ -103,11 +103,11 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 88 | kinetic-orchestra | Kinetic Polyphony | Procedural 3D marble-and-pendulum Euclidean rhythm music machine with physical bounces, WebAudio chimes & live chord evolution | S–M | queued (2026-12-30, main chat) |
 
 ### 2026-12-30 Atelier Beauté Series (Luxury Beauty + Low-Memory Three.js)
-| 89 | parfum-atelier | Maison Lumière | Bespoke crystal parfum atelier: 3 procedural crystal flacons, sloshing Beer-Lambert elixir, 2D chromatic caustics, press-to-spray gossamer mist & petals, Top/Heart/Base accord composer | M | shipped (2026-12-30) |
-| 90 | velvet-swatch | Atelier Teint | Tactile 3D impasto cosmetics studio: dual 512×512 FBO height+finish marbling, 3D gold spatula, 5 luxury finishes (velvet matte, mirror lacquer, duochrome pearl, Voronoi diamond mica, foil), 3 slabs & 4 lamps | M | shipped (2026-12-30) |
-| 91 | pearl-serum | Éclat Elixir | 12.1 KB / 2-triangle pure-GLSL raymarched skincare studio: borosilicate glass dropper pipette, 14 chromatic-dispersed serum metaballs, 7 magnified iridescent nacre pearls & fluted glass caustics | S–M | shipped (2026-12-30) |
-| 92 | silk-bloom | Fleur de Soie | Procedural crystal-glass orchid & peony bloom unfurling with anisotropic liquid-silk ribbons & refractive morning dew caustics | S–M | queued (2026-12-30, main chat) |
-| 93 | chroma-vanity | L'Atelier Lumière | AI seasonal color-harmony & lighting vanity mirror: interactive porcelain bust/prism under 2700K–6500K studio lighting testing lip, blush & highlighter undertones in real time | M | queued (2026-12-30, main chat) |
+| 89 | parfum-atelier | Maison Lumière | Bespoke crystal parfum atelier: 3 procedural crystal flacons, sloshing Beer-Lambert elixir, 2D chromatic caustics, press-to-spray gossamer mist & petals, accord composer & `?monogram=` gold crest engraving | M | shipped (2026-12-30) |
+| 90 | velvet-swatch | Atelier Teint | Tactile 3D impasto cosmetics studio: dual 512×512 FBO height+finish marbling, 3D gold spatula, 5 luxury finishes (velvet matte, mirror lacquer, duochrome pearl, Voronoi diamond mica, foil), 3 slabs, 4 lamps & PNG flat-lay export | M | shipped (2026-12-30) |
+| 91 | pearl-serum | Éclat Elixir | 12.8 KB / 2-triangle pure-GLSL raymarched skincare studio: borosilicate glass dropper pipette, 14 chromatic-dispersed serum metaballs, 7 iridescent nacre pearls, fluted caustics & spa breath/live mic FFT pulse | S–M | shipped (2026-12-30) |
+| 92 | silk-bloom | Fleur de Soie | Procedural crystal-glass peony, orchid & camellia blooming amidst real-time Catmull-Rom Verlet anisotropic silk ribbons, refractive dewdrops & floor caustics | S–M | shipped (2026-12-30) |
+| 93 | chroma-vanity | L'Atelier Lumière | AI seasonal color-harmony & analytical 2700K–6500K Kelvin vanity studio: sculpted Parisian couture bust, arched gold LED mirror, 6 inclusive skin tones & embossed 3D cosmetic compacts | M | shipped (2026-12-30) |
 
 ### 2026-12-30 Cozy Auto-Adapting & Browser-AI Wave (r/threejs + Vibe Jam + r/aigamedev Research)
 | 94 | glade-craft | Sunlit Glade | Tiny Glade-inspired auto-adapting diorama: curved stone walls, flared conical towers, paths auto-carving vaulted pitched lantern archways & pond footbridges, 18k wind grass, sheep, 4 moods & Moebius ink | M | shipped (2026-12-30) |
@@ -115,8 +115,9 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 96 | crystal-chime | Chromatic Glass Loom | Maxime Heckel dispersion glass + Codrops glass xylophone: drop glowing marbles onto tuned refractive crystal plates & curved rails generating real-time Karplus-Strong harmonies & floor caustics | S–M | queued (2026-12-30, main chat) |
 | 97 | bonsai-garden | Living Zen Bonsai | Procedural L-system miniature bonsai tree you prune, wire-bend & water in a sunlit tokonoma alcove with falling autumn maple leaves & rakeable Zen sand ripples | S–M | queued (2026-12-30, main chat) |
 | 98 | paper-origami | Kinetic Origami | Real-time rigid-fold geometry simulation (Miura-ori, crane, tessellations) in warm tactile washi paper with crisp directional shadows, crease-slider & custom fold patterns | S–M | queued (2026-12-30, main chat) |
-| 99 | datamosh-sculpture | Signal Drift | Codrops-inspired real-time 3D motion-vector datamosh & shape-aware ASCII renderer toggleable over a rotating classical marble bust & kinetic ribbons | S–M | queued (2026-12-30, main chat) |
+| 99 | datamosh-sculpture | Signal Drift | Codrops-inspired real-time 3D motion-vector datamosh & shape-aware ASCII renderer toggleable over a rotating classical marble bust & kinetic ribbons | S–M | queued (2026-12-30, chat 5122d2a0) |
 | 100 | neural-abyss | Pelagic Neural Abyss | Bioluminescent deep-sea CTRNN neuroevolution cathedral: translucent obsidian-glass Mantas, Eels & Ctenophores with 6 pulsing dorsal ganglia, holographic sonar lure & live Brain Inspector | M | shipped (2026-12-30) |
 | 101 | ferrofluid-synth | Ferrofluid Sculpture | 15.3 KB raymarched SDF magnetic liquid-metal studio: radially-fanned hexagonal Rosensweig cone forest, magnetic air-gap probe, Obsidian/Mercury/Bismuth/Gold fluids & sub-bass EM synth | S–M | shipped (2026-12-30) |
 | 102 | koi-caustics | Koi & Caustics Sanctuary | GPGPU shallow-water Kyoto Koi pond: 512² Snell-refracted RGB Jacobian caustics, two-pass refractive crystal water, 11 spine-kinematic Koi with 3-lobe & lily-pad shadows, Karesansui raked gravel & moonlit Toro lanterns | M | shipped (2026-12-30) |
 | 103 | koi-sanctuary | Koi Sanctuary | Kyoto temple koi & rain sanctuary: 256² GPU wave-equation refraction, wave-lensed chromatic caustics, 14 Nishikigoi with analytical floor shadows, bamboo shishi-odoshi, floating paper lanterns & 4 moods | M | shipped (2026-12-30) |
+| 104 | velvet-nail | Nacre Magnétique | Interactive 3D magnetic cat-eye & velvet-glass gel nail studio: 512² magnetic dipole FBO, 3-stratum optical parallax velvet shader, 3D gold bar magnet wand, 5 magnetic jewel shades & 365nm UV Cure beam | S–M | shipped (2026-12-30) |

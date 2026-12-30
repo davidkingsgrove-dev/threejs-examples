@@ -36,6 +36,7 @@
 <div class="ui" aria-label="Éclat Elixir Pearl Serum Controls">
   <div class="top-actions">
     <button id="btnForm" class="pill" type="button" title="Switch suspension geometry (F)">Cluster</button>
+    <button id="btnPulse" class="pill" type="button" title="Toggle heartbeat breath or live mic pulse (P)">Pulse</button>
     <button id="btnMute" class="pill" type="button" title="Toggle WebAudio chimes (M)">Sound</button>
     <button id="btnReset" class="pill" type="button" title="Reset elixir (R)">Reset</button>
   </div>
@@ -103,6 +104,8 @@ const state = {
   darkMix: 0,
   pipettePulse: 0,
   rippleEnergy: 0.25,
+  pulseMode: 0, // 0 = Calm, 1 = Spa Heartbeat Breath, 2 = Live Mic FFT
+  pulseAmp: 0,
   pointerWorld: new THREE.Vector3(0, 0, 0),
   pointerActive: 0,
   camYaw: 0, camPitch: 0
@@ -571,9 +574,35 @@ function releasePipetteDrop() {
 
 const elBtns = [...document.querySelectorAll('#elixirBar [data-el]')];
 const btnForm = document.getElementById('btnForm');
+const btnPulse = document.getElementById('btnPulse');
 const btnMute = document.getElementById('btnMute');
 const btnReset = document.getElementById('btnReset');
 const btnDrop = document.getElementById('btnDrop');
+
+let micStream = null, micAnalyser = null, micBins = null;
+function stopMic() {
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  micAnalyser = null; micBins = null;
+}
+async function cyclePulseMode() {
+  state.pulseMode = (state.pulseMode + 1) % 3;
+  stopMic();
+  if (state.pulseMode === 2) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !AC) throw 0;
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new AC();
+      const src = ctx.createMediaStreamSource(micStream);
+      micAnalyser = ctx.createAnalyser(); micAnalyser.fftSize = 128;
+      src.connect(micAnalyser);
+      micBins = new Uint8Array(micAnalyser.frequencyBinCount);
+    } catch {
+      state.pulseMode = 1; // Graceful fallback to rhythmic spa heartbeat breath
+    }
+  }
+  syncUI(); hudDirty = true;
+}
 
 function setElixir(idx, silent = false) {
   state.elixirIdx = ((idx % ELIXIRS.length) + ELIXIRS.length) % ELIXIRS.length;
@@ -586,6 +615,8 @@ function setElixir(idx, silent = false) {
 function syncUI() {
   elBtns.forEach((b, i) => b.classList.toggle('active', i === state.elixirIdx));
   btnForm.textContent = FORMS[state.formIdx];
+  btnPulse.textContent = state.pulseMode === 0 ? 'Pulse' : (state.pulseMode === 1 ? 'Breath' : 'Mic Live');
+  btnPulse.classList.toggle('active', state.pulseMode > 0);
   btnMute.textContent = state.muted ? 'Muted' : 'Sound';
   btnMute.classList.toggle('active', state.muted);
 }
@@ -594,8 +625,9 @@ syncUI();
 elBtns.forEach(b => b.addEventListener('click', () => setElixir(+b.dataset.el)));
 btnDrop.addEventListener('click', () => releasePipetteDrop());
 btnForm.addEventListener('click', () => { state.formIdx = (state.formIdx + 1) % FORMS.length; syncUI(); hudDirty = true; state.rippleEnergy = 0.5; });
+btnPulse.addEventListener('click', () => { cyclePulseMode(); });
 btnMute.addEventListener('click', () => { state.muted = !state.muted; syncUI(); });
-btnReset.addEventListener('click', () => { state.formIdx = 0; setElixir(0, true); state.hintTimer = 6; hudDirty = true; });
+btnReset.addEventListener('click', () => { state.formIdx = 0; state.pulseMode = 0; stopMic(); setElixir(0, true); state.hintTimer = 6; hudDirty = true; });
 
 // ---------- Pointer, Touch & Keyboard Interaction ----------
 let downX = 0, downY = 0, pointerDown = false;
@@ -629,8 +661,9 @@ window.addEventListener('keydown', e => {
   if (k === ' ') { e.preventDefault(); releasePipetteDrop(); }
   else if (k >= '1' && k <= '4') setElixir(+k - 1);
   else if (k === 'f') { state.formIdx = (state.formIdx + 1) % FORMS.length; syncUI(); hudDirty = true; }
+  else if (k === 'p') { cyclePulseMode(); }
   else if (k === 'm') { state.muted = !state.muted; syncUI(); }
-  else if (k === 'r') { state.formIdx = 0; setElixir(0, true); state.hintTimer = 6; hudDirty = true; }
+  else if (k === 'r') { state.formIdx = 0; state.pulseMode = 0; stopMic(); setElixir(0, true); state.hintTimer = 6; hudDirty = true; }
 });
 
 function handleResize() {
@@ -685,6 +718,19 @@ function animate(now) {
   state.rippleEnergy = Math.max(0.14, state.rippleEnergy * Math.exp(-dt * 1.4));
   state.pointerActive *= Math.exp(-dt * 1.8);
 
+  // Rhythmic spa heartbeat breath OR live WebAudio microphone FFT pulse!
+  let targetPulse = 0;
+  if (state.pulseMode === 1) {
+    const cyc = (elapsed * 1.1) % 1.0; // ~66 BPM organic lub-dub breath
+    targetPulse = Math.exp(-Math.pow((cyc - 0.16) * 11, 2)) * 0.92 + Math.exp(-Math.pow((cyc - 0.34) * 13, 2)) * 0.58;
+  } else if (state.pulseMode === 2 && micAnalyser && micBins) {
+    micAnalyser.getByteFrequencyData(micBins);
+    let s = 0; for (let i = 0; i < 16; i++) s += micBins[i];
+    targetPulse = clamp(s / (16 * 150), 0, 1.1);
+  }
+  state.pulseAmp = lerp(state.pulseAmp, targetPulse, 1 - Math.exp(-dt * 10));
+  const pScale = 1.0 + state.pulseAmp * 0.24;
+
   // Simulate 14 zero-gravity coalescing liquid-glass droplets (centered gracefully beneath the glass pipette!)
   const clusterY = (innerWidth / Math.max(innerHeight, 1)) < 0.8 ? -0.10 : -0.22;
   for (let i = 0; i < DROP_COUNT; i++) {
@@ -692,7 +738,7 @@ function animate(now) {
     const ph = d.phase;
     if (state.formIdx === 0) {
       // Cluster: organic breathing central serum jewel orbited by satellite droplets
-      const ring = i === 0 ? 0.0 : (i < 6 ? 0.54 : 1.02);
+      const ring = (i === 0 ? 0.0 : (i < 6 ? 0.54 : 1.02)) * pScale;
       const a = ph + elapsed * (i % 2 === 0 ? 0.36 : -0.28);
       tmpTarget.set(
         Math.cos(a) * ring + Math.sin(elapsed * 0.8 + ph) * 0.15,
@@ -702,13 +748,13 @@ function animate(now) {
     } else if (state.formIdx === 1) {
       // Crown: floating couture ring halo
       const a = (i / DROP_COUNT) * TAU + elapsed * 0.32;
-      const ring = i === 0 ? 0.0 : 0.92 + Math.sin(elapsed * 1.2 + ph) * 0.11;
+      const ring = (i === 0 ? 0.0 : 0.92 + Math.sin(elapsed * 1.2 + ph) * 0.11) * pScale;
       tmpTarget.set(Math.cos(a) * ring * 1.15, clusterY + Math.sin(a) * ring * 0.70, Math.sin(a * 2.0 + elapsed) * 0.25);
     } else {
       // Cascade: graceful double-helix serum ribbon
       const f = (i / (DROP_COUNT - 1)) * 2 - 1;
       const a = f * 3.8 + elapsed * 0.85;
-      tmpTarget.set(Math.sin(a) * 0.86, clusterY - f * 0.88, Math.cos(a) * 0.40);
+      tmpTarget.set(Math.sin(a) * 0.86 * pScale, clusterY - f * 0.88, Math.cos(a) * 0.40 * pScale);
     }
 
     if (d.falling) {
@@ -774,7 +820,7 @@ function animate(now) {
   uniforms.uCamRot.value.set(state.camYaw, state.camPitch);
   const basePipY = (innerWidth / Math.max(innerHeight, 1)) < 0.8 ? 1.56 : 1.06;
   uniforms.uPipetteY.value = basePipY - state.pipettePulse * 0.12;
-  uniforms.uRipple.value = state.rippleEnergy;
+  uniforms.uRipple.value = clamp(state.rippleEnergy + state.pulseAmp * 0.65, 0, 1.35);
 
   renderer.clear();
   renderer.render(scene, cam);
