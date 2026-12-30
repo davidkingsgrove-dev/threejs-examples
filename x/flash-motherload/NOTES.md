@@ -1,0 +1,91 @@
+# Motherload (`flash-motherload`)
+
+## Brief (Change / Preserve / Proof)
+- **Change (owned paths)**: Create `x/flash-motherload/index.html` and `x/flash-motherload/NOTES.md` only. Faithful replica + modern 2.5D lit 3D Martian cutaway diorama facelift of the classic Flash game *Motherload* (XGen Studios / Miniclip, 2004). Single self-contained HTML file, no build step, Three.js `0.188.0` via jsDelivr import map, zero external media assets.
+- **Preserve**: Strict parallel-run isolation — do NOT modify `experiences.json`, `docs/*`, root `index.html`, `AGENTS.md`, `tools/`, or any other `x/*` folder. Do NOT run git or `agentapi` commands.
+- **Proof**:
+  1. Stage 1 non-`?demo` Playwright audit (`channel: 'chrome'`, real keyboard/mouse/touch controls, `1280x720` and `390x844`) explicitly verifying every original-behaviour invariant below and inspecting screenshots.
+  2. Stage 2 `node tools/capture.mjs flash-motherload --seconds 14` (exit 0, 0 console errors, >= 55 fps, htmlGzip <= 30 KB), visually inspecting `tmp/review/flash-motherload_*.jpg`, `media/flash-motherload.jpg`, and non-`?demo` screenshots.
+
+## Inspiration / Classic Reference
+- **Original**: *Motherload* (XGen Studios / Miniclip, 2004).
+- **Signature feel**: Risk-reward vertical shaft planning driven by one unforgiving rule — **you cannot drill upward**. Hovering retro-yellow mining pod on a scrollable Mars geological cross-section; 4 surface outposts (`Fuel Station`, `Mineral Processor`, `Upgrade Shop`, `Repair Bay`); escalating depth-tiered ores (`Ironium` -> `Diamond`) with rising weights and values; impassable boulders, molten lava pockets, explosive gas pockets, and velocity-based fall damage unless braking with the jetpack.
+
+## Original-Behaviour Invariant Checklist
+- [x] **Controls & NO upward drilling**: `A`/`D` (or Left/Right) move and drill sideways (grounded); `S` (or Down) drill downward; `W`/Up/Space jetpack fly UP — **solid blocks above stop the pod and NEVER drill/break**.
+- [x] **4 authentic surface buildings** (park/touch above bay to interact; auto-open clean panel positioned above the pod so the vehicle stays visible):
+  1. **Fuel Station** (refuel at `$2/L`)
+  2. **Mineral Processor** (auto-sells all cargo immediately on touch with `+$` popup + ore breakdown card)
+  3. **Upgrade Shop** (`Drill`, `Hull`, `Engine`, `Fuel Tank`, `Cargo Bay`, `Radiator` — 5 real tiered upgrades visibly improving stats & pod geometry!)
+  4. **Repair Bay** (repair Hull at `$15/HP`)
+- [x] **Depth-tiered ores** (`Ironium` -> `Bronzium` -> `Silverium` -> `Goldium` -> `Platinum` -> `Einsteinium` -> `Emerald` -> `Ruby` -> `Diamond`) with escalating `$` values (`$30` -> `$100,000`) & weights (`10 kg` -> `70 kg`). Cannot overload beyond Cargo Bay capacity.
+- [x] **Classic hazards**:
+  - Impassable **Boulders** (cannot be drilled from any side; must route around).
+  - **Lava Pockets** (animated magma blocks dealing hull heat damage mitigated by Radiator upgrade; drained cavities leave glowing hot pools).
+  - **Gas Pockets** (explosive blast at depth causing heavy hull damage + upward knockback).
+  - **Velocity-based Fall Damage** (dropping fast onto solid ground damages Hull unless braking with jetpack).
+- [x] **Fuel / Hull / Cargo tension**: Low-fuel pulsing beacon + HUD warning + WebAudio beep below 25%, Rescue (`-$100` when stranded out of fuel) / Game-Over overlay, `R` restart without reload, `localStorage` best earnings persistence (`flash_motherload_best_v1`).
+- [x] **Experience contract**: `?demo` autopilot drills down starter seam (`Ironium`, `Bronzium`, `Goldium`), dodges Boulder `(6, 3)`, drills down `col 7` (`Silverium`, `Goldium`, exact `70/70 kg`), routes back left into open `col 6` shaft (obeying no-upward-drilling rule!), blasts up with glowing plasma jets, auto-sells at Mineral Processor (`+$690`), descends cleanly with thruster braking, grabs `Emerald ($5,000)` right beside blazing Lava Pockets & Gas Pocket orb within 14 s; `window.__ready = true`; HUD drawn inside WebGL canvas; mouse + keyboard + responsive `390x844` touch controls; `M` mute; DPR <= 2; resize-safe; 0 console errors; >= 55 fps.
+
+## Original Behaviour Audit
+Non-`?demo` Playwright audit (`channel: 'chrome'`, real keyboard/mouse/touch inputs at `1280x720` and `390x844`, `0` console errors, `0` warnings):
+
+1. **Clean spawn & frame-1 stability** — **PASS (after fixing negative `dt` bug)**:
+   - Initial v1 audit found `podY = -0.066` / `podX = 6.66` on frame 1 because `setAnimationLoop(now)` timestamp preceded `last = performance.now()`, producing negative `dt`. Fixed with `clamp((now - last) / 1000, 0, 0.04)`. Re-verified `podX: 6.5, podY: 0.34, depthM: 0, hull: 100, fuel: 100`.
+2. **Ores depth-tier hierarchy** — **PASS**: `9` ores (`Ironium,Bronzium,Silverium,Goldium,Platinum,Einsteinium,Emerald,Ruby,Diamond`), strictly escalating values (`$30 -> $100,000`) & weights (`10 -> 70 kg`).
+3. **Starter drill & impassable Boulder** — **PASS**: Drilled `(6,0)-(6,2)` (`Ironium`, `Bronzium`, `Goldium` = `40 kg`), hit Boulder `(6,3)` twice (`bouldersBlocked: 2`, `boulderIntact: true`, `stoppedAbove: true` at `podY: -2.66`).
+4. **Cannot drill upward (critical invariant)** — **PASS**: After sideways-drilling right to `(7,2)`, holding `KeyW` into solid `(7,1)` clamped `podY` at `-2.34`, `beforeType: 1 === afterType: 1`, `upBlocksHit: 1`.
+5. **Cargo capacity enforcement** — **PASS**: Grabbed `Silverium` + `Goldium` -> exact `70/70 kg` (`5` items), did not overload when drilling `(7,5)` `Ironium`.
+6. **4 surface buildings** — **PASS**:
+   - **Mineral Processor (`SELL`)**: Auto-sold `70 kg` for `+$690` (`cargoKg: 0`, `cash: 740`, `totalEarned: 690`, `localStorage` `flash_motherload_best_v1 = "690"`).
+   - **Fuel Station (`FUEL`)**: Auto-opened, clicked `FILL`, refueled `69.99 -> 100 L` (`cash: 740 -> 679.98`).
+   - **Upgrade Shop (`SHOP`)**: Auto-opened (after jetpacking over open shaft `col 6`), bought `Fuel Tank LV.1` (`$350`), `maxFuel: 100 -> 160`, `cash: 740 -> 390`.
+   - **Repair Bay (`REPAIR`)**: Auto-opened after fall damage, clicked `FULL`, repaired `hull: 74 -> 100 HP`, `cash: 490 -> 100` (`26 HP * $15 = $390` exact).
+7. **Classic hazards** — **PASS (after fixing `lavaMat` GLSL newline bug)**:
+   - Initial v1 `lavaMat` vertex shader placed `#ifdef USE_INSTANCING` inline after `;`, causing WebGL compile errors (lava blocks invisible despite dealing damage). Fixed preprocessor newlines -> blazing animated molten magma pockets + `0` WebGL warnings/errors.
+   - **Fall damage**: Unbraked drop down open shaft -> `fallHits: 2`, `lastFallDmg: 64`, `hull: 17`.
+   - **Lava pocket**: Drilled `(6,11)` -> `lavaHits: 1`, `lastLavaDmg: 28`, hull dropped to `0` (`MELTED IN LAVA` game-over).
+   - **Gas pocket**: Drilled `(6,15)` -> `gasHits: 1`, `lastGasDmg: 48`, upward knockback impulse verified.
+8. **Restart (`R`), Mute (`M`), `localStorage`, & Mobile `390x844` Touch** — **PASS**:
+   - `KeyR` cleanly restored `podY: 0.34, depthM: 0, cash: 50, hull: 100` while preserving `bestEarnings >= 690`. `KeyM` toggled `muted: true`.
+   - `390x844` portrait touch viewport displayed D-pad/JET controls (`touchVisible: true`), pointerdown/up on `#tDown` drilled `podY: 0.34 -> -2.342` (`cargoAfter: 20 kg`).
+
+## Review & Polish Log
+### Stage 1 Facelift & Bug-Fix Pass (from initial audit screenshots)
+- Fixed `lavaMat` GLSL `#ifdef` newline syntax error, negative frame-1 `dt` clamp, and `backWall` top edge (`y = -ROWS * 0.5 - 2.02` so it sits flush with `y = 0` rather than sticking up behind buildings).
+- Eliminated white-hot HDR bloom blowout on pod & buildings (`bloomPass` threshold `1.12 -> 1.32`, strength `0.28 -> 0.20`, softened `podLight`, toned building hulls to `#9c8e84`, restrained sun disk glare).
+- Upgraded `headBeam` from flat triangle cone to custom GLSL soft axial+radial volumetric light shader.
+- Changed `soil` blocks to flush `0.992` cubes with baked bevel borders in `soilTex` (zero uneven seam aliasing).
+- Moved `#ui` bay panels to `align-items: flex-start; padding-top: 66px` so the yellow pod stays visible beneath open shop modals.
+
+### Stage 2 Capture & Polish Pass 1
+- **Critique**: Initial 14s capture (`58.7 fps`, `30.9 KB` gzip) looked great on all 4 frames, but: (a) demo slammed `-19 HULL FALL` on the Boulder when plunging back down, (b) demo triggered `CARGO FULL!` instead of grabbing `Emerald` at `(7,12)`, (c) deep strata needed living molten underglow from nearby Lava blocks and a vertical depth indicator for instant scale, and (d) `htmlGzip` sat slightly above the 30 KB target.
+- Added **dynamic nearest-Lava flickering `PointLight`** + rising magma ember sparks from visible lava cavities.
+- Added **minimalist vertical Strata Depth Radar** (right margin on desktop showing Ochre/Terracotta/Basalt/Mantle bands + pod dot).
+- Added **soft toxic lime additive halo** around Gas Pocket orbs and extra service-bay lighting/trim on `SHOP`.
+- Tuned starter deep seam (`(7,10)` plain dirt, `(7,11)` Silverium 10kg, `(8,11)` Platinum gleaming beside shaft, `(7,12)` Emerald 50kg -> clean `60/70 kg`!) and ace-pilot braking in `demoStage 7`.
+
+### Stage 2 Polish Pass 2 (Final)
+- Strengthened popup outline (`lineWidth: 4.6`, raised spawn `wy + 0.62`) so `+Emerald ($5000)` stays razor-sharp against blazing lava blocks.
+- Added dark pill backing behind the Depth Radar `XXm` readout.
+- Losslessly trimmed pure whole-line comments & leading indentation (`node --check` verified): **`htmlGzip`: `31,837 -> 27,522` bytes (`26.9 KB` gzip!)**.
+- Final capture: `ok: true`, `fps: 58.6`, `readyMs: 2729`, `bytes: 90690`, `htmlGzip: 27522`, `errors: []`, `warnings: []`, `mp4Bytes: 2813349`, `gifBytes: 3487746`.
+- Final non-`?demo` Playwright regression check: `0` errors, `0` warnings, all verified invariants **PASS**.
+
+### Final Rubric Scores
+- **Hook in 5 s**: 4.7 / 5 (crisp Mars surface vista with Phobos & 4 glowing outposts -> drilling gold vein -> hitting Boulder -> jetpack ascent with twin cyan flames!).
+- **Feel / juice**: 4.6 / 5 (spinning fluted drill cone, roll tilt, soft volumetric headlight, rock-chip bursts, dynamic molten lava underglow & embers, screen shake, hitstop, cash bursts, full procedural WebAudio drill/jetpack/ore/cash/lava/gas/fall/beep SFX).
+- **Clarity**: 4.7 / 5 (canvas HUD telemetry bar, bay prompts, depth radar, fading 1-line controls hint emphasizing no-upward-drilling, distinct crystal silhouettes per ore tier, responsive `390x844` touch controls).
+- **Performance / robustness**: 4.8 / 5 (`58.6 fps`, `26.9 KB` gzip, `0` errors, `0` warnings, DPR <= 2, resize-safe, verified desktop + mobile).
+- **Craft**: 4.7 / 5 (rich ochre->terracotta->basalt->mantle geological diorama, procedural sedimentary textures, animated GLSL magma blocks, clean retro-sci-fi pod & surface buildings, selective HDR bloom).
+- **Average**: **4.7 / 5.0** — status: **`shipped`**.
+
+## Interesting Techniques / Discoveries
+- **First-frame negative `dt` in `setAnimationLoop`**: On Chrome, the initial vsync `now` timestamp passed into `setAnimationLoop(now)` can precede `performance.now()` recorded just before starting the loop, yielding negative `dt` (~`-0.02s`). Always clamp `dt = clamp((now - last) / 1000, 0, 0.04)` so gravity cannot push grounded players through the floor on frame 1.
+- **GLSL preprocessor newlines on `ShaderMaterial`**: `#ifdef USE_INSTANCING` and `#endif` must start on separate lines; placing `#ifdef` inline after `;` fails shader compilation.
+- **Single reused nearest-hazard `PointLight`**: Tracking the closest `LAVA` tile within 7 units with one `PointLight` yields dramatic flickering molten underglow on both rock walls and the pod at zero extra shader cost.
+
+## What to Try Next
+- Add the classic Motherload **Mr. Natas / Satan boss** encounter at the bottom of the Molten Mantle (`1024 m`)!
+- Add purchasable **Dynamite / C4** (`X`) & **Teleporter** (`Q`) / **Spare Fuel Tank** consumables for late-game deep runs.
+- Add `?seed=` share pill or subtle ambient Mars wind bed when unmuted on the surface.

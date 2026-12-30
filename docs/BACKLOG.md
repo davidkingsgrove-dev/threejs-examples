@@ -81,8 +81,8 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 68 | flash-bloons-td | 🕹 Bloons TD | Authentic bloon layer hierarchy (Lead/Black/White/Ceramic), 5 classic towers, upgrades, sell & target modes on a 3D meadow diorama | M | shipped (2026-12-30) |
 | 69 | flash-worlds-hardest | 🕹 World's Hardest Game | Zero-inertia dodge maze, deterministic blue spheres, checkpoints, coins & instant respawn in a sleek glass-ceramic 3D diorama | S–M | shipped (2026-12-30) |
 | 70 | flash-line-rider | 🕹 Line Rider | 3-line Verlet sled & ragdoll physics (Blue/Red boost/Green scenery) extruded into a glowing alpine 3D sketchbook with scarf physics | M | shipped (2026-12-30) |
-| 71 | flash-age-of-war | 🕹 Age of War | 5-era base tug-of-war (Stone→Future), turrets, unit queue & era specials with evolving stylized 2.5D battlefield facelift | M | wip (2026-12-30, main chat) |
-| 72 | flash-crush-castle | 🕹 Crush the Castle | Authentic 2-click timing trebuchet siege, Wood/Stone/Glass castles, 4 ammo types & royals in a painterly 3D medieval hillside | M | wip (2026-12-30, main chat) |
-| 73 | flash-run-tunnel | 🕹 Run | Auto-run space tunnel with 90° gravity-flip walls, crumbling orange tiles, variable jump & Infinite Mode in a nebula sci-fi corridor | S–M | wip (2026-12-30, main chat) |
-| 74 | flash-motherload | 🕹 Motherload | Mars underground digging sim (cannot drill up!), 4 surface bays, depth ores, hazards & fall damage in a lit 2.5D geological diorama | M | wip (2026-12-30, main chat) |
-| 75 | flash-qwop | 🕹 QWOP | 4-muscle Q/W/O/P Olympic ragdoll runner, 50m hurdle & sand pit in a floodlit 3D twilight Olympic stadium | M | wip (2026-12-30, main chat) |
+| 71 | flash-age-of-war | 🕹 Age of War | 5-era base tug-of-war (Stone→Future), turrets, unit queue & era specials with evolving stylized 2.5D battlefield facelift | M | shipped (2026-12-30) |
+| 72 | flash-crush-castle | 🕹 Crush the Castle | Authentic 2-click timing trebuchet siege, Wood/Stone/Glass castles, 4 ammo types & royals in a painterly 3D medieval hillside | M | shipped (2026-12-30) |
+| 73 | flash-run-tunnel | 🕹 Run | Auto-run space tunnel with 90° gravity-flip walls, crumbling orange tiles, variable jump & Infinite Mode in a nebula sci-fi corridor | S–M | shipped (2026-12-30) |
+| 74 | flash-motherload | 🕹 Motherload | Mars underground digging sim (cannot drill up!), 4 surface bays, depth ores, hazards & fall damage in a lit 2.5D geological diorama | M | shipped (2026-12-30) |
+| 75 | flash-qwop | 🕹 QWOP | 4-muscle Q/W/O/P Olympic ragdoll runner, 50m hurdle & sand pit in a floodlit 3D twilight Olympic stadium | M | shipped (2026-12-30) |
