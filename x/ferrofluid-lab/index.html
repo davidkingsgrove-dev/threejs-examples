@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Ferrofluid Studio</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#03050a;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seed = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seed)) seed = 7331;
+let _rng = seed | 0;
+const rand = () => {
+  _rng = (_rng + 0x6D2B79F5) | 0;
+  let t = Math.imul(_rng ^ (_rng >>> 15), 1 | _rng);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+
+const PRESETS = [
+  { id: 0, key: '1', name: 'OBSIDIAN',  short: 'OBSID', sub: 'Dark chrome · softbox studio',  irid: 0.20, metal: 0.94, warm: 0.08, tint: [0.008, 0.011, 0.020], glow: [0.34, 0.88, 1.00], dual: 0 },
+  { id: 1, key: '2', name: 'BISMUTH',   short: 'BISM',  sub: 'Thin-film iridescent titanium', irid: 0.94, metal: 0.96, warm: 0.16, tint: [0.018, 0.011, 0.036], glow: [0.78, 0.44, 1.00], dual: 0 },
+  { id: 2, key: '3', name: 'MERCURY',   short: 'MERC',  sub: 'Liquid platinum & warm studio', irid: 0.22, metal: 1.00, warm: 0.86, tint: [0.060, 0.052, 0.042], glow: [1.00, 0.78, 0.36], dual: 0 },
+  { id: 3, key: '4', name: 'DUAL-POLE', short: 'DUAL',  sub: 'Twin opposing magnetic fields', irid: 0.44, metal: 0.95, warm: 0.20, tint: [0.010, 0.016, 0.030], glow: [0.22, 0.96, 0.84], dual: 1 },
+];
+
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false, alpha: false });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+const PR_MAX = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+let PR = PR_MAX, ups = 0;
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const vs = `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`;
+const fs = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+
+uniform vec2 uRes;
+uniform float uTime, uFlux, uSurge, uPol, uAudio, uIrid, uMetal, uWarm, uDual, uSeed;
+uniform vec3 uCamPos, uCamDir, uCamRight, uCamUp;
+uniform vec3 uMag1, uMag2, uTint, uGlow;
+uniform vec4 uDrops[4];
+uniform vec4 uRipples[3];
+
+// Prevents ANGLE/D3D11 FXC from statically unrolling loops -> ~10x faster cold shader compile!
+#define ZERO (min(int(uTime * 0.0), 0))
+
+const float DISH_Y = -0.58;
+const float DISH_R = 2.40;
+
+float smin(float a, float b, float k) {
+  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+  return mix(b, a, h) - k * h * (1.0 - h);
+}
+float smax(float a, float b, float k) { return -smin(-a, -b, k); }
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+// Concave hyperbolic-cubic Rosensweig ferrofluid spike profile:
+// Wide glossy meniscus base sweeping smoothly to a crisp pointed liquid apex (zero bulging egg look!)
+float hexSpike(vec2 p, float tipRound) {
+  const vec2 s = vec2(1.0, 1.7320508);
+  vec2 h = s * 0.5;
+  vec2 a = mod(p + h, s) - h;
+  vec2 b = mod(p, s) - h;
+  float d2 = min(dot(a, a), dot(b, b));
+  float r = sqrt(d2 + tipRound);
+  float t = clamp((0.55 - r) / 0.45, 0.0, 1.0);
+  return t * t * (0.25 + 0.75 * t);
+}
+
+float sdFluid(vec3 p) {
+  float rXZ = length(p.xz);
+  float dishFloor = DISH_Y + 0.038 * rXZ * rXZ;
+
+  // Glossy sessile puddle resting smoothly in the dish
+  vec3 q = p - vec3(0.0, DISH_Y + 0.13, 0.0);
+  vec3 e = vec3(1.52, 0.40, 1.52);
+  float k0 = length(q / e);
+  float k1 = length(q / (e * e));
+  float d = k0 * (k0 - 1.0) / max(k1, 1e-4);
+
+  // Subtle concentric capillary ripples
+  float rip = 0.008 * sin(rXZ * 6.0 - uTime * 2.4 + uSeed) * exp(-rXZ * 0.75);
+  for (int i = ZERO; i < 3; i++) {
+    vec4 rp = uRipples[i];
+    float age = uTime - rp.z;
+    if (rp.w > 0.001 && age > 0.0 && age < 3.0) {
+      float rd = length(p.xz - rp.xy);
+      float fr = age * 2.35;
+      rip += rp.w * exp(-abs(rd - fr) * 4.8) * exp(-age * 1.25) * cos((rd - fr) * 16.0);
+    }
+  }
+  d -= rip;
+
+  // Magnetic dipole flux from primary (+ optional opposing secondary) pole
+  float effFlux = uFlux * (1.0 + uSurge * 0.82 + uAudio * 0.62);
+  vec3 v1 = uMag1 - p;
+  float B1 = effFlux / (dot(v1, v1) + 0.34);
+  float B2 = 0.0;
+  if (uDual > 0.5) {
+    vec3 v2 = uMag2 - p;
+    B2 = (effFlux * 0.95) / (dot(v2, v2) + 0.34);
+  }
+  float Btot = B1 + B2;
+
+  // Sculpted magnetic mound(s) capped cleanly below the hovering magnet(s)
+  float m1Len = length(uMag1.xz);
+  vec2 m1C = uMag1.xz * (min(m1Len, 0.96) / max(m1Len, 1e-4));
+  vec3 core1 = vec3(m1C.x * 0.76, DISH_Y - 0.16, m1C.y * 0.76);
+
+  if (uPol > 0.0) {
+    float topCap = min(uMag1.y - 0.42, 0.54 + 0.16 * uSurge);
+    vec3 domeC = vec3(m1C.x * 0.78, mix(DISH_Y + 0.16, topCap - 0.30, clamp(effFlux * 0.32, 0.22, 0.86)), m1C.y * 0.78);
+    float domeR = 0.45 + 0.13 * clamp(effFlux * 0.34, 0.0, 1.0) + 0.07 * uSurge;
+    d = smin(d, length((p - domeC) * vec3(1.20, 0.94, 1.20)) - domeR, 0.50);
+
+    if (uDual > 0.5) {
+      float m2Len = length(uMag2.xz);
+      vec2 m2C = uMag2.xz * (min(m2Len, 0.96) / max(m2Len, 1e-4));
+      float topCap2 = min(uMag2.y - 0.42, 0.50 + 0.14 * uSurge);
+      vec3 domeC2 = vec3(m2C.x * 0.78, mix(DISH_Y + 0.16, topCap2 - 0.30, clamp(effFlux * 0.32, 0.22, 0.84)), m2C.y * 0.78);
+      d = smin(d, length((p - domeC2) * vec3(1.22, 0.96, 1.22)) - (domeR * 0.90), 0.46);
+    }
+  } else {
+    // Diamagnetic crater with raised spiky perimeter ridge
+    vec3 repC = vec3(m1C.x * 0.52, DISH_Y + 0.56, m1C.y * 0.52);
+    float crater = length((p - repC) * vec3(1.04, 0.84, 1.04)) - (0.64 + 0.15 * uSurge);
+    d = smax(d, -crater, 0.24);
+    float rM = length(p.xz - repC.xz);
+    d -= exp(-pow((rM - 0.86) * 2.8, 2.0)) * (0.20 + 0.09 * uSurge);
+  }
+
+  // Conformal stereographic dome projection -> true 3D radial pointed Rosensweig spikes!
+  vec3 rel1 = p - core1;
+  vec3 rDir1 = rel1 / max(length(rel1), 1e-4);
+  vec2 uv1 = rDir1.xz / (0.86 + max(rDir1.y, -0.25));
+  vec2 drift = vec2(sin(uTime * 0.18 + uSeed), cos(uTime * 0.16 - uSeed)) * 0.10;
+  float freq = 6.2 + 0.48 * clamp(uFlux, 0.6, 2.2);
+  float tipR = mix(0.018, 0.010, clamp(Btot * 0.45, 0.0, 1.0));
+  float cones = hexSpike(uv1 * freq + drift, tipR);
+
+  if (uDual > 0.5) {
+    float m2Len = length(uMag2.xz);
+    vec2 m2C = uMag2.xz * (min(m2Len, 0.96) / max(m2Len, 1e-4));
+    vec3 rel2 = p - vec3(m2C.x * 0.76, DISH_Y - 0.16, m2C.y * 0.76);
+    vec3 rDir2 = rel2 / max(length(rel2), 1e-4);
+    vec2 uv2 = rDir2.xz / (0.86 + max(rDir2.y, -0.25));
+    float c2 = hexSpike(uv2 * freq - drift, tipR);
+    cones = mix(cones, c2, smoothstep(0.32, 0.68, clamp(B2 / max(Btot, 1e-4), 0.0, 1.0)));
+  }
+
+  float edgeFade = smoothstep(1.56, 0.96, rXZ);
+  float hAbove = smoothstep(0.015, 0.18, p.y - dishFloor);
+  float fluxGate = smoothstep(0.42, 1.85, Btot) * edgeFade * hAbove;
+  if (uPol < 0.0) fluxGate *= smoothstep(0.46, 0.80, length(p.xz - m1C * 0.52));
+
+  // Crisp pointed height (Lipschitz-safe under 0.38 step mul)
+  float spikeAmp = (0.175 + 0.088 * uSurge + 0.048 * uAudio) * fluxGate;
+  d -= cones * spikeAmp;
+
+  // Orbiting liquid-metal satellite droplets + liquid neck bridges
+  for (int i = ZERO; i < 4; i++) {
+    vec4 dr = uDrops[i];
+    if (dr.w > 0.01) d = smin(d, length(p - dr.xyz) - dr.w, 0.16);
+  }
+
+  d = smax(d, dishFloor - p.y - 0.012, 0.055);
+  return d;
+}
+
+vec2 sdEnv(vec3 p) {
+  float r = length(p.xz);
+  float dishTop = DISH_Y + 0.038 * min(r * r, DISH_R * DISH_R);
+  float floorD = max(p.y - dishTop, r - (DISH_R - 0.14));
+
+  vec2 qRim = vec2(r - (DISH_R - 0.04), p.y - (DISH_Y + 0.22));
+  float rimD = length(max(abs(qRim) - vec2(0.105, 0.068), 0.0)) + min(max(abs(qRim.x) - 0.105, abs(qRim.y) - 0.068), 0.0) - 0.028;
+  float wallD = max(abs(r - (DISH_R - 0.05)) - 0.08, abs(p.y - (DISH_Y - 0.06)) - 0.23);
+  float tableD = p.y - (DISH_Y - 0.29);
+
+  vec2 res = vec2(floorD, 2.0);
+  if (rimD < res.x) res = vec2(rimD, 3.0);
+  if (wallD < res.x) res = vec2(wallD, 4.0);
+  if (tableD < res.x) res = vec2(tableD, 5.0);
+  return res;
+}
+
+vec2 sdMagnets(vec3 p) {
+  vec2 res = vec2(1e5, 0.0);
+  for (int i = ZERO; i < 2; i++) {
+    if (i == 1 && uDual < 0.5) break;
+    vec3 mPos = (i == 0) ? uMag1 : uMag2;
+    vec3 q = p - mPos;
+    float rOrb = (i == 0) ? 0.135 : 0.115;
+    float body = length(q) - rOrb;
+    float ring = length(vec2(length(q.xz) - (rOrb + 0.014), q.y)) - 0.016;
+    if (body < res.x) res = vec2(body, 6.0);
+    if (ring < res.x) res = vec2(ring, 7.0);
+  }
+  return res;
+}
+
+vec2 mapScene(vec3 p) {
+  vec2 res = sdEnv(p);
+  if (length(p - vec3(0.0, 0.15, 0.0)) < 2.25) {
+    float df = sdFluid(p);
+    if (df < res.x) res = vec2(df, 1.0);
+  }
+  vec2 dm = sdMagnets(p);
+  if (dm.x < res.x) res = dm;
+  return res;
+}
+
+vec2 march(vec3 ro, vec3 rd, float maxT, int maxSteps) {
+  float t = 0.02, mat = 0.0;
+  for (int i = ZERO; i < 124; i++) {
+    if (i >= maxSteps) break;
+    vec2 h = mapScene(ro + rd * t);
+    if (h.x < 0.0009 * (1.0 + t * 0.22)) { mat = h.y; break; }
+    float stepMul = (h.y == 1.0) ? 0.38 : 0.90;
+    t += max(h.x * stepMul, 0.003);
+    if (t > maxT) break;
+  }
+  return vec2(t, mat);
+}
+
+// Loop-based tetrahedral normal using ZERO trick -> prevents 4x FXC AST explosion!
+vec3 calcNormal(vec3 p, float mat) {
+  vec3 n = vec3(0.0);
+  float eps = (mat == 1.0) ? 0.0014 : 0.0022;
+  for (int i = ZERO; i < 4; i++) {
+    vec3 e = 0.5773 * (2.0 * vec3(float(((i + 3) >> 1) & 1), float((i >> 1) & 1), float(i & 1)) - 1.0);
+    float d = (mat == 1.0) ? sdFluid(p + e * eps) : mapScene(p + e * eps).x;
+    n += e * d;
+  }
+  return normalize(n);
+}
+
+float calcShadow(vec3 ro, vec3 rd, float maxT) {
+  float sh = 1.0, t = 0.05;
+  for (int i = ZERO; i < 18; i++) {
+    vec2 h = mapScene(ro + rd * t);
+    if (h.y > 5.5) { t += 0.16; continue; }
+    sh = min(sh, 5.8 * h.x / t);
+    if (sh < 0.03) break;
+    t += clamp(h.x * 0.65, 0.035, 0.28);
+    if (t > maxT) break;
+  }
+  return clamp(sh, 0.0, 1.0);
+}
+
+float calcAO(vec3 p, vec3 n) {
+  float occ = 0.0, sca = 1.0;
+  for (int i = ZERO; i < 3; i++) {
+    float hr = 0.035 + 0.095 * float(i);
+    occ += (hr - mapScene(p + n * hr).x) * sca;
+    sca *= 0.58;
+  }
+  return clamp(1.0 - 2.6 * occ, 0.06, 1.0);
+}
+
+vec3 thinFilm(float ndv, float thick) {
+  float opd = thick * sqrt(max(0.05, 1.0 - 0.56 * (1.0 - ndv * ndv)));
+  return 0.52 + 0.48 * cos(6.28318 * (opd * vec3(1.0, 1.19, 1.44) + vec3(0.0, 0.28, 0.62)));
+}
+
+// Architectural high-contrast luxury photography studio light-stage
+vec3 sampleStudio(vec3 rd, vec3 hitPos) {
+  vec3 col = mix(vec3(0.006, 0.008, 0.014), vec3(0.022, 0.028, 0.046), smoothstep(-0.12, 0.72, rd.y));
+
+  vec3 coolCol = mix(vec3(0.56, 0.82, 1.00), vec3(1.00, 0.86, 0.66), uWarm);
+  vec3 warmCol = mix(vec3(1.00, 0.85, 0.62), vec3(1.00, 0.74, 0.36), uWarm);
+
+  // Crisp twin-bar overhead architectural softbox (eliminates blurry peach blob on flat puddle!)
+  vec3 keyDir = normalize(vec3(-0.16, 0.92, 0.36));
+  float keyCone = smoothstep(0.875, 0.945, dot(rd, keyDir));
+  float louver = 0.25 + 0.75 * smoothstep(0.06, 0.14, abs(rd.x + 0.12));
+  col += vec3(3.15, 3.22, 3.35) * mix(vec3(1.0), vec3(1.05, 0.96, 0.84), uWarm) * keyCone * louver;
+
+  // Tall left cool architectural rim strip
+  float stripL = smoothstep(0.88, 0.965, dot(normalize(vec3(rd.x, rd.y * 0.32, rd.z)), normalize(vec3(-0.88, 0.22, 0.42))))
+               * smoothstep(-0.02, 0.16, rd.y) * smoothstep(0.86, 0.54, rd.y);
+  col += coolCol * 2.75 * stripL;
+
+  // Tall right warm champagne kicker strip
+  float stripR = smoothstep(0.88, 0.968, dot(normalize(vec3(rd.x, rd.y * 0.34, rd.z)), normalize(vec3(0.86, 0.18, 0.46))))
+               * smoothstep(-0.01, 0.18, rd.y) * smoothstep(0.82, 0.48, rd.y);
+  col += warmCol * 2.45 * stripR;
+
+  // Crisp back crescent rim light
+  float backRim = smoothstep(0.86, 0.97, dot(rd, normalize(vec3(0.04, 0.42, -0.90))));
+  col += mix(uGlow, vec3(0.95, 0.97, 1.0), 0.5) * 1.95 * backRim;
+
+  // Specular reflection of live glowing magnet orb(s)
+  vec3 polCol = (uPol > 0.0) ? uGlow : vec3(1.0, 0.35, 0.45);
+  vec3 toM1 = normalize(uMag1 - hitPos);
+  col += polCol * (1.8 + 1.9 * uSurge) * pow(max(dot(rd, toM1), 0.0), 64.0);
+  if (uDual > 0.5) {
+    vec3 toM2 = normalize(uMag2 - hitPos);
+    col += mix(uGlow.bgr, vec3(1.0, 0.58, 0.34), 0.5) * (1.6 + 1.5 * uSurge) * pow(max(dot(rd, toM2), 0.0), 64.0);
+  }
+  return col;
+}
+
+vec3 shadeBounce(vec3 p, vec3 rd, float mat) {
+  vec3 outCol = vec3(0.012, 0.015, 0.024);
+  if (mat == 1.0) {
+    vec3 n = calcNormal(p, 1.0);
+    vec3 r = reflect(rd, n);
+    float ndv = max(dot(n, -rd), 0.0);
+    float fr = mix(0.10, 0.98, pow(1.0 - ndv, 3.6));
+    vec3 ir = mix(vec3(1.0), thinFilm(ndv, 1.6 + 0.9 * max(p.y - DISH_Y, 0.0)), uIrid);
+    outCol = uTint * 0.40 + sampleStudio(r, p) * fr * ir * 0.95;
+  } else if (mat == 3.0) {
+    vec3 brass = mix(vec3(0.76, 0.60, 0.35), vec3(0.88, 0.74, 0.48), uWarm);
+    outCol = brass * (0.20 + 0.65 * sampleStudio(reflect(rd, vec3(0.0, 1.0, 0.0)), p));
+  } else if (mat == 7.0) {
+    vec3 polCol = (uPol > 0.0) ? uGlow : vec3(1.0, 0.35, 0.45);
+    outCol = polCol * (2.8 + 2.0 * uSurge);
+  } else {
+    outCol = vec3(0.015, 0.018, 0.028) + 0.14 * sampleStudio(reflect(rd, vec3(0.0, 1.0, 0.0)), p);
+  }
+  return outCol;
+}
+
+vec3 magnetFX(vec3 ro, vec3 rd, float hitT) {
+  vec3 acc = vec3(0.0);
+  vec3 polCol = (uPol > 0.0) ? uGlow : vec3(1.0, 0.35, 0.45);
+  for (int i = ZERO; i < 2; i++) {
+    if (i == 1 && uDual < 0.5) break;
+    vec3 mPos = (i == 0) ? uMag1 : uMag2;
+    vec3 cM = (i == 0) ? polCol : mix(uGlow.bgr, vec3(1.0, 0.58, 0.34), 0.5);
+    vec3 oc = mPos - ro;
+    float proj = dot(oc, rd);
+    if (proj > 0.0 && proj < hitT + 0.18) {
+      float d2 = dot(oc, oc) - proj * proj;
+      acc += cM * (exp(-d2 * 18.0) * (0.16 + 0.28 * uSurge + 0.14 * uAudio) + exp(-d2 * 100.0) * (0.36 + 0.46 * uSurge));
+    }
+  }
+  if (uSurge > 0.08 && uPol > 0.0) {
+    vec3 a = vec3(uMag1.x * 0.80, DISH_Y + 0.56, uMag1.z * 0.80);
+    vec3 b = uMag1 - vec3(0.0, 0.13, 0.0);
+    vec3 ba = b - a, oa = ro - a;
+    float bb = dot(ba, ba), bd = dot(ba, rd);
+    float det = max(bb - bd * bd, 1e-4);
+    float s = clamp((bd * dot(oa, rd) - dot(oa, ba)) / det, 0.0, 1.0);
+    float tr = clamp((bb * (-dot(oa, rd)) + bd * dot(oa, ba)) / det, 0.0, hitT);
+    vec3 diff = (ro + rd * tr) - (a + ba * s);
+    float pulse = 0.72 + 0.28 * sin(s * 18.0 - uTime * 11.0);
+    acc += polCol * exp(-dot(diff, diff) * 48.0) * (0.24 * uSurge * pulse) * sin(s * 3.14159);
+  }
+  return acc;
+}
+
+void main() {
+  vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
+  vec3 ro = uCamPos;
+  vec3 rd = normalize(uCamDir + uv.x * uCamRight + uv.y * uCamUp);
+
+  vec3 bg = mix(vec3(0.004, 0.006, 0.011), vec3(0.014, 0.019, 0.033), smoothstep(-0.32, 0.54, uv.y));
+  bg += vec3(0.009, 0.012, 0.022) * exp(-dot(uv - vec2(0.0, 0.08), uv - vec2(0.0, 0.08)) * 2.4);
+  vec3 col = bg;
+
+  vec2 hit = march(ro, rd, 17.5, 120);
+  float t = hit.x, mat = hit.y;
+
+  if (mat > 0.5) {
+    vec3 p = ro + rd * t;
+    vec3 n = calcNormal(p, mat);
+    vec3 v = -rd;
+    vec3 keyL = normalize(vec3(-0.30, 0.89, 0.34));
+    float sh = calcShadow(p + n * 0.012, keyL, 5.2);
+    float ao = calcAO(p, n);
+
+    // Unified single reflection call-site for both fluid (mat 1) & wet obsidian dish (mat 2)
+    vec3 nRef = n;
+    if (mat == 2.0) {
+      float groove = 0.5 + 0.5 * sin(length(p.xz) * 210.0);
+      nRef = normalize(n + vec3(p.x, 0.0, p.z) * (0.005 * (groove - 0.5)));
+    }
+    vec3 r = reflect(rd, nRef);
+    float ndv = max(dot(nRef, v), 0.0);
+
+    vec3 envRef = vec3(0.0);
+    if (mat == 1.0 || mat == 2.0) {
+      int rSteps = (mat == 1.0) ? 22 : 28;
+      float rMax = (mat == 1.0) ? 3.5 : 5.0;
+      vec2 refHit = march(p + nRef * 0.014, r, rMax, rSteps);
+      envRef = (refHit.y > 0.5)
+        ? shadeBounce(p + nRef * 0.014 + r * refHit.x, r, refHit.y)
+        : sampleStudio(r, p) * ((mat == 2.0) ? 0.36 : 1.0);
+    }
+
+    if (mat == 1.0) {
+      // ---- FERROFLUID LIQUID METAL ----
+      float f0 = mix(0.07, 0.34, pow(uMetal, 3.0));
+      float fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 3.4);
+      float filmThick = 1.55 + 1.50 * clamp(p.y - DISH_Y, 0.0, 1.1);
+      vec3 iridCol = mix(vec3(1.0), thinFilm(ndv, filmThick), uIrid);
+      // Warm metallic chrome tint in Mercury mode
+      vec3 metalTint = mix(vec3(1.0), vec3(1.06, 0.96, 0.80), uWarm * 0.72);
+
+      vec3 baseCol = uTint * (0.28 + 0.72 * ao);
+      vec3 specCol = envRef * iridCol * metalTint * fresnel * (0.46 + 0.78 * ao);
+
+      float pinKey = pow(max(dot(n, normalize(keyL + v)), 0.0), 190.0) * sh * 1.75;
+      vec3 toM = uMag1 - p;
+      float dM = length(toM);
+      vec3 lM = toM / max(dM, 1e-4);
+      float mSpec = pow(max(dot(n, normalize(lM + v)), 0.0), 90.0) / (0.28 + dM * dM);
+      float mDiff = max(dot(n, lM), 0.0) / (0.60 + dM * dM);
+
+      float tipGlow = smoothstep(0.15, 0.58, p.y - DISH_Y) * pow(1.0 - ndv, 2.4) * (0.12 + 0.34 * uSurge + 0.14 * uAudio);
+      vec3 polCol = (uPol > 0.0) ? uGlow : vec3(1.0, 0.35, 0.45);
+
+      col = baseCol + specCol + vec3(1.0, 0.98, 0.96) * pinKey * ao
+          + polCol * (mSpec * (0.65 + 0.88 * uSurge) + mDiff * 0.08 + tipGlow) * iridCol;
+
+    } else if (mat == 2.0) {
+      float rad = length(p.xz);
+      float frD = 0.05 + 0.56 * pow(1.0 - ndv, 3.4);
+      float etch = exp(-pow((rad - 1.76) * 105.0, 2.0)) * 0.068 + exp(-pow((rad - 2.02) * 105.0, 2.0)) * 0.038;
+      vec3 baseObs = vec3(0.009, 0.012, 0.018) * (0.35 + 0.65 * sh) * ao;
+      col = baseObs + envRef * frD * (0.38 + 0.62 * ao) + vec3(0.38, 0.44, 0.54) * etch * ao;
+
+    } else if (mat == 3.0) {
+      float rad = length(p.xz);
+      float lathe = 0.96 + 0.04 * sin(rad * 380.0);
+      vec3 brass = mix(vec3(0.76, 0.60, 0.35), vec3(0.88, 0.72, 0.44), uWarm) * lathe;
+      float frB = mix(0.38, 0.96, pow(1.0 - ndv, 3.8));
+      float diff = max(dot(n, keyL), 0.0) * sh;
+      float specB = pow(max(dot(n, normalize(keyL + v)), 0.0), 52.0) * sh;
+      col = brass * (0.10 + 0.30 * diff) * ao + brass * (sampleStudio(r, p) * 0.55 * frB + specB * 0.58) * ao;
+
+    } else if (mat == 4.0) {
+      float diff = max(dot(n, keyL), 0.0) * sh;
+      float frW = 0.08 + 0.42 * pow(1.0 - ndv, 4.0);
+      col = vec3(0.018, 0.022, 0.032) * (0.25 + 0.75 * diff) * ao + sampleStudio(r, p) * frW * 0.22 * ao;
+
+    } else if (mat == 5.0) {
+      float rad = length(p.xz);
+      float spot = exp(-rad * rad * 0.085);
+      float dishOcc = smoothstep(DISH_R - 0.12, DISH_R + 0.58, rad);
+      float diff = max(dot(n, keyL), 0.0);
+      vec3 tbl = vec3(0.009, 0.012, 0.020) * (0.20 + 1.12 * spot * diff) * (0.14 + 0.86 * dishOcc) * (0.30 + 0.70 * sh);
+      float frT = 0.03 + 0.18 * pow(1.0 - ndv, 4.5);
+      tbl += sampleStudio(r, p) * frT * 0.12 * spot * dishOcc;
+      col = mix(bg, tbl, exp(-max(t - 4.2, 0.0) * 0.12));
+
+    } else if (mat == 6.0) {
+      float frM = mix(0.68, 1.0, pow(1.0 - ndv, 4.0));
+      col = vec3(0.16, 0.19, 0.24) * 0.28 + sampleStudio(r, p) * frM * 0.88;
+
+    } else if (mat == 7.0) {
+      vec3 polCol = (uPol > 0.0) ? uGlow : vec3(1.0, 0.35, 0.45);
+      col = polCol * (2.8 + 2.4 * uSurge + 1.2 * uAudio);
+    }
+  }
+
+  col += magnetFX(ro, rd, mat > 0.5 ? t : 17.5);
+
+  float luma = max(col.r, max(col.g, col.b));
+  float wp = 4.6;
+  float mapped = (luma * (1.0 + luma / (wp * wp))) / (1.0 + luma);
+  col *= mapped / max(luma, 1e-5);
+
+  float grain = (hash21(gl_FragCoord.xy + fract(uTime * 17.3) * 100.0) - 0.5) * (0.006 + 0.018 * sqrt(clamp(luma, 0.0, 1.0)));
+  col = pow(clamp(col + grain, 0.0, 1.0), vec3(1.0 / 2.2));
+  col *= 1.0 - 0.26 * dot(uv * vec2(0.84, 1.0), uv * vec2(0.84, 1.0));
+
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+const quadGeo = new THREE.PlaneGeometry(2, 2);
+const rmUniforms = {
+  uRes: { value: new THREE.Vector2(renderer.domElement.width, renderer.domElement.height) },
+  uTime: { value: 0 }, uFlux: { value: 1.48 }, uSurge: { value: 0 }, uPol: { value: 1 }, uAudio: { value: 0 },
+  uIrid: { value: PRESETS[0].irid }, uMetal: { value: PRESETS[0].metal }, uWarm: { value: PRESETS[0].warm }, uDual: { value: PRESETS[0].dual },
+  uSeed: { value: (seed % 997) * 0.13 },
+  uCamPos: { value: new THREE.Vector3() }, uCamDir: { value: new THREE.Vector3() },
+  uCamRight: { value: new THREE.Vector3() }, uCamUp: { value: new THREE.Vector3() },
+  uMag1: { value: new THREE.Vector3(0.42, 0.96, 0.24) }, uMag2: { value: new THREE.Vector3(-0.92, 0.94, -0.52) },
+  uTint: { value: new THREE.Vector3(...PRESETS[0].tint) }, uGlow: { value: new THREE.Vector3(...PRESETS[0].glow) },
+  uDrops: { value: Array.from({ length: 4 }, () => new THREE.Vector4(0, -0.4, 0, 0)) },
+  uRipples: { value: Array.from({ length: 3 }, () => new THREE.Vector4(0, 0, -99, 0)) },
+};
+
+const rmScene = new THREE.Scene();
+const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+rmScene.add(new THREE.Mesh(quadGeo, new THREE.ShaderMaterial({ vertexShader: vs, fragmentShader: fs, uniforms: rmUniforms, depthTest: false, depthWrite: false })));
+
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudScene = new THREE.Scene();
+hudScene.add(new THREE.Mesh(quadGeo, new THREE.ShaderMaterial({
+  uniforms: { tHud: { value: hudTex } }, vertexShader: vs,
+  fragmentShader: `uniform sampler2D tHud;varying vec2 vUv;void main(){gl_FragColor=texture2D(tHud,vUv);}`,
+  transparent: true, depthTest: false, depthWrite: false,
+})));
+
+let presetIdx = 0, fluxTarget = 1.48, fluxCur = 1.48, surgeHeld = false, surgeCur = 0, polarity = 1;
+let camAz = 0.56, camEl = 0.50, camAzT = 0.56, camElT = 0.50, shakeAmt = 0;
+function fitDist() {
+  const aspect = innerWidth / Math.max(innerHeight, 1);
+  return aspect < 1.0 ? clamp(4.95 / Math.max(aspect, 0.42), 7.2, 11.2) : 5.45;
+}
+let camDist = fitDist(), camDistT = camDist;
+
+const mag1 = new THREE.Vector3(0.42, 0.96, 0.24), mag1T = new THREE.Vector3(0.42, 0.96, 0.24), mag1Vel = new THREE.Vector3();
+const mag2 = new THREE.Vector3(-0.92, 0.94, -0.52);
+let pointerActive = false, rippleIdx = 0, simTime = 0, hintTimer = 9.0;
+
+const drops = Array.from({ length: 4 }, (_, i) => ({
+  pos: new THREE.Vector3(Math.cos(i * 1.57) * 0.3, -0.35, Math.sin(i * 1.57) * 0.3),
+  vel: new THREE.Vector3(), ang: i * 1.57 + rand() * 0.6,
+  spd: (i % 2 ? 1 : -1) * (2.0 + i * 0.38),
+  rad: 0.066 + (i % 3) * 0.017, vis: 0,
+}));
+
+function spawnRipple(x, z, amp = 0.06) {
+  rmUniforms.uRipples.value[rippleIdx].set(x, z, simTime, amp);
+  rippleIdx = (rippleIdx + 1) % 3;
+}
+
+const curStyle = {
+  irid: PRESETS[0].irid, metal: PRESETS[0].metal, warm: PRESETS[0].warm, dual: PRESETS[0].dual,
+  tint: new THREE.Vector3(...PRESETS[0].tint), glow: new THREE.Vector3(...PRESETS[0].glow),
+};
+const _tmpV = new THREE.Vector3();
+
+function setPreset(idx, ripple = true) {
+  presetIdx = ((idx % PRESETS.length) + PRESETS.length) % PRESETS.length;
+  if (ripple) { spawnRipple(mag1.x * 0.5, mag1.z * 0.5, 0.07); playChime(320 + presetIdx * 85); }
+}
+function togglePolarity() {
+  polarity = -polarity;
+  spawnRipple(mag1.x * 0.5, mag1.z * 0.5, 0.095);
+  shakeAmt = Math.min(1, shakeAmt + 0.32);
+  playChime(polarity > 0 ? 440 : 210);
+}
+function resetAll() {
+  presetIdx = 0; fluxTarget = 1.48; polarity = 1; surgeHeld = false;
+  camAzT = 0.56; camElT = 0.50; camDistT = fitDist();
+  mag1T.set(0.42, 0.96, 0.24); spawnRipple(0, 0, 0.08); hintTimer = 8.0;
+}
+
+let audioCtx = null, muted = false, audioReady = false;
+let humOsc1, humOsc2, humFilter, shimOsc, shimGain;
+let micActive = false, micAnalyser = null, micData = null, micStream = null, audioLevel = 0;
+
+function ensureAudio() {
+  if (DEMO || audioReady) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AC();
+    const master = audioCtx.createGain(); master.gain.value = muted ? 0 : 0.16; master.connect(audioCtx.destination);
+    humFilter = audioCtx.createBiquadFilter(); humFilter.type = 'lowpass'; humFilter.frequency.value = 180; humFilter.Q.value = 4.2; humFilter.connect(master);
+    const humGain = audioCtx.createGain(); humGain.gain.value = 0.38; humGain.connect(humFilter);
+    humOsc1 = audioCtx.createOscillator(); humOsc1.type = 'sawtooth'; humOsc1.frequency.value = 55; humOsc1.connect(humGain);
+    humOsc2 = audioCtx.createOscillator(); humOsc2.type = 'triangle'; humOsc2.frequency.value = 110.4; humOsc2.connect(humGain);
+    shimGain = audioCtx.createGain(); shimGain.gain.value = 0.03; shimGain.connect(master);
+    shimOsc = audioCtx.createOscillator(); shimOsc.type = 'sine'; shimOsc.frequency.value = 440; shimOsc.connect(shimGain);
+    humOsc1.start(); humOsc2.start(); shimOsc.start();
+    audioCtx._master = master; audioReady = true;
+  } catch {}
+}
+function playChime(freq) {
+  if (DEMO || muted || !audioReady || !audioCtx) return;
+  try {
+    const now = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(freq, now); o.frequency.exponentialRampToValueAtTime(freq * 1.48, now + 0.18);
+    g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.10, now + 0.015); g.gain.exponentialRampToValueAtTime(0.0008, now + 0.34);
+    o.connect(g); g.connect(audioCtx._master); o.start(now); o.stop(now + 0.36);
+  } catch {}
+}
+function toggleMute() {
+  muted = !muted;
+  if (audioReady && audioCtx?._master) audioCtx._master.gain.setTargetAtTime(muted ? 0 : 0.16, audioCtx.currentTime, 0.05);
+}
+async function toggleMic() {
+  ensureAudio();
+  if (micActive) { micActive = false; if (micStream) micStream.getTracks().forEach(t => t.stop()); micStream = null; micAnalyser = null; return; }
+  if (!navigator.mediaDevices?.getUserMedia || !audioCtx) return;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const src = audioCtx.createMediaStreamSource(micStream);
+    micAnalyser = audioCtx.createAnalyser(); micAnalyser.fftSize = 256;
+    micData = new Uint8Array(micAnalyser.frequencyBinCount);
+    src.connect(micAnalyser); micActive = true;
+  } catch { micActive = false; }
+}
+
+let hudButtons = [];
+function resizeHud() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  hudCanvas.width = Math.max(1, Math.round(innerWidth * dpr));
+  hudCanvas.height = Math.max(1, Math.round(innerHeight * dpr));
+  hudTex.needsUpdate = true;
+}
+resizeHud();
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+function drawHud() {
+  const w = hudCanvas.width, h = hudCanvas.height, ctx = hudCtx;
+  ctx.clearRect(0, 0, w, h);
+
+  const dpr = w / Math.max(innerWidth, 1);
+  const mobile = innerWidth < 640;
+  const sc = dpr * (mobile ? clamp(innerWidth / 410, 0.80, 1.0) : 1.0);
+  const padX = Math.round((mobile ? 16 : 26) * sc);
+  const padY = Math.round((mobile ? 18 : 22) * sc);
+
+  ctx.save();
+  ctx.textBaseline = 'top';
+  ctx.font = `600 ${Math.round((mobile ? 15.5 : 20) * sc)}px "Segoe UI", system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = 'rgba(244, 248, 255, 0.95)';
+  ctx.shadowColor = 'rgba(0,0,0,0.75)'; ctx.shadowBlur = 10 * sc;
+  ctx.fillText(mobile ? 'F E R R O F L U I D' : 'F E R R O F L U I D   S T U D I O', padX, padY);
+
+  const p = PRESETS[presetIdx];
+  ctx.font = `400 ${Math.round((mobile ? 10.5 : 11.5) * sc)}px "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = 'rgba(176, 194, 224, 0.80)';
+  ctx.fillText(`${p.name}  ·  ${p.sub.toUpperCase()}`, padX, padY + Math.round((mobile ? 21 : 26) * sc));
+  ctx.restore();
+
+  const tesla = (fluxCur * (1.0 + surgeCur * 0.82 + audioLevel * 0.62)).toFixed(2);
+  const polLabel = polarity > 0 ? 'ATTRACT' : 'REPEL';
+  const statText = `${tesla} T · ${polLabel}${micActive ? ' · MIC' : ''}${muted ? ' · MUTE' : ''}`;
+  ctx.save();
+  ctx.font = `600 ${Math.round((mobile ? 10.5 : 11.5) * sc)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  const tw = ctx.measureText(statText).width;
+  const pillW = tw + 24 * sc, pillH = Math.round((mobile ? 23 : 26) * sc);
+  const pillX = w - padX - pillW, pillY = padY - Math.round(1 * sc);
+  roundRect(ctx, pillX, pillY, pillW, pillH, pillH * 0.5);
+  ctx.fillStyle = 'rgba(7, 10, 18, 0.72)'; ctx.fill();
+  ctx.strokeStyle = surgeCur > 0.2 ? 'rgba(110, 225, 255, 0.70)' : 'rgba(165, 185, 220, 0.24)';
+  ctx.lineWidth = Math.max(1, 1.1 * sc); ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(pillX + 11 * sc, pillY + pillH * 0.5, 3.0 * sc, 0, Math.PI * 2);
+  ctx.fillStyle = polarity > 0 ? (surgeCur > 0.2 ? '#7ef4ff' : '#52d1ff') : '#ff687c';
+  ctx.fill();
+  ctx.fillStyle = 'rgba(235, 242, 255, 0.92)';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(statText, pillX + 19 * sc, pillY + pillH * 0.5 + 0.5 * sc);
+  ctx.restore();
+
+  hudButtons = [];
+  const items = [
+    ...PRESETS.map((pr, i) => ({ label: mobile ? pr.short : `${pr.key} ${pr.name}`, active: i === presetIdx, action: () => setPreset(i) })),
+    { label: polarity > 0 ? 'POL +' : 'POL −', active: polarity < 0, action: togglePolarity },
+    { label: micActive ? 'MIC ON' : 'MIC', active: micActive, action: toggleMic },
+  ];
+
+  ctx.save();
+  ctx.font = `600 ${Math.round((mobile ? 10.5 : 11) * sc)}px "Segoe UI", system-ui, sans-serif`;
+  const gap = Math.round((mobile ? 5 : 7) * sc), bh = Math.round(28 * sc);
+  const widths = items.map(it => Math.round(ctx.measureText(it.label).width + (mobile ? 14 : 22) * sc));
+  const totalW = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
+  let bx = Math.round((w - totalW) * 0.5);
+  const hintAlpha = DEMO ? 0.72 : clamp(hintTimer / 2.5, 0, 0.78);
+  const by = h - Math.round((hintAlpha > 0.02 ? 58 : 34) * sc) - bh * 0.5;
+
+  items.forEach((it, idx) => {
+    const bw = widths[idx];
+    roundRect(ctx, bx, by, bw, bh, 14 * sc);
+    ctx.fillStyle = it.active ? 'rgba(90, 200, 255, 0.24)' : 'rgba(8, 11, 20, 0.72)'; ctx.fill();
+    ctx.strokeStyle = it.active ? 'rgba(130, 225, 255, 0.78)' : 'rgba(175, 195, 230, 0.22)';
+    ctx.lineWidth = Math.max(1, 1.1 * sc); ctx.stroke();
+    ctx.fillStyle = it.active ? 'rgba(246, 251, 255, 0.98)' : 'rgba(196, 210, 234, 0.86)';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, bx + bw * 0.5, by + bh * 0.5 + 0.5 * sc);
+    hudButtons.push({ x: bx / dpr, y: by / dpr, w: bw / dpr, h: bh / dpr, action: it.action });
+    bx += bw + gap;
+  });
+  ctx.restore();
+
+  if (hintAlpha > 0.01) {
+    ctx.save();
+    const hint = mobile
+      ? 'Drag magnet · Hold to surge · 2-finger orbit · Tap pills'
+      : 'Move magnet · Hold click / Space to surge · Right-drag orbit · Scroll flux · P polarity · M mute · R reset';
+    ctx.font = `400 ${Math.round((mobile ? 10.5 : 11) * sc)}px "Segoe UI", system-ui, sans-serif`;
+    const hw = ctx.measureText(hint).width;
+    const hpy = h - Math.round(26 * sc);
+    roundRect(ctx, Math.round((w - hw) * 0.5 - 12 * sc), hpy - 10 * sc, hw + 24 * sc, 20 * sc, 10 * sc);
+    ctx.fillStyle = `rgba(5, 8, 15, ${(0.62 * hintAlpha).toFixed(3)})`; ctx.fill();
+    ctx.fillStyle = `rgba(212, 224, 246, ${(0.92 * hintAlpha).toFixed(3)})`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(hint, w * 0.5, hpy);
+    ctx.restore();
+  }
+  hudTex.needsUpdate = true;
+}
+
+const _camPos = new THREE.Vector3(), _camTarget = new THREE.Vector3(0, -0.06, 0);
+const _camDir = new THREE.Vector3(), _camRight = new THREE.Vector3(), _camUp = new THREE.Vector3();
+const _worldUp = new THREE.Vector3(0, 1, 0);
+const FOV_SCALE = Math.tan(THREE.MathUtils.degToRad(40) * 0.5) * 2.0;
+
+function updateCameraBasis(t) {
+  const sx = shakeAmt * Math.sin(t * 53.0) * 0.022;
+  const sy = shakeAmt * Math.cos(t * 67.0) * 0.020;
+  _camPos.set(Math.sin(camAz) * Math.cos(camEl) * camDist + sx, Math.sin(camEl) * camDist + sy, Math.cos(camAz) * Math.cos(camEl) * camDist);
+  _camDir.subVectors(_camTarget, _camPos).normalize();
+  _camRight.crossVectors(_camDir, _worldUp).normalize();
+  _camUp.crossVectors(_camRight, _camDir).normalize();
+  rmUniforms.uCamPos.value.copy(_camPos);
+  rmUniforms.uCamDir.value.copy(_camDir);
+  rmUniforms.uCamRight.value.copy(_camRight).multiplyScalar(FOV_SCALE);
+  rmUniforms.uCamUp.value.copy(_camUp).multiplyScalar(FOV_SCALE);
+}
+
+function pointerToMagnet(clientX, clientY) {
+  const nx = (clientX / Math.max(innerWidth, 1)) * 2 - 1;
+  const ny = 1 - (clientY / Math.max(innerHeight, 1)) * 2;
+  const aspect = innerWidth / Math.max(innerHeight, 1);
+  const rd = _tmpV.copy(rmUniforms.uCamDir.value)
+    .addScaledVector(rmUniforms.uCamRight.value, nx * aspect * 0.5)
+    .addScaledVector(rmUniforms.uCamUp.value, ny * 0.5).normalize();
+  if (Math.abs(rd.y) > 0.02) {
+    const t = (0.88 - _camPos.y) / rd.y;
+    if (t > 0.2 && t < 18) {
+      let ix = _camPos.x + rd.x * t, iz = _camPos.z + rd.z * t;
+      const r = Math.hypot(ix, iz);
+      if (r > 1.55) { ix *= 1.55 / r; iz *= 1.55 / r; }
+      mag1T.set(ix, 0.84 + 0.24 * Math.exp(-r * r * 0.5) + (surgeHeld ? 0.22 : 0), iz);
+    }
+  }
+}
+
+let orbiting = false, lastX = 0, lastY = 0, pinchDist0 = 0;
+const touches = new Map();
+function hitHud(x, y) {
+  for (const b of hudButtons) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.action(); return true; }
+  return false;
+}
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+renderer.domElement.addEventListener('pointerdown', e => {
+  ensureAudio(); renderer.domElement.setPointerCapture(e.pointerId);
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 1 && e.button === 0 && hitHud(e.clientX, e.clientY)) return;
+  if (touches.size === 2) {
+    const pts = [...touches.values()];
+    pinchDist0 = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    orbiting = true; surgeHeld = false;
+    lastX = (pts[0].x + pts[1].x) * 0.5; lastY = (pts[0].y + pts[1].y) * 0.5; return;
+  }
+  if (e.button === 2 || e.shiftKey) { orbiting = true; lastX = e.clientX; lastY = e.clientY; }
+  else {
+    pointerActive = true; pointerToMagnet(e.clientX, e.clientY); surgeHeld = true;
+    spawnRipple(mag1T.x * 0.65, mag1T.z * 0.65, 0.075); shakeAmt = Math.min(1, shakeAmt + 0.16);
+  }
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 2) {
+    const pts = [...touches.values()];
+    const mx = (pts[0].x + pts[1].x) * 0.5, my = (pts[0].y + pts[1].y) * 0.5;
+    const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    camAzT -= (mx - lastX) * 0.0065; camElT = clamp(camElT + (my - lastY) * 0.0055, 0.20, 1.25);
+    if (pinchDist0 > 1) camDistT = clamp(camDistT * (pinchDist0 / Math.max(d, 10)), 3.6, 11.5);
+    pinchDist0 = d; lastX = mx; lastY = my; return;
+  }
+  if (orbiting) {
+    camAzT -= (e.clientX - lastX) * 0.0065; camElT = clamp(camElT + (e.clientY - lastY) * 0.0055, 0.20, 1.25);
+    lastX = e.clientX; lastY = e.clientY;
+  } else { pointerActive = true; pointerToMagnet(e.clientX, e.clientY); }
+});
+const endPtr = e => {
+  touches.delete(e.pointerId);
+  if (touches.size < 2) pinchDist0 = 0;
+  if (touches.size === 0) { orbiting = false; surgeHeld = false; }
+};
+renderer.domElement.addEventListener('pointerup', endPtr);
+renderer.domElement.addEventListener('pointercancel', endPtr);
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (e.ctrlKey || e.shiftKey) camDistT = clamp(camDistT + e.deltaY * 0.003, 3.6, 11.5);
+  else fluxTarget = clamp(fluxTarget - e.deltaY * 0.0012, 0.65, 2.40);
+}, { passive: false });
+
+window.addEventListener('keydown', e => {
+  ensureAudio();
+  if (e.code === 'Space') { e.preventDefault(); if (!surgeHeld) { surgeHeld = true; spawnRipple(mag1.x * 0.55, mag1.z * 0.55, 0.08); } }
+  else if (e.key === '1') setPreset(0); else if (e.key === '2') setPreset(1);
+  else if (e.key === '3') setPreset(2); else if (e.key === '4') setPreset(3);
+  else if (e.key === 'p' || e.key === 'P') togglePolarity();
+  else if (e.key === 'm' || e.key === 'M') toggleMute();
+  else if (e.key === 'i' || e.key === 'I') toggleMic();
+  else if (e.key === 'r' || e.key === 'R') resetAll();
+});
+window.addEventListener('keyup', e => { if (e.code === 'Space') surgeHeld = false; });
+window.addEventListener('resize', () => {
+  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+  rmUniforms.uRes.value.set(renderer.domElement.width, renderer.domElement.height);
+  if (!orbiting) camDistT = fitDist();
+  resizeHud();
+});
+
+let demoStage = -1;
+function updateDemo(t) {
+  camAzT = 0.45 + t * 0.28;
+  camElT = 0.48 + 0.12 * Math.sin(t * 0.46);
+  camDistT = fitDist() * (0.95 + 0.05 * Math.cos(t * 0.5));
+
+  const a = t * 0.92;
+  const isDual = t >= 9.4;
+  const mx = isDual ? Math.cos(t * 0.95) * 0.86 : Math.sin(a) * 0.88;
+  const mz = isDual ? Math.sin(t * 0.95) * 0.62 : Math.sin(a * 2.0) * 0.52;
+  const surgeWave = (t > 1.4 && t < 4.9) || (t > 7.4 && t < 10.1);
+  surgeHeld = surgeWave;
+  const my = 0.86 + (surgeWave ? 0.26 : 0.06) + 0.08 * Math.sin(t * 1.9);
+  mag1T.set(mx, my, mz);
+  fluxTarget = surgeWave ? 1.84 : 1.52;
+
+  const st = t < 3.4 ? 0 : (t < 6.8 ? 1 : (t < 9.4 ? 2 : 3));
+  if (st !== demoStage) { demoStage = st; setPreset(st, false); spawnRipple(mx * 0.5, mz * 0.5, 0.075); }
+  polarity = (t > 5.4 && t < 6.6) ? -1 : 1;
+}
+
+let lastNow = performance.now(), fpsAcc = 0, fpsFrames = 0, readyFired = false, hudCounter = 0;
+const _prevMag = new THREE.Vector3(), _tgtStyle = new THREE.Vector3();
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastNow) * 0.001, 0.05);
+  lastNow = now;
+  simTime += dt;
+
+  if (simTime > 3.0) {
+    fpsAcc += dt; fpsFrames++;
+    if (fpsAcc >= 1.2) {
+      const fps = fpsFrames / fpsAcc;
+      if (fps < 46 && PR > 0.75) { PR = Math.max(0.75, PR * 0.82); renderer.setPixelRatio(PR); rmUniforms.uRes.value.set(renderer.domElement.width, renderer.domElement.height); }
+      else if (fps > 57 && PR < PR_MAX && ups < 2) { PR = Math.min(PR_MAX, PR * 1.15); ups++; renderer.setPixelRatio(PR); rmUniforms.uRes.value.set(renderer.domElement.width, renderer.domElement.height); }
+      fpsAcc = 0; fpsFrames = 0;
+    }
+  }
+
+  if (DEMO) updateDemo(simTime);
+  else {
+    if (hintTimer > 0) hintTimer = Math.max(0, hintTimer - dt);
+    if (!pointerActive) mag1T.set(Math.sin(simTime * 0.65) * 0.78, 0.94 + 0.10 * Math.sin(simTime * 1.3), Math.cos(simTime * 0.48) * 0.50);
+  }
+
+  const kCam = 1 - Math.exp(-dt * 6.5);
+  camAz = lerp(camAz, camAzT, kCam); camEl = lerp(camEl, camElT, kCam); camDist = lerp(camDist, camDistT, kCam);
+  shakeAmt = Math.max(0, shakeAmt - dt * 1.9);
+  fluxCur = lerp(fluxCur, fluxTarget, 1 - Math.exp(-dt * 5.5));
+  surgeCur = lerp(surgeCur, surgeHeld ? 1.0 : 0.0, 1 - Math.exp(-dt * (surgeHeld ? 6.5 : 4.2)));
+
+  const p = PRESETS[presetIdx], kSt = 1 - Math.exp(-dt * 4.8);
+  curStyle.irid = lerp(curStyle.irid, p.irid, kSt); curStyle.metal = lerp(curStyle.metal, p.metal, kSt);
+  curStyle.warm = lerp(curStyle.warm, p.warm, kSt); curStyle.dual = lerp(curStyle.dual, p.dual, kSt);
+  curStyle.tint.lerp(_tgtStyle.set(...p.tint), kSt);
+  curStyle.glow.lerp(_tgtStyle.set(...p.glow), kSt);
+
+  _prevMag.copy(mag1);
+  mag1.lerp(mag1T, 1 - Math.exp(-dt * 9.0));
+  mag1Vel.subVectors(mag1, _prevMag).divideScalar(Math.max(dt, 0.004));
+  const magSpeed = clamp(mag1Vel.length(), 0, 8);
+  // Wide twin separation in DUAL-POLE mode so two dramatic bristling peaks oppose each other
+  const m1R = Math.hypot(mag1.x, mag1.z);
+  const oppX = m1R > 0.2 ? -mag1.x * (0.92 / Math.max(m1R, 0.7)) : Math.cos(simTime * 0.9 + 2.5) * 0.85;
+  const oppZ = m1R > 0.2 ? -mag1.z * (0.92 / Math.max(m1R, 0.7)) : Math.sin(simTime * 0.9 + 2.5) * 0.65;
+  mag2.set(oppX, 0.92 + 0.10 * Math.sin(simTime * 1.6), oppZ);
+
+  let targetAudio = 0;
+  if (micActive && micAnalyser && micData) {
+    micAnalyser.getByteFrequencyData(micData);
+    let sum = 0; for (let i = 1; i < 14; i++) sum += micData[i];
+    targetAudio = clamp((sum / (13 * 255)) * 1.85, 0, 1.35);
+  } else if (curStyle.dual > 0.3) {
+    targetAudio = 0.28 * (0.5 + 0.5 * Math.sin(simTime * 5.2)) * curStyle.dual;
+  }
+  audioLevel = lerp(audioLevel, targetAudio, 1 - Math.exp(-dt * 12));
+
+  if (audioReady && audioCtx && !muted) {
+    const tNow = audioCtx.currentTime;
+    const fBase = 48 + fluxCur * 18 + surgeCur * 36 + magSpeed * 4;
+    humOsc1.frequency.setTargetAtTime(fBase, tNow, 0.06);
+    humOsc2.frequency.setTargetAtTime(fBase * (polarity > 0 ? 1.502 : 1.334), tNow, 0.06);
+    humFilter.frequency.setTargetAtTime(140 + surgeCur * 640 + magSpeed * 70, tNow, 0.05);
+    shimOsc.frequency.setTargetAtTime(260 + mag1.length() * 140 + surgeCur * 210, tNow, 0.08);
+    shimGain.gain.setTargetAtTime(0.014 + surgeCur * 0.042 + magSpeed * 0.008, tNow, 0.08);
+  }
+
+  const levDrive = clamp(surgeCur * 1.15 + magSpeed * 0.14 + audioLevel * 0.35, 0, 1.2) * (polarity > 0 ? 1 : 0);
+  for (let i = 0; i < 4; i++) {
+    const d = drops[i];
+    d.ang += d.spd * dt * (1.0 + surgeCur * 0.75);
+    const orbitR = 0.26 + 0.10 * (i % 2) + 0.05 * Math.sin(simTime * 2.4 + i);
+    const orbitY = mag1.y - 0.18 + 0.15 * Math.sin(d.ang * 1.3 + i);
+    const tx = lerp(mag1.x * 0.55, mag1.x + Math.cos(d.ang) * orbitR, clamp(levDrive, 0, 1));
+    const ty = lerp(-0.22, clamp(orbitY, 0.32, 1.38), clamp(levDrive, 0, 1));
+    const tz = lerp(mag1.z * 0.55, mag1.z + Math.sin(d.ang) * orbitR, clamp(levDrive, 0, 1));
+    d.vel.x += ((tx - d.pos.x) * 32 - d.vel.x * 6.8) * dt;
+    d.vel.y += ((ty - d.pos.y) * 32 - d.vel.y * 6.8) * dt;
+    d.vel.z += ((tz - d.pos.z) * 32 - d.vel.z * 6.8) * dt;
+    d.pos.addScaledVector(d.vel, dt);
+    d.vis = lerp(d.vis, levDrive > 0.16 ? 1.0 : 0.0, 1 - Math.exp(-dt * 5.2));
+    rmUniforms.uDrops.value[i].set(d.pos.x, d.pos.y, d.pos.z, d.rad * d.vis);
+  }
+
+  updateCameraBasis(simTime);
+  rmUniforms.uTime.value = simTime; rmUniforms.uFlux.value = fluxCur; rmUniforms.uSurge.value = surgeCur;
+  rmUniforms.uPol.value = polarity; rmUniforms.uAudio.value = audioLevel;
+  rmUniforms.uIrid.value = curStyle.irid; rmUniforms.uMetal.value = curStyle.metal;
+  rmUniforms.uWarm.value = curStyle.warm; rmUniforms.uDual.value = curStyle.dual;
+  rmUniforms.uMag1.value.copy(mag1); rmUniforms.uMag2.value.copy(mag2);
+  rmUniforms.uTint.value.copy(curStyle.tint); rmUniforms.uGlow.value.copy(curStyle.glow);
+
+  if ((hudCounter++ % 3) === 0) drawHud();
+
+  renderer.clear();
+  renderer.render(rmScene, orthoCam);
+  renderer.render(hudScene, orthoCam);
+  if (!readyFired) { readyFired = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
