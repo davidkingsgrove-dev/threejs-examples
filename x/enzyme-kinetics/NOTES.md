@@ -62,3 +62,10 @@ Final capture: `ok: true`, `59 fps` (`worstFrameMs: 21.0`), zero console errors/
 - Enzyme-type presets (Pepsin optimum `pH 2.0`, Amylase `pH 7.0`, Trypsin `pH 8.5`, Thermophilic *Taq* Polymerase optimum `72°C`) so A-Level classes can compare extremophile thermal stability!
 - Lineweaver–Burk (`1/v` vs `1/[S]`) double-reciprocal plot mode toggle for university / A-Level extension chemistry.
 - Click-to-inspect enzyme focus camera that zooms right into a single active site to inspect individual hydrogen & ionic bonds snapping under heat or acid.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `90,207` B raw / **`28.3 KB` gz** (`29,008` B) · **`59.1 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Fixed reversible thermal denaturation (`permDenat` irreversible above denaturation zone — toast contrasts permanent unfolding vs reversible low-temp slowing); calibrated `Km ≈ 11 mM` (`[S]` in `mmol/dm³ (mM)`) so Competitive Inhibition visibly converges toward **`Vmax`** at high `[S]`; plotted **`Vmax`**, **`½Vm`**, **`Km`/`Km′`** markers + numeric axes on all 3 graphs; fixed `?demo` Phase 2 to display **`RATE vs [S]`**; added **Pepsin (`pH 2`)**, **Amylase (`pH 7`)**, **Trypsin (`pH 8.5`)**, **Taq (`72°C`)** presets + `E + S ⇌ ES → E + P` & `Eₐ` note.
+- **Graphics**: 3-depth-layer enzyme spread with full rect-collision label avoidance; sharper dual-socket complementary lock-notch shapes; relocated Allosteric site to visible upper flank.
+- **UI/UX & Mobile**: Fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px`, `60 CSS px` mobile graph plot height); clickable **`Temp | [S] | pH` tabs**, **`Pause` (`P`)**, **`0.25×` Slow-Mo (`T`)**, **Click-to-Focus single enzyme**, **Desktop Dock Collapse**; full `Reset`; fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; `>= 40 CSS px` mobile buttons & `22px` thumbs; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

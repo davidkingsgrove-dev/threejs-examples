@@ -57,3 +57,10 @@ Final capture: `ok: true`, `59.1 fps` (`worstFrameMs: 34.9`), zero console error
 - Interactive **Wiggers Diagram** mode overlaying live Left Ventricular Pressure, Aortic Pressure, and Atrial Pressure curves (in mmHg) directly beneath the Lead II ECG for A-Level Biology depth.
 - Toggleable **Coronary Artery Blockage / Stent** pathology mode demonstrating ischaemia in the Left Ventricular wall downstream of an occluded LAD coronary vessel.
 - Interactive **Electrical Conduction System** overlay glowing from SA Node (pacemaker) → AV Node → Bundle of His → Purkinje Fibres in exact millisecond sync with the P-wave and QRS complex.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `79,418` B raw / **`26.8 KB` gz** (`27,479` B) · **`59.1 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Fixed legend exam misconception (`Oxygenated (O₂-rich)` / `Deoxygenated (O₂-poor)`, *Arteries=away · PA deoxygenated · Blue=schematic*); added A-Level **Electrical Conduction System (`E`)** (SA Node → AV Node delay → Bundle of His → Purkinje Fibres); explicit **`CO=HR×SV`** formula & **`LV/Aorta ~120/80` vs `RV/PA ~25/10 mmHg`** readout; physiological shorter diastole vs systole at high BPM; **`Coronary Arteries` (`C`)** toggle & **`Pulmonary Vein (O₂-rich)`** label; directional flow chevrons.
+- **Graphics**: Slimmed 3,600 biconcave RBCs (`rr 0.054 → 0.036`) revealing valves & chambers cleanly; sculpted semilunar pocket cusps & scalloped AV leaflets; routed SVC & posterior PVs accurately.
+- **UI/UX & Mobile**: Fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px`, `46 CSS px` mobile ECG plot height); added **`Pause` (`P`)**, **`Phase Step` (`F`)**, **Desktop Dock Collapse**, and **14 click-to-inspect anatomical info cards**; fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; `>= 42 CSS px` mobile buttons & `20px` thumbs; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

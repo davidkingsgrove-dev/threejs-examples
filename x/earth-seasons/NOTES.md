@@ -56,3 +56,10 @@ Final capture: `ok: true`, `59.1 fps` (`worstFrameMs: 31.0`), zero console error
 - Interactive latitude pin on Earth's surface (click any latitude from `90°N` Equator to `90°S` to plot its live 24-hour solar elevation curve & sunrise/sunset compass azimuth).
 - Optional toggleable `5.1°` Lunar Orbital Inclination mode showing the Line of Nodes and explaining why eclipses happen during Eclipse Seasons rather than every single month.
 - Planetary Tilt Comparison presets (`Mercury 0.03°`, `Earth 23.4°`, `Mars 25.2°`, `Saturn 26.7°`, `Uranus 97.8°`) alongside a surface-observer Horizon Dome view showing the Sun's daily arc across the sky.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `82,044` B raw / **`26.5 KB` gz** (`27,135` B) · **`59.1 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Replaced hardcoded June labels with declination-driven `24h SUN / 24h NIGHT / 12h EQUINOX` & `SUMMER / WINTER / EQUINOX FLUX BEAM`; debunked **"Distance vs Tilt"** with real elliptical distance (`Jan 147.1M km Perihelion` vs `Jul 152.1M km Aphelion`); added **`5.1° Lunar Inclination`** toggle (exaggerated plane + lunar nodes + `Ecl Season` snap so eclipses don't occur every month); **Moon Phase Scrubber & Quick-Snaps** (`New / 1st Q / Full / Sol Ecl / Lun Ecl`); solar noon altitude **`α`** & footprint spread ratio (`1/sin α`) + `1361 W/m² TOA`; fixed Gregorian calendar math (no `Feb 30`); *"Tidal bulge exag. ~10⁶×"* disclaimer.
+- **Graphics**: Decluttered Seasons close-up (tidal shell defaults OFF in Seasons with explicit **`Tides`** toggle); crisper coastlines & `45°N/S` flux footprints.
+- **UI/UX & Mobile**: Fixed unreadable `5 CSS px` mobile cards with crisp stacked full-width layout (`>= 10 CSS px`, `hudTex.dispose()`); added **`Pause` (`P`)**, **Quick Tilt Snaps (`0° / 23.4° / 45° / 98°`)**, **Desktop Dock Collapse**; `>= 40 CSS px` mobile buttons & `22px` thumbs; fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

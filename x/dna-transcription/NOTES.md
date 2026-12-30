@@ -55,3 +55,10 @@ Final capture: `ok: true`, `59 fps` (`worstFrameMs: 40.8`), zero console errors/
 - Interactive click-any-base mutagenesis mode (click any individual base paddle on the helix to compare silent, missense, and nonsense/premature-STOP mutations live!).
 - Lagging-strand Okazaki fragments + DNA Ligase toggle for A-Level advanced semi-conservative replication lessons.
 - Intron splicing spliceosome mini-stage between Transcription and Ribosome Translation.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `85,295` B raw / **`28.1 KB` gz** (`28,808` B) · **`59.2 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Upgraded base strip to 3-row **`Cod 5' / Tpl 3' / mRNA 5'`** showing true complementary pairing (`T→A`, `A→U`, `C↔G`); fixed real HBB sequence (added missing **`ACT` Thr4** & terminal **`UAA` Stop** codon) + 3D **`5'`/`3'`** markers; Stage 1 distinguishes **Leading (`5'→3'`)** vs **Lagging (Okazaki fragments + Ligase)**; **`NUCLEUS`/`CYTOPLASM`** location badges; **4-Mode Mutation Lab** (`Normal → Missense HbS → Nonsense UAG → Frameshift -A`); dynamic `A=U` card + **`A/T/C/G/U` colour key**.
+- **Graphics**: Fixed 90° sideways & mirrored base letters with upright camera-facing `InstancedMesh` letter discs; smooth Stage 2 mRNA exit curve; 3-base golden U-shaped **Codon callout brackets**; codon-by-codon elongating 11-AA polypeptide + **Release Factor** beacon.
+- **UI/UX & Mobile**: Fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px`); fixed Stage 3 mutation audio/spark desync; added **`Step Codon` (`→`)**, **`Pause` (`P`)**, **Desktop Dock Collapse**; tilted `riboGroup` on portrait mobile; `>= 42 CSS px` mobile buttons & `22px` thumbs; fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

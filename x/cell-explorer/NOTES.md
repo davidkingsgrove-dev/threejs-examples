@@ -61,3 +61,10 @@ Final capture: `ok: true`, `59.1 fps` (`worstFrameMs: 34.7`), zero console error
 - Interactive **Protein Synthesis Pathway** playback mode tracing an animated mRNA ribbon out of a nuclear pore → Rough ER ribosome translation → transport vesicle → Golgi modification → exocytosis.
 - **Prokaryotic (Bacterial) Cell** third morph mode (peptidoglycan wall, circular nucleoid DNA, plasmids, 70S ribosomes, flagellum) for full GCSE B1 Eukaryote vs Prokaryote comparison.
 - Built-in **Classroom Quiz Mode** (hides labels and asks students to click the organelle matching a GCSE/A-Level function clue).
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `72,952` B raw / **`27.2 KB` gz** (`27,902` B) · **`58.6 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Fixed `"lysozymes"` factual error → `"hydrolytic enzymes (acid hydrolases: proteases, lipases, nucleases)"` (Animal-only, hidden in Plant/Bacteria); added **3rd Mode — Prokaryotic (Bacterial) Cell** (peptidoglycan wall, nucleoid DNA + plasmids, 70S ribosomes, slime capsule, whipping flagellum); **Osmosis (`Ψw`)** works across all 3 modes (Animal Lysis/Crenation without silently morphing to Plant!); auto-switches mode on cross-mode selection; added **`Smooth ER`**, **`Cytoplasm`**, micrometre **`10 µm / 1 µm` scale bar (`M = I / A · Not to scale`)**; fixed Mitochondria equation (`energy → ATP from ADP + Pᵢ`); replaced fake sine-wave telemetry with `Ψw` bar + honest model-rate sparklines.
+- **Graphics**: Concave 3D inner cristae depth in Mitochondria; 40 surface transmembrane proteins distributed across bilayer; softened Nucleus cutaway bevels; Brownian drift for free ribosomes.
+- **UI/UX & Mobile**: Fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px`); **restored mobile `info.exam` equations** + clickable **`[×]` close button**; added **`Pause` (`P`)** & **Desktop Dock Collapse**; `11px` mobile tap threshold; 2-finger midpoint orbit + `d > 4` pinch; `>= 42 CSS px` mobile buttons & `22px` thumbs; fixed mute inversion; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

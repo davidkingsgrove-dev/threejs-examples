@@ -56,3 +56,10 @@ Final capture: `ok: true`, `58.8 fps` (`readyMs: 2886`), zero console errors/war
 - Interactive **Elevation Cliff / Launch Height $h_0$** slider (`0–40 m`) to explore elevated-platform ballistics where optimal vacuum launch angle shifts below `45°`.
 - Adjustable **Headwind / Tailwind** vector slider with matching wind-flag direction reversal and live vector-addition diagram on the range.
 - Interactive **Target Challenge Mode** placing a glowing movable target ring at a random distance and asking students to solve $\theta = \frac{1}{2}\arcsin(gR/v_0^2)$ to score a direct bullseye.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `92,929` B raw / **`29.0 KB` gz** (`29,649` B) · **`58.9 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Auto-calibrated planet `v₀` defaults (`Moon 18 m/s → exact 200 m`, `Mars 26`, `Earth 40`, `Jupiter 52`); real **Wind (`v_wind`, `−20..+20 m/s`)** physics driving flags strictly (`0 m/s` = calm drooping flags); dynamic Fan max-range labels (`45° MAX R (Vac)` + **`30° & 60° EQUAL R`** vs `~XX° OPT R (Drag/h₀/Wind)`); **Launch Height `h₀ (0–40 m)`** telescoping tower; default `spin = 0%` & real-time `1.0×`; live **`x/y` SUVAT table (`s, u, v, a, t`)**; **Free-Body Force Vectors (`mg`, `F_drag`, `F_Magnus`)**.
+- **Graphics**: Muzzle-aligned `visPt()` trajectory origin (zero cannon plinth piercing at any `θ` or `h₀`); independent cyan ground & magenta mast **Galileo `x/y` ghost projection dots**; collision-avoiding vector pills.
+- **UI/UX & Mobile**: Fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px`); **restored mobile `vx / vy (t)` graph** beside compact SUVAT table; fixed `fanMode` clearing on slider edits; added **`Pause` (`P`)**, **`0.25×` Slow-Mo (`S`)**, **`Flight Time Scrubber`**, **Desktop Dock Collapse**, mobile top **`Sound`** button; fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; `>= 40–42 CSS px` mobile buttons & `22px` thumbs; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.
