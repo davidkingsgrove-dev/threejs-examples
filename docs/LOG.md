@@ -7,3 +7,4 @@
 | 2026-12-30 | tool fix | ok | capture: CRF 24→27, GIF 420px/10fps/7s to keep repo/media small (mp4s were 5–7 MB); AGENTS note: video is canvas-only |
 | 2026-12-30 | neon-city-drive | shipped | 18.1 KB gz · 58.8 fps · avg 4.8 (2 polish passes; curved wet highway + 320 shader-window towers + synthwave) |
 | 2026-12-30 | wormhole (main chat) | shipped | 8.4 KB gz · 59.0 fps · avg 4.4 (2 polish passes; Thorne-shape wormhole geodesic tracer, two procedural universes, hold-to-traverse with camera turn-around) |
+| 2026-12-30 | cymatics | shipped | 13.2 KB gz · 59.4 fps · avg 5.0 (2 polish passes; 65k GPGPU 3D Chladni sand, square/circle morphing brass plate, synth + mic FFT) |

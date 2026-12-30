@@ -17,7 +17,7 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 6 | pulsar | ☄ Pulsar / Magnetar | Spinning neutron star, dipole magnetic field lines, sweeping lighthouse beams, pulse clicks sonified in sync; spin-up/glitch & magnetar flare on click | S | todo |
 | 7 | tiny-planet | Tiny Planet Walker | Spherical gravity walker, light stars to form constellations | S–M | todo |
 | 8 | sun-surface | ☄ Living Star | Close-up star: granulation convection shader, limb darkening, prominence loops along magnetic arcs, click to trigger a flare + coronal mass ejection | M | todo |
-| 9 | cymatics | Cymatics Plate | Particles settle to Chladni nodal lines; frequency slider / mic | S | wip (2026-12-30) |
+| 9 | cymatics | Cymatics Plate | Particles settle to Chladni nodal lines; frequency slider / mic | S | shipped (2026-12-30) |
 | 10 | galaxy-collision | ☄ Galaxy Collision | GPU restricted N-body (Toomre-style): two spiral galaxies merge with tidal tails/bridges; drag to aim the second galaxy, time scrub | M | todo |
 | 11 | voxel-wrecker | Voxel Wrecker | Instanced voxel building, wrecking ball/rockets, debris + falling chunks | M | todo |
 | 12 | gas-giant | ☄ Gas Giant | Jupiter-like flow-advected bands, Great-Red-Spot vortex, particle-shaded rings casting shadows, transiting moons; fly-by camera | M | todo |

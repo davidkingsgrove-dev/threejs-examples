@@ -1,13 +1,42 @@
 # Cymatics Plate — notes
 
 ## Brief (Change / Preserve / Proof)
-- **Change**: new single-file experience `x/cymatics/index.html` (+ this `NOTES.md`). Interactive 3D Chladni resonance plate with 65,536 GPGPU ping-pong particles settling along standing-wave nodal lines on a brushed dark-obsidian & machined-brass vibrating plate (square & circular geometry toggle `G`). Smooth frequency/eigenmode sweep (`←/→`, scroll wheel, `1–8` presets, `Space` pulse/next mode, optional live mic FFT `I`), 3D ballistic particle bounce at antinodes, touch/pointer acoustic brush, orbit camera, 3 material palettes (`V`), `?seed=` determinism, synthesized harmonic plate tone + sand-rattle WebAudio (`M` mute), and post-bloom canvas HUD (frequency, mode `(n, m)`, live mini waveform).
-- **Preserve**: gallery (`index.html`), all shipped and concurrent experiences, `tools/capture.mjs`, and full `AGENTS.md` contract (`three@0.188.0`, `?demo`, `window.__ready`, mouse + keyboard + touch, resize-safe, `M` mute, `R` restart, ≥ 55 fps, zero console errors).
-- **Proof**: `node tools/capture.mjs cymatics` exits 0; read `tmp/cymatics.capture.json`, visually inspect `media/cymatics.jpg` and `tmp/review/cymatics_1..4.jpg`, run interactive desktop (`1280×720`) + mobile (`390×844`) Playwright play-test, ≤ 2 polish passes.
+- **Change**: new single-file experience `x/cymatics/index.html` (+ this `NOTES.md`). Interactive 3D Chladni resonance plate with 65,536 GPGPU ping-pong sand grains (256×256 Float/HalfFloat RGBA FBO) settling into 4-fold symmetric standing-wave nodal ridges on a vibrating brushed-obsidian & antique-brass plate that morphs smoothly between Square and Circular drum geometries (`G`). Includes 8 musical resonant modes (`1–8`, scroll, `←/→`, or draggable bottom frequency scrubber), `Space` harmonic pulse, interactive plate brush/ripple, live microphone FFT mode (`I`), 3 material palettes (`V`), `?seed=` determinism, synthesized harmonic plate tone + filtered sand-rattle WebAudio (`M` mute), and post-bloom canvas HUD with live oscilloscope.
+- **Preserve**: gallery (`index.html`), all shipped and concurrent experiences (batch-1 polish files and `AGENTS.md` untouched), `tools/capture.mjs`, and full `AGENTS.md` contract (`three@0.188.0`, `?demo`, `window.__ready`, mouse + keyboard + touch, resize-safe, `M` mute, `R` restart, ≥ 55 fps, zero console errors).
+- **Proof**: `node tools/capture.mjs cymatics` exits 0 (`59.4 fps`, `worstFrameMs: 21.9`, zero errors/warnings); inspected `media/cymatics.jpg`, `tmp/review/cymatics_1..4.jpg`, plus interactive Playwright verification without `?demo` at `1280×720` and `390×844` (zero errors).
 
 ## Inspiration
-- Classic Ernst Chladni standing-wave acoustics & Nigel Stanford's *Cymatics* macro physics film.
-- Popular r/creativecoding and r/threejs GPU Chladni particle demos — elevated here with true 3D ballistic antinode jumps, a machined brass/obsidian vibrating plate with standing-wave surface displacement, square ↔ circular eigenmode morphing, and real-time harmonic plate synthesis.
+- Classic Ernst Chladni standing-wave acoustics & Nigel Stanford's *Cymatics* macro studio aesthetic.
+- Popular r/creativecoding and r/threejs GPU Chladni particle demos — elevated with 3D ballistic antinode jumps, real-time square ↔ circular plate & rim morphing, tactile obsidian/brass macro lighting, and harmonic plate sound synthesis.
 
 ## Review log
-*(Pending v1 capture)*
+- **v1** (`ok`, 59.3 fps, 12.8 KB gz): GPGPU 65k solver, square ↔ circular morph, vibrating plate, oscilloscope HUD and frequency scrubber all worked cleanly on the first pass, **but** visual review caught four major craft issues:
+  1. All grains converged mathematically onto the exact `0.000` nodal contour, making the patterns look like 1px solid vector wires with empty gaps instead of 65,536 individual sand grains.
+  2. Opposite-parity `(n, m)` modes on `u = p*0.5 + 0.5` broke 4-fold symmetry and left lopsided curves; sand also clumped slightly at the circular rim.
+  3. High spotlight + `roughness: 0.24` brass rim caused harsh bright white/green bloom glare on the frame edges.
+  4. Camera distance `5.85` clipped the bottom corner of the square plate in the poster frame.
+  Scores: hook 4, feel 4, clarity 4, perf 5, craft 3.
+- **Polish 1** (`ok`, 59.3 fps, 13.0 KB gz; desktop + mobile interactive check `ok`, zero errors):
+  - Switched square modes to centered `p ∈ [-1, 1]` (`cos(n·π·x)cos(m·π·y) ± cos(m·π·x)cos(n·π·y)`) for exact 4-fold symmetry across all 8 presets, plus symmetric Bessel-like circular drum eigenmodes.
+  - Added per-grain deterministic equilibrium width (`restAmp = 0.028 + 0.105·id²`) so 65,536 grains settle into lush, textured golden sand ridges where individual twinkling grains are clearly visible, with soft inward rim barrier preventing edge clumping.
+  - Softened brass rim (`roughness: 0.42`, `metalness: 0.78`), toned key/rim lights, raised bloom threshold to `1.06` (zero rim flare!), and widened camera framing to `6.95`.
+  - Visual review of Polish 1 caught three last quick wins: small HUD text on 390px mobile, a tiny normal seam crease at `t=0` on the morphing brass rim, and slightly strong specular haze on the plate at `1240 Hz`.
+- **Polish 2** (`ok`, 59.4 fps, `worstFrameMs: 21.9`, 13.2 KB gz; desktop + mobile interactive check `ok`, zero errors):
+  - Welded the brass rim vertex normal seam between segment `0` and `RIM_SEG`.
+  - Toned high-frequency plate normal perturbation (`0.28 → 0.13`) and specular for deep dark obsidian contrast at `1240 Hz`.
+  - Added subtle continuous 3D micro-dance along ridge edges and clamped mobile HUD scale + portrait camera distance (`aspectBoost = 1.58`) so 390×844 mobile looks crisp and balanced.
+
+## Final scores
+Hook 5 · Feel/juice 5 · Clarity 5 · Perf/robustness 5 · Craft 5 → **avg 5.0, shipped**.
+Final capture: `ok: true`, `59.4 fps` (`worstFrameMs: 21.9`), zero errors/warnings, `13.2 KB` gzip (`34.8 KB` raw).
+
+## Interesting things discovered / created
+- **Per-grain equilibrium band (`restAmp = 0.028 + 0.105·id²`)**: A naive Chladni gradient-descent solver collapses every particle onto an infinitely thin 1px mathematical contour, erasing the granular sand look. Giving each grain a fixed deterministic resting threshold creates organic, variable-density sand ridges that look like real quartz grains piled in nodal valleys — with zero extra memory or neighbor searches.
+- **Seamless Square ↔ Circle Elliptical Grid Morph**: Mapping a single `110×110` plane via `disc(x,y) = (x√(1 − y²/2), y√(1 − x²/2))` paired with a superellipse extruded brass rim (`1/max(|cos θ|, |sin θ|) → 1`) and welded seam normals morphs both the vibrating plate and machined frame continuously between square and circular drums with zero corner pinching.
+- **Single-RGBA 3D Ballistic Chladni GPGPU**: Packing `(x, y, z, vz)` into one `256×256` Float/HalfFloat ping-pong target runs 65,536 grains at 2 substeps/frame with true vertical antinode launches and parabolic arcs at a locked `59.4 fps` (`worstFrameMs: 21.9`).
+- **NormalBlending settled sand + HDR airborne bloom**: Using `NormalBlending` for settled champagne-gold grains preserves velvety granular shading without washing out overlapping ridges, while boosting only airborne grains (`z > 0.012`) above the `1.06` bloom threshold makes mode transitions erupt into luminous electric-cyan 3D fountains.
+
+## What to try next
+- Real-time audio file drag-and-drop / chord polyphony mixing two simultaneous eigenmodes.
+- Subtle procedural micro-shadow projection of airborne grains onto the obsidian plate below.
+- Export high-res PNG mandala snapshot button (`P`) for wallpaper captures.
