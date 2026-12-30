@@ -108,3 +108,11 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 91 | pearl-serum | Éclat Elixir | 12.1 KB / 2-triangle pure-GLSL raymarched skincare studio: borosilicate glass dropper pipette, 14 chromatic-dispersed serum metaballs, 7 magnified iridescent nacre pearls & fluted glass caustics | S–M | shipped (2026-12-30) |
 | 92 | silk-bloom | Fleur de Soie | Procedural crystal-glass orchid & peony bloom unfurling with anisotropic liquid-silk ribbons & refractive morning dew caustics | S–M | todo |
 | 93 | chroma-vanity | L'Atelier Lumière | AI seasonal color-harmony & lighting vanity mirror: interactive porcelain bust/prism under 2700K–6500K studio lighting testing lip, blush & highlighter undertones in real time | M | todo |
+
+### 2026-12-30 Cozy Auto-Adapting & Browser-AI Wave (r/threejs + Vibe Jam + r/aigamedev Research)
+| 94 | glade-craft | Sunlit Glade | Tiny Glade-inspired auto-adapting diorama: curved stone walls, flared conical towers, paths auto-carving vaulted pitched lantern archways & pond footbridges, 18k wind grass, sheep, 4 moods & Moebius ink | M | shipped (2026-12-30) |
+| 95 | evo-walkers | Darwin's Foundry | Live 3D AI neuroevolution lab: 12 articulated PBD biomechanical walkers across 4 morphologies evolving real gaits & hurdle bounds with time-sliced Turbo Evolve & live firing Neural Brain X-Ray | M | shipped (2026-12-30) |
+| 96 | crystal-chime | Chromatic Glass Loom | Maxime Heckel dispersion glass + Codrops glass xylophone: drop glowing marbles onto tuned refractive crystal plates & curved rails generating real-time Karplus-Strong harmonies & floor caustics | S–M | todo |
+| 97 | bonsai-garden | Living Zen Bonsai | Procedural L-system miniature bonsai tree you prune, wire-bend & water in a sunlit tokonoma alcove with falling autumn maple leaves & rakeable Zen sand ripples | S–M | todo |
+| 98 | paper-origami | Kinetic Origami | Real-time rigid-fold geometry simulation (Miura-ori, crane, tessellations) in warm tactile washi paper with crisp directional shadows, crease-slider & custom fold patterns | S–M | todo |
+| 99 | datamosh-sculpture | Signal Drift | Codrops-inspired real-time 3D motion-vector datamosh & shape-aware ASCII renderer toggleable over a rotating classical marble bust & kinetic ribbons | S–M | todo |
