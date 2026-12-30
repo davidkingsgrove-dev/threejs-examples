@@ -1,0 +1,680 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>Primordial Soup — Particle Life 3D</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#030810;touch-action:none;user-select:none;-webkit-user-select:none}
+  canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const seedStr = params.get('seed');
+let rng = (seedStr ? Math.imul(seedStr.split('').reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 2166136261), 16777619) : 0x9e3779b9) >>> 0;
+const rand = () => { rng = (rng + 0x6D2B79F5) >>> 0; let t = Math.imul(rng ^ (rng >>> 15), 1 | rng); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// --- species palette (dark-field bioluminescence!) ---
+const SPECIES = 6;
+const SP_HEX = ['#ffbe42', '#33e6ff', '#ff5b8c', '#4effa0', '#a97cff', '#eef4ff'];
+const SP_COL = SP_HEX.map(h => new THREE.Color(h));
+
+// --- curated emergent DNA matrices (row = self, col = other) ---
+const PRESETS = [
+  {
+    name: 'CHAINS',
+    m: [
+      [ 0.35,  0.85, -0.15, -0.40,  0.10, -0.25],
+      [-0.35,  0.38,  0.85, -0.15, -0.40,  0.10],
+      [ 0.10, -0.35,  0.36,  0.85, -0.15, -0.40],
+      [-0.40,  0.10, -0.35,  0.36,  0.85, -0.15],
+      [-0.15, -0.40,  0.10, -0.35,  0.36,  0.85],
+      [ 0.85, -0.15, -0.40,  0.10, -0.35,  0.38]
+    ]
+  },
+  {
+    name: 'CELLS',
+    m: [
+      [ 0.78,  0.48, -0.35, -0.20,  0.35, -0.60],
+      [ 0.18,  0.42,  0.65, -0.35, -0.20,  0.30],
+      [-0.50,  0.15,  0.68,  0.55, -0.35, -0.10],
+      [-0.15, -0.55,  0.22,  0.72,  0.58, -0.30],
+      [ 0.42, -0.20, -0.50,  0.15,  0.65,  0.52],
+      [-0.65,  0.38, -0.20, -0.45,  0.15,  0.82]
+    ]
+  },
+  {
+    name: 'BLOOM',
+    m: [
+      [ 0.58,  0.34,  0.30, -0.45, -0.42,  0.55],
+      [ 0.48,  0.28,  0.58, -0.25, -0.50, -0.18],
+      [ 0.48,  0.58,  0.28,  0.58, -0.25, -0.18],
+      [-0.45, -0.25,  0.58,  0.28,  0.58, -0.18],
+      [-0.42, -0.50, -0.25,  0.58,  0.28,  0.58],
+      [ 0.55, -0.32, -0.32, -0.32,  0.48,  0.42]
+    ]
+  },
+  {
+    name: 'HUNT',
+    m: [
+      [ 0.15,  0.92, -0.55,  0.12, -0.68,  0.28],
+      [-0.68,  0.20,  0.92, -0.45,  0.15, -0.30],
+      [ 0.28, -0.72,  0.18,  0.92, -0.50,  0.12],
+      [-0.35,  0.25, -0.70,  0.15,  0.92, -0.48],
+      [ 0.88, -0.42,  0.25, -0.72,  0.15,  0.68],
+      [-0.62,  0.55, -0.38,  0.45, -0.72,  0.32]
+    ]
+  }
+];
+let dna = new Float32Array(SPECIES * SPECIES);
+let curPreset = 0;
+let dnaLabel = 'CHAINS';
+function loadPreset(idx) {
+  curPreset = idx; dnaLabel = PRESETS[idx].name;
+  const m = PRESETS[idx].m;
+  for (let i = 0; i < SPECIES; i++) for (let j = 0; j < SPECIES; j++) dna[i * SPECIES + j] = m[i][j];
+  hudDirty = true;
+}
+function mutateDNA() {
+  curPreset = -1; dnaLabel = 'MUTANT';
+  for (let i = 0; i < SPECIES; i++) {
+    for (let j = 0; j < SPECIES; j++) {
+      dna[i * SPECIES + j] = +(i === j ? (rand() * 1.4 - 0.45) : (rand() * 1.9 - 0.95)).toFixed(2);
+    }
+  }
+  playMutateChime();
+  hudDirty = true;
+}
+
+// --- renderer & postprocessing (bounded crisp bioluminescent glow!) ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.96;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.2, 120);
+
+const bgScene = new THREE.Scene(), bgCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const bgUniforms = { uTime: { value: 0 }, uAspect: { value: 16 / 9 } };
+bgScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.ShaderMaterial({
+    depthTest: false, depthWrite: false, uniforms: bgUniforms,
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.999, 1.0); }`,
+    fragmentShader: `
+      uniform float uTime, uAspect; varying vec2 vUv;
+      void main(){
+        vec2 c = (vUv - 0.5) * vec2(uAspect * 0.78, 1.0);
+        float d = length(c);
+        vec3 deep = vec3(0.003, 0.006, 0.014);
+        vec3 mid  = vec3(0.008, 0.020, 0.038);
+        vec3 glow = vec3(0.016, 0.044, 0.072);
+        vec3 col = mix(glow, mid, smoothstep(0.0, 0.48, d));
+        col = mix(col, deep, smoothstep(0.36, 1.05, d));
+        float sw = sin(vUv.x * 3.8 + uTime * 0.15) * cos(vUv.y * 3.2 - uTime * 0.12);
+        col += vec3(0.003, 0.008, 0.014) * sw * (1.0 - smoothstep(0.1, 0.85, d));
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+));
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(bgScene, bgCam));
+const rPass = new RenderPass(scene, camera); rPass.clear = false; rPass.clearDepth = true;
+composer.addPass(rPass);
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.24, 0.08, 1.06);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// --- translucent specimen glass sphere rim ---
+const R_BOUND = 9.2;
+const vesselRim = new THREE.Mesh(
+  new THREE.SphereGeometry(R_BOUND + 0.55, 48, 32),
+  new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.BackSide, blending: THREE.AdditiveBlending,
+    vertexShader: `varying vec3 vN, vV; void main(){ vec4 wp = modelMatrix * vec4(position,1.0); vN = normalize(mat3(modelMatrix)*normal); vV = normalize(cameraPosition-wp.xyz); gl_Position = projectionMatrix*viewMatrix*wp; }`,
+    fragmentShader: `varying vec3 vN, vV; void main(){ float f = pow(1.0 - abs(dot(vN, vV)), 7.2); gl_FragColor = vec4(0.16, 0.52, 0.78, f * 0.22); }`
+  })
+);
+scene.add(vesselRim);
+
+// subtle faint latitude glass sheen ring
+const rimRing = new THREE.Mesh(
+  new THREE.TorusGeometry(R_BOUND + 0.52, 0.022, 8, 96),
+  new THREE.MeshBasicMaterial({ color: '#2b6a8a', transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending })
+);
+rimRing.rotation.x = Math.PI / 2;
+scene.add(rimRing);
+
+// --- drifting dark-field marine snow bokeh ---
+const SNOW_N = 260;
+const snowPos = new Float32Array(SNOW_N * 3);
+for (let i = 0; i < SNOW_N; i++) {
+  const a = rand() * Math.PI * 2, b = Math.acos(2 * rand() - 1), r = 7.0 + rand() * 14.0;
+  snowPos[i * 3] = Math.sin(b) * Math.cos(a) * r;
+  snowPos[i * 3 + 1] = Math.cos(b) * r * 0.72;
+  snowPos[i * 3 + 2] = Math.sin(b) * Math.sin(a) * r;
+}
+const snowGeo = new THREE.BufferGeometry(); snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+const bokehTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  gr.addColorStop(0, 'rgba(180,225,255,0.65)'); gr.addColorStop(0.5, 'rgba(100,175,220,0.22)'); gr.addColorStop(1, 'rgba(60,120,180,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c);
+})();
+const snowMesh = new THREE.Points(snowGeo, new THREE.PointsMaterial({ map: bokehTex, size: 0.42, transparent: true, opacity: 0.38, depthWrite: false, blending: THREE.AdditiveBlending }));
+scene.add(snowMesh);
+
+// --- 1,800 living 3D Particle Life organisms + O(N) spatial hash ---
+const N = 1800;
+const px = new Float32Array(N), py = new Float32Array(N), pz = new Float32Array(N);
+const vx = new Float32Array(N), vy = new Float32Array(N), vz = new Float32Array(N);
+const sp = new Uint8Array(N);
+const energy = new Float32Array(N);
+
+// Spatial hash covering [-10.4, +10.4] with cell size 2.6 -> 8x8x8 = 512 cells!
+const R_MAX = 2.55, INV_RMAX = 1 / R_MAX;
+const G_HALF = 10.4, CS = 2.6, GD = 8, CELLS = GD * GD * GD;
+const cellHead = new Int32Array(CELLS);
+const pNext = new Int32Array(N);
+const cellIdx = (x, y, z) => {
+  const ix = clamp(((x + G_HALF) / CS) | 0, 0, GD - 1);
+  const iy = clamp(((y + G_HALF) / CS) | 0, 0, GD - 1);
+  const iz = clamp(((z + G_HALF) / CS) | 0, 0, GD - 1);
+  return ix + iy * GD + iz * GD * GD;
+};
+
+function seedParticles() {
+  for (let i = 0; i < N; i++) {
+    const s = i % SPECIES; sp[i] = s;
+    // cluster loosely by species initially so emergent life blossoms fast!
+    const ga = (s / SPECIES) * Math.PI * 2;
+    const gx = Math.cos(ga) * 2.8, gy = ((s % 2) * 2 - 1) * 1.1, gz = Math.sin(ga) * 2.8;
+    const a = rand() * Math.PI * 2, b = Math.acos(2 * rand() - 1), r = Math.pow(rand(), 0.55) * 4.8;
+    px[i] = clamp(gx * 0.55 + Math.sin(b) * Math.cos(a) * r, -R_BOUND * 0.85, R_BOUND * 0.85);
+    py[i] = clamp(gy * 0.55 + Math.cos(b) * r * 0.82, -R_BOUND * 0.78, R_BOUND * 0.78);
+    pz[i] = clamp(gz * 0.55 + Math.sin(b) * Math.sin(a) * r, -R_BOUND * 0.85, R_BOUND * 0.85);
+    vx[i] = (rand() - 0.5) * 0.6; vy[i] = (rand() - 0.5) * 0.6; vz[i] = (rand() - 0.5) * 0.6;
+    energy[i] = 0.4;
+  }
+}
+
+// --- instanced crisp dark-field jewel cell bodies ---
+const cellGeo = new THREE.IcosahedronGeometry(0.112, 2);
+const cellMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: true,
+  vertexShader: `
+    attribute float aGlow;
+    varying vec3 vN, vV, vCol;
+    varying float vGlow;
+    void main(){
+      #ifdef USE_INSTANCING_COLOR
+        vCol = instanceColor;
+      #else
+        vCol = vec3(1.0);
+      #endif
+      vGlow = aGlow;
+      float sc = 0.94 + aGlow * 0.28;
+      vec4 wp = modelMatrix * instanceMatrix * vec4(position * sc, 1.0);
+      vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+      vV = normalize(cameraPosition - wp.xyz);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vN, vV, vCol;
+    varying float vGlow;
+    void main(){
+      vec3 N = normalize(vN), V = normalize(vV);
+      float ndv = clamp(dot(N, V), 0.0, 1.0);
+      float core = pow(ndv, 3.8);
+      float rim = pow(1.0 - ndv, 2.4);
+      // saturated jewel-like organelle shading (zero pastel whiteout!)
+      vec3 body = vCol * (0.14 + 0.38 * ndv);
+      vec3 nuc = mix(vCol, vec3(1.0), 0.28) * core * (0.48 + vGlow * 0.36);
+      vec3 edge = vCol * rim * (0.76 + vGlow * 0.42);
+      vec3 col = body + nuc + edge;
+      gl_FragColor = vec4(col, 0.96);
+    }`
+});
+const aGlowArr = new Float32Array(N);
+cellGeo.setAttribute('aGlow', new THREE.InstancedBufferAttribute(aGlowArr, 1));
+const cellMesh = new THREE.InstancedMesh(cellGeo, cellMat, N);
+const dummy = new THREE.Object3D();
+for (let i = 0; i < N; i++) cellMesh.setColorAt(i, SP_COL[i % SPECIES]);
+cellMesh.instanceColor.needsUpdate = true;
+scene.add(cellMesh);
+
+// --- dynamic membrane bond filaments (turns dots into living siphonophores!) ---
+const MAX_BONDS = 6500;
+const bondPos = new Float32Array(MAX_BONDS * 6);
+const bondCol = new Float32Array(MAX_BONDS * 6);
+const bondGeo = new THREE.BufferGeometry();
+bondGeo.setAttribute('position', new THREE.BufferAttribute(bondPos, 3).setUsage(THREE.DynamicDrawUsage));
+bondGeo.setAttribute('color', new THREE.BufferAttribute(bondCol, 3).setUsage(THREE.DynamicDrawUsage));
+bondGeo.setDrawRange(0, 0);
+const bondMat = new THREE.LineBasicMaterial({
+  vertexColors: true, transparent: true, opacity: 0.56, depthWrite: false, blending: THREE.AdditiveBlending
+});
+const bondLines = new THREE.LineSegments(bondGeo, bondMat);
+scene.add(bondLines);
+
+// pipette interaction beacon
+const pipetteBeacon = new THREE.Mesh(
+  new THREE.SphereGeometry(0.45, 16, 12),
+  new THREE.MeshBasicMaterial({ color: '#8cf2ff', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
+);
+scene.add(pipetteBeacon);
+const pipetteWorld = new THREE.Vector3();
+let pipetteActive = false, simTime = 0, realTime = 0, paused = false;
+let avgEnergy = 0, bondCount = 0;
+
+function stepPhysics(dt, buildBonds) {
+  cellHead.fill(-1);
+  for (let i = 0; i < N; i++) {
+    const c = cellIdx(px[i], py[i], pz[i]);
+    pNext[i] = cellHead[c]; cellHead[c] = i;
+  }
+  const beta = 0.28;
+  const forceScale = 9.4;
+  const drag = Math.pow(0.06, dt); // smooth viscous micro-fluid damping!
+  let bIdx = 0;
+  let eSum = 0;
+
+  for (let i = 0; i < N; i++) {
+    const x1 = px[i], y1 = py[i], z1 = pz[i], s1 = sp[i];
+    const row = s1 * SPECIES;
+    let fx = 0, fy = 0, fz = 0;
+    const cx = clamp(((x1 + G_HALF) / CS) | 0, 0, GD - 1);
+    const cy = clamp(((y1 + G_HALF) / CS) | 0, 0, GD - 1);
+    const cz = clamp(((z1 + G_HALF) / CS) | 0, 0, GD - 1);
+    const c1 = SP_COL[s1];
+
+    for (let dz = -1; dz <= 1; dz++) {
+      const iz = cz + dz; if (iz < 0 || iz >= GD) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        const iy = cy + dy; if (iy < 0 || iy >= GD) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const ix = cx + dx; if (ix < 0 || ix >= GD) continue;
+          let j = cellHead[ix + iy * GD + iz * GD * GD];
+          while (j !== -1) {
+            if (j !== i) {
+              const rx = px[j] - x1, ry = py[j] - y1, rz = pz[j] - z1;
+              const d2 = rx * rx + ry * ry + rz * rz;
+              if (d2 < R_MAX * R_MAX && d2 > 0.0001) {
+                const d = Math.sqrt(d2);
+                const r = d * INV_RMAX;
+                const s2 = sp[j];
+                const g = dna[row + s2];
+                let f;
+                if (r < beta) f = (r / beta - 1.0) * 1.45;
+                else {
+                  const mid = 1.0 + beta;
+                  f = g * (1.0 - Math.abs(2.0 * r - mid) / (1.0 - beta));
+                }
+                const invD = f / d;
+                fx += rx * invD; fy += ry * invD; fz += rz * invD;
+
+                // record luminous membrane bonds for close interacting pairs!
+                if (buildBonds && j > i && bIdx < MAX_BONDS && d < 1.65 && d > 0.24) {
+                  const aff = (g + dna[s2 * SPECIES + s1]) * 0.5;
+                  if (aff > 0.14) {
+                    const fade = (1.0 - d / 1.65) * Math.min(0.85, aff * 0.92);
+                    const c2 = SP_COL[s2];
+                    const o = bIdx * 6;
+                    bondPos[o] = x1; bondPos[o + 1] = y1; bondPos[o + 2] = z1;
+                    bondPos[o + 3] = px[j]; bondPos[o + 4] = py[j]; bondPos[o + 5] = pz[j];
+                    bondCol[o] = c1.r * fade; bondCol[o + 1] = c1.g * fade; bondCol[o + 2] = c1.b * fade;
+                    bondCol[o + 3] = c2.r * fade; bondCol[o + 4] = c2.g * fade; bondCol[o + 5] = c2.b * fade;
+                    bIdx++;
+                  }
+                }
+              }
+            }
+            j = pNext[j];
+          }
+        }
+      }
+    }
+
+    // soft bio-pipette attractor when holding pointer
+    if (pipetteActive) {
+      const rx = pipetteWorld.x - x1, ry = pipetteWorld.y - y1, rz = pipetteWorld.z - z1;
+      const d = Math.hypot(rx, ry, rz);
+      if (d < 5.5 && d > 0.35) {
+        const pull = (1.0 - d / 5.5) * 18.0 / d;
+        fx += rx * pull * 0.12; fy += ry * pull * 0.12; fz += rz * pull * 0.12;
+      }
+    }
+
+    // smooth spherical droplet containment (no ugly flat walls!)
+    const rd = Math.hypot(x1, y1, z1);
+    if (rd > R_BOUND - 1.8) {
+      const push = ((rd - (R_BOUND - 1.8)) / 1.8) ** 2 * 1.85 / Math.max(0.1, rd);
+      fx -= x1 * push; fy -= y1 * push; fz -= z1 * push;
+    }
+
+    vx[i] = vx[i] * drag + fx * forceScale * dt;
+    vy[i] = vy[i] * drag + fy * forceScale * dt;
+    vz[i] = vz[i] * drag + fz * forceScale * dt;
+    const spd = Math.hypot(vx[i], vy[i], vz[i]);
+    if (spd > 6.5) { const s = 6.5 / spd; vx[i] *= s; vy[i] *= s; vz[i] *= s; }
+    px[i] += vx[i] * dt; py[i] += vy[i] * dt; pz[i] += vz[i] * dt;
+    const rd2 = Math.hypot(px[i], py[i], pz[i]);
+    if (rd2 > R_BOUND) { const k = R_BOUND / rd2; px[i] *= k; py[i] *= k; pz[i] *= k; }
+    energy[i] = lerp(energy[i], clamp(spd * 0.36, 0, 1), 0.15);
+    eSum += energy[i];
+  }
+  avgEnergy = eSum / N;
+  if (buildBonds) {
+    bondCount = bIdx;
+    bondGeo.setDrawRange(0, bIdx * 2);
+    bondGeo.attributes.position.needsUpdate = true;
+    bondGeo.attributes.color.needsUpdate = true;
+  }
+}
+
+function triggerBurstPulse() {
+  for (let i = 0; i < N; i++) {
+    const rd = Math.max(0.1, Math.hypot(px[i], py[i], pz[i]));
+    const kick = (1.6 + rand() * 1.8) * (1.0 - Math.min(0.65, rd / R_BOUND * 0.55));
+    vx[i] += (px[i] / rd) * kick + (rand() - 0.5) * 1.2;
+    vy[i] += (py[i] / rd) * kick + (rand() - 0.5) * 1.2;
+    vz[i] += (pz[i] / rd) * kick + (rand() - 0.5) * 1.2;
+  }
+  playPulseSound();
+}
+
+// --- WebAudio hydrophone ambient + harmonic bond chimes ---
+let audioCtx = null, masterGain = null, droneFilter = null, muted = false, audioUnlocked = false;
+function initAudio() {
+  audioUnlocked = true;
+  if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); hudDirty = true; return; }
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  audioCtx = new AC(); masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.42;
+  masterGain.connect(audioCtx.destination);
+  droneFilter = audioCtx.createBiquadFilter(); droneFilter.type = 'lowpass'; droneFilter.frequency.value = 180; droneFilter.Q.value = 2.0;
+  droneFilter.connect(masterGain);
+  for (const [f, gVal] of [[55, 0.22], [82.41, 0.14], [110.2, 0.08]]) {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = f; g.gain.value = gVal;
+    o.connect(g).connect(droneFilter); o.start();
+  }
+  hudDirty = true;
+}
+function playMutateChime() {
+  if (!audioCtx || muted) return;
+  [261.6, 329.6, 392.0, 523.2].forEach((f, i) => {
+    const t = audioCtx.currentTime + i * 0.055;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'triangle'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.09, t + 0.02); g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+    o.connect(g).connect(masterGain); o.start(t); o.stop(t + 0.7);
+  });
+}
+function playPulseSound() {
+  if (!audioCtx || muted) return;
+  const t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.45);
+  g.gain.setValueAtTime(0.28, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+  o.connect(g).connect(masterGain); o.start(t); o.stop(t + 0.6);
+}
+
+// --- post-bloom CanvasTexture HUD with LIVE INTERACTIVE 6×6 DNA MATRIX! ---
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace; hudTex.minFilter = THREE.LinearFilter;
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })));
+let hudW = 1280, hudH = 720, hudDpr = 1, hudDirty = true, hudButtons = [], matrixRect = null, hintAlpha = 1.0;
+
+function dnaColor(v) {
+  // -1 magenta/violet -> 0 slate -> +1 glowing cyan/gold
+  if (v >= 0) {
+    const t = clamp(v, 0, 1);
+    return `rgb(${Math.round(lerp(18, 255, t * t))},${Math.round(lerp(34, 212, t))},${Math.round(lerp(52, 88, t * (1 - t * 0.6)))})`;
+  } else {
+    const t = clamp(-v, 0, 1);
+    return `rgb(${Math.round(lerp(24, 200, t))},${Math.round(lerp(30, 56, t))},${Math.round(lerp(54, 170, t))})`;
+  }
+}
+
+function resizeHUD() {
+  hudDpr = Math.min(devicePixelRatio, 2); hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = Math.max(1, Math.round(hudW * hudDpr)); hudCanvas.height = Math.max(1, Math.round(hudH * hudDpr));
+  hudTex.needsUpdate = true; hudDirty = true;
+}
+
+function drawHUD() {
+  const ctx = hudCtx; ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0); ctx.clearRect(0, 0, hudW, hudH);
+  const compact = hudW < 540, pad = compact ? 14 : 24;
+
+  // title
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = 'rgba(235,248,255,0.94)';
+  ctx.font = `600 ${compact ? 16 : 21}px system-ui, -apple-system, sans-serif`;
+  ctx.fillText('PRIMORDIAL SOUP', pad, pad);
+  ctx.font = `500 ${compact ? 9.5 : 11}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = 'rgba(130,210,235,0.72)';
+  ctx.fillText(`${N} CELLS · ${bondCount} BONDS · ${dnaLabel}`, pad, pad + (compact ? 22 : 28));
+
+  // live interactive 6x6 DNA matrix (bottom-right on desktop, top-right compact on mobile)
+  const cellSz = compact ? 14 : 19, hdr = compact ? 10 : 14, mPad = 10;
+  const gridW = Math.max(SPECIES * cellSz + hdr, compact ? 0 : 138), gridH = SPECIES * cellSz + hdr;
+  const mx = hudW - gridW - mPad * 2 - pad, my = compact ? pad : (hudH - gridH - mPad * 2 - pad);
+  const gxOff = Math.floor((gridW - (SPECIES * cellSz + hdr)) / 2);
+  matrixRect = { x: mx + mPad + gxOff + hdr, y: my + mPad + hdr, cellSz };
+
+  ctx.beginPath(); ctx.roundRect(mx, my - (compact ? 0 : 18), gridW + mPad * 2, gridH + mPad * 2 + (compact ? 0 : 18), 10);
+  ctx.fillStyle = 'rgba(4,10,20,0.72)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(110,205,245,0.24)'; ctx.lineWidth = 1; ctx.stroke();
+  if (!compact) {
+    ctx.fillStyle = 'rgba(175,228,248,0.82)'; ctx.font = '600 9.5px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText('DNA MATRIX · CLICK TO EDIT', mx + mPad + gridW / 2, my - 10);
+  }
+  for (let i = 0; i < SPECIES; i++) {
+    ctx.fillStyle = SP_HEX[i];
+    ctx.beginPath(); ctx.arc(mx + mPad + gxOff + hdr + i * cellSz + cellSz / 2, my + mPad + hdr / 2 - 1, compact ? 3.2 : 4.2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(mx + mPad + gxOff + hdr / 2 - 1, my + mPad + hdr + i * cellSz + cellSz / 2, compact ? 3.2 : 4.2, 0, Math.PI * 2); ctx.fill();
+    for (let j = 0; j < SPECIES; j++) {
+      const v = dna[i * SPECIES + j];
+      ctx.fillStyle = dnaColor(v);
+      ctx.beginPath(); ctx.roundRect(mx + mPad + gxOff + hdr + j * cellSz + 1.5, my + mPad + hdr + i * cellSz + 1.5, cellSz - 3, cellSz - 3, 3); ctx.fill();
+    }
+  }
+
+  // bottom-left / centered pill bar
+  hudButtons = [];
+  const items = [
+    ...PRESETS.map((p, idx) => ({ label: p.name, active: curPreset === idx, action: () => { loadPreset(idx); seedParticles(); for (let k = 0; k < 70; k++) stepPhysics(1 / 60, false); } })),
+    { label: 'MUTATE', active: false, action: () => mutateDNA() },
+    { label: 'PULSE', active: false, action: () => triggerBurstPulse() }
+  ];
+  const bh = compact ? 26 : 29, gap = compact ? 5 : 7;
+  ctx.font = `600 ${compact ? 9.5 : 10.5}px system-ui, sans-serif`;
+  const widths = items.map(it => Math.ceil(ctx.measureText(it.label).width) + (compact ? 14 : 20));
+  const totalW = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
+  let bx = compact ? (hudW - totalW) * 0.5 : pad;
+  const by = hudH - bh - (compact ? 14 : 24);
+  items.forEach((it, idx) => {
+    const bw = widths[idx];
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, bh / 2);
+    ctx.fillStyle = it.active ? 'rgba(56,220,248,0.90)' : 'rgba(8,22,38,0.65)'; ctx.fill();
+    ctx.strokeStyle = it.active ? 'transparent' : 'rgba(130,215,245,0.28)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = it.active ? '#04121f' : 'rgba(222,244,255,0.92)';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, bx + bw / 2, by + bh / 2 + 0.5);
+    hudButtons.push({ x: bx, y: by, w: bw, h: bh, action: it.action });
+    bx += bw + gap;
+  });
+
+  if (hintAlpha > 0.02) {
+    ctx.save(); ctx.globalAlpha = hintAlpha;
+    ctx.font = `400 ${compact ? 10 : 11.5}px system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(180,224,245,0.78)';
+    ctx.textAlign = compact ? 'center' : 'left'; ctx.textBaseline = 'bottom';
+    ctx.fillText(compact ? 'Drag to orbit · Edit DNA matrix top-right · Pinch zoom' : 'Drag to orbit · Click DNA matrix to rewire physics · Space mutate · E pulse · 1–4 preset · M mute', compact ? hudW / 2 : pad, by - 10);
+    ctx.restore();
+  }
+  hudTex.needsUpdate = true; hudDirty = false;
+}
+
+// --- orbit camera & input ---
+let az = 0.45, el = 0.24, dist = 30.8, tAz = az, tEl = el, tDist = dist;
+function fitDist(d) { const a = innerWidth / Math.max(1, innerHeight); return a < 1 ? d * Math.min(1.85, 1.24 / a) : d; }
+const pointers = new Map(); let dragging = false, lastX = 0, lastY = 0, pinchPrev = 0;
+const raycaster = new THREE.Raycaster(), ptrNdc = new THREE.Vector2(), pickPlane = new THREE.Plane();
+
+function checkHud(cx, cy) {
+  if (matrixRect) {
+    const j = Math.floor((cx - matrixRect.x) / matrixRect.cellSz);
+    const i = Math.floor((cy - matrixRect.y) / matrixRect.cellSz);
+    if (i >= 0 && i < SPECIES && j >= 0 && j < SPECIES) {
+      const steps = [-0.90, -0.35, 0.0, 0.45, 0.92];
+      const cur = dna[i * SPECIES + j];
+      let next = steps[0];
+      for (let k = 0; k < steps.length; k++) if (cur < steps[k] - 0.12) { next = steps[k]; break; }
+      dna[i * SPECIES + j] = next; curPreset = -1; dnaLabel = 'CUSTOM'; playMutateChime(); hudDirty = true;
+      return true;
+    }
+  }
+  for (const b of hudButtons) if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { b.action(); return true; }
+  return false;
+}
+
+const dom = renderer.domElement;
+dom.addEventListener('pointerdown', e => {
+  initAudio(); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) {
+    if (checkHud(e.clientX, e.clientY)) return;
+    if (e.shiftKey || e.button === 2) {
+      pipetteActive = true;
+    } else {
+      dragging = true; lastX = e.clientX; lastY = e.clientY;
+    }
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]; pinchPrev = Math.hypot(a.x - b.x, a.y - b.y); dragging = false;
+  }
+});
+dom.addEventListener('contextmenu', e => e.preventDefault());
+dom.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pipetteActive) {
+    ptrNdc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raycaster.setFromCamera(ptrNdc, camera);
+    pickPlane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()).negate(), new THREE.Vector3());
+    raycaster.ray.intersectPlane(pickPlane, pipetteWorld);
+    return;
+  }
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchPrev > 0) tDist = clamp(tDist * (pinchPrev / Math.max(20, d)), 10.5, 34.0);
+    pinchPrev = d; return;
+  }
+  if (dragging) {
+    tAz -= (e.clientX - lastX) * 0.0065; tEl = clamp(tEl + (e.clientY - lastY) * 0.0055, -1.25, 1.25);
+    lastX = e.clientX; lastY = e.clientY;
+  }
+});
+dom.addEventListener('pointerup', e => { pointers.delete(e.pointerId); dragging = false; pipetteActive = false; if (pointers.size < 2) pinchPrev = 0; });
+dom.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); dragging = false; pipetteActive = false; });
+dom.addEventListener('wheel', e => { e.preventDefault(); tDist = clamp(tDist * (1 + e.deltaY * 0.001), 10.5, 34.0); }, { passive: false });
+addEventListener('keydown', e => {
+  initAudio();
+  if (e.key >= '1' && e.key <= '4') { loadPreset(+e.key - 1); seedParticles(); for (let k = 0; k < 70; k++) stepPhysics(1 / 60, false); }
+  else if (e.key === ' ') { e.preventDefault(); mutateDNA(); }
+  else if (e.key === 'e' || e.key === 'E') triggerBurstPulse();
+  else if (e.key === 'r' || e.key === 'R') { loadPreset(0); seedParticles(); for (let k = 0; k < 110; k++) stepPhysics(1 / 60, false); }
+  else if (e.key === 'm' || e.key === 'M') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.42; hudDirty = true; }
+  else if (e.key === 'ArrowLeft') tAz -= 0.16;
+  else if (e.key === 'ArrowRight') tAz += 0.16;
+});
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  bgUniforms.uAspect.value = w / Math.max(1, h);
+  renderer.setSize(w, h); composer.setSize(w, h); bloom.resolution.set(w, h);
+  resizeHUD();
+}
+addEventListener('resize', onResize); onResize();
+
+// pre-warm so frame 0 blooms with glorious living chains & webs (fast cold load!)
+loadPreset(0); seedParticles();
+for (let i = 0; i < 90; i++) stepPhysics(1 / 42, i === 89);
+
+let lastNow = performance.now(), nextHudTick = 0;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.035, (now - lastNow) / 1000); lastNow = now; realTime += dt;
+  if (!paused) {
+    simTime += dt;
+    if (DEMO) {
+      tAz = 0.35 + simTime * 0.18;
+      tEl = 0.24 + Math.sin(simTime * 0.36) * 0.22;
+      tDist = 29.6 + Math.sin(simTime * 0.32) * 1.4;
+      if (simTime > 4.8 && curPreset === 0) loadPreset(1);
+      if (simTime > 9.2 && curPreset === 1) { loadPreset(3); triggerBurstPulse(); }
+    } else if (!dragging) {
+      tAz += dt * 0.045;
+    }
+    stepPhysics(dt * 0.52, false);
+    stepPhysics(dt * 0.52, true);
+  }
+
+  // upload instanced cell matrices + energy glow
+  for (let i = 0; i < N; i++) {
+    dummy.position.set(px[i], py[i], pz[i]);
+    dummy.scale.setScalar(1.0);
+    dummy.updateMatrix();
+    cellMesh.setMatrixAt(i, dummy.matrix);
+    aGlowArr[i] = energy[i];
+  }
+  cellMesh.instanceMatrix.needsUpdate = true;
+  cellGeo.attributes.aGlow.needsUpdate = true;
+
+  pipetteBeacon.position.copy(pipetteWorld);
+  pipetteBeacon.material.opacity = lerp(pipetteBeacon.material.opacity, pipetteActive ? 0.55 : 0, 0.18);
+  snowMesh.rotation.y = simTime * 0.015;
+  bgUniforms.uTime.value = simTime;
+  if (droneFilter) droneFilter.frequency.value = lerp(droneFilter.frequency.value, 140 + avgEnergy * 280, 0.06);
+
+  az = lerp(az, tAz, clamp(dt * 6.5, 0, 1)); el = lerp(el, tEl, clamp(dt * 6.5, 0, 1));
+  dist = lerp(dist, fitDist(tDist), clamp(dt * 6.0, 0, 1));
+  camera.position.set(Math.sin(az) * Math.cos(el) * dist, Math.sin(el) * dist, Math.cos(az) * Math.cos(el) * dist);
+  camera.lookAt(0, 0, 0);
+
+  const th = DEMO ? (realTime < 3.6 ? 0.88 : 0.0) : (realTime < 7.0 ? 1.0 : 0.0);
+  const ph = hintAlpha; hintAlpha = lerp(hintAlpha, th, clamp(dt * 1.4, 0, 1));
+  if (hudDirty || Math.abs(hintAlpha - ph) > 0.01 || realTime > nextHudTick) {
+    nextHudTick = realTime + 0.35; drawHUD();
+  }
+
+  composer.render();
+  renderer.autoClear = false; renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!window.__ready) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

@@ -86,3 +86,12 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 73 | flash-run-tunnel | 🕹 Run | Auto-run space tunnel with 90° gravity-flip walls, crumbling orange tiles, variable jump & Infinite Mode in a nebula sci-fi corridor | S–M | shipped (2026-12-30) |
 | 74 | flash-motherload | 🕹 Motherload | Mars underground digging sim (cannot drill up!), 4 surface bays, depth ores, hazards & fall damage in a lit 2.5D geological diorama | M | shipped (2026-12-30) |
 | 75 | flash-qwop | 🕹 QWOP | 4-muscle Q/W/O/P Olympic ragdoll runner, 50m hurdle & sand pit in a floodlit 3D twilight Olympic stadium | M | shipped (2026-12-30) |
+| 76 | koi-pond | Sakura Koi Sanctuary | Floating Ghibli cutaway diorama: Voronoi caustics, live 16-slot ripple buffer, 16 articulated Nishikigoi, sakura cloud canopy & 3 moods | M | shipped (2026-12-30) |
+| 77 | particle-life-3d | Primordial Soup | 3D Particle Life emergent ecosystem (1,800 cells, 6,500 membrane bond filaments) with live clickable 6×6 DNA matrix | S–M | shipped (2026-12-30) |
+| 78 | portal-gallery | Impossible Monoliths | Zero-FBO hardware stencil-buffered non-Euclidean monolith opening into 4 full 3D worlds (Torii, Reef, Dune, Aurora) | M | shipped (2026-12-30) |
+
+### 2026-12-30 AI + Three.js Research Refresh (new viral patterns)
+| 79 | wfc-cliff-town | Terracotta Tide | Townscaper-style constraint-solved coastal cliff town builder: click to snap arches, domes, stairs, awnings, lanterns & gulls over sunlit sea | M | todo |
+| 80 | lenia-nca | Self-Healing Coral | Continuous Lenia / Neural Cellular Automata living organism you can slice/damage and watch regenerate itself in 3D | M | todo |
+| 81 | biolum-jellyfish | Abyssal Medusae | Translucent pulsing jellyfish with subsurface bell scatter, Verlet tentacles, marine snow & volumetric ocean god-rays | S–M | todo |
+| 82 | ghibli-meadow | Wind Meadow | 100k GPU-instanced wind-rippling grass blades, rolling cloud shadows, wildflowers & cursor parting | S–M | todo |
