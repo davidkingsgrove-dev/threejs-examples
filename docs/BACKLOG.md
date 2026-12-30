@@ -7,6 +7,8 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 
 **Celestial series** (user request 2026-12-30, after Black Hole Lens): items marked ☄ are a themed series. Interleave them with other categories (ranking already alternates). Each should feel like a sibling of `x/black-hole` — physically-inspired shader work, cinematic demo camera, the same restrained HUD style (spaced caps title, small hint line), and one hands-on interaction (drop/trigger/steer something). Tag them `celestial`. Reuse techniques from `x/black-hole/NOTES.md` where they fit (geodesic march, Planck colour, flow-map advection, HDR soft-knee + bloom).
 
+**Flash Classics series** (user request 2026-12-30, `#66`–`#75`): items marked 🕹 are faithful replicas of iconic Flash games, audited against the original game's core behaviour invariants before receiving a modern 3D Three.js facelift. Tag them `flash-classic`.
+
 | # | id | Title | Hook / technique | Cx | Status |
 |---|---|---|---|---|---|
 | 1 | black-hole | Black Hole Lens | Raymarched gravitational lensing, Doppler-bright accretion disk, starfield; orbit camera | S | shipped (2026-12-30) |
@@ -74,3 +76,13 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 63 | magnet-puck | Polarity Striker | Magnetic N/S polarity-flip 3D arena sport vs smart AI: attract pucks into whip-orbits around your striker, then flip polarity to railgun-blast past bumpers | S–M | wip (2026-12-30, secondary chat) |
 | 64 | shadow-stealth | Umbra Thief | Real-time shadow-line stealth heist: vanish inside dynamic wall/pillar shadows, snuff torches & toss decoy chimes to slip past golden spotlights | M | wip (2026-12-30, secondary chat) |
 | 65 | stack-balance | Sky Crane Architect | Center-of-mass torque counterweight tower builder: drop asymmetric 3D brutalist modules onto a swaying tower fighting real torque tilt & wind gusts | S–M | wip (2026-12-30, secondary chat) |
+| 66 | flash-bloxorz | 🕹 Bloxorz | Authentic 1×1×2 rolling monolith grid puzzle (fragile orange tiles, O/X switches, splitter, standing goal) with sunlit brutalist 3D facelift | M | wip (2026-12-30, main chat) |
+| 67 | flash-curveball | 🕹 Curveball | Authentic 3D corridor spin-pong (Magnus curve spin, Z-depth ring, 10 AI levels, 3 lives) with neon glass cyber-corridor facelift | S–M | wip (2026-12-30, main chat) |
+| 68 | flash-bloons-td | 🕹 Bloons TD | Authentic bloon layer hierarchy (Lead/Black/White/Ceramic), 5 classic towers, upgrades, sell & target modes on a 3D meadow diorama | M | wip (2026-12-30, main chat) |
+| 69 | flash-worlds-hardest | 🕹 World's Hardest Game | Zero-inertia dodge maze, deterministic blue spheres, checkpoints, coins & instant respawn in a sleek glass-ceramic 3D diorama | S–M | wip (2026-12-30, main chat) |
+| 70 | flash-line-rider | 🕹 Line Rider | 3-line Verlet sled & ragdoll physics (Blue/Red boost/Green scenery) extruded into a glowing alpine 3D sketchbook with scarf physics | M | wip (2026-12-30, main chat) |
+| 71 | flash-age-of-war | 🕹 Age of War | 5-era base tug-of-war (Stone→Future), turrets, unit queue & era specials with evolving stylized 2.5D battlefield facelift | M | wip (2026-12-30, main chat) |
+| 72 | flash-crush-castle | 🕹 Crush the Castle | Authentic 2-click timing trebuchet siege, Wood/Stone/Glass castles, 4 ammo types & royals in a painterly 3D medieval hillside | M | wip (2026-12-30, main chat) |
+| 73 | flash-run-tunnel | 🕹 Run | Auto-run space tunnel with 90° gravity-flip walls, crumbling orange tiles, variable jump & Infinite Mode in a nebula sci-fi corridor | S–M | wip (2026-12-30, main chat) |
+| 74 | flash-motherload | 🕹 Motherload | Mars underground digging sim (cannot drill up!), 4 surface bays, depth ores, hazards & fall damage in a lit 2.5D geological diorama | M | wip (2026-12-30, main chat) |
+| 75 | flash-qwop | 🕹 QWOP | 4-muscle Q/W/O/P Olympic ragdoll runner, 50m hurdle & sand pit in a floodlit 3D twilight Olympic stadium | M | wip (2026-12-30, main chat) |
