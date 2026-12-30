@@ -9,10 +9,12 @@
 html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#f3e6d4;font-family:ui-sans-serif,system-ui,"Segoe UI",sans-serif}
 canvas{display:block;touch-action:none;cursor:grab}
 canvas:active{cursor:grabbing}
-#hud{position:fixed;left:28px;top:24px;pointer-events:none;text-shadow:0 0 12px #000}
+#hud{position:fixed;left:28px;top:24px;right:20px;pointer-events:none;text-shadow:0 0 12px #000;animation:fi 2.4s .4s both}
 #hud h1{margin:0;font-weight:200;font-size:30px;letter-spacing:.42em;text-transform:uppercase}
 #hud p{margin:8px 0 0;font-size:13px;letter-spacing:.08em;opacity:.75;transition:opacity 1.5s}
 #ro{position:fixed;right:24px;bottom:20px;font:12px ui-monospace,Consolas,monospace;letter-spacing:.1em;opacity:.6;pointer-events:none;text-align:right}
+@keyframes fi{from{opacity:0;transform:translateY(6px)}}
+@media (max-width:600px){#hud h1{font-size:22px;letter-spacing:.32em}#hud p{font-size:12px}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -28,60 +30,83 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
-const V3 = THREE.Vector3, NP = 128, NG = NP / 16;
+const V3 = THREE.Vector3, NP = 256, NG = NP / 16, PS = 128;
 
 // ---------- renderer / post ----------
 const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance' });
-let PR = Math.min(devicePixelRatio, 2);
+const PRMAX = Math.min(devicePixelRatio, matchMedia('(pointer:coarse)').matches ? 1.5 : 2);
+let PR = PRMAX, ups = 0;
 renderer.setPixelRatio(PR);
 renderer.setSize(innerWidth, innerHeight);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMapping = THREE.NoToneMapping; // tone curve is done hue-preserving in the march shader
 document.body.appendChild(renderer.domElement);
 
-const PD = new Float32Array(NP * 4), GD = new Float32Array(NG * 4);
+// particle data texture: row 0 = pos + brightness, row 1 = motion streak, row 2 = group bounding spheres
+const PT = new Float32Array(NP * 12);
+const ptex = new THREE.DataTexture(PT, NP, 3, THREE.RGBAFormat, THREE.FloatType);
 const U = {
   uCam: { value: new V3() }, uF: { value: new V3() }, uR: { value: new V3() }, uU: { value: new V3() },
   uTan: { value: Math.tan(26 * Math.PI / 180) }, uAsp: { value: 1 }, uTime: { value: 0 }, uFlash: { value: 0 },
-  uP: { value: PD }, uG: { value: GD }, uNG: { value: 0 },
+  uPT: { value: ptex }, uNG: { value: 0 }, uPR: { value: 0 },
 };
 
 const frag = /* glsl */`
 precision highp float;
-#define NP ${NP}
 #define NG ${NG}
 uniform vec3 uCam,uF,uR,uU; uniform float uTan,uAsp,uTime,uFlash;
-uniform vec4 uP[NP]; uniform vec4 uG[NG]; uniform int uNG;
+uniform sampler2D uPT; uniform int uNG; uniform float uPR;
 varying vec2 vUv;
-const float RIN=2.6, ROUT=14.;
+const float RIN=3., ROUT=16.;
 float h31(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
 vec3 h33(vec3 p){uvec3 v=uvec3(ivec3(p)+4096)*1664525u+1013904223u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;v^=v>>16u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;return vec3(v>>8u)/16777216.;}
 float n3(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
  return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
             mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+1.),f.x),f.y),f.z);}
-float fbm(vec3 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*n3(p);p=p*2.03+vec3(1.7,9.2,3.1);a*=.5;}return s;}
+float fbm(vec3 p,int o){float s=0.,a=.5;for(int i=0;i<o;i++){s+=a*n3(p);p=p*2.03+vec3(1.7,9.2,3.1);a*=.5;}return s;}
 // blackbody chroma: Planck sampled at 3 wavelengths (um), normalised
 vec3 bb(float T){vec3 l=vec3(.61,.55,.465);vec3 b=1./(l*l*l*l*l*(exp(14388./(l*T))-1.));return b/max(b.r,max(b.g,b.b));}
-float dn(float r,float a){vec2 c=vec2(cos(a),sin(a));float n=fbm(vec3(c*2.,r*1.3));return n*.7+fbm(vec3(c*5.,r*10.+n*3.))*.55;}
+// disk density in log-polar space: trailing log-spiral filaments, domain-warped clumps, fine angular turbulence
+vec2 dn(float r,float a){
+ float l=log(r), s=a+2.4*l; vec2 c=vec2(cos(s),sin(s)), e=vec2(cos(a),sin(a));
+ float w=fbm(vec3(c*1.5,l*2.5),4);
+ float big=fbm(vec3(c*2.2+w,l*5.+w*2.),4);
+ float fil=fbm(vec3(c*3.,l*28.+w*4.),5), fr=1.-abs(fil*2.-1.);
+ float tur=fbm(vec3(e*13.,l*24.+w*3.),4);
+ // low-frequency body (shapes the organic edges) x multi-scale detail (filaments, ridged strands, clumps)
+ return vec2(clamp(.5+1.7*(big-.5)+.5*(w-.5),0.,1.), clamp(.6+1.7*(fil-.5)+1.1*(tur-.5)+.8*fr*fr*fr*fr,.05,2.2));
+}
 vec4 disk(vec3 p,vec3 v){
- float r=length(p.xz); if(r<RIN*.8||r>ROUT) return vec4(0);
- float a=atan(p.z,p.x), om=3.2*pow(r,-1.5), f1=fract(uTime*.125), f2=fract(uTime*.125+.5), w=1.-abs(2.*f1-1.);
- float den=mix(dn(r,a-om*f2*8.),dn(r,a-om*f1*8.),w);
- float prof=smoothstep(RIN*.8,RIN*1.2,r)*(1.-smoothstep(ROUT*.45,ROUT,r));
- den=smoothstep(.28,.95,den)*prof;
- vec3 vd=normalize(vec3(-p.z,0.,p.x)); float b=min(sqrt(.5/(r-1.)),.7);
- float D=1./((1./sqrt(1.-b*b))*(1.-b*dot(vd,-normalize(v)))), gr=sqrt(1.-1./r), x=RIN/r;
- vec3 c=bb(5600.*pow(x,.75)*D*gr)*pow(D,2.6)*gr*pow(x,1.6)*(1.3+uFlash*3.*x*x);
- return vec4(c*den,clamp(den*1.4,0.,1.));
+ float r=length(p.xz); if(r<1.6||r>ROUT) return vec4(0);
+ float a=atan(p.z,p.x), om=3.2*pow(r,-1.5), f1=fract(uTime*.1), f2=fract(uTime*.1+.5), w=1.-abs(2.*f1-1.);
+ vec2 q=mix(dn(r,a-om*f2*10.),dn(r,a-om*f1*10.),w);
+ q=.5+(q-.5)/sqrt(w*w+(1.-w)*(1.-w)); // variance-preserving flow-map blend (no contrast dip)
+ float ed=smoothstep(RIN-.1,RIN+.06,r);
+ float prof=mix(exp(min(r-RIN,0.)*3.)*.25,1.,ed)*(1.-smoothstep(ROUT*.4,ROUT,r)), m=clamp(q.x,0.,1.)*prof;
+ float d=smoothstep(.03,.5,m)*(.2+m*1.3)*max(q.y,.05)*1.5;
+ vec3 vd=normalize(vec3(-p.z,0.,p.x)); float b=min(sqrt(.5/(r-1.)),.75);
+ float D=sqrt(1.-b*b)/(1.-b*dot(vd,-normalize(v))), gr=sqrt(1.-1./r), x=RIN/r;
+ float rim=1.+1.8*exp(-abs(r-RIN)*5.)*ed;
+ vec3 c=bb(5200.*pow(x,.7)*D*gr)*pow(D,3.)*gr*pow(x,1.5)*rim*1.05;
+ c+=uFlash*vec3(.55,.72,1.)*exp(-abs(r-RIN)*.8)*2.5;
+ return vec4(c*d,1.-exp(-d*1.8));
+}
+vec3 gal(vec3 d,vec3 g,vec3 t,float s,float inc,vec3 k){
+ float cg=dot(d,g); if(cg<.99) return vec3(0);
+ vec3 b=normalize(cross(g,t)); t=cross(b,g);
+ vec2 q=vec2(dot(d,t),dot(d,b)/inc)/s; float rr=length(q), th=atan(q.y,q.x), arm=.5+.5*sin(2.*th-5.*log(rr+.04));
+ return k*(exp(-rr*rr*14.)*1.6+exp(-rr*2.6)*(.15+.85*arm*arm*arm)*.5);
 }
 vec3 sky(vec3 d){
- vec3 bn=normalize(vec3(.35,1.,.15)); float band=exp(-pow(dot(d,bn),2.)*9.);
- float n=fbm(d*2.3+4.), m=fbm(d*5.-n*1.5);
- vec3 c=(vec3(.32,.12,.42)*m*m+vec3(.05,.13,.28)*n)*(.12+band*.7)*smoothstep(.3,.75,m)*.9;
- c+=vec3(.5,.42,.35)*band*band*pow(fbm(d*14.),3.)*.35;
- for(int i=0;i<3;i++){float s=float(i)*120.+80.; vec3 q=d*s, id=floor(q), o=h33(id);
-  float e=o.x>(.9-band*.18-float(i)*.02)?1.:0.; vec3 dd=fract(q)-.5-(o-.5)*.6;
-  c+=bb(2800.+o.y*9000.)*e*exp(-dot(dd,dd)*90.)*(.3+o.z*o.z*2.5)/(1.+float(i));}
+ vec3 bn=normalize(vec3(.35,1.,.15)); float bd=dot(d,bn), band=exp(-bd*bd*14.);
+ float cg=exp((dot(d,normalize(vec3(-.94,.33,0)))-1.)*3.);
+ float n=fbm(d*3.1+7.,5), dl=fbm(d*9.+n*2.,4), m=fbm(d*4.5-n*1.6,4);
+ vec3 c=(vec3(.1,.11,.2)+vec3(.6,.38,.2)*cg)*band*(.25+n)*(1.-smoothstep(.4,.6,dl)*.9*band)*.3;
+ c+=(vec3(.3,.1,.4)*pow(smoothstep(.45,.85,m),2.)+vec3(.03,.07,.18)*n*n)*(.08+band*.5)*.6;
+ for(int i=0;i<3;i++){float fi=float(i), s=60.+fi*55., k=120.-fi*50.; vec3 q=d*s, id=floor(q), o=h33(id+fi*500.);
+  float e=step(.95-band*.12-fi*.015,o.x); vec3 dd=fract(q)-.5-(o-.5)*.4;
+  c+=bb(2600.+o.y*o.y*12000.)*e*max(exp(-dot(dd,dd)*k)-.08,0.)*(.08+pow(o.z,8.)*7.);}
+ c+=gal(d,normalize(vec3(-.54,-.04,-.84)),vec3(.3,1,.2),.035,.55,vec3(.9,.75,.6));
+ c+=gal(d,normalize(vec3(-.34,.21,-.92)),vec3(1,.4,0),.016,.35,vec3(.6,.7,1.));
  return c;
 }
 void main(){
@@ -91,20 +116,23 @@ void main(){
  for(int i=0;i<240;i++){
   float r2=dot(p,p), r=sqrt(r2), dt=clamp(r*.06,.03,1.6)/length(v);
   vec3 pp=p; v+=-1.5*h2*p/(r2*r2*r)*dt; p+=v*dt;
-  ring+=exp(-pow(r-1.5,2.)*60.)*dt;
+  ring+=exp(-pow(r-1.5,2.)*150.)*dt;
   if(pp.y*p.y<0.){vec4 d=disk(mix(pp,p,pp.y/(pp.y-p.y)),v);col+=(1.-acc)*d.rgb;acc+=(1.-acc)*d.a;}
-  if(uNG>0){ vec3 sg=p-pp; float sl=dot(sg,sg), pe=0.;
-   for(int g=0;g<NG;g++){ if(g>=uNG)break; vec4 G=uG[g]; vec3 w=G.xyz-pp;
+  if(uNG>0&&r<uPR){ vec3 sg=p-pp, pe=vec3(0); float sl=dot(sg,sg);
+   for(int g=0;g<NG;g++){ if(g>=uNG)break; vec4 G=texelFetch(uPT,ivec2(g,2),0); vec3 w=G.xyz-pp;
     vec3 dd=w-sg*clamp(dot(w,sg)/sl,0.,1.); if(dot(dd,dd)>G.w*G.w)continue;
-    for(int j=0;j<16;j++){ vec4 q=uP[g*16+j]; if(q.w<=0.)continue; w=q.xyz-pp; float t=dot(w,sg)/sl;
-     if(t<0.||t>=1.)continue; dd=w-sg*t; pe+=q.w*exp(-dot(dd,dd)*260.);}}
-   col+=(1.-acc)*pe*vec3(1.,.82,.62); }
+    for(int j=0;j<16;j++){ int k=g*16+j; vec4 q=texelFetch(uPT,ivec2(k,0),0); if(q.w<=0.)continue;
+     vec3 s=texelFetch(uPT,ivec2(k,1),0).xyz; w=q.xyz+s*.5-pp; float t=dot(w,sg)/sl;
+     if(t<0.||t>=1.)continue; vec3 x=pp+sg*t-q.xyz; dd=x-s*clamp(dot(x,s)/max(dot(s,s),1e-6),0.,1.);
+     float hr=clamp(3.4/length(q.xyz),0.,1.);
+     pe+=q.w*exp(-dot(dd,dd)*150.)*mix(vec3(1.,.62,.32),vec3(.72,.86,1.)*2.,hr*hr);}}
+   col+=(1.-acc)*pe; }
   if(r2<1.){hole=true;break;}
   if(acc>.98||(r>40.&&dot(p,v)>0.))break;
  }
- col+=(1.-acc)*vec3(1.,.7,.45)*min(ring*ring,25.)*.025;
+ col+=(1.-acc)*vec3(1.,.8,.6)*min(ring*ring,30.)*.05;
  if(!hole)col+=(1.-acc)*sky(normalize(v));
- col/=1.+max(col.r,max(col.g,col.b))*.1;
+ float m=max(col.r,max(col.g,col.b)); col*=1.5*(1.+m*1.5/36.)/(1.+m*1.5); // hue-preserving extended Reinhard (white pt 6): hot side keeps colour + detail
  gl_FragColor=vec4(col,1.);
 }`;
 
@@ -118,30 +146,33 @@ const cam0 = new THREE.Camera();
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, cam0));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .8, .12, .8);
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .6, 0, .72);
+bloom.compositeMaterial.uniforms.bloomFactors.value = [1, .7, .35, .12, .04]; // tight glow, no wide haze over the shadow
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 const grain = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, uT: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 } },
   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader: `uniform sampler2D tDiffuse;uniform float uT;varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse;uniform float uT,uFade;varying vec2 vUv;
   float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
-  void main(){vec2 d=vUv-.5;float k=dot(d,d);vec2 o=d*k*.018;
+  void main(){vec2 d=vUv-.5;float k=dot(d,d);vec2 o=d*k*.004;
   vec3 c=vec3(texture2D(tDiffuse,vUv-o).r,texture2D(tDiffuse,vUv).g,texture2D(tDiffuse,vUv+o).b);
-  c*=1.-smoothstep(.12,.75,k)*.75; c+=(h(vUv*1e3+fract(uT)*91.)-.5)*.045;
+  float l=dot(c,vec3(.3,.6,.1)); c=max(mix(vec3(l),c,1.15),0.); c=mix(c,c*c*(3.-2.*c),.35);
+  c*=1.-smoothstep(.15,.8,k)*.7; l=dot(c,vec3(.3,.6,.1));
+  c+=(h(vUv*1e3+fract(uT)*91.)-.5)*(.008+.06*sqrt(l)); c*=uFade;
   gl_FragColor=vec4(c,1.);}`,
 });
 composer.addPass(grain);
 
 // ---------- camera ----------
-const C = { az: .7, el: .11, d: 17, taz: .7, tel: .11, td: 17 };
+const C = { az: .7, el: .11, d: 17, taz: .7, tel: .11, td: 17 }, io = { d: 0, el: 0, az: 0 };
 const cam = new V3(), F = new V3(), R = new V3(), UP = new V3();
 let shake = 0, flash = 0, lastInput = -1e9, swallowed = 0;
 function updCam(dt) {
   const k = 1 - Math.exp(-dt * 4);
   C.az += (C.taz - C.az) * k; C.el += (C.tel - C.el) * k; C.d += (C.td - C.d) * k;
-  const ce = Math.cos(C.el);
-  cam.set(ce * Math.cos(C.az), Math.sin(C.el), ce * Math.sin(C.az)).multiplyScalar(C.d);
+  const el = C.el + io.el, az = C.az + io.az, ce = Math.cos(el);
+  cam.set(ce * Math.cos(az), Math.sin(el), ce * Math.sin(az)).multiplyScalar(C.d + io.d);
   F.copy(cam).negate().normalize();
   if (shake > 0) F.add(new V3(Math.random() - .5, Math.random() - .5, Math.random() - .5).multiplyScalar(shake * .03)).normalize();
   R.crossVectors(F, new V3(0, 1, 0)).normalize(); UP.crossVectors(R, F);
@@ -150,32 +181,34 @@ function updCam(dt) {
 
 // ---------- particles (pseudo-Newtonian Paczynski-Wiita gravity, rs = 1) ----------
 const pos = new Float32Array(NP * 3), vel = new Float32Array(NP * 3), age = new Float32Array(NP).fill(-1);
+const TS = 9, M = .5;
 let slot = 0;
-function spawn(c) {
-  const r = c.length(), t = new V3(-c.z, 0, c.x);
-  if (t.lengthSq() < 1e-6) t.set(1, 0, 0);
-  t.normalize().multiplyScalar(Math.sqrt(.5 * r) / (r - 1) * (.55 + Math.random() * .2));
-  for (let k = 0; k < 64; k++, slot = (slot + 1) % NP) {
-    const i = slot * 3, u = new V3().randomDirection().multiplyScalar(.3 * Math.cbrt(Math.random()));
+function spawn(c, sx) {
+  // near-parabolic infall aimed at a pericentre just outside the ISCO -> tidal stretch, then a decaying stream
+  const r0 = c.length(), rp = 3.3 + Math.random() * .7;
+  const v0 = Math.sqrt(2 * M / (r0 - 1)) * .8, E = v0 * v0 / 2 - M / (r0 - 1);
+  const vt = Math.min(rp * Math.sqrt(2 * (E + M / (rp - 1))) / r0, v0), vr = -Math.sqrt(v0 * v0 - vt * vt);
+  const tg = new V3(-c.z, 0, c.x); if (tg.lengthSq() < 1e-6) tg.set(1, 0, 0);
+  const v = tg.normalize().multiplyScalar(vt).addScaledVector(c.clone().normalize(), vr);
+  for (let k = 0; k < PS; k++, slot = (slot + 1) % NP) {
+    const i = slot * 3, u = new V3().randomDirection().multiplyScalar(.4 * Math.cbrt(Math.random()));
     pos[i] = c.x + u.x; pos[i + 1] = c.y + u.y; pos[i + 2] = c.z + u.z;
-    vel[i] = t.x; vel[i + 1] = t.y; vel[i + 2] = t.z; age[slot] = 0;
+    vel[i] = v.x; vel[i + 1] = v.y; vel[i + 2] = v.z; age[slot] = 0;
   }
-  sfx('drop');
+  sfx('drop', sx / innerWidth * 2 - 1);
 }
 function drop(sx, sy) {
   const nx = sx / innerWidth * 2 - 1, ny = 1 - sy / innerHeight * 2, tn = U.uTan.value;
   const d = F.clone().addScaledVector(R, nx * tn * U.uAsp.value).addScaledVector(UP, ny * tn).normalize();
   let c = null;
   if (Math.abs(d.y) > 1e-3) { const t = -cam.y / d.y; if (t > 0) c = cam.clone().addScaledVector(d, t); }
-  if (!c || c.length() < 4.5 || c.length() > 22) {
-    c = cam.clone().addScaledVector(d, Math.max(-cam.dot(d), 2));
-    c.setLength(THREE.MathUtils.clamp(c.length(), 6, 18));
-  }
-  c.y += .25; spawn(c);
+  if (!c || c.length() < 4.5 || c.length() > 22) c = cam.clone().addScaledVector(d, Math.max(-cam.dot(d), 2));
+  c.setLength(THREE.MathUtils.clamp(c.length(), 5.5, 10));
+  c.y += .25; spawn(c, sx);
 }
 const order = [...Array(NP).keys()], ang = new Float32Array(NP);
 function stepParticles(dt) {
-  const TS = 12, sub = 10, h = dt * TS / sub;
+  const sub = 10, h = dt * TS / sub;
   let eaten = 0;
   for (let n = 0; n < NP; n++) {
     if (age[n] < 0) continue;
@@ -184,73 +217,91 @@ function stepParticles(dt) {
     for (let s = 0; s < sub; s++) {
       const x = pos[i], y = pos[i + 1], z = pos[i + 2], r = Math.hypot(x, y, z);
       if (r < 1.12) { age[n] = -1; eaten++; break; }
-      const a = -.5 / ((r - 1) * (r - 1) * r) * h, dr = 1 - .004 * h;
+      const a = -M / ((r - 1) * (r - 1) * r) * h, dr = 1 - .002 * h;
       vel[i] = (vel[i] + a * x) * dr; vel[i + 1] = (vel[i + 1] + a * y) * dr; vel[i + 2] = (vel[i + 2] + a * z) * dr;
       pos[i] += vel[i] * h; pos[i + 1] += vel[i + 1] * h; pos[i + 2] += vel[i + 2] * h;
     }
-    if (age[n] > 45) age[n] = -1;
+    if (age[n] > 30) age[n] = -1;
   }
-  if (eaten) { swallowed += eaten; flash = Math.min(flash + eaten * .025, 1.2); shake = Math.min(shake + eaten * .012, .6); sfx('boom', eaten); }
+  if (eaten) { swallowed += eaten; flash = Math.min(flash + eaten * .02, 1); shake = Math.min(shake + eaten * .01, .5); sfx('boom', eaten); }
   // sort by angle so 16-particle groups are spatially compact -> cheap bounding-sphere culling in the shader
   for (let n = 0; n < NP; n++) ang[n] = age[n] < 0 ? 99 : Math.atan2(pos[n * 3 + 2], pos[n * 3]);
   order.sort((a, b) => ang[a] - ang[b]);
-  let g = 0;
+  let g = 0, pr = 0;
   for (; g < NG; g++) {
     let cx = 0, cy = 0, cz = 0, m = 0;
     for (let j = 0; j < 16; j++) {
-      const n = order[g * 16 + j], o = (g * 16 + j) * 4;
-      if (age[n] < 0) { PD[o + 3] = 0; continue; }
+      const n = order[g * 16 + j], o = (g * 16 + j) * 4, o2 = o + NP * 4;
+      if (age[n] < 0) { PT[o + 3] = 0; continue; }
       const x = pos[n * 3], y = pos[n * 3 + 1], z = pos[n * 3 + 2], r = Math.hypot(x, y, z);
-      PD[o] = x; PD[o + 1] = y; PD[o + 2] = z;
-      PD[o + 3] = .5 * (1 + 4 / r) * Math.min(age[n] * 3, 1) * Math.min((45 - age[n]) / 5, 1);
+      PT[o] = x; PT[o + 1] = y; PT[o + 2] = z;
+      PT[o + 3] = .22 * (1 + 5 / r) * (.3 + .7 * Math.min(age[n] / 3, 1)) * Math.min(age[n] * 3, 1) * Math.min((30 - age[n]) / 4, 1); pr = Math.max(pr, r);
+      // motion streak (trailing), so the stretched stream reads as continuous filaments rather than beads
+      const q = -TS * .4 * Math.min(age[n], 1); let sx = vel[n * 3] * q, sy = vel[n * 3 + 1] * q, sz = vel[n * 3 + 2] * q;
+      const sl = Math.hypot(sx, sy, sz), lim = 2 / Math.max(sl, 2);
+      PT[o2] = sx * lim; PT[o2 + 1] = sy * lim; PT[o2 + 2] = sz * lim; PT[o2 + 3] = sl * lim;
       cx += x; cy += y; cz += z; m++;
     }
     if (!m) break;
     cx /= m; cy /= m; cz /= m;
     let rad = 0;
-    for (let j = 0; j < 16; j++) { const o = (g * 16 + j) * 4; if (PD[o + 3] > 0) rad = Math.max(rad, Math.hypot(PD[o] - cx, PD[o + 1] - cy, PD[o + 2] - cz)); }
-    GD.set([cx, cy, cz, rad + .3], g * 4);
+    for (let j = 0; j < 16; j++) { const o = (g * 16 + j) * 4; if (PT[o + 3] > 0) rad = Math.max(rad, Math.hypot(PT[o] - cx, PT[o + 1] - cy, PT[o + 2] - cz) + PT[o + NP * 4 + 3]); }
+    PT.set([cx, cy, cz, rad + .25], NP * 8 + g * 4);
   }
-  U.uNG.value = g;
+  for (let k = g * 16; k < NP; k++) PT[k * 4 + 3] = 0;
+  U.uNG.value = g; U.uPR.value = pr + 2; ptex.needsUpdate = true;
 }
 
 // ---------- audio ----------
-let AC, MG, dF, NB, muted = false;
+let AC, MG, dF, SG, NF, muted = false;
 function audio() {
   if (AC) { AC.resume(); return; }
   AC = new (window.AudioContext || window.webkitAudioContext)();
-  MG = AC.createGain(); MG.gain.value = 0; MG.gain.linearRampToValueAtTime(muted ? 0 : .7, AC.currentTime + 4);
+  const sr = AC.sampleRate;
+  MG = AC.createGain(); MG.gain.value = 0; MG.gain.linearRampToValueAtTime(muted ? 0 : .7, AC.currentTime + 5);
   const comp = AC.createDynamicsCompressor(); MG.connect(comp).connect(AC.destination);
-  const bus = AC.createGain(), dl = AC.createDelay(1), fb = AC.createGain(), lp = AC.createBiquadFilter();
-  dl.delayTime.value = .41; fb.gain.value = .5; lp.frequency.value = 900;
-  dl.connect(lp).connect(fb).connect(dl); lp.connect(MG); bus.connect(MG); bus.connect(dl);
-  AC.bus = bus;
-  dF = AC.createBiquadFilter(); dF.type = 'lowpass'; dF.frequency.value = 380; dF.Q.value = 6; dF.connect(bus);
-  [55, 55.4, 82.6, 110.3, 164.4].forEach((f, i) => { const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sawtooth'; o.frequency.value = f; g.gain.value = .05 / (1 + i * .3); o.connect(g).connect(dF); o.start(); });
-  const sub = AC.createOscillator(), sg = AC.createGain(); sub.frequency.value = 36.7; sg.gain.value = .22; sub.connect(sg).connect(bus); sub.start();
-  const l = AC.createOscillator(), lg = AC.createGain(); l.frequency.value = .06; lg.gain.value = 220; l.connect(lg).connect(dF.frequency); l.start();
-  NB = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate); const nd = NB.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
-  const ns = AC.createBufferSource(), nf = AC.createBiquadFilter(), ng = AC.createGain(); ns.buffer = NB; ns.loop = true;
-  nf.type = 'bandpass'; nf.frequency.value = 260; nf.Q.value = .6; ng.gain.value = .05; ns.connect(nf).connect(ng).connect(bus); ns.start();
+  // generated stereo reverb impulse (decaying noise) -> big dark space
+  const rv = AC.createConvolver(), L = sr * 4, ib = AC.createBuffer(2, L, sr), wet = AC.createGain();
+  for (let c = 0; c < 2; c++) { const d = ib.getChannelData(c); for (let i = 0; i < L; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / L) ** 4; }
+  rv.buffer = ib; wet.gain.value = .55; rv.connect(wet).connect(MG);
+  const bus = AC.createGain(); bus.connect(MG); bus.connect(rv); AC.bus = bus;
+  // dark detuned pad (A minor-ish) breathing through a resonant lowpass that opens as you approach
+  dF = AC.createBiquadFilter(); dF.type = 'lowpass'; dF.frequency.value = 380; dF.Q.value = 4; dF.connect(bus);
+  [55, 82.41, 110, 130.81, 164.81, 220].forEach((f, i) => [-6, 5].forEach(det => {
+    const o = AC.createOscillator(), g = AC.createGain(), l = AC.createOscillator(), lg = AC.createGain();
+    o.type = i < 3 ? 'sawtooth' : 'triangle'; o.frequency.value = f; o.detune.value = det;
+    g.gain.value = .03 / (1 + i * .35); l.frequency.value = .03 + Math.random() * .09; lg.gain.value = g.gain.value * .8;
+    l.connect(lg).connect(g.gain); o.connect(g).connect(dF); o.start(); l.start();
+  }));
+  const sub = AC.createOscillator(); SG = AC.createGain(); sub.frequency.value = 36.7; SG.gain.value = .15; sub.connect(SG).connect(bus); sub.start();
+  const NB = AC.NB = AC.createBuffer(1, sr * 2, sr), nd = NB.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const ns = AC.createBufferSource(), ng = AC.createGain(); NF = AC.createBiquadFilter(); ns.buffer = NB; ns.loop = true;
+  NF.type = 'bandpass'; NF.frequency.value = 300; NF.Q.value = .7; ng.gain.value = .045; ns.connect(NF).connect(ng).connect(bus); ns.start();
 }
-function sfx(type, k = 1) {
+function sfx(type, k = 0) {
   if (!AC || muted) return;
-  const t = AC.currentTime, g = AC.createGain(), ns = AC.createBufferSource(), f = AC.createBiquadFilter();
-  g.connect(AC.bus); ns.buffer = NB; ns.connect(f).connect(g);
+  const t = AC.currentTime, g = AC.createGain(), ns = AC.createBufferSource(), f = AC.createBiquadFilter(), o = AC.createOscillator(), og = AC.createGain();
+  g.connect(AC.bus); og.connect(AC.bus); ns.buffer = AC.NB; ns.connect(f).connect(g); o.connect(og);
   if (type === 'drop') {
-    f.type = 'bandpass'; f.Q.value = 3; f.frequency.setValueAtTime(3000, t); f.frequency.exponentialRampToValueAtTime(200, t + 1.2);
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.25, t + .15); g.gain.exponentialRampToValueAtTime(.001, t + 1.3);
-    const o = AC.createOscillator(), og = AC.createGain(); o.frequency.setValueAtTime(880, t); o.frequency.exponentialRampToValueAtTime(220, t + 1.5);
-    og.gain.setValueAtTime(.08, t); og.gain.exponentialRampToValueAtTime(.001, t + 1.5); o.connect(og).connect(AC.bus); o.start(t); o.stop(t + 1.6);
+    const pn = AC.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, k)); g.disconnect(); og.disconnect(); g.connect(pn); og.connect(pn); pn.connect(AC.bus);
+    f.type = 'bandpass'; f.Q.value = 4; f.frequency.setValueAtTime(4000, t); f.frequency.exponentialRampToValueAtTime(180, t + 2);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.22, t + .2); g.gain.exponentialRampToValueAtTime(.001, t + 2.2);
+    o.type = 'triangle'; o.frequency.setValueAtTime(1320, t); o.frequency.exponentialRampToValueAtTime(165, t + 2.4);
+    og.gain.setValueAtTime(.07, t); og.gain.exponentialRampToValueAtTime(.001, t + 2.4); o.start(t); o.stop(t + 2.5);
   } else {
-    if (t - (sfx.lb || 0) < .25) return; sfx.lb = t;
-    const a = Math.min(.15 + k * .04, .6);
-    f.type = 'lowpass'; f.frequency.setValueAtTime(900, t); f.frequency.exponentialRampToValueAtTime(60, t + 1.5);
-    g.gain.setValueAtTime(a, t); g.gain.exponentialRampToValueAtTime(.001, t + 1.6);
-    const o = AC.createOscillator(), og = AC.createGain(); o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(28, t + 1.4);
-    og.gain.setValueAtTime(a * 1.4, t); og.gain.exponentialRampToValueAtTime(.001, t + 1.5); o.connect(og).connect(AC.bus); o.start(t); o.stop(t + 1.6);
+    if (t - (sfx.lb || 0) < .3) return; sfx.lb = t;
+    const a = Math.min(.12 + k * .03, .5);
+    // gravitational-wave style chirp: frequency and amplitude sweep up, then a fast ringdown
+    o.frequency.setValueAtTime(40, t); o.frequency.exponentialRampToValueAtTime(320, t + .45);
+    og.gain.setValueAtTime(.001, t); og.gain.exponentialRampToValueAtTime(a * .5, t + .44); og.gain.exponentialRampToValueAtTime(.001, t + .62);
+    o.start(t); o.stop(t + .7);
+    const b = AC.createOscillator(), bg = AC.createGain(); b.connect(bg).connect(AC.bus);
+    b.frequency.setValueAtTime(110, t + .4); b.frequency.exponentialRampToValueAtTime(26, t + 1.9);
+    bg.gain.setValueAtTime(0, t); bg.gain.setValueAtTime(a * 1.3, t + .42); bg.gain.exponentialRampToValueAtTime(.001, t + 2); b.start(t); b.stop(t + 2.1);
+    f.type = 'lowpass'; f.frequency.setValueAtTime(1200, t + .4); f.frequency.exponentialRampToValueAtTime(50, t + 1.8);
+    g.gain.setValueAtTime(0, t); g.gain.setValueAtTime(a * .8, t + .42); g.gain.exponentialRampToValueAtTime(.001, t + 1.9);
   }
-  ns.start(t); ns.stop(t + 1.7);
+  ns.start(t); ns.stop(t + 2.6);
 }
 
 // ---------- input ----------
@@ -288,30 +339,41 @@ function resize() {
   U.uAsp.value = innerWidth / innerHeight;
 }
 addEventListener('resize', resize); resize();
-setTimeout(() => document.getElementById('hint').style.opacity = DEMO ? .75 : 0, 7000);
+setTimeout(() => document.getElementById('hint').style.opacity = DEMO ? .75 : 0, 8000);
 
 // ---------- loop ----------
 const ro = document.getElementById('ro');
-let last = performance.now(), t = 0, nextDrop = 1.2, fAcc = 0, fN = 0;
-const demoDrops = [[.62, .56], [.36, .6], [.7, .45], [.3, .5]];
+const INTRO = DEMO ? 2.6 : 5, FADE = DEMO ? .5 : 1.8;
+let last = performance.now(), t = 0, nextDrop = .3, fAcc = 0, fN = 0;
+const demoDrops = [[.64, .56], [.36, .6], [.7, .45], [.3, .5]];
 function frame(now) {
   const dt = Math.min((now - last) / 1000, .05); last = now; t += dt;
   const idle = now - lastInput > 6000;
   if (DEMO) {
     C.taz = .7 + t * .075; C.tel = .1 + .07 * Math.sin(t * .23); C.td = 17 - 4.5 * Math.sin(t * .14);
-    if (t > nextDrop) { const [a, b] = demoDrops[Math.floor(nextDrop) % 4]; drop(innerWidth * a, innerHeight * b); nextDrop += 4.2; }
+    if (t > nextDrop) { const [a, b] = demoDrops[Math.round(nextDrop / 6) % 4]; drop(innerWidth * a, innerHeight * b); nextDrop += 6; }
   } else if (idle) C.taz += dt * .03;
+  // cinematic intro: fade from black and a slow eased push-in from far out, swinging down onto the disk plane
+  const ie = (1 - Math.min(t / INTRO, 1)) ** 3, fe = Math.min(t / FADE, 1);
+  io.d = 26 * ie; io.el = .34 * ie; io.az = -.8 * ie;
   updCam(dt);
   stepParticles(dt);
   shake *= Math.exp(-dt * 4); flash *= Math.exp(-dt * 2.5);
-  U.uTime.value = t; U.uFlash.value = flash; grain.uniforms.uT.value = t;
-  if (dF) dF.frequency.setTargetAtTime(160 + 2600 / C.d, AC.currentTime, .3);
+  U.uTime.value = t; U.uFlash.value = flash; grain.uniforms.uT.value = t; grain.uniforms.uFade.value = fe * fe * (3 - 2 * fe);
+  if (AC) { const ct = AC.currentTime; dF.frequency.setTargetAtTime(160 + 2600 / C.d + flash * 900, ct, .3); SG.gain.setTargetAtTime(.08 + 1.6 / C.d, ct, .5); NF.frequency.setTargetAtTime(200 + 3000 / C.d, ct, .5); }
   composer.render(dt);
   if (!window.__ready) window.__ready = true;
-  ro.textContent = `r ${C.d.toFixed(1)} rs   swallowed ${swallowed}`;
-  // adaptive resolution if the GPU struggles
+  ro.textContent = `r ${(C.d + io.d).toFixed(1)} rs   swallowed ${swallowed}`;
+  // adaptive render scale: drop quickly when the GPU struggles, creep back up (at most twice) when there is headroom
   fAcc += dt; fN++;
-  if (fAcc > 2) { const fps = fN / fAcc; if (fps < 42 && PR > .5) { PR = Math.max(.5, PR * .8); resize(); } fAcc = 0; fN = 0; }
+  if (fAcc > 1.5) {
+    const fps = fN / fAcc;
+    if (t > 3) {
+      if (fps < 45 && PR > .5) { PR = Math.max(.5, PR * .8); resize(); }
+      else if (fps > 58 && PR < PRMAX && ups < 2) { PR = Math.min(PRMAX, PR * 1.15); ups++; resize(); }
+    }
+    fAcc = 0; fN = 0;
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

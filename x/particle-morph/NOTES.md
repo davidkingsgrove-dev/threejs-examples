@@ -41,3 +41,45 @@ Capture: 59.1 fps @1280×720 (RTX 5080), worst frame 17 ms, 0 errors/warnings, h
 - Multi-line text wrap for long input on portrait phones.
 - Velocity-aligned streak sprites or a faint afterimage trail during morphs.
 - Adaptive particle count (64k/131k/262k) from the fps probe instead of only DPR fallback.
+
+## v2 quality pass (2026-12-30)
+User feedback: "improve quality on those last few but i did like them". Brief: keep concept/shapes/audio/controls; raise fidelity, feel and polish. Owned: `x/particle-morph/index.html` + this file only.
+
+### Critique (played for real, without `?demo`, Playwright 1280×720 + 390×844 full-res shots)
+Ranked by visible impact ÷ effort:
+1. **Shapes read as grainy fog** — uniform dim additive points, random (Poisson-clumped) sampling gave noisy text fill; no depth cue, so the heart/planet looked like flat cut-outs.
+2. **Morphs were a single pink smear** — the whole cloud drifted as one low-frequency blob for ~1 s; no sense of energy or structure, and palettes washed into one mauve.
+3. **Heart had no volume** (flat red-to-pink ramp) and showed faint **contour banding** from the fixed 0.025 ray-march step.
+4. **Framing** — heart top crowded the title at 720p, DNA ran off-frame top/bottom and under the label, galaxy core blew out as three hot blobs (arm starts at r=0.3).
+5. **Short typed text was tiny** ("Hi!" ≈ 1/5 of the screen width on a phone) because the canvas font size was fixed.
+6. **HUD legibility** — 12 px dim shape label, hint at 75 % opacity with no shadow.
+7. Palette saturation/contrast lowish; image a little flat (no grade beyond vignette).
+Coordinator suggestions verified: crisper points ✔, depth-attenuated size ✔ (already present), DOF ✔, 262k ✔ (fps held), saturation/contrast ✔, glints ✔ (had to tone down — 2 % of 262k looked like glitter), dramatic transitions ✔, text crisp/centred at both aspects ✔.
+
+### What changed
+- **262,144 particles** (512×512 GPGPU), still 58–60 fps at 1280×720.
+- **Render shader rewrite**: Gaussian-core sprites; **depth of field** (circle of confusion = |z − focus| beyond a 1.5-unit dead zone, focus = camera distance) with energy-normalised brightness and flat bokeh discs with a bright rim for out-of-focus dust; **velocity-stretched streak sprites** (screen-space velocity → ellipse in `gl_PointCoord` space, brightness ÷ √stretch, disabled when blurred); **twinkling glints** on 0.8 % of particles; per-particle hue jitter on the ramp; near-bright/far-dim depth cue.
+- **Lighting for solid shapes**: sphere-normal key light + view rim for heart (0.85) and planet (1.0), faded in only once formed; **planet casts a shadow on its rings** (point-vs-light-ray test, 2 lines).
+- **3-act transitions**: explode (randomised radial burst) → swirl (spin about Y while gathering into a flat vortex ring) → staggered condense. Morph 1.25 → 1.5 s. First load skips the explosion so the hook frame is text condensing with streaks.
+- **Shapes**: heart bisection-refined (no banding) and scaled 1.85→1.6; DNA 5.6→4.7 long; galaxy single smooth bulge; dust has a fixed per-index home so it no longer streaks across the screen on every shape change; stratified text sampling (shuffled pixel list → even fill); text auto-scales to fill the frame (width ≤ 7 units, height cap 2.5 landscape / 4.4 portrait, re-sampled on orientation change); colour ramp spans the actual text width.
+- **Palettes** re-tuned for contrast/saturation; **grade pass**: edge chromatic aberration, palette-tinted ambient wash, mild S-curve + saturation, vignette, grain; bloom radius tightened (0.5→0.42).
+- **HUD**: 15 px bold shape label with palette-coloured glow + blur-in "pop" animation and a dim `n/6`; hint at full contrast with key-cap styled controls and text shadow.
+
+### Scores (v1 → v2)
+| Hook | Feel | Clarity | Perf | Craft | Avg |
+|---|---|---|---|---|---|
+| 4 → 5 | 5 → 5 | 4 → 4 | 5 → 5 | 4 → 5 | 4.4 → **4.8** |
+
+Capture: 58.1 fps @1280×720 (RTX 5080, other GPU agents running), 0 errors/warnings, htmlGzip 10,138 B (9.9 KB, +18 %), 22.5 KB raw. readyMs varies 1.7–10 s purely from jsDelivr fetch time (measured: module fetch 3.6–5.8 s, own init ≈ 160 ms).
+
+### Interesting techniques (v2)
+- **Energy-conserving DOF for points**: `s = √(s0² + coc²)`, brightness × `(s0²/s²)^0.65` — the exponent < 1 keeps bokeh visible instead of vanishing, and the sprite blends Gaussian core → flat rim-lit disc by `coc/s`.
+- **Streaks without trails**: project `p − v·0.04` too, take the screen delta, enlarge `gl_PointSize` by the stretch and squash the perpendicular axis in the fragment shader. Zero extra buffers, reads as motion blur.
+- **Vortex-ring swirl**: `a += (cross(Y,p)·3 + (ringPoint(p) − p·(1,2,1))·1.6)·sw` gathers the exploded cloud into a spinning flat ring before it condenses — gives the transition a readable middle act.
+- **Cheap ring shadow**: shadowed if `dot(p,L) < 0` and `|p|² − dot(p,L)² < R²` (distance from the light ray through p to the planet centre).
+- **Stratified sampling by shuffle**: shuffle the filled-pixel list once and index `px[i % n]` — every pixel gets ⌊N/n⌋ particles, removing the clumpy Poisson noise that made text look fuzzy.
+- **Bisection on the implicit surface** (6 halvings after the coarse march) removes the onion-ring contours from fixed-step marching.
+
+### Next
+- Poster sometimes lands on the ghost-cursor sweep healing the "s"; could shift the first sweep later.
+- Multi-line wrap for long text on portrait phones; GLB/image-drop targets.

@@ -58,3 +58,89 @@ no errors, 7.2 KB gzip, RTX 5080.
 - A gentle volumetric corona above and below the disk.
 - Particles that heat up and change colour with radius.
 - Half-resolution march with upscale, for laptops. Adaptive pixel ratio is already in.
+
+
+## v2 quality pass (2026-12-30)
+User feedback: "improve quality on those last few but i did like them". The concept, camera, controls, physics and the gold
+Gargantua palette stay the same. This pass is about fidelity and feel.
+
+### Critique (played without `?demo` at 1280×720 and 390×844, plus the capture)
+Ranked by visible impact per effort:
+1. **The disk looked like brushed metal.** Its density was high radial / low angular frequency fbm, pushed through a hard
+   `smoothstep`. That gave concentric grooves and flat saturated plateaus, with no sense of hot turbulent gas. The ISCO
+   inner edge was a soft blur.
+2. **The approaching side blew out to flat white.** `D^2.6` times ACES times wide bloom made a featureless white blob that bled
+   into the shadow.
+3. **The shadow wasn't black.** Bloom's wide mips (the `radius` lerp brings them back even with small factors) plus uniform film
+   grain on black left a grey haze inside the horizon. It was especially bad during swallow flashes, which multiplied the whole disk ×3.
+4. **The spaghettification didn't read.** At 0.55–0.75 of circular speed with a 12× time scale, each star plunged in about 1.5 s
+   as a round blob, so you never saw a stream. In the 4 s screenshot nothing was left at all.
+5. **The sky was muddy.** A big purple fbm haze covered everything. Stars were sub-pixel, so they twinkled and aliased.
+   There was no Milky Way structure and nothing to lens except point stars.
+6. **No intro.** It cut straight in, and the title appeared at once.
+7. **Thin sound.** A sawtooth drone plus a generic boom, and no sense of space.
+8. **Small things.** The chromatic aberration put rainbow fringes on the photon ring when zoomed in. The adaptive resolution
+   could only ever go down.
+9. **Found while fixing.** There was a speckled ring at the disk's outer rim. Cause: `mix(exp((r-RIN)*k)*c, 1., ed)` at large r is
+   `1e15 + 1·(1 − 1e15)` in fp32, which is catastrophic cancellation, so `prof` became random ±1e7 garbage. The fix is
+   `exp(min(r-RIN,0.)*k)`.
+
+### What changed
+- **Disk material.** The disk is now sampled in log-polar space with a trailing log-spiral coordinate `s = a + 2.4·ln r`.
+  A domain-warped low-frequency *body* shapes organic, clumpy edges. It is multiplied by a multi-scale *detail* term:
+  filament fbm, ridged strands `(1-|2n-1|)^4`, and fine angular turbulence. The body only gates opacity
+  (`smoothstep(.03,.5,body·profile)`) and the detail only modulates brightness, so fine noise can't leave isolated speckles at
+  the thin rim. Opacity is `1-exp(-d·1.8)`, not a clamp. The physical ISCO is at r = 3 rs with a sharp inner edge, a bright rim
+  `1+1.8·exp(-5|r-RIN|)`, and a faint plunging-region spill inside it.
+- **Variance-preserving flow blend.** The two-phase flow-map crossfade is renormalised by `1/√(w²+(1−w)²)`, so contrast no longer
+  dips mid-crossfade. That dip was part of the smeared look.
+- **Hue-preserving tone curve in the march shader.** It uses extended Reinhard on the max channel (white point 6), and renderer
+  tone mapping is set to `NoToneMapping`. The hot approaching side keeps its pale blue-white hue and its striations instead of
+  clipping. Doppler intensity is now `D^3` (stronger and more physical), and temperature runs from 5200 K × D × redshift.
+- **Bloom.** `radius 0` plus custom `bloomFactors [1,.7,.35,.12,.04]` keeps the glow tight around the photon ring and ISCO rim, with no
+  wide haze over the shadow. Grain is now luminance-weighted (`.008+.06·√L`), so the horizon stays truly black. CA is reduced from
+  .018 to .004. A light saturation and S-curve grade runs in the grain pass.
+- **Swallow flash** is now a blue-white pulse at the ISCO (`exp(-.8|r-RIN|)`) instead of the whole disk ×3.
+- **Tidal disruption.** Each star is 128 particles (NP 256, so two stars can be alive at once). It falls on a near-parabolic orbit
+  (0.8 × escape speed) aimed at a pericentre of 3.3–4 rs, so it flies in, gets torn at pericentre, and wraps the hole as a stream
+  that drains over about 10 s (drag .002, time scale 9). Each particle renders as a **motion-streak capsule**: ray-segment versus
+  particle-segment distance, with partitioning by the streak midpoint, so the stream reads as filaments. Particles brighten as the star
+  stretches and heat from gold to blue-white with radius. Particle data moved from uniform arrays to a 256×3 float `DataTexture`
+  (`texelFetch`), which avoids mobile uniform limits. A `uPR` radius shell skips the particle loop for rays far outside the debris.
+- **Sky.** There's a Milky-Way band with a warm core, fbm dust lanes, and a dimmer, more structured purple/blue nebula. Stars come in
+  3 layers sized to about 1 px, with a power-law brightness distribution (`.08 + o^8·7`), blackbody colours from 2600 to 14600 K,
+  more density in the band, and a windowed Gaussian so there are no cell-edge clips. There are **two procedural spiral galaxies**
+  (log-spiral arms plus a bulge, inclined). One sits behind the hole along the demo orbit, so it gets smeared into a lensed arc
+  as the camera passes.
+- **Cinematic intro.** It fades from black (0.5 s in demo, 1.8 s live) with an eased cubic push-in from about 43 rs. It swings down onto
+  the disk plane over 2.6 s / 5 s. The HUD title fades and rises in via CSS. In demo, the first star drops at 0.3 s, so the
+  disruption is underway by the 3–4 s mark.
+- **Sound.** There's a generated 4 s stereo convolution reverb (decaying noise IR). The pad is a detuned A-minor stack of 12 voices,
+  each with its own slow tremolo LFO, through a resonant lowpass that opens as you approach and on flashes. Sub-bass and accretion hiss
+  both follow camera distance. A dropped star gives a stereo-panned whoosh plus a descending glide. Each swallow gives a
+  **LIGO-style chirp**: frequency and amplitude sweep up from 40 to 320 Hz, then there's a fast ringdown, followed by a sub boom.
+- **Adaptive render scale.** It starts at `min(dpr, 2)` (1.5 on coarse pointers). It drops ×0.8 when fps < 45 and climbs back ×1.15,
+  at most twice, when fps > 58. It doesn't evaluate during the first 3 s.
+- Mobile HUD sizing, and the hint now stays up for 8 s.
+
+### Result
+Capture ok: 59.1 fps (vsync-bound), 0 errors, **9.5 KB gzip** (was 7.2 KB, +31%), RTX 5080. Play-testing at 1280×720 and 390×844
+held 61 fps both with live debris streams and without, with 0 errors.
+
+Scores (v1 → v2): Hook 5 → 5 · Feel/juice 4 → 5 · Clarity 4 → 4 · Perf/robustness 4 → 4 · Craft 4 → 5. **Avg 4.2 → 4.6.**
+
+### Interesting techniques
+- **Body × detail split for procedural gas.** Low frequencies decide *where* gas is (opacity, edges). High frequencies only
+  modulate *how bright* it is. This kills the speckle and flat-plateau problems you get from thresholding a single fbm sum.
+- **Log-spiral polar noise** `(cos s, sin s, k·ln r)` with `s = a + c·ln r`. It is seamless in angle, gives scale-invariant detail
+  from ISCO to rim, and makes trailing spiral filaments for free.
+- **fp32 cancellation in `mix()`.** `mix(huge, 1, 1)` isn't 1 on GPUs that evaluate `a + t·(b−a)`. Clamp exponent arguments.
+- **UnrealBloomPass radius lerp.** Even with tiny `bloomFactors`, `radius > 0` re-weights mips with `1.2 − factor`. Set radius 0 and
+  shape the falloff with the factors.
+- **Lensed motion-streak capsules.** Each particle is a segment along its velocity, matched against the curved ray's segments, so a
+  tidal stream appears as continuous, gravitationally lensed arcs.
+
+### What to try next
+- Kerr spin (D-shaped shadow, frame dragging), a faint volumetric corona, and a half-res march with depth-aware upscale for low-end GPUs.
+- Render more debris particles (or a ribbon via neighbour links) so the stream reads as one continuous filament even when it is
+  foreshortened along the line of sight. It still shows some beading there.

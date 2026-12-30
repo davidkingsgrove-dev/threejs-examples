@@ -8,3 +8,4 @@
 | 2026-12-30 | neon-city-drive | shipped | 18.1 KB gz · 58.8 fps · avg 4.8 (2 polish passes; curved wet highway + 320 shader-window towers + synthwave) |
 | 2026-12-30 | wormhole (main chat) | shipped | 8.4 KB gz · 59.0 fps · avg 4.4 (2 polish passes; Thorne-shape wormhole geodesic tracer, two procedural universes, hold-to-traverse with camera turn-around) |
 | 2026-12-30 | cymatics | shipped | 13.2 KB gz · 59.4 fps · avg 5.0 (2 polish passes; 65k GPGPU 3D Chladni sand, square/circle morphing brass plate, synth + mic FFT) |
+| 2026-12-30 | v2 quality pass (main chat) | ok �3 | user asked for higher quality: black-hole 4.2?4.6 (9.5 KB) � particle-morph 4.4?4.8 (262k particles, DoF; 9.9 KB) � unicorn-runner ~4.0?4.6 (contrast, readable unicorn, speed lines; 15.8 KB). AGENTS step 5 now requires a real playtest + critique |
