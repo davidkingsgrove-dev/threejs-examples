@@ -1,0 +1,2253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Line Rider</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#dcebf7;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:system-ui,-apple-system,sans-serif}
+canvas{display:block;width:100%;height:100%;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+const PI = Math.PI, TAU = PI * 2;
+const min = Math.min, max = Math.max, abs = Math.abs, sin = Math.sin, cos = Math.cos, sqrt = Math.sqrt, hypot = Math.hypot;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const rnd = Math.random, rr = (a, b) => a + rnd() * (b - a);
+
+// ---------------------------------------------------------------------------
+// Constants & Line Types (0: Blue Normal, 1: Red Accelerator, 2: Green Scenery)
+// ---------------------------------------------------------------------------
+const BLUE = 0, RED = 1, GREEN = 2;
+const GRAVITY = 28.0;
+const FIXED_DT = 1 / 60;
+const SUBSTEPS = 8;
+const SUB_DT = FIXED_DT / SUBSTEPS;
+const ITERATIONS = 6;
+const CATCH_RUNNER = 1.08;
+const CATCH_BODY = 0.62;
+const BOOST_ACCEL = 85.0;
+const MAX_SPEED = 62.0;
+const MAX_STEP_MOVE = 0.72;
+const START_X = 0, START_Y = 3.2;
+
+// ---------------------------------------------------------------------------
+// Track Data & Undo Stack
+// ---------------------------------------------------------------------------
+let lines = []; // { x1, y1, x2, y2, type, id }
+let nextLineId = 1;
+let undoStack = []; // entries: { kind: 'add'|'remove'|'replace', items, prev? }
+let trackDirty = true;
+
+function makeSeg(x1, y1, x2, y2, type) {
+  const dx = x2 - x1, dy = y2 - y1, len = hypot(dx, dy);
+  if (len < 0.08) return null;
+  return { x1, y1, x2, y2, dx, dy, len, nx: -dy / len, ny: dx / len, ux: dx / len, uy: dy / len, type, id: nextLineId++ };
+}
+
+function addChain(pts, type, target = lines) {
+  const added = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const s = makeSeg(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], type);
+    if (s) { target.push(s); added.push(s); }
+  }
+  return added;
+}
+
+function sampleQuad(x0, y0, cx, cy, x1, y1, n) {
+  const p = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, m = 1 - t;
+    p.push([m * m * x0 + 2 * m * t * cx + t * t * x1, m * m * y0 + 2 * m * t * cy + t * t * y1]);
+  }
+  return p;
+}
+
+function sampleCubic(x0, y0, c1x, c1y, c2x, c2y, x1, y1, n) {
+  const p = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, m = 1 - t;
+    p.push([
+      m * m * m * x0 + 3 * m * m * t * c1x + 3 * m * t * t * c2x + t * t * t * x1,
+      m * m * m * y0 + 3 * m * m * t * c1y + 3 * m * t * t * c2y + t * t * t * y1,
+    ]);
+  }
+  return p;
+}
+
+function sampleArc(cx, cy, r, a0, a1, n, ry = r) {
+  const p = [];
+  for (let i = 0; i <= n; i++) {
+    const a = lerp(a0, a1, i / n);
+    p.push([cx + cos(a) * r, cy + sin(a) * ry]);
+  }
+  return p;
+}
+
+function pineScenery(x, y, h, target) {
+  addChain([[x, y], [x, y + h * 0.25]], GREEN, target);
+  addChain([[x - h * 0.34, y + h * 0.22], [x, y + h * 0.68], [x + h * 0.34, y + h * 0.22]], GREEN, target);
+  addChain([[x - h * 0.26, y + h * 0.52], [x, y + h], [x + h * 0.26, y + h * 0.52]], GREEN, target);
+}
+
+// ---------------------------------------------------------------------------
+// 4 Selectable Presets (fully editable!)
+// ---------------------------------------------------------------------------
+function buildClassicHalfPipe() {
+  const out = [];
+  // Starter gentle drop into sweeping half-pipe bowl
+  addChain(sampleCubic(-6, 4.5, -2, 0.2, 6, 0.2, 11, -3.5, 10), BLUE, out);
+  addChain(sampleCubic(11, -3.5, 17, -8.5, 25, -13, 35, -12, 12), BLUE, out);
+  // Short red boost right at bottom to clear the jump cleanly
+  addChain(sampleQuad(35, -12, 41, -11.5, 45.5, -8.2, 7), RED, out);
+  // Half-pipe upward lip launch
+  addChain(sampleQuad(45.5, -8.2, 49.5, -5.0, 52.8, -1.6, 6), BLUE, out);
+  // Scenic pines + floating jump arc ribbon
+  pineScenery(57.5, -12.0, 6.2, out);
+  pineScenery(62.8, -12.5, 7.6, out);
+  addChain(sampleQuad(53.5, 0.4, 61.5, 8.8, 70.5, 1.5, 12), GREEN, out);
+  // Smooth wide landing slope catching the jump cleanly
+  addChain(sampleCubic(66, 0.2, 75, -2.5, 86, -12.5, 106, -14.0, 18), BLUE, out);
+  // Smooth rolling meadow into quarter-pipe finish bowl
+  addChain(sampleQuad(106, -14.0, 122, -14.5, 138, -10.5, 12), BLUE, out);
+  addChain(sampleQuad(138, -10.5, 152, -6.5, 162, 1.5, 12), BLUE, out);
+  return out;
+}
+
+function buildBoostedLoop() {
+  const out = [];
+  // High-speed alpine drop-in
+  addChain(sampleCubic(-5, 5.2, 0, -0.2, 5, -5.8, 15, -8.8, 12), BLUE, out);
+  addChain(sampleQuad(15, -8.8, 22, -10.4, 28, -10.4, 8), BLUE, out);
+  // Fiery Red Accelerator runway launching straight across to loop entry!
+  addChain(sampleQuad(28, -10.4, 38, -10.4, 48.0, -10.4, 12), RED, out);
+  // Authentic one-shot CCW 360° loop-the-loop (radius 8.4m) dropping into canyon exit!
+  const lcx = 55.0, lcy = -2.2, lr = 8.4;
+  addChain(sampleArc(lcx, lcy, lr, -PI * 0.48, PI * 0.36, 24), RED, out);
+  addChain(sampleArc(lcx, lcy, lr, PI * 0.36, PI * 1.24, 30), BLUE, out);
+  // Lower catching exit chute -> turbo kicker ramp -> dramatic canyon jump!
+  addChain(sampleCubic(51.0, -14.5, 58, -17.8, 70, -17.8, 84, -15.6, 14), BLUE, out);
+  addChain(sampleQuad(84, -15.6, 92, -14.2, 99, -9.0, 10), RED, out);
+  addChain(sampleQuad(99, -9.0, 103, -5.6, 106.5, -2.5, 6), BLUE, out);
+  // Clean butter landing slope catching the huge big-air flip
+  addChain(sampleCubic(116, -5.5, 128, -14.0, 146, -19.5, 170, -20.0, 18), BLUE, out);
+  addChain(sampleQuad(170, -20.0, 192, -20.0, 214, -14.5, 12), BLUE, out);
+  // Decorative green alpine sketchbook arches & pines framing the loop & jump
+  addChain(sampleArc(lcx, lcy, lr + 1.45, -PI * 0.14, PI * 1.14, 24), GREEN, out);
+  pineScenery(111, -18.5, 7.6, out);
+  pineScenery(116, -19.0, 5.4, out);
+  pineScenery(21, -16.8, 6.2, out);
+  addChain(sampleQuad(108, -0.5, 122, 12.8, 138, 1.5, 14), GREEN, out);
+  return out;
+}
+
+function buildMegaRollercoaster() {
+  const out = [];
+  // Opening plunge + valley accelerator into camelback airtime hill!
+  addChain(sampleCubic(-5, 4.5, 1, -0.2, 6, -9.2, 15, -13.8, 12), BLUE, out);
+  addChain(sampleQuad(15, -13.8, 24, -17.0, 32, -15.0, 9), RED, out);
+  addChain(sampleCubic(32, -15.0, 41, -12.6, 44, -4.2, 53, -4.2, 12), BLUE, out);
+  // Wide forgiving landing catcher from the first camelback air!
+  addChain(sampleCubic(75, -1.5, 84, -10.0, 96, -15.2, 114, -15.2, 16), BLUE, out);
+  // Blazing straight accelerator launching into second giant loop!
+  addChain(sampleQuad(114, -15.2, 124, -15.2, 134, -15.2, 14), RED, out);
+  const cx = 141.0, cy = -7.0, r = 8.4;
+  addChain(sampleArc(cx, cy, r, -PI * 0.48, PI * 0.36, 24), RED, out);
+  addChain(sampleArc(cx, cy, r, PI * 0.36, PI * 1.24, 30), BLUE, out);
+  // One-shot exit chute below loop -> turbo camelback finale!
+  addChain(sampleCubic(137.0, -19.2, 145, -22.5, 158, -22.5, 172, -20.2, 14), BLUE, out);
+  addChain(sampleQuad(172, -20.2, 184, -19.0, 194, -13.8, 10), RED, out);
+  addChain(sampleQuad(194, -13.8, 198, -11.4, 202, -9.5, 6), BLUE, out);
+  addChain(sampleCubic(216, -11.5, 226, -18.5, 242, -22.0, 266, -22.0, 16), BLUE, out);
+  addChain(sampleQuad(266, -22.0, 286, -22.0, 304, -16.5, 12), BLUE, out);
+  // Green scenic trestle supports & ridge line
+  for (const px of [44, 53, 98, 114, 172, 236]) {
+    addChain([[px, -25.5], [px, px === 53 ? -5.0 : px === 44 ? -8.5 : px === 114 ? -15.8 : px === 172 ? -20.8 : -16.0]], GREEN, out);
+  }
+  addChain(sampleArc(cx, cy, r + 1.45, -PI * 0.12, PI * 1.12, 22), GREEN, out);
+  pineScenery(64, -15.0, 7.2, out);
+  pineScenery(18, -19.5, 5.8, out);
+  return out;
+}
+
+function buildBlankCanvas() {
+  return [];
+}
+
+const PRESETS = [
+  { name: 'Classic Half-Pipe & Jump', short: 'Half-Pipe & Jump', build: buildClassicHalfPipe },
+  { name: 'Boosted Loop-the-Loop', short: 'Boosted Loop', build: buildBoostedLoop },
+  { name: 'Mega Rollercoaster', short: 'Rollercoaster', build: buildMegaRollercoaster },
+  { name: 'Blank Canvas', short: 'Blank Canvas', build: buildBlankCanvas },
+];
+
+let presetIdx = DEMO ? 1 : 0;
+
+// ---------------------------------------------------------------------------
+// Authentic Verlet Sled + Rider Physics (with Breakable Mount & Ragdoll)
+// ---------------------------------------------------------------------------
+// Points:
+// 0 tailRunner, 1 noseRunner, 2 tailTop (seat back), 3 noseTop (peg/handle)
+// 4 hip, 5 chest/shoulder, 6 head, 7 lHand, 8 rHand, 9 lFoot, 10 rFoot
+const REST_POINTS = [
+  [-1.08, 0.00],  // 0 tailRunner
+  [ 1.12, 0.00],  // 1 noseRunner
+  [-0.86, 0.72],  // 2 tailTop
+  [ 1.16, 0.56],  // 3 noseTop
+  [-0.22, 0.68],  // 4 hip
+  [-0.30, 1.44],  // 5 chest
+  [-0.22, 1.94],  // 6 head
+  [ 0.58, 0.90],  // 7 lHand
+  [ 0.62, 0.92],  // 8 rHand
+  [ 0.58, 0.24],  // 9 lFoot
+  [ 0.56, 0.24],  // 10 rFoot
+];
+const NUM_PTS = REST_POINTS.length;
+const pts = Array.from({ length: NUM_PTS }, () => ({ x: 0, y: 0, ox: 0, oy: 0, grounded: false, redHit: false, friction: 0.002 }));
+
+function distOf(a, b) {
+  return hypot(REST_POINTS[a][0] - REST_POINTS[b][0], REST_POINTS[a][1] - REST_POINTS[b][1]);
+}
+
+function makeStick(a, b, stiff = 1, kind = 'body', breakMult = 0) {
+  return { a, b, len: distOf(a, b), stiff, kind, breakMult };
+}
+
+// Rigid sled tetra + articulated rider skeleton + breakable mount constraints
+const sticks = [
+  // Sled rigid frame (6 edges)
+  makeStick(0, 1, 1.0, 'sled'),
+  makeStick(0, 2, 1.0, 'sled'),
+  makeStick(0, 3, 1.0, 'sled'),
+  makeStick(1, 2, 1.0, 'sled'),
+  makeStick(1, 3, 1.0, 'sled'),
+  makeStick(2, 3, 1.0, 'sled'),
+  // Rider skeleton (never breaks!)
+  makeStick(4, 5, 1.0, 'body'),
+  makeStick(5, 6, 1.0, 'body'),
+  makeStick(4, 6, 0.85, 'body'), // stiffens neck slightly
+  makeStick(5, 7, 1.0, 'body'),
+  makeStick(5, 8, 1.0, 'body'),
+  makeStick(4, 9, 1.0, 'body'),
+  makeStick(4, 10, 1.0, 'body'),
+  // Soft limb separation keeps ragdoll silhouettes expressive
+  makeStick(7, 8, 0.15, 'body'),
+  makeStick(9, 10, 0.15, 'body'),
+  // Mount constraints (break cleanly on crash/bail-out!)
+  makeStick(4, 2, 1.0, 'mount', 1.65),
+  makeStick(4, 0, 1.0, 'mount', 1.65),
+  makeStick(4, 1, 1.0, 'mount', 1.65),
+  makeStick(5, 2, 0.85, 'mount', 1.75),
+  makeStick(5, 3, 0.72, 'mount', 1.75),
+  makeStick(7, 3, 1.0, 'mount', 1.70),
+  makeStick(8, 3, 1.0, 'mount', 1.70),
+  makeStick(9, 1, 1.0, 'mount', 1.68),
+  makeStick(10, 1, 0.92, 'mount', 1.68),
+];
+
+// Multi-segment physics scarf (8 Verlet nodes trailing from Bosh's neck)
+const SCARF_N = 9;
+const scarf = Array.from({ length: SCARF_N }, () => ({ x: 0, y: 0, ox: 0, oy: 0, z: 0 }));
+
+let playing = DEMO;
+let crashed = false;
+let crashTime = 0;
+let hitstop = 0;
+let sledSpeed = 0;
+let prevGrounded = false;
+let boostFlash = 0;
+let airTime = 0;
+let rideTime = 0;
+let maxSpeedReached = 0;
+let physicsAcc = 0;
+let headHitCount = 0;
+let onRedNow = false;
+let boostVec = null;
+let sledAngle = 0;
+let prevSledAngle = 0;
+let boostBurstCd = 0;
+
+function resetSled(keepPlaying = null) {
+  for (let i = 0; i < NUM_PTS; i++) {
+    const p = pts[i];
+    p.x = START_X + REST_POINTS[i][0];
+    p.y = START_Y + REST_POINTS[i][1];
+    p.ox = p.x;
+    p.oy = p.y;
+    p.grounded = false;
+    p.redHit = false;
+    p.friction = i <= 3 ? 0.0018 : (i === 6 ? 0.20 : 0.14);
+  }
+  const nx = pts[5].x, ny = pts[5].y + 0.18;
+  for (let i = 0; i < SCARF_N; i++) {
+    scarf[i].x = nx - i * 0.24;
+    scarf[i].y = ny - i * 0.02;
+    scarf[i].ox = scarf[i].x;
+    scarf[i].oy = scarf[i].y;
+    scarf[i].z = 0;
+  }
+  crashed = false;
+  crashTime = 0;
+  hitstop = 0;
+  sledSpeed = 0;
+  prevGrounded = false;
+  boostFlash = 0;
+  airTime = 0;
+  rideTime = 0;
+  maxSpeedReached = 0;
+  physicsAcc = 0;
+  onRedNow = false;
+  sledAngle = 0;
+  prevSledAngle = 0;
+  if (keepPlaying !== null) playing = keepPlaying;
+  if (typeof resetTrail === 'function') resetTrail();
+  snapCameraToSled();
+}
+
+function triggerBailout(reason) {
+  if (crashed) return;
+  crashed = true;
+  crashTime = 0;
+  hitstop = 0.048;
+  camShake = max(camShake, 0.72);
+  // Subtle separation impulse so sled and rider visibly split apart
+  const vx = (pts[4].x - pts[4].ox) / SUB_DT;
+  const vy = (pts[4].y - pts[4].oy) / SUB_DT;
+  const popX = clamp(-vx * 0.08, -1.6, 1.6);
+  for (let i = 4; i < NUM_PTS; i++) {
+    pts[i].ox -= (popX + rr(-0.8, 0.8)) * SUB_DT;
+    pts[i].oy -= (2.8 + rr(0, 1.6)) * SUB_DT;
+  }
+  // Spin head/legs gently for dramatic ragdoll tumble
+  pts[6].ox -= 1.4 * SUB_DT;
+  pts[9].ox += 1.2 * SUB_DT;
+  pts[10].ox -= 1.0 * SUB_DT;
+  spawnSnowBurst((pts[6].x + pts[4].x) * 0.5, (pts[6].y + pts[4].y) * 0.5, 28, 10.5, '#ffffff');
+  spawnSparkBurst(pts[1].x, pts[1].y, 18, 12);
+  playSfx('crash');
+}
+
+function collidePoint(idx, p) {
+  const isRunner = idx <= 1;
+  const isSled = idx <= 3;
+  const isHead = idx === 6;
+  const catchDepth = isRunner ? CATCH_RUNNER : isSled ? 0.78 : CATCH_BODY;
+  const radius = isHead ? 0.24 : isSled ? 0.0 : 0.08;
+
+  for (let i = 0; i < lines.length; i++) {
+    const s = lines[i];
+    if (s.type === GREEN) continue; // Green scenery never collides!
+
+    // Quick bounding box rejection
+    const pad = catchDepth + radius + 0.35;
+    if (p.x < min(s.x1, s.x2) - pad || p.x > max(s.x1, s.x2) + pad ||
+        p.y < min(s.y1, s.y2) - pad || p.y > max(s.y1, s.y2) + pad) continue;
+
+    const rpx = p.x - s.x1, rpy = p.y - s.y1;
+    const proj = rpx * s.ux + rpy * s.uy;
+    // Slight negative/positive margin smooths concave segment joints without catching edges
+    const margin = isRunner ? 0.14 : 0.08;
+    if (proj < -margin || proj > s.len + margin) continue;
+
+    const t = clamp(proj / s.len, 0, 1);
+    const cx = s.x1 + s.dx * t;
+    const cy = s.y1 + s.dy * t;
+    const dx = p.x - cx, dy = p.y - cy;
+    const d = dx * s.nx + dy * s.ny; // signed dist along normal (riding side > 0)
+    const prevD = (p.ox - s.x1) * s.nx + (p.oy - s.y1) * s.ny;
+
+    // One-sided directed surface: collide only from front side & moving into surface
+    const vnCheck = (p.x - p.ox) * s.nx + (p.y - p.oy) * s.ny;
+    const allowPrev = isRunner ? -0.22 : (isHead ? 0.0 : -0.06);
+    if (d < radius && d > -catchDepth && prevD >= allowPrev && vnCheck <= (isRunner ? 0.025 : 0.002)) {
+      // Push point smoothly onto front face of line along normal
+      const push = radius - d;
+      p.x += s.nx * push;
+      p.y += s.ny * push;
+
+      // Velocity decomposition
+      let vx = p.x - p.ox;
+      let vy = p.y - p.oy;
+      const vn = vx * s.nx + vy * s.ny;
+      const vt = vx * s.ux + vy * s.uy;
+
+      // Runners hug the track with zero bounce; ragdoll body bounces softly
+      const bounce = isSled ? 0.0 : (crashed ? 0.28 : 0.0);
+      if (vn < 0) {
+        const newVn = -vn * bounce;
+        const fr = isRunner ? 0.0018 : (crashed ? 0.19 : 0.04);
+        const newVt = vt * (1 - fr);
+        vx = s.ux * newVt + s.nx * newVn;
+        vy = s.uy * newVt + s.ny * newVn;
+        p.ox = p.x - vx;
+        p.oy = p.y - vy;
+      }
+
+      // Queue symmetric sled+rider boost direction (eliminates rear-runner catapult torque off red ends!)
+      if (s.type === RED && isRunner) {
+        if (!crashed) boostVec = { ux: s.ux, uy: s.uy };
+        p.redHit = true;
+        onRedNow = true;
+      }
+
+      p.grounded = true;
+
+      // Crash / bail-out check: rider head strikes the front face of a solid line!
+      if (isHead && !crashed && rideTime > 0.14 && vnCheck < -0.004) {
+        headHitCount++;
+        triggerBailout('head');
+      }
+    }
+  }
+}
+
+function stepPhysicsSub() {
+  onRedNow = false;
+  boostVec = null;
+  for (let i = 0; i < NUM_PTS; i++) {
+    const p = pts[i];
+    let vx = (p.x - p.ox) * 0.9994;
+    let vy = (p.y - p.oy) * 0.9994;
+    const spd = hypot(vx, vy);
+    if (spd > MAX_STEP_MOVE) {
+      const k = MAX_STEP_MOVE / spd;
+      vx *= k; vy *= k;
+    }
+    p.ox = p.x;
+    p.oy = p.y;
+    p.x += vx;
+    p.y += vy - GRAVITY * SUB_DT * SUB_DT;
+    p.grounded = false;
+    p.redHit = false;
+  }
+
+  for (let iter = 0; iter < ITERATIONS; iter++) {
+    for (let sIdx = 0; sIdx < sticks.length; sIdx++) {
+      const st = sticks[sIdx];
+      if (st.kind === 'mount' && crashed) continue;
+      const a = pts[st.a], b = pts[st.b];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = hypot(dx, dy) || 1e-6;
+      // Check breakable seat/mount constraint stress
+      if (st.kind === 'mount' && !crashed && rideTime > 0.25 && d > st.len * st.breakMult) {
+        triggerBailout('torque');
+        continue;
+      }
+      const diff = (d - st.len) / d * 0.5 * st.stiff;
+      const wa = st.kind === 'mount' ? 0.35 : 0.5;
+      const wb = 1 - wa;
+      a.x += dx * diff * 2 * wa;
+      a.y += dy * diff * 2 * wa;
+      b.x -= dx * diff * 2 * wb;
+      b.y -= dy * diff * 2 * wb;
+    }
+
+    for (let i = 0; i < NUM_PTS; i++) {
+      collidePoint(i, pts[i]);
+    }
+  }
+
+  // Symmetric red-rail tangential boost applied evenly across sled & rider
+  if (boostVec && !crashed) {
+    const curSpd = ((pts[4].x - pts[4].ox) * boostVec.ux + (pts[4].y - pts[4].oy) * boostVec.uy) / SUB_DT;
+    if (curSpd < MAX_SPEED) {
+      const bstep = BOOST_ACCEL * SUB_DT * SUB_DT;
+      for (let i = 0; i < NUM_PTS; i++) {
+        pts[i].ox -= boostVec.ux * bstep;
+        pts[i].oy -= boostVec.uy * bstep;
+      }
+    }
+  }
+
+  // Secondary bail-out trigger: excessive seat inversion / sled flipped onto rider
+  if (!crashed && rideTime > 0.35) {
+    const sx = pts[1].x - pts[0].x, sy = pts[1].y - pts[0].y;
+    const sl = hypot(sx, sy) || 1;
+    const upX = -sy / sl, upY = sx / sl;
+    const rx = pts[6].x - pts[4].x, ry = pts[6].y - pts[4].y;
+    const rl = hypot(rx, ry) || 1;
+    const dotUp = (rx * upX + ry * upY) / rl;
+    // Check shoulder/chest collision while inverted
+    if (dotUp < -0.25 && (pts[5].grounded || pts[2].grounded || pts[3].grounded)) {
+      triggerBailout('invert');
+    }
+  }
+
+  // Update trailing crimson-white physics scarf
+  const svx = (pts[5].x - pts[5].ox) / SUB_DT;
+  const svy = (pts[5].y - pts[5].oy) / SUB_DT;
+  scarf[0].x = pts[5].x + (pts[6].x - pts[5].x) * 0.52;
+  scarf[0].y = pts[5].y + (pts[6].y - pts[5].y) * 0.52;
+  scarf[0].ox = scarf[0].x; scarf[0].oy = scarf[0].y;
+  const windT = totalTime * 11;
+  for (let i = 1; i < SCARF_N; i++) {
+    const n = scarf[i];
+    const vx = (n.x - n.ox) * 0.96;
+    const vy = (n.y - n.oy) * 0.96;
+    n.ox = n.x; n.oy = n.y;
+    const flutter = sin(windT - i * 0.9) * (0.4 + sledSpeed * 0.09);
+    n.x += vx - clamp(svx, -40, 40) * 0.000018;
+    n.y += vy + (flutter * 0.6 - 7.5) * SUB_DT * SUB_DT;
+    n.z = sin(windT * 0.72 - i * 1.15) * (0.04 + clamp(sledSpeed / 40, 0, 1) * 0.14);
+  }
+  const slen = 0.25;
+  for (let k = 0; k < 3; k++) {
+    for (let i = 1; i < SCARF_N; i++) {
+      const a = scarf[i - 1], b = scarf[i];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = hypot(dx, dy) || 1e-6;
+      const diff = (d - slen) / d;
+      b.x -= dx * diff;
+      b.y -= dy * diff;
+    }
+  }
+}
+
+function stepSimulation(dt) {
+  if (!playing) return;
+  if (hitstop > 0) { hitstop = max(0, hitstop - dt); return; }
+
+  physicsAcc += dt;
+  let steps = 0;
+  let redEver = false;
+  while (physicsAcc >= FIXED_DT && steps < 3) {
+    physicsAcc -= FIXED_DT;
+    rideTime += FIXED_DT;
+    if (crashed) crashTime += FIXED_DT;
+    for (let s = 0; s < SUBSTEPS; s++) {
+      stepPhysicsSub();
+      if (onRedNow) redEver = true;
+    }
+    steps++;
+  }
+
+  // Derive telemetry & FX triggers
+  const sledX = (pts[0].x + pts[1].x) * 0.5, sledY = (pts[0].y + pts[1].y) * 0.5;
+  const vx = (pts[4].x - pts[4].ox) / SUB_DT, vy = (pts[4].y - pts[4].oy) / SUB_DT;
+  const svx = (pts[1].x - pts[1].ox) / SUB_DT, svy = (pts[1].y - pts[1].oy) / SUB_DT;
+  sledSpeed = hypot(crashed ? svx : vx, crashed ? svy : vy);
+  maxSpeedReached = max(maxSpeedReached, sledSpeed);
+
+  prevSledAngle = sledAngle;
+  sledAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+
+  const groundedNow = pts[0].grounded || pts[1].grounded;
+  if (groundedNow && !prevGrounded && airTime > 0.32) {
+    const impact = clamp(airTime * 1.1, 0.35, 1.4);
+    spawnSnowBurst(sledX, sledY + 0.1, Math.round(14 + impact * 12), 5.5 + impact * 4, '#eef7ff');
+    camShake = max(camShake, min(0.45, impact * 0.28));
+    playSfx('land', impact);
+  }
+  if (groundedNow) {
+    airTime = 0;
+    // Continuous snow spray at high speed
+    if (sledSpeed > 12 && rnd() < min(0.85, sledSpeed / 38)) {
+      spawnSnowPuff(pts[0].x, pts[0].y + 0.08, -svx * 0.15 + rr(-2, 1), rr(1.2, 4.5));
+    }
+  } else {
+    airTime += dt;
+  }
+  prevGrounded = groundedNow;
+
+  boostBurstCd = max(0, boostBurstCd - dt);
+  if (redEver && !crashed) {
+    boostFlash = min(1, boostFlash + dt * 6.5);
+    camShake = max(camShake, 0.14);
+    // Fiery HDR amber spark shower off runners!
+    const bx = (pts[0].x + pts[1].x) * 0.5, by = (pts[0].y + pts[1].y) * 0.5;
+    for (let k = 0; k < 5; k++) {
+      spawnSpark(bx + rr(-0.8, 0.4), by + 0.08, -svx * 0.35 + rr(-6, 2), -svy * 0.18 + rr(1.4, 7.2));
+    }
+    if (boostBurstCd <= 0) { playSfx('boost'); boostBurstCd = 0.24; }
+  } else {
+    boostFlash = max(0, boostFlash - dt * 3.5);
+  }
+  updateContinuousAudio(sledSpeed, groundedNow, redEver);
+}
+
+// ---------------------------------------------------------------------------
+// Audio (WebAudio procedural wind, snow scrape, boost whoosh, pen scratch, crash)
+// ---------------------------------------------------------------------------
+let AC = null, masterGain = null, noiseBuf = null, muted = false;
+let windGain = null, windFilter = null, scrapeGain = null, scrapeFilter = null;
+
+function ensureAudio() {
+  if (DEMO) return;
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  AC = new Ctx();
+  masterGain = AC.createGain();
+  masterGain.gain.value = muted ? 0 : 0.45;
+  const comp = AC.createDynamicsCompressor();
+  masterGain.connect(comp).connect(AC.destination);
+
+  noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
+  const d = noiseBuf.getChannelData(0);
+  let lastOut = 0;
+  for (let i = 0; i < d.length; i++) {
+    const white = rnd() * 2 - 1;
+    lastOut = (lastOut + 0.03 * white) / 1.03;
+    d[i] = lastOut * 2.4 + white * 0.25;
+  }
+
+  // Continuous wind loop
+  const ws = AC.createBufferSource(); ws.buffer = noiseBuf; ws.loop = true;
+  windFilter = AC.createBiquadFilter(); windFilter.type = 'bandpass'; windFilter.frequency.value = 320; windFilter.Q.value = 0.9;
+  windGain = AC.createGain(); windGain.gain.value = 0;
+  ws.connect(windFilter).connect(windGain).connect(masterGain); ws.start();
+
+  // Continuous snow/rail scrape loop
+  const ss = AC.createBufferSource(); ss.buffer = noiseBuf; ss.loop = true;
+  scrapeFilter = AC.createBiquadFilter(); scrapeFilter.type = 'bandpass'; scrapeFilter.frequency.value = 1400; scrapeFilter.Q.value = 1.6;
+  scrapeGain = AC.createGain(); scrapeGain.gain.value = 0;
+  ss.connect(scrapeFilter).connect(scrapeGain).connect(masterGain); ss.start();
+}
+
+function updateContinuousAudio(spd, grounded, onRed) {
+  if (!AC || !playing) {
+    if (windGain) windGain.gain.setTargetAtTime(0, AC.currentTime, 0.08);
+    if (scrapeGain) scrapeGain.gain.setTargetAtTime(0, AC.currentTime, 0.06);
+    return;
+  }
+  const t = AC.currentTime;
+  const k = clamp(spd / 45, 0, 1);
+  windGain.gain.setTargetAtTime(muted ? 0 : k * 0.24, t, 0.08);
+  windFilter.frequency.setTargetAtTime(240 + k * 920, t, 0.08);
+  scrapeGain.gain.setTargetAtTime(muted || !grounded ? 0 : k * (onRed ? 0.30 : 0.16), t, 0.05);
+  scrapeFilter.frequency.setTargetAtTime(onRed ? 2400 : 1200 + k * 900, t, 0.05);
+}
+
+function playSfx(kind, amp = 1) {
+  if (!AC || muted) return;
+  const t = AC.currentTime;
+  const tone = (type, f0, f1, dur, vol) => {
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t);
+    if (f1) o.frequency.exponentialRampToValueAtTime(max(20, f1), t + dur);
+    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(vol, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g).connect(masterGain); o.start(t); o.stop(t + dur + 0.03);
+  };
+  const noise = (freq, q, dur, vol, type = 'bandpass') => {
+    const s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+    s.buffer = noiseBuf; f.type = type; f.frequency.setValueAtTime(freq, t); f.Q.value = q;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    s.connect(f).connect(g).connect(masterGain); s.start(t, rnd()); s.stop(t + dur + 0.02);
+  };
+  if (kind === 'draw') {
+    const base = amp === RED ? 520 : amp === GREEN ? 390 : 440;
+    noise(base * 3.5, 3.0, 0.045, 0.055);
+  } else if (kind === 'erase') {
+    tone('sine', 420, 180, 0.08, 0.12);
+  } else if (kind === 'undo') {
+    tone('triangle', 320, 220, 0.09, 0.14);
+  } else if (kind === 'ui') {
+    tone('triangle', 580, 740, 0.055, 0.10);
+  } else if (kind === 'play') {
+    tone('triangle', 330, 660, 0.16, 0.16);
+  } else if (kind === 'stop') {
+    tone('triangle', 520, 260, 0.14, 0.14);
+  } else if (kind === 'boost') {
+    noise(700, 1.4, 0.28, 0.24);
+    tone('sawtooth', 180, 640, 0.26, 0.09);
+    tone('triangle', 520, 1040, 0.22, 0.08);
+  } else if (kind === 'land') {
+    noise(380, 0.9, 0.16, min(0.32, 0.18 * amp), 'lowpass');
+    tone('sine', 120, 48, 0.14, min(0.26, 0.15 * amp));
+  } else if (kind === 'crash') {
+    noise(1100, 0.7, 0.42, 0.42, 'lowpass');
+    tone('sawtooth', 210, 46, 0.38, 0.20);
+    tone('square', 96, 32, 0.28, 0.10);
+  }
+}
+
+function toggleMute() {
+  muted = !muted;
+  if (masterGain && AC) masterGain.gain.setTargetAtTime(muted ? 0 : 0.45, AC.currentTime, 0.02);
+  hudDirty = true;
+}
+
+// ---------------------------------------------------------------------------
+// Three.js Renderer, Sunlit Alpine Sketchbook Scene & Post-Processing
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = min(devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#c2dcf2');
+scene.fog = new THREE.FogExp2('#d2e4f4', 0.0022);
+
+const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.5, 900);
+camera.position.set(16, -2, 46);
+
+// Sky Dome Shader (Crisp alpine cerulean -> glacial mist -> golden sunlit horizon + drifting clouds)
+const skyU = { uT: { value: 0 } };
+const skyDome = new THREE.Mesh(
+  new THREE.SphereGeometry(520, 32, 20),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false, uniforms: skyU,
+    vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      varying vec3 vD; uniform float uT;
+      float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+        return mix(mix(h21(i), h21(i+vec2(1,0)), f.x), mix(h21(i+vec2(0,1)), h21(i+vec2(1,1)), f.x), f.y); }
+      float fbm(vec2 p){ float s = 0.0, a = 0.5; for(int i=0;i<4;i++){ s += a*vn(p); p = p*2.04 + 5.7; a *= 0.5; } return s; }
+      void main(){
+        vec3 d = normalize(vD);
+        float h = clamp(d.y * 1.15 + 0.08, 0.0, 1.0);
+        vec3 zenith = vec3(0.07, 0.24, 0.56);
+        vec3 midSky = vec3(0.24, 0.49, 0.80);
+        vec3 horizon = vec3(0.76, 0.80, 0.84);
+        vec3 lower = vec3(0.64, 0.72, 0.82);
+        vec3 col = d.y >= -0.05 ? mix(horizon, mix(midSky, zenith, smoothstep(0.14, 0.78, h)), smoothstep(0.0, 0.28, h))
+                                : mix(horizon, lower, smoothstep(-0.05, -0.45, d.y));
+        // Golden alpine sun disc + controlled warm Mie scatter (stays crisp below bloom threshold!)
+        vec3 sunDir = normalize(vec3(-0.34, 0.36, -0.87));
+        float sd = max(dot(d, sunDir), 0.0);
+        col += vec3(0.95, 0.76, 0.46) * (pow(sd, 12.0) * 0.18 + pow(sd, 180.0) * 0.52 + smoothstep(0.9985, 0.9994, sd) * 0.65);
+        // Subtle drifting alpine cirrus clouds
+        if (d.y > 0.04) {
+          vec2 cuv = d.xz / (d.y + 0.22);
+          float cl = fbm(cuv * 1.15 + vec2(uT * 0.008, -uT * 0.003));
+          float mask = smoothstep(0.50, 0.75, cl) * smoothstep(0.04, 0.26, d.y) * smoothstep(0.92, 0.35, d.y);
+          vec3 clCol = mix(vec3(0.88, 0.90, 0.94), vec3(0.95, 0.84, 0.68), pow(sd, 3.0) * 0.55);
+          col = mix(col, clCol, mask * 0.55);
+        }
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+);
+skyDome.renderOrder = -20;
+skyDome.frustumCulled = false;
+scene.add(skyDome);
+
+// Crisp Golden Alpine Lighting + Following Shadow Rig
+const hemiLight = new THREE.HemisphereLight('#e8f2fc', '#6b8eb0', 0.72);
+scene.add(hemiLight);
+const sunLight = new THREE.DirectionalLight('#fff0d2', 1.85);
+sunLight.position.set(-28, 38, 26);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(1024, 1024);
+sunLight.shadow.camera.near = 2;
+sunLight.shadow.camera.far = 140;
+sunLight.shadow.camera.left = -28;
+sunLight.shadow.camera.right = 28;
+sunLight.shadow.camera.top = 24;
+sunLight.shadow.camera.bottom = -24;
+sunLight.shadow.bias = -0.0008;
+scene.add(sunLight);
+scene.add(sunLight.target);
+
+const rimLight = new THREE.DirectionalLight('#a8d8ff', 0.62);
+rimLight.position.set(18, 12, -22);
+scene.add(rimLight);
+
+// Subtle Sketchbook Blueprint Graph Paper Plane (world-aligned far backdrop behind z = -10)
+const gridU = { uCam: { value: new THREE.Vector2() }, uScale: { value: 1.0 } };
+const paperPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(420, 260),
+  new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, uniforms: gridU,
+    vertexShader: `varying vec2 vW; varying vec2 vUv; void main(){ vUv = uv; vec4 wp = modelMatrix * vec4(position,1.0); vW = wp.xy; gl_Position = projectionMatrix * viewMatrix * wp; }`,
+    fragmentShader: `
+      varying vec2 vW; varying vec2 vUv;
+      void main(){
+        vec2 g1 = abs(fract(vW / 4.0 - 0.5) - 0.5) / fwidth(vW / 4.0);
+        vec2 g2 = abs(fract(vW / 16.0 - 0.5) - 0.5) / fwidth(vW / 16.0);
+        float minor = 1.0 - min(min(g1.x, g1.y), 1.0);
+        float major = 1.0 - min(min(g2.x, g2.y), 1.0);
+        float rad = length(vUv - 0.5) * 2.0;
+        float fade = smoothstep(1.0, 0.25, rad);
+        float alpha = (minor * 0.032 + major * 0.068) * fade;
+        gl_FragColor = vec4(vec3(0.24, 0.44, 0.68), alpha);
+      }`
+  })
+);
+paperPlane.position.z = -18.0;
+scene.add(paperPlane);
+
+// Parallax 3D Snow-Capped Paper-Origami Mountain Ranges (wide sweeping Alpine peaks!)
+const mountainLayers = [];
+function buildMountainLayer(z, yBase, count, span, hMin, hMax, colorSnow, colorRock, colorShade, inkAlpha, seedOff) {
+  const grp = new THREE.Group();
+  grp.position.z = z;
+  const pos = [], col = [];
+  const linePos = [];
+  const cSnow = new THREE.Color(colorSnow), cRock = new THREE.Color(colorRock), cShade = new THREE.Color(colorShade);
+  const hash = n => { const s = sin(n * 127.1 + seedOff * 311.7) * 43758.5453; return s - Math.floor(s); };
+  const tri = (ax, ay, az, bx, by, bz, cx, cy, cz, c) => {
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    col.push(c.r, c.g, c.b, c.r, c.g, c.b, c.r, c.g, c.b);
+  };
+  const edge = (ax, ay, az, bx, by, bz) => linePos.push(ax, ay, az, bx, by, bz);
+
+  const step = span / count;
+  for (let i = 0; i < count; i++) {
+    const px = -span * 0.5 + i * step + (hash(i * 3) - 0.5) * step * 0.5;
+    const h = hMin + hash(i * 3 + 1) * (hMax - hMin);
+    const wL = step * (1.25 + hash(i * 3 + 2) * 0.95);
+    const wR = step * (1.15 + hash(i * 7 + 1) * 0.95);
+    const peakY = yBase + h;
+    const depth = 8 + hash(i * 7) * 10;
+    const snowFracL = 0.56 + hash(i * 5) * 0.20;
+    const snowFracR = 0.42 + hash(i * 9) * 0.22;
+    const snowFracM = min(snowFracL, snowFracR) - (0.08 + hash(i * 13) * 0.14);
+    const ridgeX = px + (hash(i * 11) - 0.5) * (wL + wR) * 0.24;
+
+    const lx = px - wL, rx = px + wR;
+    const slx = lerp(lx, px, snowFracL), sly = yBase + h * snowFracL;
+    const srx = lerp(rx, px, snowFracR), sry = yBase + h * snowFracR;
+    const smx = lerp(ridgeX, px, snowFracM), smy = yBase + h * snowFracM;
+    const smz = depth * (1 - snowFracM) * 0.52;
+
+    // Clean sweeping Dolomites Alpine peak with vivid zigzag snowline!
+    tri(lx, yBase, 0, slx, sly, 0, smx, smy, smz, cRock);
+    tri(lx, yBase, 0, smx, smy, smz, ridgeX, yBase, depth * 0.52, cRock);
+    tri(smx, smy, smz, srx, sry, 0, rx, yBase, 0, cShade);
+    tri(ridgeX, yBase, depth * 0.52, smx, smy, smz, rx, yBase, 0, cShade);
+    // Warm sunlit golden-cream left snow face vs crisp glacial-blue shaded right face
+    const cSnowShade = cSnow.clone().lerp(new THREE.Color('#7aa6d6'), 0.46);
+    tri(slx, sly, 0, px, peakY, 0, smx, smy, smz, cSnow);
+    tri(smx, smy, smz, px, peakY, 0, srx, sry, 0, cSnowShade);
+    // Crisp sketchbook crease ink lines
+    edge(lx, yBase, 0.12, px, peakY, 0.12);
+    edge(px, peakY, 0.12, rx, yBase, 0.12);
+    edge(px, peakY, 0.12, ridgeX, yBase, depth * 0.52 + 0.12);
+    edge(slx, sly, 0.12, smx, smy, smz + 0.12);
+    edge(smx, smy, smz + 0.12, srx, sry, 0.12);
+
+    // Subtle folded-paper alpine pines along foothills
+    if (z > -46 && hash(i * 17) > 0.32) {
+      for (let p = 0; p < 2; p++) {
+        const tx = px + (hash(i * 19 + p * 7) - 0.5) * (wL + wR) * 0.42;
+        const ty = yBase - 2 + hash(i * 23 + p * 5) * h * 0.22;
+        const th = 3.2 + hash(i * 29 + p * 3) * 3.6;
+        const pineL = new THREE.Color('#47787c'), pineR = new THREE.Color('#284c52');
+        tri(tx - th * 0.38, ty, 3.2, tx, ty + th, 3.2, tx, ty, 4.0, pineL);
+        tri(tx, ty + th, 3.2, tx + th * 0.38, ty, 3.2, tx, ty, 4.0, pineR);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  grp.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.90, metalness: 0.02, flatShading: true, side: THREE.DoubleSide
+  })));
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
+  grp.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: '#2b4f73', transparent: true, opacity: inkAlpha })));
+  scene.add(grp);
+  mountainLayers.push({ grp, parallax: z === -32 ? 0.36 : z === -60 ? 0.62 : 0.82, baseZ: z });
+}
+buildMountainLayer(-96, -54, 11, 480, 60, 98, '#fff7e6', '#89a8c7', '#53779e', 0.10, 1);
+buildMountainLayer(-60, -52, 13, 420, 46, 74, '#f7fbff', '#6c90b2', '#3f6286', 0.14, 2);
+buildMountainLayer(-32, -48, 15, 380, 30, 52, '#edf5ff', '#53789c', '#2e4e6e', 0.18, 3);
+
+// ---------------------------------------------------------------------------
+// 3D Extruded Sleek Rails (InstancedMesh for Blazing Performance)
+// ---------------------------------------------------------------------------
+const MAX_SEGS = 4500;
+const railGroup = new THREE.Group();
+scene.add(railGroup);
+
+const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 10, 1);
+cylGeo.rotateZ(PI * 0.5); // align length along +X!
+const capGeo = new THREE.SphereGeometry(1, 8, 6);
+const stripeGeo = new THREE.BoxGeometry(1, 0.12, 0.62);
+
+// Custom pulsing fiery-red material + sleek matte ink-blue carbon + translucent mint ribbon
+const blueRailMat = new THREE.MeshStandardMaterial({ color: '#10327a', roughness: 0.28, metalness: 0.45, emissive: '#081f52', emissiveIntensity: 0.12 });
+const blueTopMat = new THREE.MeshStandardMaterial({ color: '#3ea6ff', roughness: 0.20, metalness: 0.55, emissive: '#1e78e8', emissiveIntensity: 0.25 });
+const redU = { uT: skyU.uT };
+const redRailMat = new THREE.MeshStandardMaterial({ color: '#e01b0d', roughness: 0.26, metalness: 0.30, emissive: '#e6300e', emissiveIntensity: 0.58 });
+redRailMat.onBeforeCompile = s => {
+  s.uniforms.uT = redU.uT;
+  s.fragmentShader = 'uniform float uT;\n' + s.fragmentShader.replace(
+    '#include <emissivemap_fragment>',
+    `#include <emissivemap_fragment>
+     float pulse = 0.80 + 0.32 * sin(uT * 7.5);
+     totalEmissiveRadiance *= pulse;`
+  );
+};
+redRailMat.customProgramCacheKey = () => 'redPulse';
+
+const greenRailMat = new THREE.MeshStandardMaterial({
+  color: '#0da670', roughness: 0.45, metalness: 0.08, emissive: '#077a52', emissiveIntensity: 0.18,
+  transparent: true, opacity: 0.84, side: THREE.DoubleSide
+});
+
+// Chevron arrow shape pointing along +X (direction A -> B!)
+const chevShape = new THREE.Shape();
+chevShape.moveTo(0.46, 0);
+chevShape.lineTo(-0.24, 0.38);
+chevShape.lineTo(-0.04, 0);
+chevShape.lineTo(-0.24, -0.38);
+chevShape.closePath();
+const chevGeo = new THREE.ExtrudeGeometry(chevShape, { depth: 0.16, bevelEnabled: false });
+chevGeo.translate(0, 0, -0.08);
+const chevMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 1.24, 0.42), toneMapped: false });
+
+const blueTube = new THREE.InstancedMesh(cylGeo, blueRailMat, MAX_SEGS);
+const blueTop = new THREE.InstancedMesh(stripeGeo, blueTopMat, MAX_SEGS);
+const blueCaps = new THREE.InstancedMesh(capGeo, blueRailMat, MAX_SEGS);
+const redTube = new THREE.InstancedMesh(cylGeo, redRailMat, MAX_SEGS);
+const redCaps = new THREE.InstancedMesh(capGeo, redRailMat, MAX_SEGS);
+const redChevs = new THREE.InstancedMesh(chevGeo, chevMat, MAX_SEGS * 2);
+const greenRibbon = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.34, 0.24), greenRailMat, MAX_SEGS);
+const strutGeo = new THREE.CylinderGeometry(0.06, 0.09, 1, 5);
+const strutMat = new THREE.MeshStandardMaterial({ color: '#3b5978', roughness: 0.85, transparent: true, opacity: 0.45 });
+const struts = new THREE.InstancedMesh(strutGeo, strutMat, 220);
+
+for (const m of [blueTube, blueTop, blueCaps, redTube, redCaps, redChevs, greenRibbon, struts]) {
+  m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  m.frustumCulled = false;
+  m.count = 0;
+  railGroup.add(m);
+}
+blueTube.castShadow = true;
+blueTube.receiveShadow = true;
+redTube.castShadow = true;
+
+// Metadata for animated chevrons traveling smoothly along red rails
+const chevMeta = []; // { x1, y1, dx, dy, len, ang, phase }
+const _m4 = new THREE.Matrix4(), _q4 = new THREE.Quaternion(), _e4 = new THREE.Euler();
+const _pos = new THREE.Vector3(), _scl = new THREE.Vector3();
+
+function rebuildTrackMeshes() {
+  trackDirty = false;
+  let nb = 0, nr = 0, ng = 0, ns = 0;
+  chevMeta.length = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const s = lines[i];
+    const mx = (s.x1 + s.x2) * 0.5, my = (s.y1 + s.y2) * 0.5;
+    const ang = Math.atan2(s.dy, s.dx);
+    _q4.setFromEuler(_e4.set(0, 0, ang));
+
+    if (s.type === BLUE && nb < MAX_SEGS) {
+      // Lower tube offset down by radius so top bevel rides cleanly at physics surface!
+      const rad = 0.28;
+      _pos.set(mx - s.nx * rad * 0.72, my - s.ny * rad * 0.72, 0);
+      _scl.set(s.len, rad, rad * 1.65);
+      _m4.compose(_pos, _q4, _scl);
+      blueTube.setMatrixAt(nb, _m4);
+
+      _pos.set(mx - s.nx * 0.04, my - s.ny * 0.04, 0);
+      _scl.set(s.len + 0.06, 1, 1);
+      _m4.compose(_pos, _q4, _scl);
+      blueTop.setMatrixAt(nb, _m4);
+
+      _pos.set(s.x2 - s.nx * rad * 0.72, s.y2 - s.ny * rad * 0.72, 0);
+      _scl.set(rad * 0.98, rad * 0.98, rad * 1.65);
+      _m4.compose(_pos, _q4, _scl);
+      blueCaps.setMatrixAt(nb, _m4);
+      nb++;
+
+      // Subtle architectural support strut every ~12th blue segment
+      if (i % 14 === 0 && ns < 220 && s.ny > 0.3) {
+        const sh = 9.0;
+        _q4.setFromEuler(_e4.set(0, 0, 0));
+        _pos.set(mx, my - sh * 0.5 - 0.3, -0.35);
+        _scl.set(1, sh, 1);
+        _m4.compose(_pos, _q4, _scl);
+        struts.setMatrixAt(ns++, _m4);
+      }
+    } else if (s.type === RED && nr < MAX_SEGS) {
+      const rad = 0.31;
+      _pos.set(mx - s.nx * rad * 0.72, my - s.ny * rad * 0.72, 0);
+      _scl.set(s.len + 0.08, rad, rad * 1.72);
+      _m4.compose(_pos, _q4, _scl);
+      redTube.setMatrixAt(nr, _m4);
+
+      _pos.set(s.x2 - s.nx * rad * 0.72, s.y2 - s.ny * rad * 0.72, 0);
+      _scl.set(rad * 1.0, rad * 1.0, rad * 1.72);
+      _m4.compose(_pos, _q4, _scl);
+      redCaps.setMatrixAt(nr, _m4);
+      nr++;
+
+      // Directional chevron arrows along A -> B!
+      const nCh = max(1, Math.min(3, Math.round(s.len / 2.2)));
+      for (let c = 0; c < nCh && chevMeta.length < MAX_SEGS * 2; c++) {
+        chevMeta.push({ x1: s.x1, y1: s.y1, dx: s.dx, dy: s.dy, nx: s.nx, ny: s.ny, ang, phase: c / nCh });
+      }
+    } else if (s.type === GREEN && ng < MAX_SEGS) {
+      _pos.set(mx, my, -0.82);
+      _scl.set(s.len + 0.14, 1, 1);
+      _m4.compose(_pos, _q4, _scl);
+      greenRibbon.setMatrixAt(ng++, _m4);
+    }
+  }
+
+  blueTube.count = nb; blueTop.count = nb; blueCaps.count = nb;
+  redTube.count = nr; redCaps.count = nr;
+  greenRibbon.count = ng;
+  struts.count = ns;
+  redChevs.count = chevMeta.length;
+  for (const m of [blueTube, blueTop, blueCaps, redTube, redCaps, greenRibbon, struts]) {
+    m.instanceMatrix.needsUpdate = true;
+  }
+}
+
+function animateChevrons(t) {
+  const scroll = (t * 1.65) % 1;
+  for (let i = 0; i < chevMeta.length; i++) {
+    const c = chevMeta[i];
+    const f = (c.phase + scroll) % 1;
+    const x = c.x1 + c.dx * f - c.nx * 0.24;
+    const y = c.y1 + c.dy * f - c.ny * 0.24;
+    _q4.setFromEuler(_e4.set(0, 0, c.ang));
+    _pos.set(x, y, 0.56);
+    const pulse = (0.72 + 0.25 * sin(f * PI)) * 0.92;
+    _scl.set(pulse * 1.05, pulse * 0.92, 1);
+    _m4.compose(_pos, _q4, _scl);
+    redChevs.setMatrixAt(i, _m4);
+  }
+  if (chevMeta.length > 0) redChevs.instanceMatrix.needsUpdate = true;
+}
+
+// Live preview stroke mesh (shows stroke cleanly during mouse/touch draw & demo draw!)
+const previewMat = new THREE.MeshBasicMaterial({ color: '#1d4ed8', transparent: true, opacity: 0.78 });
+const previewGroup = new THREE.Group();
+scene.add(previewGroup);
+
+// Start Flag marker at (START_X, START_Y)
+const startFlag = new THREE.Group();
+const poleMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 4.2, 8), new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.6, roughness: 0.35 }));
+poleMesh.position.set(START_X - 1.5, START_Y + 2.1, -0.5);
+startFlag.add(poleMesh);
+const flagGeo = new THREE.PlaneGeometry(1.75, 0.95, 6, 1);
+flagGeo.translate(0.88, 0, 0);
+const flagMat = new THREE.MeshStandardMaterial({ color: '#e11d48', side: THREE.DoubleSide, roughness: 0.6, emissive: '#9f1239', emissiveIntensity: 0.16 });
+const flagMesh = new THREE.Mesh(flagGeo, flagMat);
+flagMesh.position.set(START_X - 1.48, START_Y + 3.65, -0.5);
+startFlag.add(flagMesh);
+const startRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.72, 24), new THREE.MeshBasicMaterial({ color: '#0ea5e9', transparent: true, opacity: 0.45, side: THREE.DoubleSide }));
+startRing.position.set(START_X, START_Y + 0.1, -0.6);
+startFlag.add(startRing);
+scene.add(startFlag);
+
+// Eraser reticle (visible when Eraser tool is active)
+const eraserRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.92, 1.15, 28),
+  new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthTest: false })
+);
+eraserRing.renderOrder = 10;
+eraserRing.visible = false;
+scene.add(eraserRing);
+
+// ---------------------------------------------------------------------------
+// 3D Carved Wooden/Chrome Sled + Articulated Bosh + Flowing Crimson-White Scarf
+// ---------------------------------------------------------------------------
+const sledGroup = new THREE.Group();
+scene.add(sledGroup);
+
+const chromeMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.88, roughness: 0.18 });
+const woodMat = new THREE.MeshStandardMaterial({ color: '#b46a34', roughness: 0.56, metalness: 0.08 });
+const darkWoodMat = new THREE.MeshStandardMaterial({ color: '#6b3a1c', roughness: 0.72 });
+const brassMat = new THREE.MeshStandardMaterial({ color: '#eab308', metalness: 0.82, roughness: 0.25 });
+
+// Pair of curved ski runners along Z = ±0.42
+const runnerShape = new THREE.Shape();
+runnerShape.moveTo(-1.18, 0.06);
+runnerShape.lineTo(0.88, 0.06);
+runnerShape.quadraticCurveTo(1.26, 0.08, 1.32, 0.44);
+runnerShape.quadraticCurveTo(1.28, 0.58, 1.12, 0.56);
+runnerShape.quadraticCurveTo(1.16, 0.16, 0.85, 0.16);
+runnerShape.lineTo(-1.16, 0.16);
+runnerShape.closePath();
+const runnerGeo = new THREE.ExtrudeGeometry(runnerShape, { depth: 0.09, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2 });
+runnerGeo.translate(0, 0, -0.045);
+
+for (const zs of [-0.42, 0.42]) {
+  const runner = new THREE.Mesh(runnerGeo, chromeMat);
+  runner.position.z = zs;
+  runner.castShadow = true;
+  sledGroup.add(runner);
+  // Brass strut posts supporting deck
+  for (const px of [-0.72, 0.56]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.48, 8), brassMat);
+    post.position.set(px, 0.34, zs);
+    post.castShadow = true;
+    sledGroup.add(post);
+  }
+}
+// Carved walnut deck slats
+for (let i = 0; i < 4; i++) {
+  const slat = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.09, 0.19), i % 2 ? woodMat : darkWoodMat);
+  slat.position.set(-0.08, 0.58, -0.34 + i * 0.227);
+  slat.castShadow = true;
+  sledGroup.add(slat);
+}
+// Front grab bar & back seat lip
+const grabBar = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.92, 8), chromeMat);
+grabBar.rotation.x = PI * 0.5;
+grabBar.position.set(1.16, 0.56, 0);
+sledGroup.add(grabBar);
+const seatLip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.96), darkWoodMat);
+seatLip.position.set(-0.88, 0.68, 0);
+sledGroup.add(seatLip);
+// Accent painted stripe on side runner
+const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 8), new THREE.MeshStandardMaterial({ color: '#e11d48', roughness: 0.35 }));
+noseTip.position.set(1.16, 0.56, 0.46);
+sledGroup.add(noseTip);
+const noseTip2 = noseTip.clone(); noseTip2.position.z = -0.46; sledGroup.add(noseTip2);
+
+// Articulated Bosh (classic black sketchbook silhouette upgraded to sleek stylized 3D!)
+const jacketMat = new THREE.MeshStandardMaterial({ color: '#1a202c', roughness: 0.62, metalness: 0.12 });
+const pantMat = new THREE.MeshStandardMaterial({ color: '#2d3748', roughness: 0.72 });
+const skinMat = new THREE.MeshStandardMaterial({ color: '#fde2c8', roughness: 0.55 });
+const crimsonMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.55, emissive: '#991b1b', emissiveIntensity: 0.12 });
+const creamMat = new THREE.MeshStandardMaterial({ color: '#fff8f0', roughness: 0.65 });
+const goggleMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', metalness: 0.85, roughness: 0.12, emissive: '#0284c7', emissiveIntensity: 0.25 });
+
+const riderGroup = new THREE.Group();
+scene.add(riderGroup);
+
+const mkCapsule = (r, mat) => {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.9, 1, 10), mat);
+  m.castShadow = true;
+  return m;
+};
+const torsoMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.44, 6, 12), jacketMat);
+torsoMesh.castShadow = true;
+riderGroup.add(torsoMesh);
+// Classic crisp sketchbook crimson chest stripe
+const beltMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.252, 0.252, 0.10, 12), crimsonMat);
+torsoMesh.add(beltMesh);
+
+const headGroup = new THREE.Group();
+const headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 12), skinMat);
+headSphere.castShadow = true;
+headGroup.add(headSphere);
+// Beanie hat (crimson & cream striped winter toque + pom-pom!)
+const beanieBase = new THREE.Mesh(new THREE.SphereGeometry(0.258, 14, 10, 0, TAU, 0, PI * 0.55), crimsonMat);
+beanieBase.position.y = 0.04;
+beanieBase.rotation.z = 0.18;
+headGroup.add(beanieBase);
+const beanieCuff = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.062, 8, 16), creamMat);
+beanieCuff.rotation.x = PI * 0.5;
+beanieCuff.rotation.y = -0.18;
+beanieCuff.position.set(-0.02, 0.08, 0);
+headGroup.add(beanieCuff);
+const pom = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), creamMat);
+pom.position.set(-0.18, 0.30, 0);
+headGroup.add(pom);
+// Glossy cyan alpine goggles on face side (+X)
+const visor = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.11, 0.30), goggleMat);
+visor.position.set(0.18, 0.03, 0);
+headGroup.add(visor);
+riderGroup.add(headGroup);
+
+const lArm = mkCapsule(0.085, jacketMat), rArm = mkCapsule(0.085, jacketMat);
+const lLeg = mkCapsule(0.105, pantMat), rLeg = mkCapsule(0.105, pantMat);
+const lMitten = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 6), crimsonMat);
+const rMitten = lMitten.clone();
+const lBoot = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.14, 0.15), darkWoodMat);
+const rBoot = lBoot.clone();
+riderGroup.add(lArm, rArm, lLeg, rLeg, lMitten, rMitten, lBoot, rBoot);
+
+// Flowing Crimson-White Striped Scarf (dynamic ribbon geometry from Verlet nodes)
+const scarfTex = (() => {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 32;
+  const g = c.getContext('2d');
+  for (let i = 0; i < 8; i++) {
+    g.fillStyle = i % 2 === 0 ? '#dc2626' : '#fff7ed';
+    g.fillRect(i * 32, 0, 32, 32);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+const scarfPosArr = new Float32Array(SCARF_N * 2 * 3);
+const scarfUvArr = new Float32Array(SCARF_N * 2 * 2);
+const scarfIdx = [];
+for (let i = 0; i < SCARF_N; i++) {
+  const u = i / (SCARF_N - 1);
+  scarfUvArr.set([u, 0, u, 1], i * 4);
+  if (i < SCARF_N - 1) { const a = i * 2; scarfIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+}
+const scarfGeo = new THREE.BufferGeometry();
+scarfGeo.setAttribute('position', new THREE.BufferAttribute(scarfPosArr, 3));
+scarfGeo.setAttribute('uv', new THREE.BufferAttribute(scarfUvArr, 2));
+scarfGeo.setIndex(scarfIdx);
+const scarfMesh = new THREE.Mesh(scarfGeo, new THREE.MeshStandardMaterial({
+  map: scarfTex, side: THREE.DoubleSide, roughness: 0.72, emissive: '#7f1d1d', emissiveIntensity: 0.14
+}));
+scarfMesh.frustumCulled = false;
+scarfMesh.castShadow = true;
+scene.add(scarfMesh);
+
+const _va = new THREE.Vector3(), _vb = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _dir = new THREE.Vector3();
+function placeLimb(mesh, ax, ay, az, bx, by, bz) {
+  _va.set(ax, ay, az); _vb.set(bx, by, bz);
+  _dir.subVectors(_vb, _va);
+  const len = _dir.length() || 0.01;
+  mesh.position.copy(_va).add(_vb).multiplyScalar(0.5);
+  mesh.scale.set(1, len, 1);
+  mesh.quaternion.setFromUnitVectors(_up, _dir.normalize());
+}
+
+function syncSledAndRiderMeshes() {
+  // Sled aligned smoothly to tailRunner (0) -> noseRunner (1)
+  const sx = (pts[0].x + pts[1].x) * 0.5;
+  const sy = (pts[0].y + pts[1].y) * 0.5;
+  const ang = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+  sledGroup.position.set(sx, sy, 0);
+  sledGroup.rotation.set(0, 0, ang);
+
+  // Torso from hip (4) -> chest (5)
+  placeLimb(torsoMesh, pts[4].x, pts[4].y, 0, pts[5].x, pts[5].y, 0);
+  torsoMesh.scale.set(1, 0.88, 1);
+
+  // Head angled naturally from chest (5) -> head (6)
+  const hang = Math.atan2(pts[6].y - pts[5].y, pts[6].x - pts[5].x) - PI * 0.5;
+  headGroup.position.set(pts[6].x, pts[6].y, 0);
+  headGroup.rotation.set(0, 0, hang);
+
+  // Arms & legs in slight Z spread for crisp 3D silhouette
+  placeLimb(lArm, pts[5].x, pts[5].y, 0.22, pts[7].x, pts[7].y, 0.34);
+  placeLimb(rArm, pts[5].x, pts[5].y, -0.22, pts[8].x, pts[8].y, -0.34);
+  lMitten.position.set(pts[7].x, pts[7].y, 0.36);
+  rMitten.position.set(pts[8].x, pts[8].y, -0.36);
+
+  placeLimb(lLeg, pts[4].x, pts[4].y, 0.16, pts[9].x, pts[9].y, 0.24);
+  placeLimb(rLeg, pts[4].x, pts[4].y, -0.16, pts[10].x, pts[10].y, -0.24);
+  lBoot.position.set(pts[9].x, pts[9].y, 0.24); lBoot.rotation.z = ang;
+  rBoot.position.set(pts[10].x, pts[10].y, -0.24); rBoot.rotation.z = ang;
+
+  // Flowing scarf ribbon
+  for (let i = 0; i < SCARF_N; i++) {
+    const n = scarf[i];
+    const w = 0.14 + (i / SCARF_N) * 0.12;
+    scarfPosArr.set([n.x, n.y + w, n.z + 0.18, n.x, n.y - w, n.z + 0.18], i * 6);
+  }
+  scarfGeo.attributes.position.needsUpdate = true;
+  scarfGeo.computeVertexNormals();
+}
+
+// ---------------------------------------------------------------------------
+// Particles: Boost Sparks, Snow Spray & Ambient Drifting Alpine Snow Motes
+// ---------------------------------------------------------------------------
+const MAX_P = 680;
+const pPos = new Float32Array(MAX_P * 3);
+const pCol = new Float32Array(MAX_P * 3);
+const pSize = new Float32Array(MAX_P);
+const pVel = new Float32Array(MAX_P * 3);
+const pLife = new Float32Array(MAX_P);
+const pMax = new Float32Array(MAX_P);
+const pGrav = new Float32Array(MAX_P);
+const pKind = new Uint8Array(MAX_P); // 0 snow burst, 1 boost spark
+let pCursor = 0;
+
+function spawnParticle(x, y, z, vx, vy, vz, life, size, colHex, grav, kind) {
+  const i = pCursor;
+  pCursor = (pCursor + 1) % MAX_P;
+  const k = i * 3;
+  pPos[k] = x; pPos[k + 1] = y; pPos[k + 2] = z;
+  pVel[k] = vx; pVel[k + 1] = vy; pVel[k + 2] = vz;
+  pLife[i] = life; pMax[i] = life; pSize[i] = size; pGrav[i] = grav; pKind[i] = kind;
+  const c = new THREE.Color(colHex);
+  pCol[k] = c.r; pCol[k + 1] = c.g; pCol[k + 2] = c.b;
+}
+
+function spawnSpark(x, y, vx, vy) {
+  const col = rnd() < 0.45 ? [2.1, 1.85, 0.65] : rnd() < 0.72 ? [1.9, 0.95, 0.18] : [1.8, 0.32, 0.16];
+  const i = pCursor; pCursor = (pCursor + 1) % MAX_P; const k = i * 3;
+  pPos[k] = x; pPos[k + 1] = y; pPos[k + 2] = rr(-0.4, 0.65);
+  pVel[k] = vx; pVel[k + 1] = vy; pVel[k + 2] = rr(-1.6, 1.6);
+  pLife[i] = rr(0.32, 0.68); pMax[i] = pLife[i]; pSize[i] = rr(0.95, 1.65); pGrav[i] = 14; pKind[i] = 1;
+  pCol[k] = col[0]; pCol[k + 1] = col[1]; pCol[k + 2] = col[2];
+}
+function spawnSparkBurst(x, y, n, spd) {
+  for (let i = 0; i < n; i++) {
+    const a = rnd() * TAU, s = rr(spd * 0.3, spd);
+    spawnSpark(x, y, cos(a) * s, sin(a) * s + 3);
+  }
+}
+function spawnSnowPuff(x, y, vx, vy) {
+  spawnParticle(x, y, rr(-0.5, 0.5), vx + rr(-1.8, 1.8), vy, rr(-1.2, 1.2), rr(0.35, 0.85), rr(0.65, 1.25), rnd() < 0.65 ? '#ffffff' : '#d2e9ff', 10, 0);
+}
+function spawnSnowBurst(x, y, n, spd, col) {
+  for (let i = 0; i < n; i++) {
+    const a = rr(0.15, PI - 0.15), s = rr(spd * 0.25, spd);
+    spawnParticle(x + rr(-0.6, 0.6), y, rr(-0.7, 0.7), cos(a) * s, sin(a) * s + 1.5, rr(-1.8, 1.8), rr(0.45, 0.95), rr(0.7, 1.35), col, 14, 0);
+  }
+}
+
+// Speed air-stream ribbon trail behind sled runners (pops beautifully in video!)
+const TR_N = 40;
+const trPos = new Float32Array(TR_N * 2 * 3);
+const trIdx = [];
+for (let i = 0; i < TR_N - 1; i++) { const a = i * 2; trIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+const trGeo = new THREE.BufferGeometry();
+trGeo.setAttribute('position', new THREE.BufferAttribute(trPos, 3));
+trGeo.setIndex(trIdx);
+const trPts = Array.from({ length: TR_N }, () => ({ x: 0, y: 0, a: 0 }));
+const trMat = new THREE.MeshBasicMaterial({
+  color: '#f0f9ff', transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false
+});
+const trMesh = new THREE.Mesh(trGeo, trMat);
+trMesh.frustumCulled = false;
+scene.add(trMesh);
+function resetTrail() {
+  const tx = (pts[0].x + pts[1].x) * 0.5, ty = (pts[0].y + pts[1].y) * 0.5;
+  for (let i = 0; i < TR_N; i++) { trPts[i].x = tx; trPts[i].y = ty; trPts[i].a = 0; }
+}
+function updateTrail() {
+  const tx = pts[0].x, ty = pts[0].y + 0.14;
+  for (let i = TR_N - 1; i > 0; i--) {
+    trPts[i].x = trPts[i - 1].x; trPts[i].y = trPts[i - 1].y; trPts[i].a = trPts[i - 1].a * 0.94;
+  }
+  const show = playing && !crashed && sledSpeed > 16 ? clamp((sledSpeed - 16) / 24, 0, 1) : 0;
+  trPts[0].x = tx; trPts[0].y = ty; trPts[0].a = show;
+  const tint = onRedNow || boostFlash > 0.25;
+  trMat.color.set(tint ? '#ffd466' : '#f0f9ff');
+  trMat.opacity = (tint ? 0.78 : 0.62) * max(trPts[0].a, trPts[1].a);
+  for (let i = 0; i < TR_N; i++) {
+    const u = 1 - i / (TR_N - 1);
+    const w = (0.42 * u + 0.05) * trPts[i].a;
+    trPos.set([trPts[i].x, trPts[i].y + w, 0.35, trPts[i].x, trPts[i].y - w, 0.35], i * 6);
+  }
+  trGeo.attributes.position.needsUpdate = true;
+}
+
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+pGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
+const pMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, vertexColors: true,
+  uniforms: { uScale: { value: 360 } },
+  vertexShader: `attribute float aSize; varying vec3 vCol; uniform float uScale;
+    void main(){ vCol = color; vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = clamp(aSize * uScale / max(-mv.z, 1.0), 1.5, 36.0);
+      gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `varying vec3 vCol;
+    void main(){ vec2 d = gl_PointCoord - 0.5; float r = length(d) * 2.0;
+      if (r > 1.0) discard; float a = pow(1.0 - r, 1.65);
+      gl_FragColor = vec4(vCol, a); }`
+});
+const pMesh = new THREE.Points(pGeo, pMat);
+pMesh.frustumCulled = false;
+scene.add(pMesh);
+
+// Ambient drifting alpine snow motes around camera
+const SNOW_N = 320;
+const snowArr = new Float32Array(SNOW_N * 3);
+for (let i = 0; i < SNOW_N; i++) {
+  snowArr[i * 3] = rr(-55, 55);
+  snowArr[i * 3 + 1] = rr(-35, 35);
+  snowArr[i * 3 + 2] = rr(-24, 18);
+}
+const snowGeo = new THREE.BufferGeometry();
+snowGeo.setAttribute('position', new THREE.BufferAttribute(snowArr, 3));
+const snowTex = (() => {
+  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 30);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(0.55, 'rgba(235,245,255,0.75)');
+  gr.addColorStop(1, 'rgba(220,238,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+})();
+const snowMotes = new THREE.Points(snowGeo, new THREE.PointsMaterial({
+  map: snowTex, color: '#ffffff', size: 0.72, transparent: true, opacity: 0.78, depthWrite: false, sizeAttenuation: true
+}));
+snowMotes.frustumCulled = false;
+scene.add(snowMotes);
+
+// ---------------------------------------------------------------------------
+// Post-processing (Subtle Selective Bloom + Warm/Cool Grade + Vignette)
+// ---------------------------------------------------------------------------
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.18, 0.24, 1.32);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uBoost: { value: 0 }, uCrash: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uBoost, uCrash; varying vec2 vUv;
+    void main(){
+      vec2 p = vUv - 0.5;
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+      float vig = smoothstep(0.95, 0.32, length(p * vec2(1.0, 0.92)));
+      col = mix(col * vec3(0.84, 0.88, 0.96), col, vig);
+      // Warm crisp lift during boost streaks
+      col += vec3(0.08, 0.03, 0.0) * uBoost * (1.0 - vig);
+      // Subtle cool crash desaturation hit
+      float luma = dot(col, vec3(0.299, 0.587, 0.114));
+      col = mix(col, vec3(luma) * vec3(1.05, 0.92, 0.92), uCrash * 0.28);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// ---------------------------------------------------------------------------
+// Camera Control (Velocity-lead follow in Play + Free Pan/Zoom in Edit)
+// ---------------------------------------------------------------------------
+let camTargetX = 24, camTargetY = -6, camDist = 48;
+let camShake = 0, camRoll = 0;
+
+function snapCameraToSled() {
+  const port = camera.aspect < 1;
+  if (presetIdx === 1) {
+    camTargetX = playing ? 16 : (port ? 26 : 36);
+    camTargetY = playing ? -5 : -2;
+    camDist = playing ? (port ? 56 : 44) : (port ? 105 : 70);
+  } else if (presetIdx === 2) {
+    camTargetX = playing ? 18 : (port ? 28 : 54);
+    camTargetY = playing ? -6 : -7;
+    camDist = playing ? (port ? 60 : 48) : (port ? 115 : 88);
+  } else if (presetIdx === 0) {
+    camTargetX = playing ? 14 : (port ? 22 : 34);
+    camTargetY = playing ? -4 : -4;
+    camDist = playing ? (port ? 56 : 46) : (port ? 102 : 70);
+  } else {
+    camTargetX = 6;
+    camTargetY = 0;
+    camDist = port ? 58 : 38;
+  }
+  camera.position.set(camTargetX, camTargetY, camDist);
+  camera.lookAt(camTargetX, camTargetY, 0);
+}
+
+function updateCamera(dt) {
+  const aspect = camera.aspect;
+  const portZoom = aspect < 1 ? 1.28 : 1.0;
+
+  if (playing) {
+    const px = crashed ? pts[4].x : (pts[0].x + pts[1].x) * 0.5;
+    const py = crashed ? pts[4].y : (pts[0].y + pts[1].y) * 0.5;
+    const vx = (pts[4].x - pts[4].ox) / SUB_DT;
+    const vy = (pts[4].y - pts[4].oy) / SUB_DT;
+    const leadX = clamp(vx * 0.34, -14, 18);
+    const leadY = clamp(vy * 0.22, -9, 10);
+    // Keep giant loop gloriously framed in ?demo during approach & 360° whip!
+    let tx = px + leadX, ty = py + leadY + 1.2;
+    let targetDist = clamp(32 + sledSpeed * 0.44 + (airTime > 0.25 ? 8 : 0), 30, 56) * portZoom;
+    if (DEMO && presetIdx === 1 && px > 18 && px < 72) {
+      tx = lerp(tx, 54, 0.52);
+      ty = lerp(ty, -3.2, 0.45);
+      targetDist = lerp(targetDist, 45 * portZoom, 0.55);
+    }
+    camTargetX = lerp(camTargetX, tx, min(1, dt * 4.5));
+    camTargetY = lerp(camTargetY, ty, min(1, dt * 4.2));
+    camDist = lerp(camDist, targetDist, min(1, dt * 2.8));
+    camRoll = lerp(camRoll, clamp(-vx * 0.0009, -0.035, 0.035), min(1, dt * 3));
+  } else {
+    camRoll = lerp(camRoll, 0, min(1, dt * 5));
+  }
+
+  camShake *= Math.exp(-dt * 7.5);
+  const sh = camShake * 0.9;
+  const rx = (rnd() - 0.5) * sh, ry = (rnd() - 0.5) * sh;
+  camera.position.set(camTargetX + rx, camTargetY + ry, camDist);
+  camera.lookAt(camTargetX + rx * 0.4, camTargetY + ry * 0.4, 0);
+  camera.rotation.z += camRoll;
+
+  // Keep sky, backdrop grid, parallax mountains & shadow light anchored gracefully
+  skyDome.position.copy(camera.position);
+  paperPlane.position.x = camTargetX;
+  paperPlane.position.y = camTargetY;
+  for (const ml of mountainLayers) {
+    ml.grp.position.x = camTargetX * ml.parallax;
+    ml.grp.position.y = camTargetY * (ml.parallax * 0.45);
+  }
+  const fx = (pts[0].x + pts[1].x) * 0.5, fy = (pts[0].y + pts[1].y) * 0.5;
+  sunLight.position.set(fx - 26, fy + 36, 26);
+  sunLight.target.position.set(fx, fy, 0);
+  sunLight.target.updateMatrixWorld();
+}
+
+// Raycast screen CSS coords onto Z = 0 physics plane
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), planeZ0 = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+function screenToWorld(cx, cy) {
+  ndc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hit = new THREE.Vector3();
+  raycaster.ray.intersectPlane(planeZ0, hit);
+  return { x: hit.x, y: hit.y };
+}
+
+// ---------------------------------------------------------------------------
+// Tools, Input (Mouse + Keyboard + Touch), Undo/Clear/Erase/Pan/Zoom
+// ---------------------------------------------------------------------------
+// Active tool: 0 BLUE, 1 RED, 2 GREEN, 3 ERASE, 4 PAN
+const TOOL_BLUE = 0, TOOL_RED = 1, TOOL_GREEN = 2, TOOL_ERASE = 3, TOOL_PAN = 4;
+let tool = TOOL_BLUE;
+let hintTimer = 0;
+let userTookOver = false;
+let pointerDown = false;
+let isPanning = false;
+let activePointerId = null;
+let lastPt = null;
+let currentStroke = [];
+let currentEraseBatch = [];
+let erasedIdSet = new Set();
+let lastScreenX = 0, lastScreenY = 0;
+const touches = new Map();
+let pinchPrevDist = 0, pinchPrevMid = null;
+
+function setTool(t) {
+  tool = t;
+  eraserRing.visible = tool === TOOL_ERASE;
+  renderer.domElement.style.cursor = tool === TOOL_PAN ? 'grab' : tool === TOOL_ERASE ? 'none' : 'crosshair';
+  hudDirty = true;
+}
+
+function togglePlay() {
+  ensureAudio();
+  if (playing) {
+    playing = false;
+    resetSled(false);
+    playSfx('stop');
+  } else {
+    resetSled(true);
+    playSfx('play');
+  }
+  hudDirty = true;
+}
+
+function undo() {
+  ensureAudio();
+  if (!undoStack.length) return;
+  const op = undoStack.pop();
+  if (op.kind === 'add') {
+    const ids = new Set(op.items.map(s => s.id));
+    lines = lines.filter(s => !ids.has(s.id));
+  } else if (op.kind === 'remove') {
+    lines.push(...op.items);
+  } else if (op.kind === 'replace') {
+    lines = op.prev;
+  }
+  trackDirty = true;
+  playSfx('undo');
+  hudDirty = true;
+}
+
+function clearLines() {
+  ensureAudio();
+  if (!lines.length) return;
+  undoStack.push({ kind: 'replace', prev: lines.slice() });
+  lines = [];
+  trackDirty = true;
+  playSfx('erase');
+  hudDirty = true;
+}
+
+function loadPreset(idx, startPlaying = null) {
+  presetIdx = ((idx % PRESETS.length) + PRESETS.length) % PRESETS.length;
+  lines = PRESETS[presetIdx].build();
+  undoStack = [];
+  trackDirty = true;
+  resetSled(startPlaying !== null ? startPlaying : playing);
+  hudDirty = true;
+}
+
+function rebuildPreview() {
+  while (previewGroup.children.length) {
+    const c = previewGroup.children.pop();
+    c.geometry.dispose();
+  }
+  if (currentStroke.length < 2) return;
+  previewMat.color.set(tool === TOOL_RED ? '#ff3b22' : tool === TOOL_GREEN ? '#10b981' : '#2563eb');
+  for (let i = 0; i < currentStroke.length - 1; i++) {
+    const a = currentStroke[i], b = currentStroke[i + 1];
+    const len = hypot(b.x - a.x, b.y - a.y);
+    if (len < 0.05) continue;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(len, 0.34, 0.34), previewMat);
+    m.position.set((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 0.3);
+    m.rotation.z = Math.atan2(b.y - a.y, b.x - a.x);
+    previewGroup.add(m);
+  }
+}
+
+function distToSeg(px, py, s) {
+  const t = clamp(((px - s.x1) * s.dx + (py - s.y1) * s.dy) / (s.len * s.len), 0, 1);
+  return hypot(px - (s.x1 + s.dx * t), py - (s.y1 + s.dy * t));
+}
+
+function eraseAt(wx, wy, rad = 1.65) {
+  const kept = [];
+  let removed = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const s = lines[i];
+    if (!erasedIdSet.has(s.id) && distToSeg(wx, wy, s) <= rad) {
+      erasedIdSet.add(s.id);
+      currentEraseBatch.push(s);
+      removed++;
+    } else {
+      kept.push(s);
+    }
+  }
+  if (removed > 0) {
+    lines = kept;
+    trackDirty = true;
+    playSfx('erase');
+    hudDirty = true;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Crisp CanvasTexture HUD Overlay (Toolbar, Preset Cycler, Speed, Title)
+// ---------------------------------------------------------------------------
+const hc = document.createElement('canvas');
+const hx = hc.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hc);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.generateMipmaps = false;
+hudTex.minFilter = THREE.LinearFilter;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
+hudCam.position.z = 1;
+hudScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+));
+
+const FONT = '"Trebuchet MS","Segoe UI",system-ui,sans-serif';
+let hudButtons = []; // CSS-px hit rects populated every layout pass
+let hudDirty = true;
+let lastHudKey = '';
+let totalTime = 0;
+let demoPhase = 0;
+let demoStrokeProg = 0;
+
+function computeHudRects(vw, vh) {
+  const isPort = vw < 680;
+  const btns = [];
+  const gap = isPort ? 4 : 6;
+  const pad = isPort ? 5 : 8;
+
+  // Bottom toolbar: 9 compact tactile buttons (5 tools + Undo + Clear + Reset + Play/Stop)
+  const items = [
+    { id: 't0', label: 'Blue', key: '1', col: '#1d4ed8', act: () => setTool(TOOL_BLUE), active: () => tool === TOOL_BLUE },
+    { id: 't1', label: 'Boost', key: '2', col: '#dc2626', act: () => setTool(TOOL_RED), active: () => tool === TOOL_RED },
+    { id: 't2', label: 'Scenery', key: '3', col: '#059669', act: () => setTool(TOOL_GREEN), active: () => tool === TOOL_GREEN },
+    { id: 't3', label: 'Erase', key: '4', col: '#b91c1c', act: () => setTool(TOOL_ERASE), active: () => tool === TOOL_ERASE },
+    { id: 't4', label: 'Pan', key: '5', col: '#334155', act: () => setTool(TOOL_PAN), active: () => tool === TOOL_PAN },
+    { id: 'undo', label: 'Undo', key: 'Z', col: '#475569', act: undo, active: () => false },
+    { id: 'clear', label: 'Clear', key: 'C', col: '#475569', act: clearLines, active: () => false },
+    { id: 'reset', label: 'Reset', key: 'R', col: '#0369a1', act: () => { ensureAudio(); resetSled(); playSfx('ui'); hudDirty = true; }, active: () => false },
+    { id: 'play', label: playing ? 'Stop' : 'Play', key: '␣', col: playing ? '#dc2626' : '#0ea5e9', act: togglePlay, active: () => playing, primary: true },
+  ];
+
+  if (!isPort) {
+    const bh = 46;
+    const widths = items.map(it => it.primary ? 78 : 54);
+    const totalW = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1) + pad * 2 + 10;
+    let x = (vw - totalW) * 0.5 + pad;
+    const y = vh - bh - 14;
+    items.forEach((it, i) => {
+      if (i === 5) x += 10;
+      btns.push({ ...it, x, y, w: widths[i], h: bh });
+      x += widths[i] + gap;
+    });
+  } else {
+    // 2 clean rows on 390×844 portrait so every button is thumb-sized & zero clipping!
+    const row1 = items.slice(0, 5), row2 = items.slice(5);
+    const bw1 = Math.floor((vw - 24 - gap * 4) / 5), bh1 = 44;
+    const bw2 = Math.floor((vw - 24 - gap * 3) / 4), bh2 = 40;
+    const y1 = vh - bh2 - bh1 - 24;
+    const y2 = vh - bh2 - 14;
+    row1.forEach((it, i) => btns.push({ ...it, x: 12 + i * (bw1 + gap), y: y1, w: bw1, h: bh1 }));
+    row2.forEach((it, i) => btns.push({ ...it, x: 12 + i * (bw2 + gap), y: y2, w: bw2, h: bh2 }));
+  }
+
+  // Top-center Preset Cycler pill
+  const pw = isPort ? 168 : 228, ph = isPort ? 32 : 34;
+  const px = isPort ? (vw - pw) * 0.5 : (vw - pw) * 0.5;
+  const py = isPort ? 52 : 14;
+  btns.push({ id: 'presetPrev', x: px, y: py, w: 34, h: ph, act: () => { ensureAudio(); loadPreset(presetIdx - 1); playSfx('ui'); } });
+  btns.push({ id: 'presetNext', x: px + pw - 34, y: py, w: 34, h: ph, act: () => { ensureAudio(); loadPreset(presetIdx + 1); playSfx('ui'); } });
+  btns.push({ id: 'presetLabel', x: px + 34, y: py, w: pw - 68, h: ph, act: () => { ensureAudio(); loadPreset(presetIdx + 1); playSfx('ui'); } });
+
+  // Top-right Mute pill
+  btns.push({ id: 'mute', x: vw - (isPort ? 48 : 54), y: isPort ? 12 : 14, w: 38, h: 32, act: () => { ensureAudio(); toggleMute(); } });
+
+  return { btns, presetRect: { x: px, y: py, w: pw, h: ph }, isPort };
+}
+
+function drawToolIcon(id, cx, cy, col, sc) {
+  hx.save();
+  hx.translate(cx, cy);
+  hx.strokeStyle = col; hx.fillStyle = col; hx.lineCap = 'round'; hx.lineJoin = 'round';
+  hx.lineWidth = 2.4 * sc;
+  if (id === 't0') {
+    hx.beginPath(); hx.moveTo(-10 * sc, 5 * sc); hx.quadraticCurveTo(0, -6 * sc, 10 * sc, -2 * sc); hx.stroke();
+  } else if (id === 't1') {
+    hx.beginPath(); hx.moveTo(-10 * sc, 3 * sc); hx.lineTo(8 * sc, -2 * sc); hx.stroke();
+    hx.beginPath(); hx.moveTo(4 * sc, -7 * sc); hx.lineTo(11 * sc, -3 * sc); hx.lineTo(6 * sc, 4 * sc); hx.stroke();
+  } else if (id === 't2') {
+    hx.setLineDash([3 * sc, 3 * sc]);
+    hx.beginPath(); hx.moveTo(-10 * sc, 4 * sc); hx.quadraticCurveTo(0, -7 * sc, 10 * sc, 4 * sc); hx.stroke();
+    hx.setLineDash([]);
+  } else if (id === 't3') {
+    hx.rotate(-0.45);
+    hx.fillRect(-7 * sc, -4.5 * sc, 14 * sc, 9 * sc);
+    hx.strokeStyle = '#ffffff'; hx.lineWidth = 1.4 * sc; hx.beginPath(); hx.moveTo(0, -4.5 * sc); hx.lineTo(0, 4.5 * sc); hx.stroke();
+  } else if (id === 't4') {
+    for (let a = 0; a < 4; a++) {
+      hx.save(); hx.rotate(a * PI * 0.5);
+      hx.beginPath(); hx.moveTo(0, 0); hx.lineTo(0, -8 * sc); hx.moveTo(-3 * sc, -5 * sc); hx.lineTo(0, -8 * sc); hx.lineTo(3 * sc, -5 * sc); hx.stroke();
+      hx.restore();
+    }
+  } else if (id === 'undo') {
+    hx.beginPath(); hx.arc(1 * sc, 1 * sc, 6.5 * sc, PI * 0.85, PI * 0.15, true); hx.stroke();
+    hx.beginPath(); hx.moveTo(-7 * sc, -2 * sc); hx.lineTo(-4 * sc, -7 * sc); hx.lineTo(-1 * sc, -1 * sc); hx.stroke();
+  } else if (id === 'clear') {
+    hx.beginPath(); hx.moveTo(-6 * sc, -6 * sc); hx.lineTo(6 * sc, 6 * sc); hx.moveTo(6 * sc, -6 * sc); hx.lineTo(-6 * sc, 6 * sc); hx.stroke();
+  } else if (id === 'reset') {
+    hx.beginPath(); hx.arc(0, 0, 6.5 * sc, -PI * 0.7, PI * 1.1); hx.stroke();
+    hx.beginPath(); hx.moveTo(-6 * sc, -6 * sc); hx.lineTo(-6 * sc, -1 * sc); hx.lineTo(-1 * sc, -1 * sc); hx.stroke();
+  } else if (id === 'play') {
+    if (playing) {
+      hx.fillRect(-5.5 * sc, -5.5 * sc, 11 * sc, 11 * sc);
+    } else {
+      hx.beginPath(); hx.moveTo(-4.5 * sc, -7 * sc); hx.lineTo(7.5 * sc, 0); hx.lineTo(-4.5 * sc, 7 * sc); hx.closePath(); hx.fill();
+    }
+  }
+  hx.restore();
+}
+
+function renderHud(now) {
+  const vw = innerWidth, vh = innerHeight, hp = hc.width / vw;
+  const kmh = Math.round(sledSpeed * 2.3);
+  const showHint = !userTookOver && hintTimer < 6.5;
+  const hintAlpha = showHint ? (hintTimer < 4.5 ? 1 : clamp(1 - (hintTimer - 4.5) / 2.0, 0, 1)) : 0;
+  const key = [
+    tool, playing, crashed, presetIdx, muted, undoStack.length > 0, lines.length,
+    Math.round(kmh / 2), airTime > 0.3, boostFlash > 0.25, Math.round(hintAlpha * 16), vw, vh, DEMO && !userTookOver, demoPhase
+  ].join('|');
+  if (!hudDirty && key === lastHudKey) return;
+  hudDirty = false;
+  lastHudKey = key;
+
+  const { btns, presetRect, isPort } = computeHudRects(vw, vh);
+  hudButtons = btns;
+
+  const W = hc.width, H = hc.height;
+  hx.clearRect(0, 0, W, H);
+  hx.save();
+  hx.scale(hp, hp);
+
+  // Frosted-snow card helper
+  const card = (x, y, w, h, r, fill = 'rgba(250,253,255,0.82)', stroke = 'rgba(30,58,100,0.22)') => {
+    hx.fillStyle = fill;
+    hx.beginPath(); hx.roundRect(x, y, w, h, r); hx.fill();
+    if (stroke) { hx.strokeStyle = stroke; hx.lineWidth = 1.25; hx.stroke(); }
+  };
+
+  // Top-left Title Badge
+  card(12, 12, isPort ? 136 : 168, isPort ? 32 : 40, 12);
+  hx.fillStyle = '#0f294a';
+  hx.font = `900 ${isPort ? 15 : 19}px ${FONT}`;
+  hx.textAlign = 'left';
+  hx.textBaseline = 'middle';
+  hx.fillText('LINE RIDER', 24, isPort ? 28 : 32);
+  hx.fillStyle = '#dc2626';
+  hx.beginPath(); hx.arc(isPort ? 132 : 160, isPort ? 28 : 32, 4.5, 0, TAU); hx.fill();
+
+  // Top-center Preset Cycler
+  card(presetRect.x, presetRect.y, presetRect.w, presetRect.h, 17);
+  hx.fillStyle = '#1e3a5f';
+  hx.font = `700 ${isPort ? 12 : 13}px ${FONT}`;
+  hx.textAlign = 'center';
+  hx.fillText('‹', presetRect.x + 17, presetRect.y + presetRect.h * 0.5 + 0.5);
+  hx.fillText('›', presetRect.x + presetRect.w - 17, presetRect.y + presetRect.h * 0.5 + 0.5);
+  hx.fillStyle = '#0f172a';
+  hx.fillText(isPort ? PRESETS[presetIdx].short : PRESETS[presetIdx].name, presetRect.x + presetRect.w * 0.5, presetRect.y + presetRect.h * 0.5 + 0.5);
+
+  // Top-right Speed Readout & Mute button
+  const spW = isPort ? 86 : 108;
+  const spX = vw - (isPort ? 54 : 62) - spW;
+  card(spX, isPort ? 12 : 14, spW, 32, 12,
+    boostFlash > 0.25 ? 'rgba(254,226,226,0.92)' : 'rgba(250,253,255,0.84)',
+    boostFlash > 0.25 ? 'rgba(220,38,38,0.55)' : 'rgba(30,58,100,0.22)');
+  hx.fillStyle = boostFlash > 0.25 ? '#b91c1c' : '#0f294a';
+  hx.font = `800 ${isPort ? 14 : 16}px ${FONT}`;
+  hx.textAlign = 'right';
+  hx.fillText(`${kmh}`, spX + spW - 38, (isPort ? 12 : 14) + 17);
+  hx.fillStyle = '#475569';
+  hx.font = `700 10px ${FONT}`;
+  hx.textAlign = 'left';
+  hx.fillText('km/h', spX + spW - 34, (isPort ? 12 : 14) + 18);
+
+  const mb = btns.find(b => b.id === 'mute');
+  card(mb.x, mb.y, mb.w, mb.h, 12);
+  hx.fillStyle = muted ? '#dc2626' : '#0f294a';
+  hx.font = '800 14px ' + FONT;
+  hx.textAlign = 'center';
+  hx.fillText(muted ? '✕' : '♪', mb.x + mb.w * 0.5, mb.y + mb.h * 0.5 + 1);
+
+  // Action Status Badges (AIR! / BOOST! / WIPEOUT!)
+  if (crashed) {
+    const bw = 246, bh = 54, bx = (vw - bw) * 0.5, by = isPort ? 98 : 66;
+    card(bx, by, bw, bh, 16, 'rgba(185,28,28,0.90)', 'rgba(255,255,255,0.45)');
+    hx.fillStyle = '#ffffff'; hx.font = '900 22px ' + FONT; hx.textAlign = 'center';
+    hx.fillText('WIPEOUT!', vw * 0.5, by + 22);
+    hx.fillStyle = '#fee2e2'; hx.font = '700 11px ' + FONT;
+    hx.fillText('R: Restart  ·  Space: Edit Track', vw * 0.5, by + 41);
+  } else if (playing && boostFlash > 0.35) {
+    card((vw - 102) * 0.5, isPort ? 94 : 56, 102, 24, 12, 'rgba(220,38,38,0.88)', 'rgba(255,220,120,0.8)');
+    hx.fillStyle = '#fff5b8'; hx.font = '800 11px ' + FONT; hx.textAlign = 'center';
+    hx.fillText('⚡ BOOST!', vw * 0.5, (isPort ? 94 : 56) + 12.5);
+  } else if (playing && airTime > 0.38) {
+    card((vw - 88) * 0.5, isPort ? 94 : 56, 88, 24, 12, 'rgba(2,132,199,0.85)', 'rgba(255,255,255,0.5)');
+    hx.fillStyle = '#ffffff'; hx.font = '800 11px ' + FONT; hx.textAlign = 'center';
+    hx.fillText('BIG AIR!', vw * 0.5, (isPort ? 94 : 56) + 12.5);
+  }
+
+  // Fading 1-line controls hint (or subtle non-overlapping DEMO badge under title)
+  if (DEMO && !userTookOver) {
+    card(12, isPort ? 50 : 58, 198, 22, 11, 'rgba(15,41,74,0.74)', null);
+    hx.fillStyle = '#e2f1ff'; hx.font = '700 10.5px ' + FONT; hx.textAlign = 'left';
+    hx.fillText('DEMO · click or draw to edit', 22, (isPort ? 50 : 58) + 11.5);
+  } else if (hintAlpha > 0.02) {
+    hx.save(); hx.globalAlpha = hintAlpha;
+    const hint = isPort
+      ? 'Draw rails · 2-finger pinch zoom · Play!'
+      : 'Drag: draw  ·  1 Blue  2 Boost  3 Scenery  4 Erase  5 Pan  ·  Z Undo  C Clear  Space Play  R Reset';
+    hx.font = `700 ${isPort ? 11.5 : 12}px ${FONT}`;
+    const tw = hx.measureText(hint).width + 26;
+    card((vw - tw) * 0.5, isPort ? 94 : 60, tw, 24, 12, 'rgba(15,41,74,0.74)', null);
+    hx.fillStyle = '#f8fafc'; hx.textAlign = 'center';
+    hx.fillText(hint, vw * 0.5, (isPort ? 94 : 60) + 12.5);
+    hx.restore();
+  }
+
+  // Bottom Toolbar Dock
+  const dockBg = isPort
+    ? { x: 6, y: vh - 110, w: vw - 12, h: 102, r: 16 }
+    : { x: btns[0].x - 8, y: btns[0].y - 7, w: (btns[btns.length - 5].x + btns[btns.length - 5].w) - btns[0].x + 16, h: 60, r: 18 };
+  card(dockBg.x, dockBg.y, dockBg.w, dockBg.h, dockBg.r, 'rgba(248,252,255,0.84)', 'rgba(30,58,100,0.24)');
+
+  for (const b of btns) {
+    if (b.id.startsWith('preset') || b.id === 'mute') continue;
+    const act = b.active();
+    const bg = b.primary
+      ? (playing ? '#dc2626' : '#0284c7')
+      : act ? b.col : 'rgba(255,255,255,0.72)';
+    const fg = (b.primary || act) ? '#ffffff' : b.col;
+    hx.fillStyle = bg;
+    hx.beginPath(); hx.roundRect(b.x, b.y, b.w, b.h, 11); hx.fill();
+    hx.strokeStyle = act || b.primary ? 'rgba(255,255,255,0.45)' : 'rgba(30,58,100,0.16)';
+    hx.lineWidth = act ? 2 : 1;
+    hx.stroke();
+
+    drawToolIcon(b.id, b.x + b.w * 0.5, b.y + b.h * 0.36, fg, isPort ? 0.85 : 0.92);
+    hx.fillStyle = fg;
+    hx.font = `700 ${isPort ? 9.5 : 10}px ${FONT}`;
+    hx.textAlign = 'center';
+    hx.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.78);
+
+    if (!isPort && b.key) {
+      hx.fillStyle = (act || b.primary) ? 'rgba(255,255,255,0.75)' : 'rgba(71,85,105,0.68)';
+      hx.font = `700 8.5px ${FONT}`;
+      hx.textAlign = 'right';
+      hx.fillText(b.key, b.x + b.w - 5, b.y + 10);
+    }
+  }
+
+  hx.restore();
+  hudTex.needsUpdate = true;
+}
+
+function hitHudButton(cx, cy) {
+  for (const b of hudButtons) {
+    if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) return b;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Input Event Handlers
+// ---------------------------------------------------------------------------
+const cv = renderer.domElement;
+
+function onPointerDown(e) {
+  ensureAudio();
+  const cx = e.clientX, cy = e.clientY;
+  lastScreenX = cx; lastScreenY = cy;
+
+  // Check HUD buttons first!
+  if (e.button === 0 && touches.size === 0) {
+    const btn = hitHudButton(cx, cy);
+    if (btn) {
+      userTookOver = true;
+      btn.act();
+      return;
+    }
+  }
+
+  userTookOver = true;
+  touches.set(e.pointerId, { x: cx, y: cy });
+  cv.setPointerCapture?.(e.pointerId);
+
+  if (touches.size === 2) {
+    // Switch cleanly into 2-finger pinch-zoom + pan!
+    pointerDown = false;
+    currentStroke = []; rebuildPreview();
+    const arr = [...touches.values()];
+    pinchPrevDist = hypot(arr[1].x - arr[0].x, arr[1].y - arr[0].y);
+    pinchPrevMid = { x: (arr[0].x + arr[1].x) * 0.5, y: (arr[0].y + arr[1].y) * 0.5 };
+    return;
+  }
+
+  pointerDown = true;
+  activePointerId = e.pointerId;
+  // Right-drag / middle-drag / Pan tool always pans!
+  isPanning = e.button === 1 || e.button === 2 || tool === TOOL_PAN;
+  if (isPanning) {
+    cv.style.cursor = 'grabbing';
+    return;
+  }
+
+  const w = screenToWorld(cx, cy);
+  lastPt = w;
+  if (tool === TOOL_ERASE) {
+    currentEraseBatch = [];
+    erasedIdSet.clear();
+    eraseAt(w.x, w.y);
+  } else {
+    currentStroke = [w];
+    rebuildPreview();
+  }
+}
+
+function onPointerMove(e) {
+  const cx = e.clientX, cy = e.clientY;
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: cx, y: cy });
+
+  if (touches.size === 2) {
+    const arr = [...touches.values()];
+    const dist = hypot(arr[1].x - arr[0].x, arr[1].y - arr[0].y);
+    const mid = { x: (arr[0].x + arr[1].x) * 0.5, y: (arr[0].y + arr[1].y) * 0.5 };
+    if (pinchPrevDist > 10) {
+      camDist = clamp(camDist * (pinchPrevDist / max(10, dist)), 12, 165);
+    }
+    if (pinchPrevMid) {
+      const worldPerPx = (2 * camDist * Math.tan(camera.fov * PI / 360)) / innerHeight;
+      camTargetX -= (mid.x - pinchPrevMid.x) * worldPerPx;
+      camTargetY += (mid.y - pinchPrevMid.y) * worldPerPx;
+    }
+    pinchPrevDist = dist;
+    pinchPrevMid = mid;
+    return;
+  }
+
+  const w = screenToWorld(cx, cy);
+  eraserRing.position.set(w.x, w.y, 0.8);
+  eraserRing.visible = tool === TOOL_ERASE;
+
+  if (!pointerDown || e.pointerId !== activePointerId) {
+    lastScreenX = cx; lastScreenY = cy;
+    return;
+  }
+
+  if (isPanning) {
+    const dx = cx - lastScreenX, dy = cy - lastScreenY;
+    const worldPerPx = (2 * camDist * Math.tan(camera.fov * PI / 360)) / innerHeight;
+    camTargetX -= dx * worldPerPx;
+    camTargetY += dy * worldPerPx;
+    lastScreenX = cx; lastScreenY = cy;
+    return;
+  }
+
+  if (tool === TOOL_ERASE) {
+    eraseAt(w.x, w.y);
+  } else if (lastPt) {
+    const d = hypot(w.x - lastPt.x, w.y - lastPt.y);
+    if (d >= 0.85) {
+      currentStroke.push(w);
+      lastPt = w;
+      rebuildPreview();
+      playSfx('draw', tool);
+    }
+  }
+  lastScreenX = cx; lastScreenY = cy;
+}
+
+function onPointerUp(e) {
+  touches.delete(e.pointerId);
+  if (touches.size < 2) { pinchPrevDist = 0; pinchPrevMid = null; }
+  if (!pointerDown || e.pointerId !== activePointerId) return;
+  pointerDown = false;
+  activePointerId = null;
+
+  if (isPanning) {
+    isPanning = false;
+    cv.style.cursor = tool === TOOL_PAN ? 'grab' : tool === TOOL_ERASE ? 'none' : 'crosshair';
+    return;
+  }
+
+  if (tool === TOOL_ERASE) {
+    if (currentEraseBatch.length > 0) {
+      undoStack.push({ kind: 'remove', items: currentEraseBatch.slice() });
+      currentEraseBatch = [];
+      hudDirty = true;
+    }
+    return;
+  }
+
+  if (currentStroke.length >= 2) {
+    const added = addChain(currentStroke.map(p => [p.x, p.y]), tool, lines);
+    if (added.length) {
+      undoStack.push({ kind: 'add', items: added });
+      trackDirty = true;
+      hudDirty = true;
+    }
+  }
+  currentStroke = [];
+  rebuildPreview();
+  lastPt = null;
+}
+
+cv.addEventListener('pointerdown', onPointerDown);
+addEventListener('pointermove', onPointerMove);
+addEventListener('pointerup', onPointerUp);
+addEventListener('pointercancel', onPointerUp);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  ensureAudio();
+  userTookOver = true;
+  const factor = Math.exp(clamp(e.deltaY, -120, 120) * 0.0018);
+  const before = screenToWorld(e.clientX, e.clientY);
+  camDist = clamp(camDist * factor, 12, 165);
+  camera.position.set(camTargetX, camTargetY, camDist);
+  camera.updateMatrixWorld();
+  const after = screenToWorld(e.clientX, e.clientY);
+  camTargetX += before.x - after.x;
+  camTargetY += before.y - after.y;
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault();
+  ensureAudio();
+  userTookOver = true;
+  if (k === '1') { setTool(TOOL_BLUE); playSfx('ui'); }
+  else if (k === '2') { setTool(TOOL_RED); playSfx('ui'); }
+  else if (k === '3') { setTool(TOOL_GREEN); playSfx('ui'); }
+  else if (k === '4') { setTool(TOOL_ERASE); playSfx('ui'); }
+  else if (k === '5') { setTool(TOOL_PAN); playSfx('ui'); }
+  else if (k === 'z') undo();
+  else if (k === 'c') clearLines();
+  else if (k === ' ') togglePlay();
+  else if (k === 'r') { resetSled(); playSfx('ui'); hudDirty = true; }
+  else if (k === 'm') toggleMute();
+  else if (k === 'p') { loadPreset(presetIdx + 1); playSfx('ui'); }
+  else if (k === '=' || k === '+') camDist = clamp(camDist * 0.86, 12, 165);
+  else if (k === '-' || k === '_') camDist = clamp(camDist * 1.16, 12, 165);
+});
+
+// ---------------------------------------------------------------------------
+// Resize & DPR Handling
+// ---------------------------------------------------------------------------
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setPixelRatio(PR);
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  composer.setPixelRatio(PR);
+  composer.setSize(w, h);
+  bloomPass.setSize(w, h);
+  hc.width = Math.max(1, Math.round(w * min(PR, 2)));
+  hc.height = Math.max(1, Math.round(h * min(PR, 2)));
+  pMat.uniforms.uScale.value = h * PR * 0.52;
+  hudDirty = true;
+}
+addEventListener('resize', resize);
+
+// ---------------------------------------------------------------------------
+// Demo Attract Director (dramatic Loop-the-Loop + live red stroke + Rollercoaster!)
+// ---------------------------------------------------------------------------
+function updateDemo(dt) {
+  if (!DEMO || userTookOver) return;
+  if (demoPhase === 0) {
+    // Runs Boosted Loop-the-Loop dramatically for ~8.6s (full 360° loop + canyon jump + clean landing!)
+    if (rideTime > 8.6 || crashed) {
+      demoPhase = 1;
+      demoStrokeProg = 0;
+      loadPreset(2, false); // Mega Rollercoaster
+      camTargetX = 24; camTargetY = -12; camDist = 52;
+      hudDirty = true;
+    }
+  } else if (demoPhase === 1) {
+    // Briefly sketch a glowing red boost rail live above the opening crest before launching!
+    demoStrokeProg += dt * 1.45;
+    const n = Math.min(8, Math.floor(demoStrokeProg * 8));
+    currentStroke = [];
+    for (let i = 0; i <= n; i++) {
+      const f = i / 8;
+      currentStroke.push({ x: 35 + f * 15, y: -11.5 + sin(f * PI * 0.5) * 6.5 });
+    }
+    tool = TOOL_RED;
+    rebuildPreview();
+    if (demoStrokeProg >= 1.25) {
+      currentStroke = []; rebuildPreview();
+      tool = TOOL_BLUE;
+      demoPhase = 2;
+      playing = true;
+      hudDirty = true;
+    }
+  } else if (demoPhase === 2) {
+    if (rideTime > 9.6 || crashed) {
+      demoPhase = 0;
+      loadPreset(1, true);
+      hudDirty = true;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Initialize First Preset & Main Loop
+// ---------------------------------------------------------------------------
+loadPreset(DEMO ? 1 : 0, DEMO);
+if (DEMO) {
+  // Pre-roll ~1.65s so frame 0 launches straight into the fiery red boost & 360° loop with live ribbon & sparks!
+  for (let i = 0; i < 100; i++) {
+    stepSimulation(FIXED_DT);
+    if (i > 70) { updateTrail(); updateParticles(FIXED_DT); }
+  }
+  snapCameraToSled();
+  camTargetX = 44; camTargetY = -4; camDist = 47;
+}
+resize();
+
+// Read-only telemetry hook for automated invariant audit
+window.__gameDebug = () => ({
+  ready: window.__ready === true,
+  tool,
+  playing,
+  crashed,
+  presetIdx,
+  presetName: PRESETS[presetIdx].name,
+  lineCount: lines.length,
+  blueCount: lines.filter(l => l.type === BLUE).length,
+  redCount: lines.filter(l => l.type === RED).length,
+  greenCount: lines.filter(l => l.type === GREEN).length,
+  undoDepth: undoStack.length,
+  sledX: +(pts[0].x + pts[1].x) * 0.5,
+  sledY: +(pts[0].y + pts[1].y) * 0.5,
+  headX: +pts[6].x,
+  headY: +pts[6].y,
+  sledSpeed: +sledSpeed,
+  maxSpeed: +maxSpeedReached,
+  airTime: +airTime,
+  headHitCount,
+  seatDist: +hypot(pts[4].x - pts[2].x, pts[4].y - pts[2].y),
+  camX: +camTargetX,
+  camY: +camTargetY,
+  camDist: +camDist,
+  muted,
+  demo: DEMO,
+});
+
+function updateParticles(dt) {
+  for (let i = 0; i < MAX_P; i++) {
+    if (pLife[i] <= 0) { pSize[i] = 0; continue; }
+    pLife[i] -= dt;
+    const k = i * 3;
+    pVel[k + 1] -= pGrav[i] * dt;
+    pPos[k] += pVel[k] * dt;
+    pPos[k + 1] += pVel[k + 1] * dt;
+    pPos[k + 2] += pVel[k + 2] * dt;
+    if (pLife[i] <= 0) pSize[i] = 0;
+  }
+  pGeo.attributes.position.needsUpdate = true;
+  pGeo.attributes.color.needsUpdate = true;
+  pGeo.attributes.aSize.needsUpdate = true;
+
+  // Drift ambient snowflakes relative to camera view volume
+  for (let i = 0; i < SNOW_N; i++) {
+    const k = i * 3;
+    snowArr[k] += sin(totalTime * 0.6 + i) * 0.8 * dt - 0.6 * dt;
+    snowArr[k + 1] -= (1.8 + (i % 5) * 0.35) * dt;
+    if (snowArr[k + 1] < camTargetY - 35) snowArr[k + 1] += 70;
+    if (snowArr[k + 1] > camTargetY + 35) snowArr[k + 1] -= 70;
+    if (snowArr[k] < camTargetX - 55) snowArr[k] += 110;
+    if (snowArr[k] > camTargetX + 55) snowArr[k] -= 110;
+  }
+  snowGeo.attributes.position.needsUpdate = true;
+}
+
+let lastNow = performance.now(), firstFrame = true, fAcc = 0, fCnt = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const raw = (now - lastNow) / 1000;
+  lastNow = now;
+  const dt = min(raw, 0.05);
+  totalTime += dt;
+  hintTimer += dt;
+  skyU.uT.value = totalTime;
+
+  updateDemo(dt);
+  stepSimulation(dt);
+  if (trackDirty) rebuildTrackMeshes();
+  animateChevrons(totalTime);
+
+  // Subtle fluttering start pennant flag
+  const fp = flagGeo.attributes.position;
+  for (let i = 0; i < fp.count; i++) {
+    const x = fp.getX(i);
+    fp.setZ(i, sin(totalTime * 5.2 - x * 2.2) * (x * 0.14));
+  }
+  fp.needsUpdate = true;
+
+  syncSledAndRiderMeshes();
+  updateTrail();
+  updateParticles(dt);
+  updateCamera(dt);
+
+  gradePass.uniforms.uBoost.value = boostFlash;
+  gradePass.uniforms.uCrash.value = crashed ? smooth(0, 0.4, crashTime) : 0;
+
+  composer.render();
+  renderHud(now);
+  renderer.render(hudScene, hudCam);
+
+  if (firstFrame) {
+    firstFrame = false;
+    window.__ready = true;
+  }
+  fAcc += raw;
+  if (++fCnt >= 120) {
+    if (fAcc / fCnt > 1 / 42 && PR > 1) { PR = max(1, PR - 0.25); resize(); }
+    fAcc = 0; fCnt = 0;
+  }
+});
+</script>
+</body>
+</html>

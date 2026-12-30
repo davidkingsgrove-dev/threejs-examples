@@ -1,0 +1,1784 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Curveball</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#02050c;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;width:100%;height:100%;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const START_LEVEL = Math.max(1, Math.min(10, parseInt(params.get('level') || (DEMO ? '5' : '1'), 10) || 1));
+
+// ---------- Constants & Classic Curveball Geometry ----------
+const HW = 3.2;              // corridor half-width
+const HH = 2.15;             // corridor half-height
+const LEN = 16.0;            // player z=0 to AI z=-LEN
+const BR = 0.27;             // ball radius
+const PW = 0.72, PH = 0.50;  // player paddle half-size
+const AW = 0.68, AH = 0.48;  // AI paddle half-size
+const MAX_LEVEL = 10;
+const PLAYER_LIVES_MAX = 3;
+const AI_LIVES_MAX = 3;
+
+const SPIN_GAIN = 0.064;     // paddle u/s -> normalized spin [-1, 1]
+const CURVE_SPATIAL = 0.044; // spatial curvature: a = spin * CURVE_SPATIAL * vz^2 (vivid Magnus bend!)
+const CURVE_TH = 0.36;       // CURVE! threshold
+const SUPER_TH = 0.68;       // SUPER CURVE! threshold
+const DEFLECT_PV = 0.14;     // slight linear paddle velocity carry
+const OFFSET_DEFLECT = 1.65; // subtle off-center english deflection
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+function levelCfg(lv) {
+  const k = lv - 1;
+  return {
+    lv,
+    ballSpeed: 12.2 + k * 1.48,
+    aiMaxSpeed: 1.85 + k * 0.88,
+    aiSmooth: 3.4 + k * 1.45,
+    aiLookahead: k * 0.024,
+    aiError: Math.max(0.05, 0.92 - k * 0.096),
+    aiSpinPow: lv <= 2 ? 0.22 : Math.min(0.95, 0.28 + (lv - 2) * 0.088),
+    aiWhipAmp: lv <= 1 ? 0 : Math.min(1.0, k * 0.115),
+    rallyGain: 0.028 + k * 0.003,
+  };
+}
+
+// ---------- Renderer / Scene / Camera ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false });
+let PR = Math.min(devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x02060f);
+scene.fog = new THREE.FogExp2(0x020813, 0.021);
+
+const camera = new THREE.PerspectiveCamera(54, innerWidth / Math.max(1, innerHeight), 0.1, 120);
+const baseCamPos = new THREE.Vector3(0, 0, 5.25);
+const baseCamLook = new THREE.Vector3(0, 0, -8.5);
+let baseFov = 54;
+
+function updateCameraFit() {
+  const asp = innerWidth / Math.max(1, innerHeight);
+  camera.aspect = asp;
+  const port = clamp((1.0 - asp) * 1.65, 0, 1);
+  baseCamPos.set(0, 0, lerp(5.15, 8.45, port));
+  const needH = HH * 1.28;
+  const needW = (HW * 1.12) / asp;
+  const tanHalf = Math.max(needH, needW) / baseCamPos.z;
+  baseFov = clamp((2 * Math.atan(tanHalf) * 180) / Math.PI, 50, 84);
+  camera.fov = baseFov;
+  camera.updateProjectionMatrix();
+  camera.position.copy(baseCamPos);
+  camera.lookAt(baseCamLook);
+  camera.updateMatrixWorld();
+}
+updateCameraFit();
+
+// ---------- Post-Processing ----------
+const composer = new EffectComposer(
+  renderer,
+  new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 })
+);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.28, 0.26, 1.05);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+const postPass = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null },
+    uAb: { value: 0 },
+    uFlash: { value: 0 },
+    uFlashCol: { value: new THREE.Color(0xffe066) },
+    uTint: { value: new THREE.Color(0x031824) },
+    uTime: { value: 0 },
+  },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uAb, uFlash, uTime;
+    uniform vec3 uFlashCol, uTint;
+    varying vec2 vUv;
+    void main(){
+      vec2 p = vUv - 0.5;
+      float r2 = dot(p, p);
+      vec2 o = p * (uAb * 0.022 + 0.0008);
+      vec3 c;
+      c.r = texture2D(tDiffuse, vUv + o).r;
+      c.g = texture2D(tDiffuse, vUv).g;
+      c.b = texture2D(tDiffuse, vUv - o).b;
+      float vig = smoothstep(0.95, 0.28, length(p * vec2(1.0, 0.94)));
+      c = mix(mix(uTint * 0.42, c, 0.48), c, vig);
+      c = mix(c, c * c * (3.0 - 2.0 * c), 0.26);
+      c += uFlashCol * uFlash * (0.18 + 0.16 * r2);
+      // subtle anti-banding dither
+      float n = fract(sin(dot(vUv * vec2(1280.,720.) + uTime, vec2(12.9898,78.233))) * 43758.5453);
+      c += (n - 0.5) * 0.005;
+      gl_FragColor = vec4(max(c, 0.0), 1.0);
+    }`,
+});
+composer.addPass(postPass);
+
+// ---------- Shared Dynamic Color & Uniforms ----------
+const uTime = { value: 0 };
+const uBallPos = { value: new THREE.Vector3(0, 0, -BR) };
+const uBallCol = { value: new THREE.Color(0x38ffda) };
+const uBallVis = { value: 1 };
+const uSpinMag = { value: 0 };
+const uCamPos = { value: new THREE.Vector3(0, 0, 5.15) };
+
+// ---------- Lighting (subtle moody arena keys for metallic architectural frames) ----------
+scene.add(new THREE.HemisphereLight(0x2cd8e8, 0x0b0518, 0.36));
+const frontKey = new THREE.DirectionalLight(0x60d8ee, 0.45);
+frontKey.position.set(3, 5, 8);
+scene.add(frontKey);
+const backRim = new THREE.DirectionalLight(0xff3b94, 0.22);
+backRim.position.set(-2, -1, -22);
+scene.add(backRim);
+const ballLight = new THREE.PointLight(0x38ffda, 2.6, 14, 1.8);
+scene.add(ballLight);
+
+// ---------- Architectural Glass Cyber-Corridor ----------
+const wallVert = `
+  varying vec3 vW;
+  varying vec3 vN;
+  varying vec2 vUv;
+  void main(){
+    vUv = uv;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vW = wp.xyz;
+    vN = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }`;
+
+const wallFrag = `
+  uniform float uTime, uBallVis, uHitAge, uIsBack, uIsFloor;
+  uniform vec3 uBallPos, uBallCol, uHitPos, uHitCol, uCamPos;
+  varying vec3 vW, vN, vUv;
+  varying vec2 vUv2;
+  float gridLine(float coord, float w){
+    float d = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), 1e-4);
+    return 1.0 - smoothstep(0.0, w, d);
+  }
+  void main(){
+    vec3 N = normalize(vN);
+    vec3 V = normalize(uCamPos - vW);
+    float depth = clamp(-vW.z / 16.0, 0.0, 1.0);
+
+    // Deep obsidian anodized glass gradient (high contrast so neon trail & ball pop!)
+    vec3 deep = mix(vec3(0.004, 0.015, 0.028), vec3(0.015, 0.005, 0.026), depth * depth);
+    vec3 base = mix(deep * 0.72, deep * 1.18, uIsFloor * 0.55 + 0.45);
+
+    // Subtle procedural brushed glass grain + beveled tile plates
+    float gx, gy;
+    if (uIsBack > 0.5) {
+      gx = gridLine(vW.x * 1.25, 1.35);
+      gy = gridLine(vW.y * 1.25, 1.35);
+      float hex = sin(vW.x * 8.0) * sin(vW.y * 8.0);
+      base += vec3(0.035, 0.006, 0.024) * smoothstep(0.2, 0.9, hex);
+      // Glowing magenta goal frame aperture (deep moody reactor bay)
+      vec2 edge = abs(vW.xy) / vec2(3.2, 2.15);
+      float e = max(edge.x, edge.y);
+      float chev = smoothstep(0.86, 0.98, sin((e * 12.0) - uTime * 2.2) * 0.5 + 0.5);
+      base += vec3(0.32, 0.03, 0.16) * pow(e, 4.0) * 0.95;
+      base += vec3(0.75, 0.08, 0.36) * chev * smoothstep(0.45, 0.98, e) * 0.22;
+      // Subtle center target ring
+      float cr = length(vW.xy / vec2(1.15, 0.85));
+      base += vec3(0.75, 0.12, 0.42) * smoothstep(0.04, 0.0, abs(cr - 1.0)) * 0.36;
+    } else if (abs(N.y) > 0.5) {
+      gx = gridLine(vW.x * 0.9375, 1.2);
+      gy = gridLine(vW.z * 0.5, 1.35);
+      float sub = max(gridLine(vW.x * 1.875, 0.75), gridLine(vW.z * 1.0, 0.75)) * 0.20;
+      base += vec3(0.01, 0.13, 0.12) * sub;
+      float laneGlow = exp(-vW.x * vW.x * 0.26) * (0.18 + 0.82 * uIsFloor);
+      base += mix(vec3(0.01, 0.09, 0.12), vec3(0.09, 0.015, 0.08), depth) * laneGlow * 0.28;
+    } else {
+      gx = gridLine(vW.z * 0.5, 1.35);
+      gy = gridLine(vW.y * 0.93, 1.2);
+      float sub = max(gridLine(vW.z * 1.0, 0.75), gridLine(vW.y * 1.86, 0.75)) * 0.20;
+      base += vec3(0.008, 0.12, 0.11) * sub;
+    }
+
+    vec3 gridCol = mix(vec3(0.04, 0.68, 0.56), vec3(0.88, 0.14, 0.48), smoothstep(0.38, 1.0, depth));
+    float grid = clamp(gx + gy, 0.0, 1.0);
+    base += gridCol * grid * (uIsBack > 0.5 ? 0.22 : mix(0.24, 0.42, uIsFloor));
+
+    // Traveling volumetric Z-depth pulse rings sweeping down the glass walls
+    if (uIsBack < 0.5) {
+      float zNorm = -vW.z / 16.0;
+      float p1 = fract(zNorm - uTime * 0.28);
+      float pulse = exp(-pow((p1 - 0.5) * 16.0, 2.0));
+      float p2 = fract(zNorm - uTime * 0.28 + 0.5);
+      float pulse2 = exp(-pow((p2 - 0.5) * 20.0, 2.0)) * 0.55;
+      base += mix(vec3(0.04, 0.85, 0.72), vec3(0.92, 0.16, 0.56), zNorm) * (pulse + pulse2) * 0.16;
+    }
+
+    // Crisp Fresnel sheen across wet obsidian glass walls
+    float ndv = clamp(dot(N, V), 0.0, 1.0);
+    float fres = pow(1.0 - ndv, 3.6);
+    base += mix(vec3(0.015, 0.10, 0.14), vec3(0.14, 0.025, 0.10), depth) * fres * 0.45;
+
+    // Analytical dynamic ball glow + crisp mirror-glass specular reflection streak
+    if (uBallVis > 0.01) {
+      vec3 toB = uBallPos - vW;
+      float d2 = dot(toB, toB);
+      float d = sqrt(d2);
+      vec3 L = toB / max(d, 0.001);
+      float ndl = max(dot(N, L), 0.0);
+      float att = 1.0 / (1.0 + d2 * 0.42);
+      base += uBallCol * att * (0.08 + 0.24 * ndl) * uBallVis * (uIsBack > 0.5 ? 0.35 : 1.0);
+      vec3 H = normalize(L + V);
+      float spec = pow(max(dot(N, H), 0.0), 56.0);
+      float specBroad = pow(max(dot(N, H), 0.0), 14.0);
+      base += uBallCol * (spec * 0.95 + specBroad * 0.16) * (1.0 / (1.0 + d2 * 0.12)) * uBallVis;
+    }
+
+    // Dynamic Z-slice wall light wash tracking ball Z plane
+    if (uIsBack < 0.5 && uBallVis > 0.01) {
+      float zd = abs(vW.z - uBallPos.z);
+      float slice = exp(-zd * zd * 7.5);
+      base += uBallCol * slice * 0.18 * uBallVis;
+    }
+
+    // Wall impact expanding plasma ripple ring
+    if (uHitAge >= 0.0 && uHitAge < 0.85) {
+      float hd = length(vW - uHitPos);
+      float rad = uHitAge * 6.4;
+      float ring = exp(-pow((hd - rad) * 6.5, 2.0)) * (1.0 - uHitAge / 0.85);
+      float core = exp(-hd * hd * 2.4) * exp(-uHitAge * 9.0);
+      base += uHitCol * (ring * 1.1 + core * 0.95);
+    }
+
+    // Subtle edge ambient occlusion near corridor corners
+    float aoX = 1.0 - exp(-((3.2 - abs(vW.x)) + 0.15) * 2.2);
+    float aoY = 1.0 - exp(-((2.15 - abs(vW.y)) + 0.15) * 2.2);
+    if (uIsBack < 0.5) base *= mix(0.62, 1.0, min(aoX, aoY));
+
+    gl_FragColor = vec4(base, 1.0);
+  }`.replace('varying vec3 vW, vN, vUv;\n  varying vec2 vUv2;', 'varying vec3 vW, vN;\n  varying vec2 vUv;');
+
+const walls = {};
+function makeWall(name, w, h, pos, rot, isBack = 0, isFloor = 0) {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime,
+      uBallPos,
+      uBallCol,
+      uBallVis,
+      uCamPos,
+      uHitPos: { value: new THREE.Vector3(0, 0, -8) },
+      uHitCol: { value: new THREE.Color(0x38ffda) },
+      uHitAge: { value: 99 },
+      uIsBack: { value: isBack },
+      uIsFloor: { value: isFloor },
+    },
+    vertexShader: wallVert,
+    fragmentShader: wallFrag,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  mesh.position.set(...pos);
+  mesh.rotation.set(...rot);
+  scene.add(mesh);
+  walls[name] = { mesh, mat, age: 99 };
+}
+
+makeWall('left', LEN, HH * 2, [-HW, 0, -LEN / 2], [0, Math.PI / 2, 0], 0, 0);
+makeWall('right', LEN, HH * 2, [HW, 0, -LEN / 2], [0, -Math.PI / 2, 0], 0, 0);
+makeWall('top', HW * 2, LEN, [0, HH, -LEN / 2], [Math.PI / 2, 0, 0], 0, 0);
+makeWall('bottom', HW * 2, LEN, [0, -HH, -LEN / 2], [-Math.PI / 2, 0, 0], 0, 1);
+makeWall('back', HW * 2, HH * 2, [0, 0, -LEN], [0, 0, 0], 1, 0);
+
+// 3D Chamfered Titanium Ribs & Luminous Strip Frames down the corridor
+const ribMetalMat = new THREE.MeshStandardMaterial({ color: 0x0f1a28, metalness: 0.85, roughness: 0.30 });
+const ribGroup = new THREE.Group();
+scene.add(ribGroup);
+
+function addRectFrame3D(z, hw, hh, thick, depth, emitHex, emitInt) {
+  const g = new THREE.Group();
+  g.position.z = z;
+  const hGeo = new THREE.BoxGeometry(hw * 2 + thick, thick, depth);
+  const vGeo = new THREE.BoxGeometry(thick, hh * 2 + thick, depth);
+  const mat = emitInt > 0
+    ? new THREE.MeshBasicMaterial({ color: new THREE.Color(emitHex).multiplyScalar(emitInt) })
+    : ribMetalMat;
+  const t = new THREE.Mesh(hGeo, mat); t.position.y = hh;
+  const b = new THREE.Mesh(hGeo, mat); b.position.y = -hh;
+  const l = new THREE.Mesh(vGeo, mat); l.position.x = -hw;
+  const r = new THREE.Mesh(vGeo, mat); r.position.x = hw;
+  g.add(t, b, l, r);
+  return g;
+}
+
+for (let i = 0; i <= 8; i++) {
+  const f = i / 8;
+  const z = -f * LEN;
+  const isNear = i === 0, isFar = i === 8;
+  // Dark structural titanium rib arch
+  ribGroup.add(addRectFrame3D(z, HW + 0.02, HH + 0.02, isNear ? 0.14 : 0.09, isNear ? 0.22 : 0.14, 0, 0));
+  // Recessed glowing inner strip (subtle saturated neon — crisp, zero whiteout!)
+  const col = isFar ? 0xff2b88 : isNear ? 0x20e6c0 : (i % 2 === 0 ? 0x129a82 : 0x106088);
+  const mult = isFar ? 1.35 : isNear ? 1.15 : lerp(0.65, 0.95, f);
+  ribGroup.add(addRectFrame3D(z + (isNear ? -0.02 : 0.04), HW - 0.01, HH - 0.01, isFar || isNear ? 0.036 : 0.018, 0.03, col, mult));
+}
+
+// Heavy corner rails with embedded glowing optic fiber seams
+const cornerBarGeo = new THREE.BoxGeometry(0.11, 0.11, LEN + 0.2);
+const cornerStripGeo = new THREE.BoxGeometry(0.024, 0.024, LEN + 0.05);
+const cornerStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x1ce8bf).multiplyScalar(0.95) });
+for (const sxSign of [-1, 1]) {
+  for (const sySign of [-1, 1]) {
+    const bar = new THREE.Mesh(cornerBarGeo, ribMetalMat);
+    bar.position.set(sxSign * (HW + 0.025), sySign * (HH + 0.025), -LEN / 2);
+    ribGroup.add(bar);
+    const seam = new THREE.Mesh(cornerStripGeo, cornerStripMat);
+    seam.position.set(sxSign * (HW - 0.018), sySign * (HH - 0.018), -LEN / 2);
+    ribGroup.add(seam);
+  }
+}
+
+// Exterior architectural cyber-arena framing (eliminates empty black void on desktop AND 390x844 mobile!)
+const extGroup = new THREE.Group();
+scene.add(extGroup);
+const bayMat = new THREE.MeshStandardMaterial({ color: 0x030812, metalness: 0.55, roughness: 0.52 });
+// Surround bezel aperture walls at z = 0.02 extending outward 12 units
+const bezelSideGeo = new THREE.BoxGeometry(8, HH * 2 + 14, 0.4);
+const bezelTopGeo = new THREE.BoxGeometry(HW * 2 + 16, 7, 0.4);
+const bLeft = new THREE.Mesh(bezelSideGeo, bayMat); bLeft.position.set(-HW - 4.18, 0, 0.18);
+const bRight = new THREE.Mesh(bezelSideGeo, bayMat); bRight.position.set(HW + 4.18, 0, 0.18);
+const bTop = new THREE.Mesh(bezelTopGeo, bayMat); bTop.position.set(0, HH + 3.68, 0.18);
+const bBot = new THREE.Mesh(bezelTopGeo, bayMat); bBot.position.set(0, -HH - 3.68, 0.18);
+extGroup.add(bLeft, bRight, bTop, bBot);
+
+// Outer stadium architectural glowing trim frames (subtle depth layers visible on portrait top/bottom & desktop flanks)
+for (let i = 1; i <= 5; i++) {
+  const padX = i * 0.85, padY = i * 0.92;
+  const fCol = i === 1 ? 0x1ee6c8 : i % 2 === 0 ? 0x104468 : 0x261448;
+  extGroup.add(addRectFrame3D(0.08 + i * 0.48, HW + padX, HH + padY, 0.035, 0.06, fCol, i === 1 ? 1.1 : 0.72));
+}
+// Angled architectural louver fins above/below mouth (rough satin titanium avoids glare behind mobile HUD)
+const louverMat = new THREE.MeshStandardMaterial({ color: 0x050c16, metalness: 0.45, roughness: 0.78 });
+for (const side of [-1, 1]) {
+  for (let i = 0; i < 6; i++) {
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(HW * 2.5, 0.05, 0.55), louverMat);
+    fin.position.set(0, side * (HH + 0.58 + i * 0.55), 0.35 + i * 0.25);
+    fin.rotation.x = side * 0.28;
+    extGroup.add(fin);
+    if (i % 2 === 0) {
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(HW * 2.2, 0.016, 0.04),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(i === 0 ? 0x1ee6c2 : 0x125a8c).multiplyScalar(0.65) })
+      );
+      strip.position.set(0, side * (HH + 0.56 + i * 0.55), 0.14 + i * 0.25);
+      extGroup.add(strip);
+    }
+  }
+}
+
+// Subtle floating volumetric cyber-dust motes drifting down the corridor for parallax depth
+const MOTE_N = 72;
+const motePos = new Float32Array(MOTE_N * 3);
+const moteCol = new Float32Array(MOTE_N * 3);
+for (let i = 0; i < MOTE_N; i++) {
+  motePos[i * 3] = (Math.random() - 0.5) * (HW * 1.85);
+  motePos[i * 3 + 1] = (Math.random() - 0.5) * (HH * 1.85);
+  motePos[i * 3 + 2] = -Math.random() * LEN;
+  const c = new THREE.Color(i % 3 === 0 ? 0xff4da0 : 0x38ffea);
+  moteCol[i * 3] = c.r; moteCol[i * 3 + 1] = c.g; moteCol[i * 3 + 2] = c.b;
+}
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3).setUsage(THREE.DynamicDrawUsage));
+moteGeo.setAttribute('color', new THREE.BufferAttribute(moteCol, 3));
+const moteMat = new THREE.PointsMaterial({ size: 0.065, vertexColors: true, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false });
+const motes = new THREE.Points(moteGeo, moteMat);
+scene.add(motes);
+
+// ---------- Hero Live Z-Slice Depth Ring Indicator ----------
+const depthGroup = new THREE.Group();
+scene.add(depthGroup);
+const depthColor = new THREE.Color(0x38ffea);
+const depthBarMat = new THREE.MeshBasicMaterial({
+  color: depthColor,
+  transparent: true,
+  opacity: 0.88,
+  depthWrite: false,
+});
+const depthHaloMat = new THREE.MeshBasicMaterial({
+  color: depthColor,
+  transparent: true,
+  opacity: 0.09,
+  blending: THREE.AdditiveBlending,
+  side: THREE.DoubleSide,
+  depthWrite: false,
+});
+// Main crisp thin ring bar
+{
+  const hw = HW - 0.03, hh = HH - 0.03, th = 0.030;
+  const hGeo = new THREE.BoxGeometry(hw * 2 + th, th, 0.032);
+  const vGeo = new THREE.BoxGeometry(th, hh * 2 + th, 0.032);
+  for (const y of [hh, -hh]) { const m = new THREE.Mesh(hGeo, depthBarMat); m.position.y = y; depthGroup.add(m); }
+  for (const x of [-hw, hw]) { const m = new THREE.Mesh(vGeo, depthBarMat); m.position.x = x; depthGroup.add(m); }
+  // Translucent depth curtain ribbon trailing slightly behind the ring
+  const ch = 0.22;
+  const curH = new THREE.PlaneGeometry(hw * 2, ch);
+  const curV = new THREE.PlaneGeometry(ch, hh * 2);
+  const tC = new THREE.Mesh(curH, depthHaloMat); tC.position.set(0, hh, -ch / 2); tC.rotation.x = Math.PI / 2;
+  const bC = new THREE.Mesh(curH, depthHaloMat); bC.position.set(0, -hh, -ch / 2); bC.rotation.x = -Math.PI / 2;
+  const lC = new THREE.Mesh(curV, depthHaloMat); lC.position.set(-hw, 0, -ch / 2); lC.rotation.y = Math.PI / 2;
+  const rC = new THREE.Mesh(curV, depthHaloMat); rC.position.set(hw, 0, -ch / 2); rC.rotation.y = -Math.PI / 2;
+  depthGroup.add(tC, bC, lC, rC);
+  // Crisp glowing L corner brackets
+  const brkMat = new THREE.MeshBasicMaterial({ color: depthColor, depthWrite: false });
+  const bl = 0.38, bt = 0.062;
+  const bxG = new THREE.BoxGeometry(bl, bt, 0.05);
+  const byG = new THREE.BoxGeometry(bt, bl, 0.05);
+  for (const sxS of [-1, 1]) for (const syS of [-1, 1]) {
+    const h = new THREE.Mesh(bxG, brkMat); h.position.set(sxS * (hw - bl / 2), syS * hh, 0.01);
+    const v = new THREE.Mesh(byG, brkMat); v.position.set(sxS * hw, syS * (hh - bl / 2), 0.01);
+    depthGroup.add(h, v);
+  }
+}
+
+// ---------- Holographic Glass Player Paddle + Velocity Ghosts ----------
+const paddleHitUV = { value: new THREE.Vector2(0.5, 0.5) };
+const paddleHitAge = { value: 99 };
+const paddleHitCol = { value: new THREE.Color(0x4dffda) };
+const paddleSpeedMag = { value: 0 };
+const paddleVelDir = { value: new THREE.Vector2(0, 0) };
+
+const playerShaderMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  uniforms: {
+    uTime, uBallPos, uBallCol,
+    uHitUV: paddleHitUV,
+    uHitAge: paddleHitAge,
+    uHitCol: paddleHitCol,
+    uSpeed: paddleSpeedMag,
+    uVelDir: paddleVelDir,
+  },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform float uTime, uHitAge, uSpeed;
+    uniform vec2 uHitUV, uVelDir;
+    uniform vec3 uBallPos, uBallCol, uHitCol;
+    varying vec2 vUv;
+    float sdRoundBox(vec2 p, vec2 b, float r){
+      vec2 q = abs(p) - b + r;
+      return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    }
+    void main(){
+      vec2 p = vUv - 0.5;
+      float d = sdRoundBox(p, vec2(0.47, 0.45), 0.08);
+      if (d > 0.015) discard;
+      float inside = smoothstep(0.015, -0.01, d);
+      float rim = exp(-pow(abs(d + 0.012) * 34.0, 2.0));
+      float innerRim = smoothstep(-0.075, -0.005, d) * inside;
+
+      // Holographic scanlines + fine micro-grid
+      float scan = 0.5 + 0.5 * sin(vUv.y * 62.0 - uTime * 5.0);
+      vec2 g = abs(fract(vUv * vec2(12.0, 8.0)) - 0.5);
+      float grid = smoothstep(0.44, 0.49, max(g.x, g.y)) * 0.25;
+
+      // Center aiming reticle
+      float r = length((vUv - 0.5) * vec2(1.44, 1.0));
+      float ret = smoothstep(0.016, 0.002, abs(r - 0.085)) * 0.85;
+      float dotC = smoothstep(0.025, 0.005, r) * 0.9;
+      float crossH = smoothstep(0.008, 0.0, abs(p.y)) * smoothstep(0.11, 0.03, abs(p.x)) * 0.6;
+      float crossV = smoothstep(0.011, 0.0, abs(p.x)) * smoothstep(0.13, 0.04, abs(p.y)) * 0.6;
+
+      // Velocity chevron energy glow pointing along swipe direction
+      vec2 vd = normalize(uVelDir + vec2(1e-4, 0.0));
+      float proj = dot(p, vd);
+      float velGlow = smoothstep(0.05, 0.45, uSpeed) * smoothstep(-0.15, 0.35, proj) * 0.38;
+
+      // Chromatic iridescence tint shifting subtly cyan -> teal -> gold under speed
+      vec3 baseCol = mix(vec3(0.06, 0.85, 0.82), vec3(1.0, 0.72, 0.18), clamp(uSpeed * 0.75, 0.0, 1.0));
+      vec3 col = baseCol * (0.14 + innerRim * 0.28 + scan * 0.05 + grid * 0.7 + velGlow * 0.75);
+      col += mix(vec3(0.22, 0.92, 0.88), uBallCol, 0.35) * rim * 0.95;
+      col += vec3(0.92, 1.0, 1.0) * (ret + dotC + max(crossH, crossV)) * 0.65;
+
+      // Corner bracket ticks inside holographic glass
+      vec2 ap = abs(p);
+      float corner = step(0.31, ap.x) * step(0.28, ap.y) * smoothstep(-0.04, -0.01, d);
+      col += baseCol * corner * 0.45;
+
+      // Animated impact ripple shader!
+      if (uHitAge >= 0.0 && uHitAge < 0.75) {
+        float hd = length((vUv - uHitUV) * vec2(1.44, 1.0));
+        float rad = uHitAge * 1.75;
+        float rip1 = exp(-pow((hd - rad) * 24.0, 2.0));
+        float rip2 = exp(-pow((hd - rad * 0.62) * 28.0, 2.0)) * 0.6;
+        float flash = exp(-hd * hd * 11.0) * exp(-uHitAge * 11.0);
+        float fade = 1.0 - uHitAge / 0.75;
+        col += uHitCol * (rip1 * 1.35 + rip2 * 0.8 + flash * 1.45) * fade;
+      }
+
+      // Alpha keeps ball & curved ribbon crystal clear behind paddle!
+      float alpha = inside * (0.08 + innerRim * 0.18 + rim * 0.64 + ret * 0.52 + dotC * 0.6 + max(crossH, crossV) * 0.38 + velGlow * 0.35);
+      if (uHitAge >= 0.0 && uHitAge < 0.75) alpha = min(0.88, alpha + (1.0 - uHitAge / 0.75) * 0.42);
+      gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.90));
+    }`,
+});
+
+const playerGroup = new THREE.Group();
+scene.add(playerGroup);
+playerGroup.add(new THREE.Mesh(new THREE.PlaneGeometry(PW * 2.04, PH * 2.04), playerShaderMat));
+
+// 3D beveled hollow corner brackets on player paddle frame
+const pBrkMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x28f2d2).multiplyScalar(1.05) });
+for (const sxS of [-1, 1]) for (const syS of [-1, 1]) {
+  const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.032, 0.035), pBrkMat);
+  b1.position.set(sxS * (PW - 0.12), syS * PH, 0.01);
+  const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.21, 0.035), pBrkMat);
+  b2.position.set(sxS * PW, syS * (PH - 0.105), 0.01);
+  playerGroup.add(b1, b2);
+}
+
+// Trailing velocity ghost paddles (4 fading translucent echoes showing swipe speed!)
+const GHOST_N = 4;
+const ghosts = [];
+const ghostHist = [];
+const ghostGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(PW * 1.94, PH * 1.94));
+for (let i = 0; i < GHOST_N; i++) {
+  const mat = new THREE.LineBasicMaterial({ color: 0x3ef8ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+  const m = new THREE.LineSegments(ghostGeo, mat);
+  m.position.z = -0.02 - i * 0.015;
+  scene.add(m);
+  ghosts.push({ m, mat });
+}
+
+// ---------- AI Opponent Sculpted Hex Cyber-Shield ----------
+const aiHitUV = { value: new THREE.Vector2(0.5, 0.5) };
+const aiHitAge = { value: 99 };
+const aiShaderMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  uniforms: { uTime, uHitUV: aiHitUV, uHitAge: aiHitAge, uBallPos },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform float uTime, uHitAge;
+    uniform vec2 uHitUV;
+    uniform vec3 uBallPos;
+    varying vec2 vUv;
+    float sdRoundBox(vec2 p, vec2 b, float r){
+      vec2 q = abs(p) - b + r;
+      return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    }
+    void main(){
+      vec2 p = vUv - 0.5;
+      float d = sdRoundBox(p, vec2(0.47, 0.45), 0.07);
+      if (d > 0.02) discard;
+      float inside = smoothstep(0.02, -0.01, d);
+      float rim = exp(-pow(abs(d + 0.015) * 28.0, 2.0));
+      vec2 h = vUv * vec2(10.0, 7.0);
+      float hex = abs(sin(h.x * 3.14159) * cos(h.y * 3.14159));
+      float threat = smoothstep(-6.0, -15.5, uBallPos.z);
+      vec3 base = mix(vec3(0.95, 0.14, 0.48), vec3(1.0, 0.35, 0.22), threat * 0.45);
+      vec3 col = base * (0.28 + hex * 0.34 + rim * 1.85);
+      col += vec3(1.0, 0.85, 0.92) * smoothstep(0.025, 0.0, abs(length(p * vec2(1.4, 1.0)) - 0.12)) * 0.65;
+      if (uHitAge >= 0.0 && uHitAge < 0.65) {
+        float hd = length((vUv - uHitUV) * vec2(1.4, 1.0));
+        float rip = exp(-pow((hd - uHitAge * 2.1) * 16.0, 2.0));
+        col += vec3(1.0, 0.75, 0.90) * (rip * 2.2 + exp(-hd*hd*8.)*exp(-uHitAge*8.)*1.8) * (1.0 - uHitAge / 0.65);
+      }
+      gl_FragColor = vec4(col, inside * (0.58 + rim * 0.42));
+    }`,
+});
+const aiGroup = new THREE.Group();
+aiGroup.position.set(0, 0, -LEN + 0.04);
+scene.add(aiGroup);
+aiGroup.add(new THREE.Mesh(new THREE.PlaneGeometry(AW * 2.06, AH * 2.06), aiShaderMat));
+const aiBrkMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff3892).multiplyScalar(1.25) });
+for (const sxS of [-1, 1]) for (const syS of [-1, 1]) {
+  const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.04, 0.05), aiBrkMat); b1.position.set(sxS * (AW - 0.12), syS * AH, 0.01);
+  const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.21, 0.05), aiBrkMat); b2.position.set(sxS * AW, syS * (AH - 0.105), 0.01);
+  aiGroup.add(b1, b2);
+}
+
+// ---------- Incandescent Plasma Ball + Gyro Spin Rings + Glow Halo ----------
+const ballGroup = new THREE.Group();
+scene.add(ballGroup);
+const plasmaMat = new THREE.ShaderMaterial({
+  uniforms: { uTime, uBallCol, uSpinMag },
+  vertexShader: `varying vec3 vN, vP, vV; void main(){ vP = position; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = -normalize(mv.xyz); gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `
+    uniform float uTime, uSpinMag;
+    uniform vec3 uBallCol;
+    varying vec3 vN, vP, vV;
+    float hash(vec3 p){ return fract(sin(dot(p, vec3(12.9898,78.233,37.719))) * 43758.5453); }
+    float swirl(vec3 p){
+      return sin(p.x * 16.0 + uTime * 8.0) * sin(p.y * 16.0 - uTime * 6.5) * cos(p.z * 16.0 + uTime * 5.0);
+    }
+    void main(){
+      float ndv = clamp(dot(normalize(vN), normalize(vV)), 0.0, 1.0);
+      float n = 0.5 + 0.5 * swirl(vP + uTime * 0.65);
+      float core = pow(ndv, 1.6);
+      float rim = pow(1.0 - ndv, 2.2);
+      vec3 hot = mix(uBallCol * 0.95, vec3(1.0, 0.97, 0.90), core * 0.48 + n * 0.22);
+      vec3 col = hot * (0.98 + uSpinMag * 0.35) + uBallCol * rim * (1.55 + uSpinMag * 0.75);
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(BR, 28, 22), plasmaMat);
+ballGroup.add(ballMesh);
+
+// Tilted spinning plasma gyro rings visualizing spin axis in 3D!
+const gyroMat = new THREE.MeshBasicMaterial({
+  color: new THREE.Color(0x38fff0).multiplyScalar(1.25),
+  transparent: true,
+  opacity: 0.85,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+});
+const gyro1 = new THREE.Mesh(new THREE.TorusGeometry(BR * 1.24, 0.018, 8, 36), gyroMat);
+const gyro2 = new THREE.Mesh(new THREE.TorusGeometry(BR * 1.38, 0.014, 8, 36), gyroMat);
+gyro2.rotation.x = Math.PI / 2;
+ballGroup.add(gyro1, gyro2);
+
+// Soft radial glow halo sprite (crisp pop even at z=-16 and in H.264 video!)
+const haloTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,0.92)');
+  gr.addColorStop(0.28, 'rgba(255,255,255,0.48)');
+  gr.addColorStop(0.65, 'rgba(255,255,255,0.12)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+const ballHaloMat = new THREE.SpriteMaterial({
+  map: haloTex, color: 0x38ffda, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false,
+});
+const ballHalo = new THREE.Sprite(ballHaloMat);
+ballHalo.scale.setScalar(BR * 3.3);
+ballGroup.add(ballHalo);
+
+// ---------- Smooth Curved 3D Plasma Ribbon Trail (showcases Magnus bend!) ----------
+const TRAIL_N = 64;
+const tPts = Array.from({ length: TRAIL_N }, () => new THREE.Vector3(0, 0, -BR));
+const tCols = Array.from({ length: TRAIL_N }, () => new THREE.Color(0x38ffda));
+const rPos = new Float32Array(TRAIL_N * 2 * 3);
+const rUv = new Float32Array(TRAIL_N * 2 * 2);
+const rCol = new Float32Array(TRAIL_N * 2 * 3);
+const rIdx = [];
+for (let i = 0; i < TRAIL_N; i++) {
+  const v = i / (TRAIL_N - 1);
+  rUv.set([0, v, 1, v], i * 4);
+  if (i < TRAIL_N - 1) { const a = i * 2; rIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+}
+const ribbonGeo = new THREE.BufferGeometry();
+ribbonGeo.setAttribute('position', new THREE.BufferAttribute(rPos, 3).setUsage(THREE.DynamicDrawUsage));
+ribbonGeo.setAttribute('uv', new THREE.BufferAttribute(rUv, 2));
+ribbonGeo.setAttribute('col', new THREE.BufferAttribute(rCol, 3).setUsage(THREE.DynamicDrawUsage));
+ribbonGeo.setIndex(rIdx);
+const ribbonMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  blending: THREE.AdditiveBlending,
+  uniforms: { uTime },
+  vertexShader: `attribute vec3 col; varying vec2 vUv; varying vec3 vC; void main(){ vUv = uv; vC = col; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform float uTime;
+    varying vec2 vUv;
+    varying vec3 vC;
+    void main(){
+      float edge = abs(vUv.x - 0.5) * 2.0;
+      float core = exp(-edge * edge * 18.0);
+      float outer = smoothstep(1.0, 0.06, edge);
+      float fade = pow(1.0 - vUv.y, 0.95) * smoothstep(0.0, 0.02, vUv.y);
+      float streak = 0.84 + 0.16 * sin(vUv.y * 36.0 - uTime * 26.0);
+      vec3 c = mix(vC * 1.25, vec3(1.0, 0.96, 0.82), core * 0.26) * outer * streak;
+      gl_FragColor = vec4(c, fade * outer * 0.96);
+    }`,
+});
+const ribbonMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
+ribbonMesh.frustumCulled = false;
+scene.add(ribbonMesh);
+let trailCount = 0;
+
+function resetTrail(x, y, z) {
+  trailCount = 1;
+  for (let i = 0; i < TRAIL_N; i++) { tPts[i].set(x, y, z); tCols[i].copy(uBallCol.value); }
+  updateRibbonGeo();
+}
+function pushTrail(x, y, z, col) {
+  for (let i = TRAIL_N - 1; i > 0; i--) { tPts[i].copy(tPts[i - 1]); tCols[i].copy(tCols[i - 1]); }
+  tPts[0].set(x, y, z);
+  tCols[0].copy(col);
+  trailCount = Math.min(TRAIL_N, trailCount + 1);
+  updateRibbonGeo();
+}
+const _tan = new THREE.Vector3(), _toC = new THREE.Vector3(), _side = new THREE.Vector3();
+function updateRibbonGeo() {
+  const show = ballGroup.visible && trailCount > 1;
+  ribbonMesh.visible = show;
+  if (!show) return;
+  for (let i = 0; i < TRAIL_N; i++) {
+    const p = tPts[i];
+    const pPrev = tPts[Math.max(0, i - 1)];
+    const pNext = tPts[Math.min(TRAIL_N - 1, i + 1)];
+    _tan.subVectors(pPrev, pNext);
+    if (_tan.lengthSq() < 1e-6) _tan.set(0, 0, 1);
+    _tan.normalize();
+    _toC.subVectors(camera.position, p).normalize();
+    _side.crossVectors(_tan, _toC);
+    if (_side.lengthSq() < 1e-6) _side.set(1, 0, 0);
+    _side.normalize();
+    const u = i / (TRAIL_N - 1);
+    const w = BR * (1.06 + uSpinMag.value * 0.52) * Math.pow(1 - u, 0.62) * (i < trailCount ? 1 : 0);
+    const k = i * 6;
+    rPos[k] = p.x - _side.x * w; rPos[k + 1] = p.y - _side.y * w; rPos[k + 2] = p.z - _side.z * w;
+    rPos[k + 3] = p.x + _side.x * w; rPos[k + 4] = p.y + _side.y * w; rPos[k + 5] = p.z + _side.z * w;
+    const c = tCols[i];
+    rCol[k] = c.r; rCol[k + 1] = c.g; rCol[k + 2] = c.b;
+    rCol[k + 3] = c.r; rCol[k + 4] = c.g; rCol[k + 5] = c.b;
+  }
+  ribbonGeo.attributes.position.needsUpdate = true;
+  ribbonGeo.attributes.col.needsUpdate = true;
+}
+
+// ---------- Instanced Elongated Spark Showers & Shock Rings ----------
+const MAX_SPARKS = 220;
+const sparkGeo = new THREE.BoxGeometry(0.036, 0.036, 0.28);
+const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+const sparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
+sparkInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+sparkInst.frustumCulled = false;
+scene.add(sparkInst);
+const sparks = Array.from({ length: MAX_SPARKS }, () => ({ life: 0, max: 1, p: new THREE.Vector3(), v: new THREE.Vector3(), s: 1 }));
+let sparkCursor = 0;
+const _dm = new THREE.Matrix4(), _dq = new THREE.Quaternion(), _ds = new THREE.Vector3(), _dz = new THREE.Vector3(0, 0, 1), _dv = new THREE.Vector3(), _dc = new THREE.Color();
+
+function emitSparks(x, y, z, nx, ny, nz, count, colHex, speed = 7.5, life = 0.55, spread = 1.0) {
+  _dc.setHex(colHex).multiplyScalar(2.1);
+  for (let i = 0; i < count; i++) {
+    const sp = sparks[sparkCursor];
+    sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
+    sp.life = life * (0.55 + Math.random() * 0.7);
+    sp.max = sp.life;
+    sp.p.set(x, y, z);
+    const rv = speed * (0.35 + Math.random() * 0.95);
+    sp.v.set(
+      nx * rv * 0.7 + (Math.random() - 0.5) * speed * 1.45 * spread,
+      ny * rv * 0.7 + (Math.random() - 0.5) * speed * 1.45 * spread,
+      nz * rv * 0.7 + (Math.random() - 0.5) * speed * 1.3 * spread
+    );
+    sp.s = 0.65 + Math.random() * 1.15;
+    sparkInst.setColorAt(sparkCursor === 0 ? MAX_SPARKS - 1 : sparkCursor - 1, _dc);
+  }
+  if (sparkInst.instanceColor) sparkInst.instanceColor.needsUpdate = true;
+}
+
+const MAX_RINGS = 14;
+const shockRings = Array.from({ length: MAX_RINGS }, () => {
+  const mat = new THREE.MeshBasicMaterial({ color: 0x38ffda, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false });
+  const m = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.238, 48), mat);
+  m.visible = false;
+  scene.add(m);
+  return { m, mat, t: 0, max: 0.45, scale: 3 };
+});
+let ringIdx = 0;
+function spawnRing(x, y, z, colHex, maxScale = 2.8, dur = 0.36, rx = 0, ry = 0) {
+  const r = shockRings[ringIdx];
+  ringIdx = (ringIdx + 1) % MAX_RINGS;
+  r.m.position.set(x, y, z);
+  r.m.rotation.set(rx, ry, 0);
+  r.m.visible = true;
+  r.mat.color.setHex(colHex).multiplyScalar(1.25);
+  r.t = dur; r.max = dur; r.scale = maxScale;
+}
+
+function updateFX(dt) {
+  for (let i = 0; i < MAX_SPARKS; i++) {
+    const sp = sparks[i];
+    if (sp.life <= 0) {
+      _dm.makeScale(0, 0, 0);
+      sparkInst.setMatrixAt(i, _dm);
+      continue;
+    }
+    sp.life -= dt;
+    sp.p.addScaledVector(sp.v, dt);
+    sp.v.multiplyScalar(Math.exp(-2.8 * dt));
+    sp.v.y -= 5.2 * dt;
+    // Soft corridor wall reflection for sparks
+    if (Math.abs(sp.p.x) > HW - 0.05) { sp.p.x = Math.sign(sp.p.x) * (HW - 0.05); sp.v.x *= -0.55; }
+    if (Math.abs(sp.p.y) > HH - 0.05) { sp.p.y = Math.sign(sp.p.y) * (HH - 0.05); sp.v.y *= -0.55; }
+    const f = Math.max(0, sp.life / sp.max);
+    const len = sp.s * clamp(sp.v.length() * 0.16, 0.25, 2.2) * f;
+    _dv.copy(sp.v).normalize();
+    _dq.setFromUnitVectors(_dz, _dv);
+    _ds.set(sp.s * f, sp.s * f, len);
+    _dm.compose(sp.p, _dq, _ds);
+    sparkInst.setMatrixAt(i, _dm);
+  }
+  sparkInst.instanceMatrix.needsUpdate = true;
+
+  for (const r of shockRings) {
+    if (r.t <= 0) continue;
+    r.t -= dt;
+    if (r.t <= 0) { r.m.visible = false; continue; }
+    const f = 1 - r.t / r.max;
+    const sc = 0.25 + r.scale * (1 - Math.pow(1 - f, 3));
+    r.m.scale.setScalar(sc);
+    r.mat.opacity = (1 - f) * 0.88;
+  }
+
+  for (const k in walls) {
+    const w = walls[k];
+    if (w.age < 1.2) { w.age += dt; w.mat.uniforms.uHitAge.value = w.age; }
+  }
+  if (paddleHitAge.value < 1.0) paddleHitAge.value += dt;
+  if (aiHitAge.value < 1.0) aiHitAge.value += dt;
+}
+
+// ---------- Rising Harmonic Synth WebAudio SFX (gesture-gated) ----------
+let AC = null, masterGain = null, muted = false;
+const SCALE = [0, 2, 4, 7, 9, 11, 12, 14, 16, 19, 21, 23, 24, 26]; // Lydian-ish bright arcade climb
+const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+
+function initAudio() {
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  if (DEMO) return;
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = AC.createGain();
+    masterGain.gain.value = muted ? 0 : 0.44;
+    const comp = AC.createDynamicsCompressor();
+    masterGain.connect(comp);
+    comp.connect(AC.destination);
+  } catch {}
+}
+function toggleMute() {
+  muted = !muted;
+  if (masterGain && AC) masterGain.gain.setTargetAtTime(muted ? 0 : 0.44, AC.currentTime, 0.02);
+}
+function tone(type, f1, f2, dur, vol, delay = 0) {
+  if (!AC || muted) return;
+  const t = AC.currentTime + delay;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f1, t);
+  if (f2) o.frequency.exponentialRampToValueAtTime(Math.max(38, f2), t + dur);
+  g.gain.setValueAtTime(0.001, t);
+  g.gain.linearRampToValueAtTime(vol, t + 0.007);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(masterGain);
+  o.start(t); o.stop(t + dur + 0.04);
+}
+function sfxHit(curveTier, rallyN) {
+  const note = 57 + SCALE[Math.min(rallyN, SCALE.length - 1)];
+  const f = mtof(note);
+  if (curveTier === 2) {
+    tone('sawtooth', f * 0.98, f * 1.98, 0.28, 0.18);
+    tone('triangle', f * 1.5, f * 3.0, 0.34, 0.24, 0.025);
+    tone('sine', f * 2.0, f * 4.0, 0.38, 0.22, 0.055);
+  } else if (curveTier === 1) {
+    tone('triangle', f, f * 1.5, 0.19, 0.24);
+    tone('sine', f * 1.5, f * 2.0, 0.22, 0.16, 0.02);
+  } else {
+    tone('triangle', f, f * 1.12, 0.11, 0.22);
+    tone('sine', f * 0.5, f * 0.45, 0.08, 0.12);
+  }
+}
+function sfxWall(yNorm) {
+  const f = 310 + clamp((yNorm + HH) / (HH * 2), 0, 1) * 210;
+  tone('sine', f, f * 0.62, 0.085, 0.12);
+  tone('triangle', f * 2.0, f * 1.25, 0.045, 0.06);
+}
+function sfxScore() { [60, 64, 67, 72].forEach((m, i) => tone('triangle', mtof(m), mtof(m + 0.3), 0.22, 0.2, i * 0.055)); }
+function sfxLoseLife() { tone('sawtooth', 180, 48, 0.42, 0.22); [55, 50, 45].forEach((m, i) => tone('square', mtof(m), mtof(m - 3), 0.16, 0.09, i * 0.07)); }
+function sfxLevelUp() { [60, 64, 67, 72, 76].forEach((m, i) => tone('triangle', mtof(m), mtof(m + 0.2), 0.26, 0.22, i * 0.06)); }
+function sfxWin() { [60, 64, 67, 72, 76, 79, 84].forEach((m, i) => tone('triangle', mtof(m), mtof(m + 0.25), 0.42, 0.2, i * 0.075)); }
+
+// ---------- HUD CanvasTexture Overlay ----------
+const hc = document.createElement('canvas');
+const hx = hc.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hc);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.generateMipmaps = false;
+hudTex.minFilter = THREE.LinearFilter;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
+hudCam.position.z = 1;
+hudScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+));
+
+function resize() {
+  renderer.setPixelRatio(PR);
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+  bloomPass.setSize(innerWidth, innerHeight);
+  hc.width = Math.max(1, Math.round(innerWidth * PR));
+  hc.height = Math.max(1, Math.round(innerHeight * PR));
+  updateCameraFit();
+}
+addEventListener('resize', resize);
+
+// ---------- Game State ----------
+let state = DEMO ? 'rally' : 'serve';
+let level = START_LEVEL;
+let lives = PLAYER_LIVES_MAX;
+let aiLives = AI_LIVES_MAX;
+let score = 0;
+let best = +localStorage.getItem('flashCurveballBest') || 0;
+let rally = 0;
+let curveTier = 0;
+let curveBanner = '';
+let curveBannerT = 0;
+let bannerMsg = '';
+let bannerSub = '';
+let bannerT = 0;
+let pointWait = 0;
+let nextStateAfterPoint = 'serve';
+let T = 0;
+let demoT = 0;
+let hintAlpha = 1;
+let hitstop = 0;
+let shake = 0;
+let fovKick = 0;
+let abKick = 0;
+let flashKick = 0;
+const flashCol = new THREE.Color(0xffe066);
+
+let totalBounces = { left: 0, right: 0, top: 0, bottom: 0 };
+let totalCurves = 0, totalSuperCurves = 0;
+let lastCurveSpin = { x: 0, y: 0 };
+let playerHits = 0, aiHits = 0;
+
+// Ball physics state
+let bx = 0, by = 0, bz = -BR - 0.08;
+let vx = 0, vy = 0, vz = 0;
+let sx = 0, sy = 0;
+
+// Paddles
+let px = 0, py = 0, targetPx = 0, targetPy = 0;
+let pvx = 0, pvy = 0;
+const pHist = [];
+let ax = 0, ay = 0, avx = 0, avy = 0, prevAx = 0, prevAy = 0;
+let aiSeed = 0;
+let demoForceWin = false;
+let demoWinnerPending = false;
+let demoShot = 0;
+
+const COL_BASE = new THREE.Color(0x00ffc8);
+const COL_CURVE = new THREE.Color(0x00d9ff);
+const COL_SUPER = new THREE.Color(0xffaa00);
+const COL_SUPER_HOT = new THREE.Color(0xff2299);
+const curBallCol = new THREE.Color(0x36ffda);
+
+function resetBallToServe() {
+  state = 'serve';
+  rally = 0;
+  sx = 0; sy = 0; vx = 0; vy = 0; vz = 0;
+  bx = px; by = py; bz = -BR - 0.08;
+  curveTier = 0;
+  curBallCol.copy(COL_BASE);
+  resetTrail(bx, by, bz);
+}
+
+function restartMatch(lv = START_LEVEL) {
+  level = lv;
+  lives = PLAYER_LIVES_MAX;
+  aiLives = AI_LIVES_MAX;
+  score = 0;
+  rally = 0;
+  totalBounces = { left: 0, right: 0, top: 0, bottom: 0 };
+  totalCurves = 0;
+  totalSuperCurves = 0;
+  playerHits = 0;
+  aiHits = 0;
+  bannerT = 0;
+  curveBannerT = 0;
+  demoT = 0;
+  demoForceWin = false;
+  demoWinnerPending = false;
+  demoShot = 0;
+  px = 0; py = 0; targetPx = 0; targetPy = 0; pvx = 0; pvy = 0;
+  ax = 0; ay = 0; avx = 0; avy = 0; prevAx = 0; prevAy = 0;
+  pHist.length = 0;
+  ghostHist.length = 0;
+  resetBallToServe();
+  if (DEMO) serveBall(true);
+}
+
+function triggerPaddleRipple(isPlayer, ix, iy, tier) {
+  const col = tier === 2 ? 0xffcf33 : tier === 1 ? 0x38e8ff : 0x4effda;
+  if (isPlayer) {
+    paddleHitUV.value.set(clamp((ix - px) / (PW * 2) + 0.5, 0, 1), clamp((iy - py) / (PH * 2) + 0.5, 0, 1));
+    paddleHitAge.value = 0;
+    paddleHitCol.value.setHex(col);
+    spawnRing(ix, iy, 0.04, col, tier === 2 ? 5.2 : 3.4, tier === 2 ? 0.48 : 0.34);
+    emitSparks(ix, iy, -0.05, 0, 0, -1, tier === 2 ? 32 : tier === 1 ? 18 : 10, col, tier === 2 ? 10 : 7, 0.52);
+  } else {
+    aiHitUV.value.set(clamp((ix - ax) / (AW * 2) + 0.5, 0, 1), clamp((iy - ay) / (AH * 2) + 0.5, 0, 1));
+    aiHitAge.value = 0;
+    spawnRing(ix, iy, -LEN + 0.06, 0xff4fa0, 3.8, 0.38);
+    emitSparks(ix, iy, -LEN + 0.08, 0, 0, 1, 18, 0xff4fa0, 7.5, 0.46);
+  }
+}
+
+function serveBall(isDemoInit = false) {
+  if (state !== 'serve') return;
+  initAudio();
+  const cfg = levelCfg(level);
+  state = 'rally';
+  bx = px; by = py; bz = -BR - 0.08;
+  vz = -cfg.ballSpeed * (DEMO ? 1.12 : 1.0);
+  if (isDemoInit) {
+    const dir = demoShot % 2 === 0 ? 1 : -1;
+    demoShot++;
+    sx = dir * 0.88; sy = -0.34;
+    vx = -dir * 1.45; vy = 2.05;
+    curveTier = 2;
+    lastCurveSpin = { x: sx, y: sy };
+    curveBanner = 'SUPER CURVE!';
+    curveBannerT = 1.05;
+    totalSuperCurves++;
+    hitstop = 0.02;
+    abKick = 0.55;
+    shake = 0.32;
+    fovKick = 2.0;
+    triggerPaddleRipple(true, px, py, 2);
+  } else {
+    sx = clamp(pvx * SPIN_GAIN, -1, 1);
+    sy = clamp(pvy * SPIN_GAIN, -1, 1);
+    vx = pvx * DEFLECT_PV * 0.6;
+    vy = pvy * DEFLECT_PV * 0.6;
+    const cm = Math.hypot(sx, sy);
+    curveTier = cm >= SUPER_TH ? 2 : cm >= CURVE_TH ? 1 : 0;
+    if (curveTier === 2) {
+      totalSuperCurves++; score += 150 * level;
+      curveBanner = 'SUPER CURVE!'; curveBannerT = 1.15;
+      hitstop = 0.036; abKick = 0.65; shake = 0.38; fovKick = 2.6;
+      flashCol.setHex(0xffd452); flashKick = 0.16;
+    } else if (curveTier === 1) {
+      totalCurves++; score += 50 * level;
+      curveBanner = 'CURVE!'; curveBannerT = 0.85;
+      abKick = 0.28; shake = 0.18; fovKick = 1.1;
+    }
+    lastCurveSpin = { x: sx, y: sy };
+    triggerPaddleRipple(true, px, py, curveTier);
+    sfxHit(curveTier, 0);
+  }
+  resetTrail(bx, by, bz);
+  hintAlpha = Math.min(hintAlpha, 0.35);
+}
+
+function onWallBounce(side) {
+  totalBounces[side]++;
+  const w = walls[side];
+  const cm = Math.hypot(sx, sy);
+  const colHex = cm >= SUPER_TH ? 0xffcf33 : cm >= CURVE_TH ? 0x38e8ff : 0x36ffda;
+  if (w) {
+    w.mat.uniforms.uHitPos.value.set(bx, by, bz);
+    w.mat.uniforms.uHitCol.value.setHex(colHex).multiplyScalar(1.3);
+    w.mat.uniforms.uHitAge.value = 0;
+    w.age = 0;
+  }
+  let nx = 0, ny = 0, rx = 0, ry = 0;
+  if (side === 'left') { nx = 1; ry = Math.PI / 2; }
+  else if (side === 'right') { nx = -1; ry = -Math.PI / 2; }
+  else if (side === 'top') { ny = -1; rx = Math.PI / 2; }
+  else if (side === 'bottom') { ny = 1; rx = -Math.PI / 2; }
+  emitSparks(bx, by, bz, nx, ny, 0, cm >= SUPER_TH ? 22 : 14, colHex, 6.2 + cm * 2.4, 0.42);
+  spawnRing(bx, by, bz, colHex, 2.2 + cm * 0.9, 0.3, rx, ry);
+  shake = Math.max(shake, 0.12 + cm * 0.08);
+  sfxWall(by);
+}
+
+// ---------- Controls ----------
+const keys = new Set();
+const raycaster = new THREE.Raycaster();
+const nearPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+const hitPt = new THREE.Vector3();
+const baseCamClone = new THREE.PerspectiveCamera();
+
+function mapPointerToPaddle(clientX, clientY) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+  const ndcY = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+  baseCamClone.fov = baseFov;
+  baseCamClone.aspect = camera.aspect;
+  baseCamClone.near = camera.near;
+  baseCamClone.far = camera.far;
+  baseCamClone.position.copy(baseCamPos);
+  baseCamClone.lookAt(baseCamLook);
+  baseCamClone.updateProjectionMatrix();
+  baseCamClone.updateMatrixWorld();
+  raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), baseCamClone);
+  if (raycaster.ray.intersectPlane(nearPlane, hitPt)) {
+    targetPx = clamp(hitPt.x, -HW + PW, HW - PW);
+    targetPy = clamp(hitPt.y, -HH + PH, HH - PH);
+  }
+}
+
+addEventListener('pointermove', e => {
+  if (DEMO) return;
+  mapPointerToPaddle(e.clientX, e.clientY);
+}, { passive: true });
+
+addEventListener('pointerdown', e => {
+  initAudio();
+  // Tappable mute badge in bottom-right corner
+  if (e.clientX > innerWidth - 110 && e.clientY > innerHeight - 54) { toggleMute(); return; }
+  if (DEMO) return;
+  mapPointerToPaddle(e.clientX, e.clientY);
+  if (state === 'serve') {
+    px = targetPx; py = targetPy;
+    serveBall();
+  } else if (state === 'gameover' || state === 'victory') {
+    restartMatch(START_LEVEL);
+  }
+}, { passive: true });
+
+addEventListener('touchmove', e => {
+  if (DEMO || !e.touches.length) return;
+  e.preventDefault();
+  mapPointerToPaddle(e.touches[0].clientX, e.touches[0].clientY);
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  const k = e.code;
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(k)) e.preventDefault();
+  initAudio();
+  keys.add(k);
+  if (k === 'KeyM') { toggleMute(); return; }
+  if (k === 'KeyR') { restartMatch(START_LEVEL); return; }
+  if (k === 'Space' && !DEMO) {
+    if (state === 'serve') serveBall();
+    else if (state === 'gameover' || state === 'victory') restartMatch(START_LEVEL);
+  }
+});
+addEventListener('keyup', e => keys.delete(e.code));
+
+// ---------- Simulation ----------
+function updatePlayerPaddle(dt) {
+  if (DEMO) {
+    // Tight incoming tracking guarantees exhilarating zero-miss rally before the Super-Curve winner!
+    const nearThreat = vz > 0 && bz > -8.5;
+    const tgtX = vz > 0 ? clamp(bx + (nearThreat ? 0 : Math.sin(T * 4.2) * 0.18), -HW + PW, HW - PW) : Math.sin(T * 1.6) * 1.05;
+    const tgtY = vz > 0 ? clamp(by + (nearThreat ? 0 : Math.cos(T * 3.5) * 0.14), -HH + PH, HH - PH) : Math.cos(T * 1.25) * 0.58;
+    const trackRate = vz > 0 ? (bz > -3.5 ? 42 : 24) : 9.0;
+    targetPx = lerp(targetPx, tgtX, clamp(dt * trackRate, 0, 1));
+    targetPy = lerp(targetPy, tgtY, clamp(dt * trackRate, 0, 1));
+    if (vz > 0 && bz > -1.4) { px = lerp(px, clamp(bx, -HW + PW, HW - PW), clamp(dt * 30, 0, 1)); py = lerp(py, clamp(by, -HH + PH, HH - PH), clamp(dt * 30, 0, 1)); }
+  } else {
+    const kSpeed = 12.2;
+    let dx = 0, dy = 0;
+    if (keys.has('ArrowLeft') || keys.has('KeyA')) dx -= 1;
+    if (keys.has('ArrowRight') || keys.has('KeyD')) dx += 1;
+    if (keys.has('ArrowUp') || keys.has('KeyW')) dy += 1;
+    if (keys.has('ArrowDown') || keys.has('KeyS')) dy -= 1;
+    if (dx || dy) {
+      const m = Math.hypot(dx, dy);
+      targetPx = clamp(targetPx + (dx / m) * kSpeed * dt, -HW + PW, HW - PW);
+      targetPy = clamp(targetPy + (dy / m) * kSpeed * dt, -HH + PH, HH - PH);
+    }
+  }
+  const prevX = px, prevY = py;
+  const follow = 1 - Math.exp(-32 * dt);
+  px = clamp(lerp(px, targetPx, follow), -HW + PW, HW - PW);
+  py = clamp(lerp(py, targetPy, follow), -HH + PH, HH - PH);
+
+  pHist.push({ t: T, x: px, y: py });
+  while (pHist.length > 2 && T - pHist[0].t > 0.085) pHist.shift();
+  const oldest = pHist[0];
+  const span = T - oldest.t;
+  if (span > 0.012) {
+    pvx = (px - oldest.x) / span;
+    pvy = (py - oldest.y) / span;
+  } else if (dt > 0.0001) {
+    pvx = (px - prevX) / dt;
+    pvy = (py - prevY) / dt;
+  }
+  pvx = clamp(pvx, -26, 26);
+  pvy = clamp(pvy, -26, 26);
+
+  // Record trailing ghost paddle wake positions
+  ghostHist.unshift({ x: px, y: py, spd: Math.hypot(pvx, pvy) });
+  if (ghostHist.length > 16) ghostHist.pop();
+}
+
+function updateAIPaddle(dt) {
+  const cfg = levelCfg(level);
+  prevAx = ax; prevAy = ay;
+  let tx = 0, ty = 0;
+  if (state === 'rally' && vz < 0) {
+    if (DEMO && demoForceWin) {
+      // Dramatic Super-Curve corner winner in demo mode around ~10s!
+      tx = bx > 0 ? -HW + AW + 0.2 : HW - AW - 0.2;
+      ty = by > 0 ? -HH + AH + 0.2 : HH - AH - 0.2;
+    } else if (DEMO) {
+      tx = bx;
+      ty = by;
+    } else {
+      const dist = Math.max(0.5, bz + LEN);
+      const tArr = Math.min(0.6, dist / Math.max(1, -vz));
+      const errX = Math.sin(T * 1.9 + aiSeed) * cfg.aiError;
+      const errY = Math.cos(T * 1.5 + aiSeed * 1.7) * cfg.aiError * 0.72;
+      tx = bx + vx * tArr * cfg.aiLookahead + errX;
+      ty = by + vy * tArr * cfg.aiLookahead + errY;
+      if (bz < -LEN + 2.8 && cfg.aiWhipAmp > 0) {
+        tx += Math.sin(aiSeed * 3.1 + rally * 2.1) * cfg.aiWhipAmp * 0.95;
+        ty += Math.cos(aiSeed * 2.7 + rally * 1.3) * cfg.aiWhipAmp * 0.55;
+      }
+    }
+  } else {
+    tx = Math.sin(T * 0.9) * 0.8;
+    ty = Math.cos(T * 0.7) * 0.45;
+  }
+  tx = clamp(tx, -HW + AW, HW - AW);
+  ty = clamp(ty, -HH + AH, HH - AH);
+  const dx = tx - ax, dy = ty - ay;
+  const maxStep = (DEMO ? (demoForceWin ? 4.8 : 13.5) : cfg.aiMaxSpeed) * dt;
+  const d = Math.hypot(dx, dy);
+  if (d > maxStep) {
+    ax += (dx / d) * maxStep;
+    ay += (dy / d) * maxStep;
+  } else {
+    const sm = 1 - Math.exp(-(DEMO ? 14 : cfg.aiSmooth) * dt);
+    ax += dx * sm;
+    ay += dy * sm;
+  }
+  ax = clamp(ax, -HW + AW, HW - AW);
+  ay = clamp(ay, -HH + AH, HH - AH);
+  if (dt > 0.0001) {
+    avx = lerp(avx, (ax - prevAx) / dt, clamp(dt * 18, 0, 1));
+    avy = lerp(avy, (ay - prevAy) / dt, clamp(dt * 18, 0, 1));
+  }
+}
+
+function handlePointEnd(playerWon) {
+  state = 'point';
+  pointWait = DEMO ? 1.15 : 0.95;
+  hitstop = 0.055;
+  abKick = 0.95;
+  shake = 0.65;
+  if (playerWon) {
+    sfxScore();
+    score += 200 * level + rally * 25;
+    emitSparks(clamp(bx, -HW + 0.2, HW - 0.2), clamp(by, -HH + 0.2, HH - 0.2), -LEN + 0.2, 0, 0, 1, 56, 0xffd13b, 11, 0.85, 1.3);
+    emitSparks(clamp(bx, -HW + 0.2, HW - 0.2), clamp(by, -HH + 0.2, HH - 0.2), -LEN + 0.2, 0, 0, 1, 32, 0x36ffda, 8, 0.72, 1.2);
+    spawnRing(clamp(bx, -HW + 0.3, HW - 0.3), clamp(by, -HH + 0.3, HH - 0.3), -LEN + 0.15, 0xffcf33, 8.5, 0.65);
+    flashCol.setHex(0xffd95c); flashKick = 0.32;
+    if (!DEMO) aiLives--;
+    if (DEMO) {
+      demoForceWin = false; demoWinnerPending = false;
+      bannerMsg = 'SUPER CURVE WINNER!';
+      bannerSub = `Rally ×${rally} · +${200 * level + rally * 25}`;
+      bannerT = 1.2;
+      nextStateAfterPoint = 'serve';
+    } else if (aiLives <= 0) {
+      if (level >= MAX_LEVEL) {
+        nextStateAfterPoint = 'victory';
+        bannerMsg = 'VICTORY!';
+        bannerSub = `Score ${score.toLocaleString()} · Press R to play again`;
+        bannerT = 999;
+        sfxWin();
+      } else {
+        level++;
+        aiLives = AI_LIVES_MAX;
+        score += 500 * (level - 1);
+        bannerMsg = `LEVEL ${level}`;
+        bannerSub = 'Ball speed increased!';
+        bannerT = 1.65;
+        sfxLevelUp();
+        nextStateAfterPoint = 'serve';
+      }
+    } else {
+      bannerMsg = 'POINT!';
+      bannerSub = `Opponent lives: ${aiLives}`;
+      bannerT = 0.95;
+      nextStateAfterPoint = 'serve';
+    }
+  } else {
+    sfxLoseLife();
+    emitSparks(clamp(bx, -HW + 0.3, HW - 0.3), clamp(by, -HH + 0.3, HH - 0.3), 0.2, 0, 0, -1, 48, 0xff3b78, 9.5, 0.72, 1.2);
+    flashCol.setHex(0xff2e6e); flashKick = 0.38;
+    if (!DEMO) lives--;
+    if (lives <= 0) {
+      nextStateAfterPoint = 'gameover';
+      bannerMsg = 'GAME OVER';
+      bannerSub = `Level ${level} · Score ${score.toLocaleString()} · R to restart`;
+      bannerT = 999;
+    } else {
+      bannerMsg = 'MISS!';
+      bannerSub = `${lives} ${lives === 1 ? 'life' : 'lives'} left`;
+      bannerT = 1.0;
+      nextStateAfterPoint = 'serve';
+    }
+  }
+  if (score > best) {
+    best = score;
+    try { localStorage.setItem('flashCurveballBest', String(best)); } catch {}
+  }
+}
+
+function stepBall(dt) {
+  if (state === 'serve') {
+    bx = px; by = py; bz = -BR - 0.08;
+    resetTrail(bx, by, bz);
+    return;
+  }
+  if (state !== 'rally') return;
+
+  const cfg = levelCfg(level);
+  const steps = Math.max(2, Math.min(10, Math.ceil(Math.abs(vz) * dt / 0.22)));
+  const sdt = dt / steps;
+  const nearZ = -BR;
+  const farZ = -LEN + BR;
+
+  for (let i = 0; i < steps; i++) {
+    // Authentic Magnus curve spin acceleration (consistent spatial arc across L1–L10)
+    const speedZRef = clamp(Math.abs(vz), 10, 32);
+    const accelK = CURVE_SPATIAL * speedZRef * speedZRef;
+    vx += sx * accelK * sdt;
+    vy += sy * accelK * sdt;
+    const damp = Math.exp(-0.04 * sdt);
+    sx *= damp; sy *= damp;
+
+    const prevZ = bz;
+    bx += vx * sdt;
+    by += vy * sdt;
+    bz += vz * sdt;
+
+    // 4-wall clean bounces
+    if (bx > HW - BR) { bx = 2 * (HW - BR) - bx; vx = -Math.abs(vx); sx *= 0.94; onWallBounce('right'); }
+    else if (bx < -HW + BR) { bx = 2 * (-HW + BR) - bx; vx = Math.abs(vx); sx *= 0.94; onWallBounce('left'); }
+    if (by > HH - BR) { by = 2 * (HH - BR) - by; vy = -Math.abs(vy); sy *= 0.94; onWallBounce('top'); }
+    else if (by < -HH + BR) { by = 2 * (-HH + BR) - by; vy = Math.abs(vy); sy *= 0.94; onWallBounce('bottom'); }
+
+    // Near plane (player paddle)
+    if (vz > 0 && prevZ <= nearZ && bz >= nearZ) {
+      const f = (nearZ - prevZ) / Math.max(1e-6, bz - prevZ);
+      const ix = bx - vx * sdt * (1 - f);
+      const iy = by - vy * sdt * (1 - f);
+      const hit = Math.abs(ix - px) <= PW + BR * 0.72 && Math.abs(iy - py) <= PH + BR * 0.72;
+      if (hit) {
+        bz = nearZ - (bz - nearZ);
+        rally++;
+        playerHits++;
+        const speedMult = Math.min(1.48, 1 + rally * cfg.rallyGain);
+        vz = -cfg.ballSpeed * speedMult * (DEMO ? 1.08 : 1.0);
+        if (DEMO) {
+          const dir = demoShot % 2 === 0 ? 1 : -1;
+          demoShot++;
+          if (demoWinnerPending) {
+            demoForceWin = true;
+            sx = dir * 0.98; sy = (demoShot % 4 < 2 ? 0.36 : -0.36);
+            vx = dir * 2.2; vy = -sy * 1.4;
+          } else if (demoShot % 3 === 0) {
+            // Mix electric cyan CURVE! shots with molten gold SUPER CURVE! shots for visual variety
+            sx = dir * 0.56; sy = -0.22;
+            vx = -dir * 2.4; vy = 1.6;
+          } else {
+            sx = dir * 0.90;
+            sy = (demoShot % 2 === 0 ? 1 : -1) * 0.34;
+            vx = -dir * 2.7;
+            vy = -sy * 1.9;
+          }
+        } else {
+          sx = clamp(pvx * SPIN_GAIN, -1, 1);
+          sy = clamp(pvy * SPIN_GAIN, -1, 1);
+          vx = clamp(vx * 0.25 + pvx * DEFLECT_PV + (ix - px) * OFFSET_DEFLECT, -9, 9);
+          vy = clamp(vy * 0.25 + pvy * DEFLECT_PV + (iy - py) * OFFSET_DEFLECT, -7, 7);
+        }
+        const cm = Math.hypot(sx, sy);
+        lastCurveSpin = { x: sx, y: sy };
+        curveTier = cm >= SUPER_TH ? 2 : cm >= CURVE_TH ? 1 : 0;
+        let pts = 10 * level;
+        if (curveTier === 2) {
+          pts += 150 * level; totalSuperCurves++;
+          curveBanner = 'SUPER CURVE!'; curveBannerT = 1.15;
+          hitstop = 0.036; abKick = 0.65; shake = 0.42; fovKick = 2.6;
+          flashCol.setHex(0xffd452); flashKick = 0.16;
+        } else if (curveTier === 1) {
+          pts += 50 * level; totalCurves++;
+          curveBanner = 'CURVE!'; curveBannerT = 0.85;
+          abKick = 0.26; shake = 0.18; fovKick = 1.1;
+        } else {
+          shake = 0.12;
+        }
+        score += pts;
+        if (score > best) { best = score; try { localStorage.setItem('flashCurveballBest', String(best)); } catch {} }
+        triggerPaddleRipple(true, ix, iy, curveTier);
+        sfxHit(curveTier, rally);
+        break;
+      }
+    }
+
+    // Far plane (AI paddle)
+    if (vz < 0 && prevZ >= farZ && bz <= farZ) {
+      const f = (prevZ - farZ) / Math.max(1e-6, prevZ - bz);
+      const ix = bx - vx * sdt * (1 - f);
+      const iy = by - vy * sdt * (1 - f);
+      const hit = Math.abs(ix - ax) <= AW + BR * 0.65 && Math.abs(iy - ay) <= AH + BR * 0.65;
+      if (hit && !(DEMO && demoForceWin)) {
+        bz = farZ + (farZ - bz);
+        rally++;
+        aiHits++;
+        aiSeed += 1.9 + Math.random() * 1.4;
+        const speedMult = Math.min(1.48, 1 + rally * cfg.rallyGain);
+        vz = cfg.ballSpeed * speedMult * (DEMO ? 1.06 : 1.0);
+        if (DEMO) {
+          const dir = (aiHits % 2 === 0 ? -1 : 1);
+          sx = dir * 0.84; sy = (aiHits % 3 === 0 ? 0.35 : -0.3);
+          vx = -dir * 2.1; vy = -sy * 1.6;
+          curveTier = Math.hypot(sx, sy) >= SUPER_TH ? 2 : 1;
+        } else {
+          sx = clamp(avx * SPIN_GAIN * cfg.aiSpinPow + (Math.random() - 0.5) * 0.25 * cfg.aiSpinPow, -cfg.aiSpinPow, cfg.aiSpinPow);
+          sy = clamp(avy * SPIN_GAIN * cfg.aiSpinPow, -cfg.aiSpinPow * 0.7, cfg.aiSpinPow * 0.7);
+          vx = clamp(vx * 0.35 + (ix - ax) * 1.2 + avx * 0.12, -8, 8);
+          vy = clamp(vy * 0.35 + (iy - ay) * 1.2 + avy * 0.12, -6, 6);
+        }
+        triggerPaddleRipple(false, ix, iy, 0);
+        sfxHit(0, rally);
+        break;
+      }
+    }
+
+    if (bz > 1.6) { handlePointEnd(false); break; }
+    if (bz < -LEN - 1.4) { handlePointEnd(true); break; }
+  }
+
+  // Color shifts dramatically with Magnus spin magnitude
+  const cm = clamp(Math.hypot(sx, sy), 0, 1);
+  if (cm >= SUPER_TH) curBallCol.copy(COL_SUPER).lerp(COL_SUPER_HOT, 0.22 + 0.22 * Math.sin(T * 14));
+  else if (cm >= CURVE_TH) curBallCol.copy(COL_CURVE).lerp(COL_SUPER, smooth(CURVE_TH, SUPER_TH, cm) * 0.45);
+  else curBallCol.copy(COL_BASE).lerp(COL_CURVE, smooth(0.1, CURVE_TH, cm));
+
+  pushTrail(bx, by, bz, curBallCol);
+}
+
+// ---------- Crisp Kinetic Canvas HUD ----------
+let hudKey = '';
+function drawHUD() {
+  const W = hc.width, H = hc.height;
+  const s = Math.min(H / 720, W / 640);
+  const cm = clamp(Math.hypot(sx, sy), 0, 1);
+  const key = [
+    state, level, lives, aiLives, score, rally, muted,
+    Math.round(curveBannerT * 24), Math.round(bannerT * 24),
+    Math.round(hintAlpha * 20), Math.round(cm * 40),
+    Math.round(sx * 16), Math.round(sy * 16),
+    DEMO ? (T * 3 | 0) : 0, W, H,
+  ].join('|');
+  if (key === hudKey) return;
+  hudKey = key;
+
+  hx.clearRect(0, 0, W, H);
+  const F = '"Bahnschrift","Segoe UI",system-ui,sans-serif';
+  const txt = (str, x, y, sz, align = 'left', col = '#e8fff7', alpha = 1, glow = '') => {
+    hx.save();
+    hx.globalAlpha = alpha;
+    hx.font = `700 ${sz}px ${F}`;
+    hx.textAlign = align;
+    if (glow) { hx.shadowColor = glow; hx.shadowBlur = sz * 0.35; }
+    hx.lineWidth = Math.max(2, sz * 0.16);
+    hx.lineJoin = 'round';
+    hx.strokeStyle = 'rgba(2,8,18,0.92)';
+    hx.strokeText(str, x, y);
+    hx.fillStyle = col;
+    hx.fillText(str, x, y);
+    hx.restore();
+  };
+  const pill = (x, y, w, h, stroke, fill = 'rgba(4,16,28,0.68)', r = 9 * s) => {
+    hx.save();
+    hx.fillStyle = fill;
+    hx.beginPath(); hx.roundRect(x, y, w, h, r); hx.fill();
+    hx.lineWidth = 1.6 * s;
+    hx.strokeStyle = stroke;
+    hx.stroke();
+    hx.restore();
+  };
+
+  const pad = 20 * s;
+  // Top-left: CURVEBALL + LVL + Rally badge
+  txt('CURVEBALL', pad, 34 * s, 27 * s, 'left', '#55ffe0', 1, 'rgba(48,255,216,0.55)');
+  pill(pad, 44 * s, 82 * s, 23 * s, 'rgba(68,255,222,0.55)', 'rgba(6,28,38,0.75)', 6 * s);
+  txt(`LVL ${level}/${MAX_LEVEL}`, pad + 41 * s, 61 * s, 14 * s, 'center', '#a6fff0');
+  if (rally >= 2) {
+    pill(pad + 90 * s, 44 * s, 86 * s, 23 * s, 'rgba(255,207,51,0.65)', 'rgba(44,24,6,0.72)', 6 * s);
+    txt(`RALLY ×${rally}`, pad + 133 * s, 61 * s, 13.5 * s, 'center', '#ffe066');
+  }
+
+  // Top-center: Score & Best
+  txt(score.toLocaleString(), W / 2, 38 * s, 35 * s, 'center', '#ffffff', 1, 'rgba(100,255,235,0.35)');
+  txt(`BEST ${best.toLocaleString()}`, W / 2, 59 * s, 13 * s, 'center', '#7de0cf');
+
+  // Top-right: Player orbs & CPU diamond shields
+  pill(W - pad - 148 * s, 12 * s, 148 * s, 56 * s, 'rgba(72,255,222,0.28)', 'rgba(3,14,24,0.64)', 10 * s);
+  txt('YOU', W - pad - 92 * s, 34 * s, 13.5 * s, 'right', '#60ffe2');
+  for (let i = 0; i < PLAYER_LIVES_MAX; i++) {
+    const cx = W - pad - (2 - i) * 25 * s - 16 * s, cy = 29 * s;
+    hx.beginPath(); hx.arc(cx, cy, 7.5 * s, 0, Math.PI * 2);
+    hx.fillStyle = i < lives ? '#4effdc' : 'rgba(78,255,220,0.12)';
+    if (i < lives) { hx.save(); hx.shadowColor = '#4effdc'; hx.shadowBlur = 10 * s; hx.fill(); hx.restore(); }
+    else hx.fill();
+    hx.lineWidth = 1.8 * s; hx.strokeStyle = '#4effdc'; hx.stroke();
+  }
+  txt('CPU', W - pad - 92 * s, 58 * s, 13.5 * s, 'right', '#ff64aa');
+  for (let i = 0; i < AI_LIVES_MAX; i++) {
+    const cx = W - pad - (2 - i) * 25 * s - 16 * s, cy = 53 * s, dr = 8 * s;
+    hx.beginPath();
+    hx.moveTo(cx, cy - dr); hx.lineTo(cx + dr, cy); hx.lineTo(cx, cy + dr); hx.lineTo(cx - dr, cy); hx.closePath();
+    hx.fillStyle = i < aiLives ? '#ff4fa0' : 'rgba(255,79,160,0.12)';
+    if (i < aiLives) { hx.save(); hx.shadowColor = '#ff4fa0'; hx.shadowBlur = 10 * s; hx.fill(); hx.restore(); }
+    else hx.fill();
+    hx.lineWidth = 1.8 * s; hx.strokeStyle = '#ff4fa0'; hx.stroke();
+  }
+
+  // Bottom-center: Curve spin meter + mini directional spin dial
+  const mw = Math.min(236 * s, W * 0.42), mh = 11 * s;
+  const mx = (W - mw) / 2, my = H - 29 * s;
+  const meterCol = cm >= SUPER_TH ? '#ffcf33' : cm >= CURVE_TH ? '#38e8ff' : '#36ffda';
+  pill(mx - 4, my - 4, mw + 8, mh + 8, 'rgba(90,255,230,0.38)', 'rgba(3,14,24,0.78)', 6 * s);
+  if (cm > 0.01) {
+    const gr = hx.createLinearGradient(mx, 0, mx + mw, 0);
+    gr.addColorStop(0, '#36ffda'); gr.addColorStop(0.5, '#38e8ff'); gr.addColorStop(1, '#ffcf33');
+    hx.fillStyle = gr;
+    hx.fillRect(mx, my, mw * cm, mh);
+  }
+  // Threshold tick marks for CURVE (36%) and SUPER (68%)
+  for (const th of [CURVE_TH, SUPER_TH]) {
+    hx.fillStyle = 'rgba(255,255,255,0.78)';
+    hx.fillRect(mx + mw * th - 1, my - 2, 2, mh + 4);
+  }
+  txt(`CURVE ${Math.round(cm * 100)}%`, W / 2, my - 9 * s, 12.5 * s, 'center', meterCol);
+
+  // Tiny spin vector dial left of meter
+  const dialR = 13 * s, dialX = mx - 28 * s, dialY = my + mh / 2;
+  hx.beginPath(); hx.arc(dialX, dialY, dialR, 0, Math.PI * 2);
+  hx.fillStyle = 'rgba(3,14,24,0.78)'; hx.fill();
+  hx.lineWidth = 1.4 * s; hx.strokeStyle = 'rgba(90,255,230,0.45)'; hx.stroke();
+  hx.beginPath(); hx.arc(dialX + clamp(sx, -1, 1) * (dialR - 4 * s), dialY - clamp(sy, -1, 1) * (dialR - 4 * s), 3.6 * s, 0, Math.PI * 2);
+  hx.fillStyle = meterCol; hx.fill();
+
+  // Bottom-right Mute badge (tappable)
+  pill(W - pad - 80 * s, H - 38 * s, 80 * s, 26 * s, muted ? 'rgba(255,100,140,0.6)' : 'rgba(90,255,230,0.4)', 'rgba(3,14,24,0.72)', 6 * s);
+  txt(muted ? 'M · OFF' : 'M · SFX', W - pad - 40 * s, H - 20 * s, 12.5 * s, 'center', muted ? '#ff8aa8' : '#8ef5ea');
+
+  // Demo subtle tag bottom-left
+  if (DEMO) {
+    pill(pad, H - 38 * s, 126 * s, 26 * s, 'rgba(56,232,255,0.45)', 'rgba(3,14,24,0.72)', 6 * s);
+    txt('DEMO · AI vs AI', pad + 63 * s, H - 20 * s, 12 * s, 'center', '#7df4ff');
+  }
+
+  // Dynamic Curve / Super Curve popup
+  if (curveBannerT > 0) {
+    const prog = 1 - Math.min(1, curveBannerT / (curveTier === 2 ? 1.15 : 0.85));
+    const popS = prog < 0.14 ? 0.6 + (prog / 0.14) * 0.56 : lerp(1.16, 1.0, Math.min(1, (prog - 0.14) / 0.25));
+    const a = Math.min(1, curveBannerT * 2.8);
+    hx.save();
+    hx.translate(W / 2, H * 0.23 - prog * 18 * s);
+    hx.rotate(curveTier === 2 ? -0.04 : 0.02);
+    hx.scale(popS, popS);
+    txt(curveBanner, 0, 0, (curveTier === 2 ? 52 : 36) * s, 'center', curveTier === 2 ? '#ffe052' : '#4effea', a, curveTier === 2 ? 'rgba(255,140,20,0.85)' : 'rgba(40,240,255,0.75)');
+    hx.restore();
+  }
+
+  // Serve prompt pill
+  if (state === 'serve' && !DEMO) {
+    const pw = 290 * s, ph = 36 * s;
+    pill((W - pw) / 2, H * 0.72 - ph * 0.68, pw, ph, 'rgba(72,255,222,0.72)', 'rgba(4,20,30,0.78)', 18 * s);
+    txt('CLICK / TAP / SPACE TO SERVE', W / 2, H * 0.72 + 2 * s, 15.5 * s, 'center', '#d6fff7', 0.96);
+  }
+
+  // Center Point / Level / Game Over / Victory banners
+  if (bannerT > 0 && bannerMsg) {
+    const isBig = bannerMsg === 'GAME OVER' || bannerMsg === 'VICTORY!';
+    txt(bannerMsg, W / 2, H * 0.45, (isBig ? 58 : 44) * s, 'center',
+      bannerMsg === 'GAME OVER' ? '#ff4a80' : '#ffe066', 1,
+      bannerMsg === 'GAME OVER' ? 'rgba(255,40,90,0.75)' : 'rgba(255,180,20,0.7)');
+    if (bannerSub) txt(bannerSub, W / 2, H * 0.525, 19 * s, 'center', '#e6fff9');
+  }
+
+  // Fading 1-line controls hint
+  if (hintAlpha > 0.02) {
+    const hint = 'Mouse / Touch / WASD: move & swipe to curve · Space: serve · R: restart · M: mute';
+    hx.font = `700 ${13 * s}px ${F}`;
+    const k = Math.min(1, (W * 0.92) / hx.measureText(hint).width);
+    txt(hint, W / 2, my - 28 * s, 13 * s * k, 'center', '#a8fff2', hintAlpha * 0.92);
+  }
+
+  hudTex.needsUpdate = true;
+}
+
+// ---------- Read-only Diagnostic Snapshot ----------
+window.__curveState = () => ({
+  state, level, lives, aiLives, score, best, rally,
+  ball: { x: +bx.toFixed(3), y: +by.toFixed(3), z: +bz.toFixed(3), vx: +vx.toFixed(3), vy: +vy.toFixed(3), vz: +vz.toFixed(3), sx: +sx.toFixed(3), sy: +sy.toFixed(3) },
+  player: { x: +px.toFixed(3), y: +py.toFixed(3), vx: +pvx.toFixed(2), vy: +pvy.toFixed(2), hits: playerHits },
+  ai: { x: +ax.toFixed(3), y: +ay.toFixed(3), hits: aiHits, cfg: levelCfg(level) },
+  depthRingZ: +depthGroup.position.z.toFixed(3),
+  bounds: { HW, HH, LEN, PW, PH, AW, AH, BR },
+  bounces: { ...totalBounces },
+  curveTier, totalCurves, totalSuperCurves, lastCurveSpin,
+  muted, demo: DEMO,
+});
+
+// ---------- Boot ----------
+resize();
+if (DEMO) restartMatch(5);
+else resetBallToServe();
+
+let last = performance.now(), first = true, fA = 0, fN = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const rawDt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+  last = now;
+
+  // Brief hitstop freeze-frame on Super Curves & shatter explosions
+  if (hitstop > 0) {
+    hitstop = Math.max(0, hitstop - rawDt);
+    updateFX(rawDt * 0.25);
+  } else {
+    const dt = rawDt;
+    T += dt;
+    if (DEMO) {
+      demoT += dt;
+      // Trigger dramatic unblockable Super Curve winner around 9.2s in the 14s demo clip!
+      if (demoT > 8.6 && !demoForceWin && !demoWinnerPending && state === 'rally') demoWinnerPending = true;
+      if (demoT > 14.5) demoT = 0;
+    }
+    if (T > 3.2 && state !== 'serve') hintAlpha = Math.max(0, hintAlpha - dt * 0.42);
+    curveBannerT = Math.max(0, curveBannerT - dt);
+    if (bannerT < 100) bannerT = Math.max(0, bannerT - dt);
+
+    updatePlayerPaddle(dt);
+    updateAIPaddle(dt);
+
+    if (state === 'point') {
+      pointWait -= dt;
+      if (pointWait <= 0) {
+        if (nextStateAfterPoint === 'gameover' || nextStateAfterPoint === 'victory') state = nextStateAfterPoint;
+        else { resetBallToServe(); if (DEMO) serveBall(true); }
+      }
+    } else {
+      stepBall(dt);
+    }
+    updateFX(dt);
+  }
+
+  // Decay camera & post-processing kicks
+  shake *= Math.exp(-rawDt * 9.5);
+  fovKick *= Math.exp(-rawDt * 6.5);
+  abKick *= Math.exp(-rawDt * 7.5);
+  flashKick *= Math.exp(-rawDt * 8.0);
+
+  // Subtle parallax camera sway + roll + shake (aiming raycast uses unshaken baseCamPos!)
+  const skX = (Math.random() - 0.5) * shake * 0.22;
+  const skY = (Math.random() - 0.5) * shake * 0.22;
+  camera.fov = baseFov + fovKick;
+  camera.updateProjectionMatrix();
+  camera.position.set(baseCamPos.x + px * 0.14 + skX, baseCamPos.y + py * 0.09 + skY, baseCamPos.z);
+  camera.lookAt(baseCamLook.x + px * 0.05, baseCamLook.y + py * 0.04, baseCamLook.z);
+  camera.rotateZ(-pvx * 0.0022 + (Math.random() - 0.5) * shake * 0.015);
+
+  // Sync visual uniforms & transforms
+  uTime.value = T;
+  uCamPos.value.copy(camera.position);
+  playerGroup.position.set(px, py, 0);
+  aiGroup.position.set(ax, ay, -LEN + 0.04);
+
+  const visible = state === 'serve' || state === 'rally';
+  ballGroup.visible = visible;
+  depthGroup.visible = visible;
+  uBallVis.value = visible ? 1 : 0;
+  ballGroup.position.set(bx, by, bz);
+  ballLight.position.set(bx, by, bz);
+  ballLight.intensity = visible ? 2.6 : 0;
+  ballLight.color.copy(curBallCol);
+  uBallPos.value.set(bx, by, bz);
+  uBallCol.value.copy(curBallCol);
+  const cm = clamp(Math.hypot(sx, sy), 0, 1);
+  uSpinMag.value = cm;
+
+  // Spin gyro rings rotate at velocity proportional to real ball spin (sx, sy)!
+  gyro1.rotation.y += rawDt * (3.5 + sx * 16);
+  gyro1.rotation.x += rawDt * (2.2 + sy * 12);
+  gyro2.rotation.z -= rawDt * (4.0 + (sx + sy) * 10);
+  gyroMat.color.copy(curBallCol).multiplyScalar(1.25);
+  ballHaloMat.color.copy(curBallCol);
+  ballHalo.scale.setScalar(BR * (3.2 + cm * 1.3 + Math.sin(T * 18) * 0.16));
+
+  // Z-slice depth ring tracks exact ball.z
+  depthGroup.position.z = clamp(bz, -LEN, 0);
+  depthColor.copy(curBallCol);
+
+  // Paddle velocity visualizers & ghosts
+  const pSpd = Math.hypot(pvx, pvy);
+  paddleSpeedMag.value = clamp(pSpd / 16, 0, 1);
+  if (pSpd > 0.2) paddleVelDir.value.set(pvx / pSpd, pvy / pSpd);
+  for (let i = 0; i < GHOST_N; i++) {
+    const idx = Math.min(ghostHist.length - 1, (i + 1) * 3);
+    const gh = ghostHist[idx];
+    if (!gh) { ghosts[i].mat.opacity = 0; continue; }
+    ghosts[i].m.position.x = gh.x;
+    ghosts[i].m.position.y = gh.y;
+    const distG = Math.hypot(gh.x - px, gh.y - py);
+    ghosts[i].mat.opacity = clamp(distG * 0.55, 0, 0.58) * (1 - i / GHOST_N);
+    ghosts[i].mat.color.copy(cm >= SUPER_TH ? COL_SUPER : COL_CURVE);
+  }
+
+  // Ambient drifting cyber motes
+  for (let i = 0; i < MOTE_N; i++) {
+    let z = motePos[i * 3 + 2] - rawDt * (1.2 + (i % 5) * 0.45);
+    if (z < -LEN) z = 0;
+    motePos[i * 3 + 2] = z;
+    motePos[i * 3 + 1] += Math.sin(T * 1.1 + i) * rawDt * 0.08;
+  }
+  moteGeo.attributes.position.needsUpdate = true;
+
+  // Update ribbon mesh each frame to keep camera-facing width crisp
+  updateRibbonGeo();
+
+  postPass.uniforms.uTime.value = T;
+  postPass.uniforms.uAb.value = abKick;
+  postPass.uniforms.uFlash.value = flashKick;
+  postPass.uniforms.uFlashCol.value.copy(flashCol);
+
+  composer.render();
+  drawHUD();
+  renderer.render(hudScene, hudCam);
+
+  if (first) { first = false; window.__ready = true; }
+  // Auto DPR scale-down guard if sustained slow frame times
+  fA += rawDt;
+  if (++fN >= 120) {
+    if (fA / fN > 1 / 42 && PR > 1) { PR = Math.max(1, PR - 0.25); resize(); }
+    fA = fN = 0;
+  }
+});
+</script>
+</body>
+</html>
