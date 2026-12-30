@@ -91,15 +91,15 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 78 | portal-gallery | Impossible Monoliths | Zero-FBO hardware stencil-buffered non-Euclidean monolith opening into 4 full 3D worlds (Torii, Reef, Dune, Aurora) | M | shipped (2026-12-30) |
 
 ### 2026-12-30 AI + Three.js Research Refresh (new viral patterns)
-| 79 | wfc-cliff-town | Terracotta Tide | Townscaper-style constraint-solved coastal cliff town builder: click to snap arches, domes, stairs, awnings, lanterns & gulls over sunlit sea | M | todo |
-| 80 | lenia-nca | Self-Healing Coral | Continuous Lenia / Neural Cellular Automata living organism you can slice/damage and watch regenerate itself in 3D | M | todo |
+| 79 | wfc-cliff-town | Terracotta Tide | Townscaper-style constraint-solved coastal cliff town builder: click to snap arches, domes, stairs, awnings, lanterns & gulls over sunlit sea | M | wip (2026-12-30) |
+| 80 | lenia-nca | Self-Healing Coral | Continuous Lenia / Neural Cellular Automata living organism you can slice/damage and watch regenerate itself in 3D | M | wip (2026-12-30) |
 | 81 | biolum-jellyfish | Abyssal Medusae | Translucent pulsing jellyfish with subsurface bell scatter, Verlet tentacles, marine snow & volumetric ocean god-rays | S–M | todo |
 | 82 | ghibli-meadow | Wind Meadow | 100k GPU-instanced wind-rippling grass blades, rolling cloud shadows, wildflowers & cursor parting | S–M | todo |
 | 83 | neural-reef | Neural Abyss | Evolving CTRNN artificial-life reef inside a GPU wave-caustics glass aquarium with clickable live firing Brain X-Ray HUD | M | shipped (2026-12-30) |
 | 84 | ik-strider | Obsidian Strider | Zero-keyframe 3-DOF analytical IK 8-legged biomechanical spider climbing sculpted stone ruins & arches with live IK gait telemetry | M | shipped (2026-12-30) |
 | 85 | ferrofluid-lab | Ferrofluid Studio | 14 KB raymarched SDF magnetic liquid metal: conformal 3D Rosensweig spikes, necking orbiting droplets, thin-film bismuth, dual-pole & mic FFT | S–M | shipped (2026-12-30) |
 | 86 | neural-creatures | Genesis Pool | Live 3D neuroevolution: 32 articulated bioluminescent Fresnel swimmers with real 9→8→3 recurrent neural brains, 3D sightlines & live Neural Cortex HUD | M | shipped (2026-12-30) |
-| 87 | transformer-mind | Glass Mind | Live 3D Transformer inference visualizer (Bycroft-inspired): type prompts to watch tokens, Q·K·V attention arcs, layers & temperature probability spires | M | todo |
+| 87 | transformer-mind | Glass Mind | Live 3D Transformer inference visualizer (Bycroft-inspired): type prompts to watch tokens, Q·K·V attention arcs, layers & temperature probability spires | M | wip (2026-12-30) |
 | 88 | kinetic-orchestra | Kinetic Polyphony | Procedural 3D marble-and-pendulum Euclidean rhythm music machine with physical bounces, WebAudio chimes & live chord evolution | S–M | todo |
 
 ### 2026-12-30 Atelier Beauté Series (Luxury Beauty + Low-Memory Three.js)
@@ -119,3 +119,4 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 100 | neural-abyss | Pelagic Neural Abyss | Bioluminescent deep-sea CTRNN neuroevolution cathedral: translucent obsidian-glass Mantas, Eels & Ctenophores with 6 pulsing dorsal ganglia, holographic sonar lure & live Brain Inspector | M | shipped (2026-12-30) |
 | 101 | ferrofluid-synth | Ferrofluid Sculpture | 15.3 KB raymarched SDF magnetic liquid-metal studio: radially-fanned hexagonal Rosensweig cone forest, magnetic air-gap probe, Obsidian/Mercury/Bismuth/Gold fluids & sub-bass EM synth | S–M | shipped (2026-12-30) |
 | 102 | koi-caustics | Koi & Caustics Sanctuary | GPGPU shallow-water Kyoto Koi pond: 512² Snell-refracted RGB Jacobian caustics, two-pass refractive crystal water, 11 spine-kinematic Koi with 3-lobe & lily-pad shadows, Karesansui raked gravel & moonlit Toro lanterns | M | shipped (2026-12-30) |
+| 103 | koi-sanctuary | Koi Sanctuary | Kyoto temple koi & rain sanctuary: 256² GPU wave-equation refraction, wave-lensed chromatic caustics, 14 Nishikigoi with analytical floor shadows, bamboo shishi-odoshi, floating paper lanterns & 4 moods | M | shipped (2026-12-30) |
