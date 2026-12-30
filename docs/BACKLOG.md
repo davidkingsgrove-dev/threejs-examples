@@ -19,7 +19,7 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 8 | sun-surface | ☄ Living Star | Close-up star: granulation convection shader, limb darkening, prominence loops along magnetic arcs, click to trigger a flare + coronal mass ejection | M | todo |
 | 9 | cymatics | Cymatics Plate | Particles settle to Chladni nodal lines; frequency slider / mic | S | shipped (2026-12-30) |
 | 10 | galaxy-collision | ☄ Galaxy Collision | GPU restricted N-body (Toomre-style): two spiral galaxies merge with tidal tails/bridges; drag to aim the second galaxy, time scrub | M | wip (2026-12-30, main chat) |
-| 11 | voxel-wrecker | Voxel Wrecker | Instanced voxel building, wrecking ball/rockets, debris + falling chunks | M | wip (2026-12-30, main chat) |
+| 11 | voxel-wrecker | Voxel Wrecker | Instanced voxel building, wrecking ball/rockets, debris + falling chunks | M | shipped (2026-12-30) |
 | 12 | gas-giant | ☄ Gas Giant | Jupiter-like flow-advected bands, Great-Red-Spot vortex, particle-shaded rings casting shadows, transiting moons; fly-by camera | M | todo |
 | 13 | seed-planet | Seed Planet Generator | Seeded noise planet, biomes, atmosphere rim, moons | M | todo |
 | 14 | supernova | ☄ Supernova | Star core collapse → flash → volumetric expanding shock shell → Crab-like filament remnant; click to detonate, scrub time | M | todo |
@@ -42,8 +42,8 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 31 | island-god | Island God Game | Hex island reshaped by choice cards | M | todo |
 | 32 | mini-rts | Mini RTS (cut scope) | Select/move units, gather, one bot | L | todo |
 | 33 | scale-zoom | ☄ Ocean Floor → Black Hole | Powers-of-ten scroll journey reusing black-hole / seed-planet / ocean / nebula | L | todo |
-| 34 | shadow-play | Shadow Play | Shadowmatic-style puzzle: rotate a procedurally generated abstract sculpture under a spotlight until its shadow snaps into a recognisable silhouette; seeded levels | S–M | wip (2026-12-30, main chat) |
-| 35 | jelly-lab | Jelly Lab | Soft-body (Verlet + pressure/shape-matching) jelly creatures you poke, squish, fling and stack; wobbly shading, squelch audio | M | wip (2026-12-30, main chat) |
+| 34 | shadow-play | Shadow Play | Shadowmatic-style puzzle: rotate a procedurally generated abstract sculpture under a spotlight until its shadow snaps into a recognisable silhouette; seeded levels | S–M | shipped (2026-12-30) |
+| 35 | jelly-lab | Jelly Lab | Soft-body (Verlet + pressure/shape-matching) jelly creatures you poke, squish, fling and stack; wobbly shading, squelch audio | M | shipped (2026-12-30) |
 | 36 | cloud-sculpt | Volumetric Cloud Playground | Interactive raymarched 3D volumetric cumulus/anvil/sunset clouds: fly through, sculpt/carve with wind & updrafts, paint puffs, sun angle, silver lining & lightning | S–M | wip (2026-12-30, secondary chat) |
 | 37 | water-cycle-river | 🎓 Watershed & River Erosion Lab | Geography GCSE/A-Level dream: living 3D terrain block from peak to sea with live evaporation, relief rainfall, hydraulic erosion (V-valley, waterfall, meanders, oxbow, delta), rainfall/slope/rock/urban sliders & live storm hydrograph | M | wip (2026-12-30, secondary chat) |
 | 38 | plate-tectonics | 🎓 Plate Tectonics & Quake Lab | Geography/Geology GCSE/A-Level: cutaway 3D crust + mantle convection; switch Destructive Subduction, Constructive Ridge, Conservative Transform & Collision; volcanic eruption, fold mountains, P/S seismic waves & seismograph | S–M | wip (2026-12-30, secondary chat) |

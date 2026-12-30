@@ -1,0 +1,1764 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Shadow Play</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0a0808;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;width:100%;height:100%;cursor:grab}
+  canvas:active{cursor:grabbing}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- query params & deterministic PRNG
+const QS = new URLSearchParams(location.search);
+const DEMO = QS.has('demo');
+const SEED_PARAM = QS.get('seed');
+const BASE_SEED = SEED_PARAM !== null ? hashStr(SEED_PARAM) : 20261230;
+function hashStr(s) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function mulberry32(a) {
+  return function () {
+    let t = (a += 0x6D2B79F5);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const PI = Math.PI, TAU = PI * 2;
+
+// ---------- spatial optics constants (shared across spotlight, frustum builder, mask camera & wall decal)
+const SCULPT_Y = 0.52;
+const SCULPT_Z = 0.45;
+const WALL_Z = -4.5;
+const LIGHT_Z = 6.2;
+const DIST_LW = LIGHT_Z - WALL_Z;       // 10.7 m
+const MASK_SPAN = 4.6;                  // 4.6×4.6 m decal & mask frustum on the wall
+const SNAP_IOU = 0.88;
+const FLOOR_Y = -2.42;
+
+// ---------- renderer, scene, camera
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = Math.min(devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#090809');
+scene.fog = new THREE.FogExp2('#0d0a0a', 0.036);
+
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.2, 70);
+
+// restrained gallery environment reflections so foundry bronze gleams cleanly without white blowout
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envTex = pmrem.fromScene(new RoomEnvironment(), 0.08).texture;
+scene.environment = envTex;
+scene.environmentIntensity = 0.14;
+pmrem.dispose();
+
+// ---------- post-processing (crisp high-threshold bloom + moody warm/cool filmic grade + vignette)
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.24, 0.46, 0.94);
+composer.addPass(bloomPass);
+const gradePass = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null },
+    uTime: { value: 0 },
+    uWarm: { value: 0 },
+    uTint: { value: new THREE.Color('#e87c1e') },
+    uSolve: { value: 0 }
+  },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime, uWarm, uSolve;
+    uniform vec3 uTint;
+    varying vec2 vUv;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    void main(){
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      // moody gallery split tone: cool slate-indigo shadows, warm candlelit highlights
+      vec3 shTint = vec3(0.90, 0.93, 1.08);
+      vec3 hiTint = mix(vec3(1.06, 0.99, 0.90), mix(vec3(1.0), uTint * 1.18, 0.22), clamp(uWarm * 0.35 + uSolve * 0.45, 0.0, 1.0));
+      c *= mix(shTint, hiTint, smoothstep(0.06, 0.62, lum));
+      // richer contrast curve
+      c = pow(max(c, 0.0), vec3(1.05));
+      // gallery vignette
+      vec2 q = vUv - 0.5;
+      float v = 1.0 - smoothstep(0.28, 0.90, length(q * vec2(1.04, 1.18)));
+      c *= mix(0.42, 1.0, v);
+      // micro grain prevents banding on dark Venetian plaster under H.264
+      c += (hash(vUv * vec2(1280.0, 720.0) + fract(uTime) * 37.0) - 0.5) * 0.008;
+      gl_FragColor = vec4(max(c, 0.0), 1.0);
+    }`
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- offscreen shadow-mask camera + render targets (IoU + crisp wall outline/flood)
+const maskFov = 2 * Math.atan((MASK_SPAN * 0.5) / DIST_LW) * 180 / Math.PI;
+const maskCam = new THREE.PerspectiveCamera(maskFov, 1, 1.2, DIST_LW + 1.5);
+maskCam.position.set(0, SCULPT_Y, LIGHT_Z);
+maskCam.lookAt(0, SCULPT_Y, WALL_Z);
+maskCam.updateMatrixWorld();
+
+const targetRT = new THREE.WebGLRenderTarget(512, 512, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true, stencilBuffer: false });
+const target64RT = new THREE.WebGLRenderTarget(64, 64, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true, stencilBuffer: false });
+const live64RT = new THREE.WebGLRenderTarget(64, 64, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true, stencilBuffer: false });
+const maskMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
+const targetPx = new Float32Array(64 * 64);
+const targetRaw = new Uint8Array(64 * 64 * 4);
+const liveRaw = new Uint8Array(64 * 64 * 4);
+
+// ---------- procedural textures (domain-warped Venetian plaster, foundry bronze patina, oak floor)
+function makeCanvasTex(w, h, fn, srgb = true, rep = [1, 1]) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  fn(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(rep[0], rep[1]);
+  t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return t;
+}
+function valueNoise2D(seed, grid = 16) {
+  const rng = mulberry32(seed);
+  const g = new Float32Array(grid * grid);
+  for (let i = 0; i < g.length; i++) g[i] = rng();
+  return (u, v) => {
+    const x = ((u % 1) + 1) % 1 * grid;
+    const y = ((v % 1) + 1) % 1 * grid;
+    const x0 = x | 0, y0 = y | 0;
+    const x1 = (x0 + 1) % grid, y1 = (y0 + 1) % grid;
+    const fx = x - x0, fy = y - y0;
+    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    return lerp(lerp(g[y0 * grid + x0], g[y0 * grid + x1], sx), lerp(g[y1 * grid + x0], g[y1 * grid + x1], sx), sy);
+  };
+}
+const pN0 = valueNoise2D(17, 5), pN1 = valueNoise2D(29, 10), pN2 = valueNoise2D(53, 24), pN3 = valueNoise2D(89, 64);
+const plasterColTex = makeCanvasTex(512, 512, (ctx, w, h) => {
+  const img = ctx.createImageData(w, h), d = img.data;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const u = x / w, v = y / h;
+    // silky lime-wash Venetian plaster with subtle natural tonal drift
+    const wx = u + (pN1(u, v) - 0.5) * 0.14;
+    const wy = v + (pN1(u + 0.37, v + 0.51) - 0.5) * 0.14;
+    const wash = pN0(wx, wy) * 0.45 + pN1(wx * 1.3, wy * 1.2) * 0.28 + pN2(wx * 2.0, wy * 1.8) * 0.17 + pN3(u * 2, v * 2) * 0.10;
+    const speck = (pN3(u * 4.1, v * 4.1) - 0.5) * 0.035;
+    const lum = 0.68 + (wash - 0.5) * 0.22 + speck;
+    const i = (y * w + x) * 4;
+    d[i] = clamp(174 * lum, 0, 255);
+    d[i + 1] = clamp(156 * lum, 0, 255);
+    d[i + 2] = clamp(136 * lum, 0, 255);
+    d[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}, true, [2.4, 1.4]);
+
+const plasterBumpTex = makeCanvasTex(512, 512, (ctx, w, h) => {
+  const img = ctx.createImageData(w, h), d = img.data;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const u = x / w, v = y / h;
+    const wx = u + (pN1(u, v) - 0.5) * 0.12;
+    const wy = v + (pN1(u + 0.37, v + 0.51) - 0.5) * 0.12;
+    const n = pN1(wx * 1.5, wy * 1.4) * 0.42 + pN2(wx * 2.3, wy * 2.1) * 0.32 + pN3(u * 3.0, v * 3.0) * 0.26;
+    const g = clamp((n * 255) | 0, 0, 255);
+    const i = (y * w + x) * 4;
+    d[i] = d[i + 1] = d[i + 2] = g; d[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}, false, [2.4, 1.4]);
+
+// Sleek museum brushed-bronze sheen (subtle horizontal grain, NO blotchy salami spotting!)
+function makeBrushedMetalTex(hexBase, hexSheen, seed) {
+  const cA = new THREE.Color(hexBase), cB = new THREE.Color(hexSheen);
+  const r = mulberry32(seed);
+  return makeCanvasTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = hexBase; ctx.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y++) {
+      const k = 0.2 + 0.65 * r();
+      const cr = Math.round(lerp(cA.r, cB.r, k) * 255);
+      const cg = Math.round(lerp(cA.g, cB.g, k) * 255);
+      const cb = Math.round(lerp(cA.b, cB.b, k) * 255);
+      ctx.fillStyle = `rgba(${cr},${cg},${cb},0.22)`;
+      ctx.fillRect(0, y, w, 1);
+    }
+    for (let i = 0; i < 120; i++) {
+      ctx.fillStyle = r() < 0.5 ? 'rgba(255,235,200,0.06)' : 'rgba(25,14,6,0.06)';
+      ctx.fillRect(0, r() * h, w, 1);
+    }
+  }, true, [1, 1]);
+}
+
+const brushedRoughTex = makeCanvasTex(256, 256, (ctx, w, h) => {
+  const r = mulberry32(133);
+  ctx.fillStyle = '#707070'; ctx.fillRect(0, 0, w, h);
+  for (let y = 0; y < h; y++) {
+    const v = (94 + r() * 44) | 0;
+    ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fillRect(0, y, w, 1);
+  }
+}, false, [1, 1]);
+
+const floorTex = makeCanvasTex(512, 512, (ctx, w, h) => {
+  const r = mulberry32(309);
+  ctx.fillStyle = '#1c1512'; ctx.fillRect(0, 0, w, h);
+  const planks = 8, pw = h / planks;
+  for (let p = 0; p < planks; p++) {
+    const shade = 0.80 + r() * 0.34;
+    ctx.fillStyle = `rgb(${(38 * shade) | 0},${(29 * shade) | 0},${(23 * shade) | 0})`;
+    ctx.fillRect(0, p * pw, w, pw - 2);
+    for (let s = 0; s < 35; s++) {
+      ctx.fillStyle = r() < 0.5 ? 'rgba(255,210,165,0.03)' : 'rgba(0,0,0,0.11)';
+      ctx.fillRect(0, p * pw + r() * (pw - 2), w, 1 + r() * 2);
+    }
+    const joint = r() * w;
+    ctx.fillStyle = 'rgba(0,0,0,0.48)'; ctx.fillRect(joint, p * pw, 2, pw);
+  }
+}, true, [5, 5]);
+
+// ---------- sculpture materials (sleek brushed foundry bronze, warm terracotta stoneware, satin antique brass, smoked umber)
+const SCULPT_MATS = [
+  new THREE.MeshStandardMaterial({
+    map: makeBrushedMetalTex('#b37d4c', '#d5a16e', 12),
+    metalness: 0.66, roughness: 0.39,
+    roughnessMap: brushedRoughTex, bumpMap: brushedRoughTex, bumpScale: 0.008,
+    envMapIntensity: 0.58
+  }),
+  new THREE.MeshStandardMaterial({
+    color: '#b07052',
+    metalness: 0.08, roughness: 0.72,
+    bumpMap: plasterBumpTex, bumpScale: 0.012,
+    envMapIntensity: 0.22
+  }),
+  new THREE.MeshStandardMaterial({
+    map: makeBrushedMetalTex('#c89f5c', '#e6c585', 77),
+    metalness: 0.74, roughness: 0.34,
+    roughnessMap: brushedRoughTex, bumpMap: brushedRoughTex, bumpScale: 0.007,
+    envMapIntensity: 0.68
+  }),
+  new THREE.MeshStandardMaterial({
+    color: '#6b5340',
+    metalness: 0.38, roughness: 0.50,
+    bumpMap: brushedRoughTex, bumpScale: 0.008,
+    envMapIntensity: 0.38
+  })
+];
+
+// ---------- enclosed gallery architecture (zero dead voids, no bisector pilaster behind sculpture!)
+const roomGrp = new THREE.Group();
+scene.add(roomGrp);
+
+    // keep recessed brass inlay completely outside wall view when wall is wide
+const wallMat = new THREE.MeshStandardMaterial({
+  map: plasterColTex,
+  bumpMap: plasterBumpTex,
+  bumpScale: 0.022,
+  roughness: 0.94,
+  metalness: 0.02,
+  envMapIntensity: 0.04
+});
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(32, 16), wallMat);
+wall.position.set(0, 2.0, WALL_Z);
+wall.receiveShadow = true;
+roomGrp.add(wall);
+
+// subtle returning side gallery walls so frame left & right feel like an enclosed dark museum chamber
+const sideWallL = new THREE.Mesh(new THREE.PlaneGeometry(18, 16).rotateY(PI / 2), wallMat);
+sideWallL.position.set(-9.0, 2.0, 4.5);
+sideWallL.receiveShadow = true;
+roomGrp.add(sideWallL);
+
+const sideWallR = new THREE.Mesh(new THREE.PlaneGeometry(18, 16).rotateY(-PI / 2), wallMat);
+sideWallR.position.set(10.5, 2.0, 4.5);
+roomGrp.add(sideWallR);
+
+// Subtle museum shadow-gap baseboard + hairline brass datum strip
+const trimMat = new THREE.MeshStandardMaterial({ color: '#171210', roughness: 0.85, metalness: 0.08 });
+const baseTrim = new THREE.Mesh(new THREE.BoxGeometry(32, 0.24, 0.14), trimMat);
+baseTrim.position.set(0, FLOOR_Y + 0.12, WALL_Z + 0.05);
+roomGrp.add(baseTrim);
+
+const brassMat = new THREE.MeshStandardMaterial({ color: '#9c7848', metalness: 0.72, roughness: 0.42, envMapIntensity: 0.35 });
+const wallLip = new THREE.Mesh(new THREE.BoxGeometry(32, 0.04, 0.18), brassMat);
+wallLip.position.set(0, FLOOR_Y + 0.25, WALL_Z + 0.07);
+roomGrp.add(wallLip);
+
+// Keep recessed brass wall frame wide outside the composition so nothing cuts behind the sculpture
+for (const side of [-1, 1]) {
+  const inlay = new THREE.Mesh(new THREE.BoxGeometry(0.025, 10.0, 0.025), brassMat);
+  inlay.position.set(side * 7.6, 1.4, WALL_Z + 0.02);
+  roomGrp.add(inlay);
+}
+
+// real engraved brass museum wall plaque underneath the shadow (updated per level!)
+const plaqueCanvas = document.createElement('canvas');
+plaqueCanvas.width = 512; plaqueCanvas.height = 128;
+const plaqueCtx = plaqueCanvas.getContext('2d');
+const plaqueTex = new THREE.CanvasTexture(plaqueCanvas);
+plaqueTex.colorSpace = THREE.SRGBColorSpace;
+function updatePlaque(num, name, revealed) {
+  const g = plaqueCtx;
+  const grad = g.createLinearGradient(0, 0, 512, 128);
+  grad.addColorStop(0, '#2a2018'); grad.addColorStop(0.5, '#3b2d20'); grad.addColorStop(1, '#241b14');
+  g.fillStyle = grad; g.fillRect(0, 0, 512, 128);
+  g.strokeStyle = 'rgba(208,168,104,0.68)'; g.lineWidth = 4; g.strokeRect(10, 10, 492, 108);
+  g.strokeStyle = 'rgba(208,168,104,0.28)'; g.lineWidth = 1.5; g.strokeRect(18, 18, 476, 92);
+  // brass corner screws
+  for (const [cx, cy] of [[24, 24], [488, 24], [24, 104], [488, 104]]) {
+    g.fillStyle = '#c89f5c'; g.beginPath(); g.arc(cx, cy, 4.5, 0, TAU); g.fill();
+  }
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = 'rgba(222,190,136,0.72)';
+  g.font = '500 20px "Segoe UI", system-ui, sans-serif';
+  if ('letterSpacing' in g) g.letterSpacing = '0.25em';
+  g.fillText(`EXHIBIT  ${String(num).padStart(2, '0')}`, 256, revealed ? 46 : 64);
+  if (revealed) {
+    g.fillStyle = '#f8e6be';
+    g.font = '400 32px Georgia, serif';
+    if ('letterSpacing' in g) g.letterSpacing = '0.18em';
+    g.fillText(name, 256, 84);
+  }
+  if ('letterSpacing' in g) g.letterSpacing = '0px';
+  plaqueTex.needsUpdate = true;
+}
+const plaque = new THREE.Mesh(
+  new THREE.BoxGeometry(1.38, 0.34, 0.03),
+  new THREE.MeshStandardMaterial({ map: plaqueTex, roughness: 0.48, metalness: 0.38, emissive: '#3a2916', emissiveIntensity: 0.25 })
+);
+plaque.position.set(0, -1.72, WALL_Z + 0.025);
+roomGrp.add(plaque);
+
+// warm dark oak gallery floor
+const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.65, metalness: 0.06, envMapIntensity: 0.10 });
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(34, 24).rotateX(-PI / 2), floorMat);
+floor.position.set(0, FLOOR_Y, 1.5);
+floor.receiveShadow = true;
+roomGrp.add(floor);
+
+// ---------- lighting (dramatic single key spotlight + sculpture-only soft fill keeping wall shadow velvety!)
+const spotTarget = new THREE.Object3D();
+spotTarget.position.set(0, SCULPT_Y, WALL_Z);
+scene.add(spotTarget);
+
+const spotLight = new THREE.SpotLight('#ffe4bc', 135, 24, 0.32, 0.64, 1.38);
+spotLight.position.set(0, SCULPT_Y, LIGHT_Z);
+spotLight.target = spotTarget;
+spotLight.castShadow = true;
+spotLight.shadow.mapSize.set(2048, 2048);
+spotLight.shadow.camera.near = 3.2;
+spotLight.shadow.camera.far = 13.5;
+spotLight.shadow.camera.fov = 36;
+spotLight.shadow.bias = -0.00028;
+spotLight.shadow.normalBias = 0.012;
+spotLight.shadow.radius = 2.6;
+scene.add(spotLight);
+
+// Soft sculpture-only lights (distance cuts off cleanly before reaching WALL_Z = -4.5!)
+const sculptRimCool = new THREE.PointLight('#74a8e8', 24, 4.7, 1.6);
+sculptRimCool.position.set(-2.5, SCULPT_Y + 1.6, SCULPT_Z - 1.0);
+scene.add(sculptRimCool);
+
+const sculptKeyWarm = new THREE.PointLight('#ffd096', 20, 4.4, 1.65);
+sculptKeyWarm.position.set(2.5, SCULPT_Y + 1.3, SCULPT_Z + 1.9);
+scene.add(sculptKeyWarm);
+
+const sculptBounce = new THREE.PointLight('#cf8348', 13, 4.0, 1.7);
+sculptBounce.position.set(0.3, FLOOR_Y + 0.9, SCULPT_Z + 0.4);
+scene.add(sculptBounce);
+
+// whisper-low ambient hemisphere so shadows drop deep velvet umber
+const hemi = new THREE.HemisphereLight('#5c6e8f', '#382519', 0.14);
+scene.add(hemi);
+
+// ---------- wall silhouette overlay (crisp chalk outline + proximity aura + RICH JEWEL stained-glass solve flood!)
+const decalUniforms = {
+  tMask: { value: targetRT.texture },
+  uTime: { value: 0 },
+  uMatch: { value: 0 },
+  uSolve: { value: 0 },
+  uHint: { value: 0 },
+  uOutlineOn: { value: 1 },
+  uTint: { value: new THREE.Color('#c85a08') },
+  uTint2: { value: new THREE.Color('#ffb838') },
+  uFade: { value: 1 }
+};
+const wallDecal = new THREE.Mesh(
+  new THREE.PlaneGeometry(MASK_SPAN, MASK_SPAN),
+  new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: decalUniforms,
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `
+      uniform sampler2D tMask;
+      uniform float uTime, uMatch, uSolve, uHint, uOutlineOn, uFade;
+      uniform vec3 uTint, uTint2;
+      varying vec2 vUv;
+
+      float samp(vec2 uv){ return texture2D(tMask, uv).r; }
+      void main(){
+        float m = samp(vUv);
+        float px = 1.0 / 512.0;
+        float e1 = 0.0, outer = 0.0, inner = 0.0;
+        for (int i = 0; i < 8; i++) {
+          float a = float(i) * 0.785398;
+          vec2 d = vec2(cos(a), sin(a));
+          float sNear = samp(vUv + d * px * 2.2);
+          float sMid  = samp(vUv + d * px * 7.5);
+          float sFar  = samp(vUv + d * px * 20.0);
+          e1 += abs(m - sNear);
+          outer = max(outer, max(sMid, sFar * 0.65));
+          inner += sNear * 0.55 + sMid * 0.45;
+        }
+        float outline = smoothstep(0.14, 0.56, e1 * 0.46);
+        float halo = smoothstep(0.06, 0.92, outer) * (1.0 - m);
+        float softEdge = smoothstep(0.26, 0.70, m);
+        // stained-glass backlit gradient: darker saturated rim + bright molten jewel center + fine inner filigree edge
+        float innerEdge = softEdge * (1.0 - smoothstep(0.84, 0.99, inner / 8.0));
+
+        float prox = smoothstep(0.50, 0.88, uMatch);
+        float pulse = 0.86 + 0.14 * sin(uTime * (2.2 + prox * 3.5));
+
+        // 1) delicate museum chalk outline (toggleable via O, warms strongly on H hint / proximity)
+        float chalkStr = uOutlineOn * (0.20 + uHint * 0.58 + prox * 0.36) * (1.0 - uSolve * 0.88);
+        vec3 chalkCol = mix(vec3(0.92, 0.84, 0.70), uTint2, prox * 0.72 + uHint * 0.52);
+
+        // 2) warm breathing proximity halo behind target silhouette
+        float auraStr = (prox * 0.30 + uHint * 0.22) * pulse * (1.0 - uSolve * 0.35);
+
+        // 3) RICH SATURATED stained-glass jewel flood (zero milky white blowout!)
+        vec2 cUv = (vUv - 0.5) * 2.0;
+        float sweep = 0.5 + 0.5 * sin(cUv.y * 2.8 + cUv.x * 1.6 - uTime * 1.7);
+        float radial = clamp(1.0 - length(cUv * vec2(0.95, 1.05)) * 0.52, 0.0, 1.0);
+        // deep saturated jewel body -> warm glowing core -> crisp luminous gilded contour rim
+        vec3 jewelDeep = uTint * 0.86;
+        vec3 jewelCore = mix(uTint, uTint2, 0.68);
+        vec3 floodCol = mix(jewelDeep, jewelCore, smoothstep(0.15, 0.92, 0.42 * sweep + 0.58 * radial));
+        // bright glowing inner bevel highlight right along the silhouette boundary
+        floodCol = mix(floodCol, uTint2 * 1.25, innerEdge * 0.82);
+
+        // expanding golden reveal wave right at snap
+        float ringR = length(cUv) - uSolve * 1.65;
+        float wave = exp(-ringR * ringR * 26.0) * sin(uSolve * 3.14159) * 0.55;
+
+        // broad saturated backlit halo on the plaster around the solved figure
+        float solveHalo = halo * uSolve * 0.52 * (0.94 + 0.06 * sin(uTime * 2.8));
+
+        // normal-blend jewel flood directly OVER the dark shadow for dramatic saturated contrast!
+        vec3 col = mix(chalkCol * chalkStr * outline, floodCol, softEdge * uSolve * 0.94);
+        col += mix(uTint, uTint2, 0.45) * halo * (auraStr + solveHalo);
+        col += uTint2 * wave;
+        // crisp gilded rim line after flood settles
+        col += uTint2 * outline * uSolve * 0.48;
+
+        float alpha = clamp(outline * chalkStr + halo * (auraStr + solveHalo) * 0.82 + softEdge * uSolve * 0.96 + outline * uSolve * 0.35 + wave * 0.6, 0.0, 1.0) * uFade;
+        gl_FragColor = vec4(col, alpha);
+      }`
+  })
+);
+wallDecal.position.set(0, SCULPT_Y, WALL_Z + 0.009);
+wallDecal.renderOrder = 2;
+scene.add(wallDecal);
+
+// ---------- volumetric spotlight cone (sculpted diagonal god-rays sweeping cleanly from source onto wall)
+const coneUniforms = {
+  uTime: { value: 0 },
+  uColor: { value: new THREE.Color('#ffd394') },
+  uGain: { value: 1.0 }
+};
+function makeCone(rNear, rFar, len, opacity, rayAmp = 0.25) {
+  const geo = new THREE.CylinderGeometry(rNear, rFar, len, 48, 1, true);
+  geo.rotateX(PI / 2);
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.FrontSide,
+    uniforms: {
+      uTime: coneUniforms.uTime,
+      uColor: coneUniforms.uColor,
+      uGain: coneUniforms.uGain,
+      uOp: { value: opacity },
+      uRay: { value: rayAmp }
+    },
+    vertexShader: `
+      varying vec2 vUv; varying vec3 vN, vV;
+      void main(){
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform float uTime, uGain, uOp, uRay;
+      uniform vec3 uColor;
+      varying vec2 vUv; varying vec3 vN, vV;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vn(vec2 p){
+        vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+        return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y);
+      }
+      void main(){
+        float ndv = pow(abs(dot(normalize(vN), normalize(vV))), 1.55);
+        float axial = mix(0.24, 1.0, smoothstep(0.0, 0.90, vUv.y));
+        float wallFade = smoothstep(0.0, 0.14, vUv.y);
+        float lampFade = smoothstep(1.0, 0.88, vUv.y);
+        // dramatic drifting volumetric shafts
+        float ray1 = vn(vec2(vUv.x * 16.0 + uTime * 0.03, vUv.y * 1.4 - uTime * 0.05));
+        float ray2 = vn(vec2(vUv.x * 7.0 - uTime * 0.02, vUv.y * 2.8));
+        float shafts = mix(1.0, 0.52 + 0.48 * ray1 * 0.7 + 0.30 * ray2, uRay);
+        float a = ndv * axial * wallFade * lampFade * shafts * uOp * uGain;
+        gl_FragColor = vec4(uColor * a, a);
+      }`
+  });
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(0, SCULPT_Y, (LIGHT_Z + WALL_Z) * 0.5);
+  m.renderOrder = 3;
+  return m;
+}
+const coneOuter = makeCone(0.28, 3.28, DIST_LW - 0.12, 0.23, 0.72);
+const coneInner = makeCone(0.14, 1.82, DIST_LW - 0.22, 0.17, 0.44);
+scene.add(coneOuter, coneInner);
+
+// ---------- floating sunlit dust motes (concentrated strictly inside the dramatic spotlight cone!)
+const DUST_N = 210;
+const dustPos = new Float32Array(DUST_N * 3);
+const dustSeed = new Float32Array(DUST_N * 3);
+{
+  const r = mulberry32(991);
+  for (let i = 0; i < DUST_N; i++) {
+    const z = lerp(WALL_Z + 0.4, LIGHT_Z - 1.5, r());
+    const frac = (LIGHT_Z - z) / DIST_LW;
+    const maxR = lerp(0.45, 2.75, frac);
+    const ang = r() * TAU, rad = Math.sqrt(r()) * maxR;
+    dustPos[i * 3] = Math.cos(ang) * rad;
+    dustPos[i * 3 + 1] = SCULPT_Y + Math.sin(ang) * rad * 0.88;
+    dustPos[i * 3 + 2] = z;
+    dustSeed[i * 3] = r();
+    dustSeed[i * 3 + 1] = 0.60 + r() * 1.1;
+    dustSeed[i * 3 + 2] = r() * TAU;
+  }
+}
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+dustGeo.setAttribute('aSeed', new THREE.BufferAttribute(dustSeed, 3));
+const dustUniforms = {
+  uTime: { value: 0 },
+  uPR: { value: PR },
+  uColor: { value: new THREE.Color('#ffdf9e') },
+  uBoost: { value: 0 }
+};
+const dustPts = new THREE.Points(dustGeo, new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: dustUniforms,
+  vertexShader: `
+    attribute vec3 aSeed;
+    uniform float uTime, uPR, uBoost;
+    varying float vBeam, vTw;
+    void main(){
+      vec3 p = position;
+      p.x += sin(uTime * (0.28 + aSeed.x * 0.22) + aSeed.z) * 0.20;
+      p.y += cos(uTime * (0.22 + aSeed.x * 0.18) + aSeed.z * 1.7) * 0.16;
+      p.z += sin(uTime * 0.16 + aSeed.x * 6.283) * 0.12;
+      float frac = clamp((${LIGHT_Z.toFixed(2)} - p.z) / ${DIST_LW.toFixed(2)}, 0.0, 1.0);
+      float coneR = mix(0.24, 3.05, frac);
+      float rad = length(vec2(p.x, p.y - ${SCULPT_Y.toFixed(2)}));
+      vBeam = smoothstep(coneR * 1.1, coneR * 0.25, rad) * smoothstep(0.08, 0.26, frac);
+      vTw = 0.60 + 0.40 * sin(uTime * (1.3 + aSeed.x * 2.4) + aSeed.z * 3.0);
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_Position = projectionMatrix * mv;
+      // crisp bokeh size surviving H.264 without snowing up the foreground floor
+      gl_PointSize = clamp((3.6 + aSeed.y * 4.4) * (1.0 + uBoost * 0.25) * uPR * (6.2 / -mv.z), 1.5, 13.0);
+    }`,
+  fragmentShader: `
+    uniform vec3 uColor;
+    uniform float uBoost;
+    varying float vBeam, vTw;
+    void main(){
+      float d = length(gl_PointCoord - 0.5);
+      if (d > 0.5) discard;
+      float g = pow(1.0 - d * 2.0, 2.2);
+      float a = g * vBeam * 0.72 * vTw * (1.0 + uBoost * 0.35);
+      gl_FragColor = vec4(uColor * a, a);
+    }`
+}));
+dustPts.renderOrder = 4;
+scene.add(dustPts);
+
+// ---------- celebratory solve embers rising off the glowing silhouette
+const EMB_N = 96;
+const embPos = new Float32Array(EMB_N * 3);
+const embVel = new Float32Array(EMB_N * 3);
+const embLife = new Float32Array(EMB_N);
+const embSize = new Float32Array(EMB_N);
+const embGeo = new THREE.BufferGeometry();
+embGeo.setAttribute('position', new THREE.BufferAttribute(embPos, 3));
+embGeo.setAttribute('aLife', new THREE.BufferAttribute(embLife, 1));
+embGeo.setAttribute('aSize', new THREE.BufferAttribute(embSize, 1));
+const embUniforms = { uPR: { value: PR }, uColor: { value: new THREE.Color('#ffbe4a') } };
+const embPts = new THREE.Points(embGeo, new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: embUniforms,
+  vertexShader: `
+    attribute float aLife, aSize;
+    uniform float uPR;
+    varying float vL;
+    void main(){
+      vL = aLife;
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * mv;
+      gl_PointSize = aLife > 0.001 ? clamp(aSize * uPR * (9.0 / -mv.z), 2.5, 20.0) : 0.0;
+    }`,
+  fragmentShader: `
+    uniform vec3 uColor;
+    varying float vL;
+    void main(){
+      if (vL <= 0.001) discard;
+      float d = length(gl_PointCoord - 0.5);
+      if (d > 0.5) discard;
+      float g = pow(1.0 - d * 2.0, 1.8);
+      float a = g * sin(clamp(vL, 0.0, 1.0) * 3.14159) * 1.1;
+      gl_FragColor = vec4(uColor * a, a);
+    }`
+}));
+embPts.renderOrder = 5;
+scene.add(embPts);
+
+function spawnSolveEmbers(colHex) {
+  embUniforms.uColor.value.set(colHex);
+  const r = mulberry32((Date.now() & 0xffff) ^ 0x55aa);
+  const lit = [];
+  for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+    if (targetPx[y * 64 + x] > 0.5) lit.push([x, y]);
+  }
+  for (let i = 0; i < EMB_N; i++) {
+    const p = lit.length ? lit[(r() * lit.length) | 0] : [32, 32];
+    embPos[i * 3] = (p[0] / 63 - 0.5) * MASK_SPAN + (r() - 0.5) * 0.10;
+    embPos[i * 3 + 1] = SCULPT_Y + (p[1] / 63 - 0.5) * MASK_SPAN + (r() - 0.5) * 0.10;
+    embPos[i * 3 + 2] = WALL_Z + 0.08 + r() * 0.55;
+    embVel[i * 3] = (r() - 0.5) * 0.72;
+    embVel[i * 3 + 1] = 0.45 + r() * 1.25;
+    embVel[i * 3 + 2] = 0.22 + r() * 0.95;
+    embLife[i] = 0.65 + r() * 0.35;
+    embSize[i] = 4.2 + r() * 7.8;
+  }
+  embGeo.attributes.position.needsUpdate = true;
+  embGeo.attributes.aLife.needsUpdate = true;
+  embGeo.attributes.aSize.needsUpdate = true;
+}
+
+// ---------- shape & frustum-extrusion geometry helpers
+function catmullShape(pts, closed = true, samples = 52, holePts = null) {
+  const vecs = pts.map(p => new THREE.Vector2(p[0], p[1]));
+  const c = new THREE.SplineCurve(closed ? [...vecs, vecs[0]] : vecs);
+  const sh = new THREE.Shape(c.getPoints(samples));
+  if (holePts) {
+    for (const hp of holePts) {
+      const hv = hp.map(p => new THREE.Vector2(p[0], p[1]));
+      sh.holes.push(new THREE.Path(new THREE.SplineCurve([...hv, hv[0]]).getPoints(28)));
+    }
+  }
+  return sh;
+}
+function polyShape(pts, holePts = null) {
+  const sh = new THREE.Shape();
+  sh.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) sh.lineTo(pts[i][0], pts[i][1]);
+  sh.closePath();
+  if (holePts) {
+    for (const hp of holePts) {
+      const h = new THREE.Path();
+      h.moveTo(hp[0][0], hp[0][1]);
+      for (let i = 1; i < hp.length; i++) h.lineTo(hp[i][0], hp[i][1]);
+      h.closePath();
+      sh.holes.push(h);
+    }
+  }
+  return sh;
+}
+function ellipseShape(cx, cy, rx, ry, rot = 0, segs = 36, hole = null) {
+  const pts = [];
+  const cs = Math.cos(rot), sn = Math.sin(rot);
+  for (let i = 0; i < segs; i++) {
+    const a = i / segs * TAU;
+    const lx = Math.cos(a) * rx, ly = Math.sin(a) * ry;
+    pts.push([cx + lx * cs - ly * sn, cy + lx * sn + ly * cs]);
+  }
+  return polyShape(pts, hole);
+}
+function transformShape(sh, rot = 0, tx = 0, ty = 0, sc = 1) {
+  const cs = Math.cos(rot), sn = Math.sin(rot);
+  const xform = p => new THREE.Vector2((p.x * cs - p.y * sn) * sc + tx, (p.x * sn + p.y * cs) * sc + ty);
+  const out = new THREE.Shape(sh.getPoints(42).map(xform));
+  for (const h of sh.holes) out.holes.push(new THREE.Path(h.getPoints(28).map(xform)));
+  return out;
+}
+
+// Extrude a 2D wall-space silhouette piece and warp vertices along the spotlight frustum rays!
+function frustumExtrude(shape, zLocal, thick, bevel = 0.018, matIdx = 0) {
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thick,
+    bevelEnabled: bevel > 0,
+    bevelThickness: bevel * 1.35,
+    bevelSize: bevel,
+    bevelSegments: 2,
+    curveSegments: 20
+  });
+  geo.translate(0, 0, -thick * 0.5);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const zLoc = zLocal + pos.getZ(i);
+    const zWorld = SCULPT_Z + zLoc;
+    const k = (LIGHT_Z - zWorld) / DIST_LW;
+    pos.setXYZ(i, pos.getX(i) * k, pos.getY(i) * k, zLoc);
+  }
+  geo.computeVertexNormals();
+  const m = new THREE.Mesh(geo, SCULPT_MATS[matIdx % SCULPT_MATS.length]);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  return m;
+}
+
+// ---------- 7 crisp, unmistakable procedural silhouettes with RICH SATURATED jewel-tone palettes
+const LEVELS = [
+  {
+    id: 'rabbit',
+    name: 'RABBIT',
+    tint: '#c95c0c',   // rich molten copper-amber
+    tint2: '#ffbe45',  // warm saffron gold rim
+    chord: [293.66, 369.99, 440.0, 587.33, 739.99],
+    build() {
+      return [
+        { sh: ellipseShape(-0.26, -0.44, 0.72, 0.56, 0.22, 36), t: 0.42, mat: 0 },
+        { sh: ellipseShape(0.24, -0.08, 0.46, 0.58, -0.35, 32), t: 0.34, mat: 1 },
+        { sh: catmullShape([[-0.82,-0.92],[0.02,-1.04],[0.78,-0.99],[0.86,-0.80],[0.54,-0.62],[-0.15,-0.64],[-0.72,-0.68]], true, 40), t: 0.26, mat: 2 },
+        { sh: catmullShape([[0.05,0.42],[0.26,0.72],[0.62,0.70],[0.94,0.48],[0.98,0.32],[0.74,0.12],[0.38,0.02],[0.06,0.16]], true, 40), t: 0.36, mat: 2 },
+        { sh: catmullShape([[0.18,0.58],[0.04,1.02],[-0.08,1.42],[0.08,1.50],[0.28,1.22],[0.38,0.70]], true, 36), t: 0.20, mat: 0 },
+        { sh: catmullShape([[0.02,0.56],[-0.26,0.92],[-0.62,1.26],[-0.72,1.16],[-0.48,0.78],[-0.12,0.46]], true, 36), t: 0.22, mat: 3 },
+        { sh: ellipseShape(-0.98, -0.60, 0.26, 0.24, 0, 26), t: 0.30, mat: 2 },
+        { sh: ellipseShape(-0.18, -0.40, 0.44, 0.32, 0.1, 24), t: 0.24, mat: 3 }
+      ];
+    }
+  },
+  {
+    id: 'bird',
+    name: 'FLYING BIRD',
+    tint: '#0c59b8',   // deep luminous cobalt-sapphire
+    tint2: '#55d1ff',  // glowing cerulean rim
+    chord: [261.63, 329.63, 392.0, 493.88, 659.25],
+    build() {
+      return [
+        { sh: catmullShape([[-0.98,-0.32],[-0.35,0.08],[0.38,0.28],[0.92,0.28],[0.76,0.02],[0.18,-0.24],[-0.52,-0.40]], true, 40), t: 0.36, mat: 1 },
+        { sh: catmullShape([[0.64,0.18],[0.92,0.44],[1.16,0.42],[1.48,0.34],[1.14,0.22],[0.98,0.06],[0.62,0.04]], true, 34), t: 0.26, mat: 2 },
+        { sh: catmullShape([[-0.32,0.06],[-0.56,0.58],[-0.82,1.16],[-0.62,1.44],[-0.26,1.18],[0.02,0.92],[0.26,0.68],[0.34,0.22]], true, 48), t: 0.20, mat: 0 },
+        { sh: polyShape([[-0.82,1.16],[-1.16,1.38],[-0.74,0.96],[-0.52,0.88]]), t: 0.16, mat: 2 },
+        { sh: catmullShape([[-0.08,-0.12],[0.26,-0.56],[0.66,-1.10],[0.42,-1.22],[0.04,-0.88],[-0.32,-0.36]], true, 40), t: 0.20, mat: 3 },
+        { sh: polyShape([[-0.84,-0.28],[-1.52,-0.22],[-1.18,-0.44],[-0.76,-0.38]]), t: 0.18, mat: 2 },
+        { sh: polyShape([[-0.82,-0.34],[-1.32,-0.88],[-0.96,-0.58],[-0.62,-0.38]]), t: 0.18, mat: 0 },
+        { sh: ellipseShape(0.05, 0.04, 0.34, 0.18, 0.28, 24), t: 0.44, mat: 2 }
+      ];
+    }
+  },
+  {
+    id: 'teapot',
+    name: 'TEAPOT',
+    tint: '#0c7d72',   // deep museum teal-jade
+    tint2: '#4ff2dc',  // luminous aquamarine rim
+    chord: [220.0, 261.63, 329.63, 392.0, 523.25],
+    build() {
+      const handleOuter = [[-0.58,0.44],[-1.12,0.62],[-1.46,0.22],[-1.36,-0.36],[-0.98,-0.68],[-0.58,-0.56],[-0.58,-0.36],[-0.90,-0.44],[-1.14,-0.20],[-1.18,0.18],[-0.96,0.38],[-0.58,0.24]];
+      return [
+        { sh: ellipseShape(0.0, -0.18, 0.84, 0.68, 0, 44), t: 0.46, mat: 0 },
+        { sh: polyShape([[-0.56,0.38],[0.56,0.38],[0.46,0.52],[-0.46,0.52]]), t: 0.32, mat: 2 },
+        { sh: polyShape([[-0.46,-0.74],[0.46,-0.74],[0.62,-1.00],[-0.62,-1.00]]), t: 0.34, mat: 3 },
+        { sh: catmullShape([[-0.52,0.50],[-0.34,0.78],[0.0,0.88],[0.34,0.78],[0.52,0.50]], true, 34), t: 0.28, mat: 1 },
+        { sh: ellipseShape(0.0, 0.99, 0.16, 0.16, 0, 24), t: 0.24, mat: 2 },
+        { sh: catmullShape([[0.64,-0.46],[1.06,-0.24],[1.24,0.28],[1.50,0.56],[1.32,0.64],[1.02,0.40],[0.90,-0.02],[0.66,0.06]], true, 42), t: 0.24, mat: 2 },
+        { sh: polyShape(handleOuter), t: 0.22, mat: 1 },
+        { sh: ellipseShape(0.0, -0.18, 0.50, 0.36, 0, 28), t: 0.26, mat: 3 }
+      ];
+    }
+  },
+  {
+    id: 'key',
+    name: 'VINTAGE KEY',
+    tint: '#187c45',   // rich emerald verdigris
+    tint2: '#63f29a',  // bright mint-jade rim
+    chord: [246.94, 329.63, 392.0, 493.88, 659.25],
+    build() {
+      const rot = 0.56;
+      const bowHole = [];
+      for (let i = 0; i < 20; i++) {
+        const a = i / 20 * TAU;
+        bowHole.push([-0.92 + Math.cos(a) * 0.25, Math.sin(a) * 0.25]);
+      }
+      const bow = transformShape(ellipseShape(-0.92, 0.0, 0.56, 0.52, 0, 36, [bowHole]), rot);
+      const lobeTop = transformShape(ellipseShape(-0.92, 0.44, 0.20, 0.16, 0, 22), rot);
+      const lobeBot = transformShape(ellipseShape(-0.92, -0.44, 0.20, 0.16, 0, 22), rot);
+      const collar = transformShape(polyShape([[-0.40,-0.24],[-0.26,-0.24],[-0.26,0.24],[-0.40,0.24]]), rot);
+      const collar2 = transformShape(polyShape([[-0.18,-0.17],[-0.08,-0.17],[-0.08,0.17],[-0.18,0.17]]), rot);
+      const shaft = transformShape(polyShape([[-0.30,-0.11],[1.42,-0.11],[1.42,0.11],[-0.30,0.11]]), rot);
+      const tip = transformShape(ellipseShape(1.44, 0.0, 0.14, 0.14, 0, 20), rot);
+      const bit = transformShape(polyShape([
+        [0.72,-0.09],[1.26,-0.09],[1.26,-0.68],[1.08,-0.68],[1.08,-0.38],
+        [0.98,-0.38],[0.98,-0.56],[0.86,-0.56],[0.86,-0.36],[0.72,-0.36]
+      ]), rot);
+      return [
+        { sh: bow, t: 0.30, mat: 2 },
+        { sh: lobeTop, t: 0.22, mat: 0 },
+        { sh: lobeBot, t: 0.22, mat: 0 },
+        { sh: collar, t: 0.34, mat: 1 },
+        { sh: collar2, t: 0.26, mat: 2 },
+        { sh: shaft, t: 0.24, mat: 0 },
+        { sh: tip, t: 0.26, mat: 2 },
+        { sh: bit, t: 0.28, mat: 3 }
+      ];
+    }
+  },
+  {
+    id: 'cat',
+    name: 'SITTING CAT',
+    tint: '#7828b5',   // royal amethyst violet
+    tint2: '#eb8fff',  // luminous orchid-rose rim
+    chord: [277.18, 329.63, 415.30, 523.25, 659.25],
+    build() {
+      return [
+        { sh: catmullShape([[-0.60,-1.04],[-0.62,-0.44],[-0.42,0.16],[0.02,0.52],[0.38,0.42],[0.46,-0.08],[0.48,-0.74],[0.54,-1.08],[-0.10,-1.12]], true, 52), t: 0.40, mat: 0 },
+        { sh: ellipseShape(-0.24, -0.60, 0.46, 0.50, -0.15, 32), t: 0.32, mat: 3 },
+        { sh: polyShape([[0.22,-1.10],[0.68,-1.10],[0.70,-0.92],[0.24,-0.90]]), t: 0.26, mat: 1 },
+        { sh: catmullShape([[0.02,0.44],[-0.02,0.78],[0.24,0.98],[0.54,0.88],[0.70,0.68],[0.58,0.46],[0.26,0.34]], true, 36), t: 0.34, mat: 2 },
+        { sh: polyShape([[0.02,0.74],[0.02,1.32],[0.26,0.94]]), t: 0.22, mat: 0 },
+        { sh: polyShape([[0.28,0.92],[0.48,1.30],[0.54,0.84]]), t: 0.22, mat: 2 },
+        { sh: catmullShape([[-0.52,-1.04],[-1.06,-0.82],[-1.32,-0.24],[-1.24,0.42],[-0.96,0.88],[-0.80,0.78],[-1.02,0.38],[-1.08,-0.20],[-0.86,-0.66],[-0.46,-0.82]], true, 52), t: 0.20, mat: 1 },
+        { sh: ellipseShape(0.18, -0.02, 0.22, 0.36, -0.12, 24), t: 0.26, mat: 2 }
+      ];
+    }
+  },
+  {
+    id: 'rocket',
+    name: 'ROCKET',
+    tint: '#b8321c',   // blazing vermilion-coral
+    tint2: '#ffa84a',  // fiery solar rim
+    chord: [220.0, 293.66, 369.99, 440.0, 587.33],
+    build() {
+      const rot = -0.52;
+      const porthole = [];
+      for (let i = 0; i < 24; i++) {
+        const a = i / 24 * TAU;
+        porthole.push([Math.cos(a) * 0.16, 0.26 + Math.sin(a) * 0.16]);
+      }
+      const body = transformShape(catmullShape([[0.0,1.26],[0.26,0.86],[0.42,0.22],[0.38,-0.46],[0.26,-0.74],[-0.26,-0.74],[-0.38,-0.46],[-0.42,0.22],[-0.26,0.86]], true, 48, [porthole]), rot);
+      const finL = transformShape(catmullShape([[-0.34,-0.16],[-0.76,-0.52],[-0.80,-0.98],[-0.34,-0.70]], true, 26), rot);
+      const finR = transformShape(catmullShape([[0.34,-0.16],[0.76,-0.52],[0.80,-0.98],[0.34,-0.70]], true, 26), rot);
+      const nozzle = transformShape(polyShape([[-0.22,-0.70],[0.22,-0.70],[0.30,-0.88],[-0.30,-0.88]]), rot);
+      const flame = transformShape(catmullShape([[-0.22,-0.86],[-0.28,-1.18],[-0.08,-1.56],[0.14,-1.28],[0.26,-1.12],[0.22,-0.86]], true, 34), rot);
+      const nose = transformShape(catmullShape([[-0.18,0.82],[0.0,1.32],[0.18,0.82]], true, 22), rot);
+      return [
+        { sh: body, t: 0.36, mat: 0 },
+        { sh: nose, t: 0.26, mat: 2 },
+        { sh: finL, t: 0.20, mat: 1 },
+        { sh: finR, t: 0.20, mat: 1 },
+        { sh: nozzle, t: 0.28, mat: 3 },
+        { sh: flame, t: 0.22, mat: 2 }
+      ];
+    }
+  },
+  {
+    id: 'knight',
+    name: 'CHESS KNIGHT',
+    tint: '#9e7210',   // imperial burnished gold-ochre
+    tint2: '#ffe17a',  // radiant gilded rim
+    chord: [196.0, 293.66, 369.99, 440.0, 587.33],
+    build() {
+      return [
+        { sh: polyShape([[-0.82,-1.18],[0.82,-1.18],[0.78,-0.94],[-0.78,-0.94]]), t: 0.38, mat: 3 },
+        { sh: polyShape([[-0.66,-0.96],[0.66,-0.96],[0.54,-0.72],[-0.54,-0.72]]), t: 0.32, mat: 2 },
+        { sh: catmullShape([[-0.56,-0.76],[-0.62,-0.10],[-0.46,0.58],[-0.06,0.92],[0.34,0.68],[0.42,0.16],[0.32,-0.24],[0.52,-0.76]], true, 46), t: 0.38, mat: 0 },
+        { sh: catmullShape([[-0.06,0.88],[0.36,0.78],[0.90,0.40],[0.96,0.18],[0.78,0.06],[0.46,0.22],[0.20,0.14],[0.02,0.46]], true, 40), t: 0.32, mat: 2 },
+        { sh: polyShape([[-0.18,0.82],[-0.08,1.34],[0.14,0.88]]), t: 0.22, mat: 1 },
+        { sh: polyShape([[-0.38,0.94],[-0.64,0.74],[-0.54,0.56],[-0.82,0.34],[-0.66,0.14],[-0.88,-0.10],[-0.66,-0.32],[-0.78,-0.56],[-0.50,-0.68],[-0.34,0.56]]), t: 0.24, mat: 1 },
+        { sh: ellipseShape(0.24, 0.44, 0.22, 0.16, -0.35, 22), t: 0.42, mat: 2 }
+      ];
+    }
+  }
+];
+
+// ---------- sculpture state & container
+const sculptRoot = new THREE.Group();
+sculptRoot.position.set(0, SCULPT_Y, SCULPT_Z);
+scene.add(sculptRoot);
+
+const sculptGrp = new THREE.Group();
+sculptRoot.add(sculptGrp);
+
+let levelOrder = [...Array(LEVELS.length).keys()];
+if (SEED_PARAM !== null && !DEMO) {
+  const rng = mulberry32(BASE_SEED ^ 0x9e3779b9);
+  for (let i = levelOrder.length - 1; i > 0; i--) {
+    const j = (rng() * (i + 1)) | 0;
+    [levelOrder[i], levelOrder[j]] = [levelOrder[j], levelOrder[i]];
+  }
+}
+
+let levelIdx = 0;
+let curLevel = LEVELS[levelOrder[0]];
+let pieces = [];
+let targetQuat = new THREE.Quaternion();
+let scrambleQuat = new THREE.Quaternion();
+
+// puzzle & visual state
+let T = 0;
+let matchScore = 0;
+let displayMatch = 0;
+let solved = false;
+let allDone = false;
+let solveT = 0;
+let solveHold = 0;
+let transitionT = 0;
+let transitionPhase = 0;
+let pendingIdx = -1;
+let outlineOn = true;
+let hintPulse = 0;
+let hintLerpT = 0;
+let hintFromQ = new THREE.Quaternion();
+let hintToQ = new THREE.Quaternion();
+let autoDemo = DEMO;
+let demoLevelStartT = 0;
+let demoExploreQ = new THREE.Quaternion();
+let maskDirty = true;
+let iouTick = 0;
+let firstFrame = true;
+let controlsFadeT = 0;
+let angVel = new THREE.Vector3();
+
+function clearSculpture() {
+  for (const p of pieces) {
+    sculptGrp.remove(p);
+    p.geometry.dispose();
+  }
+  pieces = [];
+}
+
+function buildLevel(idx) {
+  clearSculpture();
+  levelIdx = ((idx % levelOrder.length) + levelOrder.length) % levelOrder.length;
+  curLevel = LEVELS[levelOrder[levelIdx]];
+  const rng = mulberry32(BASE_SEED + levelIdx * 7919 + 31);
+  const defs = curLevel.build();
+  const n = defs.length;
+
+  const slots = [];
+  for (let i = 0; i < n; i++) slots.push(lerp(-0.82, 0.80, n === 1 ? 0.5 : i / (n - 1)));
+  for (let i = n - 1; i > 0; i--) {
+    const j = (rng() * (i + 1)) | 0;
+    [slots[i], slots[j]] = [slots[j], slots[i]];
+  }
+
+  for (let i = 0; i < n; i++) {
+    const d = defs[i];
+    const zOff = clamp(slots[i] + (rng() - 0.5) * 0.14, -0.88, 0.86);
+    const m = frustumExtrude(d.sh, zOff, d.t, 0.018, d.mat);
+    sculptGrp.add(m);
+    pieces.push(m);
+  }
+
+  decalUniforms.uTint.value.set(curLevel.tint);
+  decalUniforms.uTint2.value.set(curLevel.tint2);
+  gradePass.uniforms.uTint.value.set(curLevel.tint2);
+  updatePlaque(levelIdx + 1, curLevel.name, false);
+
+  bakeTargetMasks();
+
+  let bestQ = new THREE.Quaternion(), bestIou = 1.0;
+  for (let attempt = 0; attempt < 28; attempt++) {
+    const ax = 0.55 + rng() * 0.95 * (rng() < 0.5 ? -1 : 1);
+    const ay = 0.85 + rng() * 1.15 * (rng() < 0.5 ? -1 : 1);
+    const az = (rng() - 0.5) * 1.4;
+    const cand = new THREE.Quaternion().setFromEuler(new THREE.Euler(ax, ay, az, 'YXZ'));
+    if (Math.abs(cand.dot(targetQuat)) > 0.70) continue;
+    sculptGrp.quaternion.copy(cand);
+    const score = computeLiveIoU(true);
+    if (score < bestIou) { bestIou = score; bestQ.copy(cand); }
+    if (score > 0.18 && score < 0.43) { bestQ.copy(cand); bestIou = score; break; }
+  }
+  scrambleQuat.copy(bestQ);
+  sculptGrp.quaternion.copy(bestQ);
+
+  const ex = new THREE.Euler(0.28 + (rng() - 0.5) * 0.22, 0.56 * (levelIdx % 2 ? -1 : 1), (rng() - 0.5) * 0.32, 'YXZ');
+  demoExploreQ.setFromEuler(ex);
+
+  solved = false;
+  allDone = false;
+  solveT = 0;
+  solveHold = 0;
+  hintLerpT = 0;
+  hintPulse = 0;
+  angVel.set(0, 0, 0);
+  matchScore = bestIou;
+  displayMatch = bestIou;
+  demoLevelStartT = T;
+  maskDirty = true;
+  decalUniforms.uSolve.value = 0;
+  gradePass.uniforms.uSolve.value = 0;
+  hudForceDirty = true;
+}
+
+// ---------- GPU offscreen mask bake & live IoU matcher (pinned to canonical position/scale for 1.0000 exactness!)
+function renderSculptOnlyMask(rt) {
+  const prevTarget = renderer.getRenderTarget();
+  const prevBg = scene.background;
+  const prevFog = scene.fog;
+  const prevOv = scene.overrideMaterial;
+  const prevAuto = renderer.autoClear;
+  const prevShadows = renderer.shadowMap.autoUpdate;
+  const prevPos = sculptRoot.position.clone();
+  const prevScale = sculptRoot.scale.clone();
+
+  const vis = [];
+  for (const ch of scene.children) {
+    vis.push(ch.visible);
+    ch.visible = (ch === sculptRoot);
+  }
+  sculptRoot.position.set(0, SCULPT_Y, SCULPT_Z);
+  sculptRoot.scale.setScalar(1);
+  sculptRoot.updateMatrixWorld(true);
+
+  scene.background = new THREE.Color(0x000000);
+  scene.fog = null;
+  scene.overrideMaterial = maskMat;
+  renderer.autoClear = true;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.setRenderTarget(rt);
+  renderer.clear();
+  renderer.render(scene, maskCam);
+
+  renderer.setRenderTarget(prevTarget);
+  scene.background = prevBg;
+  scene.fog = prevFog;
+  scene.overrideMaterial = prevOv;
+  renderer.autoClear = prevAuto;
+  renderer.shadowMap.autoUpdate = prevShadows;
+  sculptRoot.position.copy(prevPos);
+  sculptRoot.scale.copy(prevScale);
+  sculptRoot.updateMatrixWorld(true);
+  for (let i = 0; i < scene.children.length; i++) scene.children[i].visible = vis[i];
+}
+
+function bakeTargetMasks() {
+  const qSave = sculptGrp.quaternion.clone();
+  sculptGrp.quaternion.identity();
+  renderSculptOnlyMask(targetRT);
+  renderSculptOnlyMask(target64RT);
+  renderer.readRenderTargetPixels(target64RT, 0, 0, 64, 64, targetRaw);
+  for (let i = 0; i < 4096; i++) targetPx[i] = targetRaw[i * 4] / 255;
+  sculptGrp.quaternion.copy(qSave);
+}
+
+function computeLiveIoU(immediate = false) {
+  renderSculptOnlyMask(live64RT);
+  renderer.readRenderTargetPixels(live64RT, 0, 0, 64, 64, liveRaw);
+  let inter = 0, uni = 0;
+  for (let i = 0; i < 4096; i++) {
+    const l = liveRaw[i * 4] / 255;
+    const t = targetPx[i];
+    inter += l < t ? l : t;
+    uni += l > t ? l : t;
+  }
+  const iou = uni > 1e-4 ? inter / uni : 0;
+  if (immediate) return iou;
+  matchScore = iou;
+  return iou;
+}
+
+// ---------- WebAudio museum soundscape (activated only after user gesture)
+let AC = null, masterGain = null, shimmerGain = null, shimmerOscs = [], dragGain = null, noiseBuf = null, muted = false;
+function initAudio() {
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+  } catch { return; }
+  masterGain = AC.createGain();
+  masterGain.gain.value = muted ? 0 : 0.48;
+  const comp = AC.createDynamicsCompressor();
+  masterGain.connect(comp).connect(AC.destination);
+
+  const revIn = AC.createGain(); revIn.gain.value = 0.55;
+  const d1 = AC.createDelay(1.0); d1.delayTime.value = 0.31;
+  const d2 = AC.createDelay(1.0); d2.delayTime.value = 0.47;
+  const fb = AC.createGain(); fb.gain.value = 0.42;
+  const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1850;
+  revIn.connect(d1); d1.connect(lp); lp.connect(d2); d2.connect(fb); fb.connect(d1);
+  lp.connect(masterGain); d2.connect(masterGain);
+
+  for (const [freq, vol] of [[73.42, 0.14], [110.0, 0.08]]) {
+    const o = AC.createOscillator(), f = AC.createBiquadFilter(), g = AC.createGain();
+    o.type = 'triangle'; o.frequency.value = freq;
+    f.type = 'lowpass'; f.frequency.value = 210;
+    const lfo = AC.createOscillator(), lg = AC.createGain();
+    lfo.frequency.value = freq < 90 ? 0.09 : 0.13; lg.gain.value = 65;
+    lfo.connect(lg).connect(f.frequency);
+    g.gain.value = vol;
+    o.connect(f).connect(g).connect(masterGain);
+    o.start(); lfo.start();
+  }
+
+  shimmerGain = AC.createGain(); shimmerGain.gain.value = 0.0;
+  const shLP = AC.createBiquadFilter(); shLP.type = 'bandpass'; shLP.frequency.value = 920; shLP.Q.value = 1.1;
+  shimmerGain.connect(shLP).connect(revIn);
+  shimmerGain.connect(masterGain);
+  for (const f of [293.66, 440.0, 587.33]) {
+    const o = AC.createOscillator(), og = AC.createGain();
+    o.type = 'sine'; o.frequency.value = f; og.gain.value = 0.06;
+    o.connect(og).connect(shimmerGain); o.start();
+    shimmerOscs.push(o);
+  }
+
+  noiseBuf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
+  const nd = noiseBuf.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const ns = AC.createBufferSource(); ns.buffer = noiseBuf; ns.loop = true;
+  const nf = AC.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 420; nf.Q.value = 1.8;
+  dragGain = AC.createGain(); dragGain.gain.value = 0;
+  ns.connect(nf).connect(dragGain).connect(masterGain); ns.start();
+  window.__reverbBus = revIn;
+}
+
+function playChime(freqs) {
+  if (!AC || muted) return;
+  const t = AC.currentTime;
+  const rev = window.__reverbBus || masterGain;
+  freqs.forEach((f, i) => {
+    const o = AC.createOscillator(), o2 = AC.createOscillator(), g = AC.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(f, t + i * 0.065);
+    o2.type = 'triangle'; o2.frequency.setValueAtTime(f * 2.002, t + i * 0.065);
+    const g2 = AC.createGain(); g2.gain.value = 0.12;
+    g.gain.setValueAtTime(0.0001, t + i * 0.065);
+    g.gain.linearRampToValueAtTime(0.14 - i * 0.015, t + i * 0.065 + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.065 + 2.6);
+    o.connect(g); o2.connect(g2).connect(g);
+    g.connect(rev); g.connect(masterGain);
+    o.start(t + i * 0.065); o2.start(t + i * 0.065);
+    o.stop(t + i * 0.065 + 2.75); o2.stop(t + i * 0.065 + 2.75);
+  });
+}
+function playPluck(f = 392) {
+  if (!AC || muted) return;
+  const t = AC.currentTime;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(f, t);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(0.08, t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+  o.connect(g).connect(masterGain); o.start(t); o.stop(t + 0.4);
+}
+function toggleMute() {
+  muted = !muted;
+  if (masterGain) masterGain.gain.setTargetAtTime(muted ? 0 : 0.48, AC.currentTime, 0.05);
+  hudForceDirty = true;
+}
+
+// ---------- interaction (trackball drag + 2-finger twist roll + keyboard + canvas HUD buttons)
+const pointers = new Map();
+let dragging = false, lastTwist = 0, lastDragMag = 0;
+const _qTmp = new THREE.Quaternion(), _vRight = new THREE.Vector3(), _vUp = new THREE.Vector3(), _vZ = new THREE.Vector3(0, 0, 1);
+const keysDown = new Set();
+
+function takeOverFromDemo() {
+  if (autoDemo) {
+    autoDemo = false;
+    controlsFadeT = 0;
+    hudForceDirty = true;
+  }
+}
+
+function applyScreenRotation(dx, dy, dzRoll = 0) {
+  if (solved || transitionT > 0) return;
+  camera.matrixWorld.extractBasis(_vRight, _vUp, new THREE.Vector3());
+  _vRight.normalize(); _vUp.normalize();
+  sculptGrp.quaternion.premultiply(_qTmp.setFromAxisAngle(_vUp, dx));
+  sculptGrp.quaternion.premultiply(_qTmp.setFromAxisAngle(_vRight, dy));
+  if (Math.abs(dzRoll) > 1e-6) sculptGrp.quaternion.premultiply(_qTmp.setFromAxisAngle(_vZ, dzRoll));
+  sculptGrp.quaternion.normalize();
+  maskDirty = true;
+}
+
+function triggerHint() {
+  if (solved || transitionT > 0) return;
+  initAudio(); takeOverFromDemo();
+  hintPulse = 1.0;
+  hintFromQ.copy(sculptGrp.quaternion);
+  // pick smooth slerp step that meaningfully guides player toward identity
+  hintToQ.copy(hintFromQ).slerp(targetQuat, 0.42);
+  hintLerpT = 1.0;
+  playPluck(523.25);
+  hudForceDirty = true;
+}
+function triggerReset() {
+  initAudio(); takeOverFromDemo();
+  if (allDone) {
+    startTransitionTo(0);
+  } else {
+    solved = false;
+    solveT = 0; solveHold = 0;
+    hintLerpT = 0;
+    angVel.set(0, 0, 0);
+    sculptGrp.quaternion.copy(scrambleQuat);
+    decalUniforms.uSolve.value = 0;
+    gradePass.uniforms.uSolve.value = 0;
+    updatePlaque(levelIdx + 1, curLevel.name, false);
+    maskDirty = true;
+    computeLiveIoU(true);
+    displayMatch = matchScore;
+    playPluck(329.63);
+  }
+  hudForceDirty = true;
+}
+function triggerNext() {
+  initAudio(); takeOverFromDemo();
+  playPluck(440.0);
+  startTransitionTo((levelIdx + 1) % levelOrder.length);
+}
+function toggleOutline() {
+  initAudio();
+  outlineOn = !outlineOn;
+  playPluck(outlineOn ? 587.33 : 293.66);
+  hudForceDirty = true;
+}
+function startTransitionTo(nextIdx) {
+  if (transitionT > 0) return;
+  pendingIdx = nextIdx;
+  transitionT = 0.001;
+  transitionPhase = 0;
+  hudForceDirty = true;
+}
+
+// Canvas HUD button hit areas (shared between renderer & pointerdown!)
+function getHudButtons(W, H) {
+  const port = H > W;
+  const s = Math.min(H / 720, W / (port ? 460 : 900));
+  const btns = [];
+  if (port) {
+    const labels = [
+      { id: 'outline', label: outlineOn ? 'CHALK' : 'OFF' },
+      { id: 'hint', label: 'HINT' },
+      { id: 'reset', label: 'RESET' },
+      { id: 'next', label: 'NEXT' },
+      { id: 'mute', label: muted ? 'MUTE' : 'AUDIO' }
+    ];
+    const gap = 8 * s, padX = 14 * s, totalW = W - padX * 2;
+    const bw = (totalW - gap * (labels.length - 1)) / labels.length;
+    const bh = Math.max(40, 44 * s);
+    const by = H - bh - 16 * s;
+    labels.forEach((b, i) => btns.push({ ...b, x: padX + i * (bw + gap), y: by, w: bw, h: bh, s }));
+  } else {
+    const items = [
+      { id: 'outline', label: `O · ${outlineOn ? 'CHALK' : 'OFF'}` },
+      { id: 'hint', label: 'H · HINT' },
+      { id: 'reset', label: 'R · RESET' },
+      { id: 'next', label: 'N · NEXT' },
+      { id: 'mute', label: muted ? 'M · ✕' : 'M · ♪' }
+    ];
+    const bh = 30 * s, gap = 8 * s;
+    let rx = W - 26 * s;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const bw = (items[i].id === 'outline' ? 104 : items[i].id === 'mute' ? 70 : 88) * s;
+      rx -= bw;
+      btns.unshift({ ...items[i], x: rx, y: 24 * s, w: bw, h: bh, s });
+      rx -= gap;
+    }
+  }
+  return btns;
+}
+
+const el = renderer.domElement;
+el.addEventListener('pointerdown', e => {
+  el.setPointerCapture(e.pointerId);
+  initAudio();
+  const rect = el.getBoundingClientRect();
+  const cx = (e.clientX - rect.left) * PR;
+  const cy = (e.clientY - rect.top) * PR;
+  const btns = getHudButtons(hudCanvas.width, hudCanvas.height);
+  for (const b of btns) {
+    if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) {
+      if (b.id === 'outline') toggleOutline();
+      else if (b.id === 'hint') triggerHint();
+      else if (b.id === 'reset') triggerReset();
+      else if (b.id === 'next') triggerNext();
+      else if (b.id === 'mute') toggleMute();
+      return;
+    }
+  }
+  if (allDone && !autoDemo) { startTransitionTo(0); return; }
+  if (solved && solveHold > 0.7 && !autoDemo) { triggerNext(); return; }
+  takeOverFromDemo();
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  dragging = true;
+  angVel.set(0, 0, 0);
+  if (pointers.size === 2) {
+    const [p1, p2] = [...pointers.values()];
+    lastTwist = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+  }
+});
+el.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId);
+  const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) {
+    const scale = 0.0085;
+    applyScreenRotation(dx * scale, dy * scale, 0);
+    angVel.set(dx * scale * 55, dy * scale * 55, 0);
+    lastDragMag = Math.min(1, Math.hypot(dx, dy) / 28);
+  } else if (pointers.size === 2) {
+    const [p1, p2] = [...pointers.values()];
+    const twist = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    let dAng = twist - lastTwist;
+    if (dAng > PI) dAng -= TAU;
+    if (dAng < -PI) dAng += TAU;
+    lastTwist = twist;
+    applyScreenRotation(0, 0, -dAng * 1.15);
+    angVel.set(0, 0, -dAng * 40);
+    lastDragMag = Math.min(1, Math.abs(dAng) * 14);
+  }
+});
+const endPtr = e => {
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) dragging = false;
+  else if (pointers.size === 2) {
+    const [p1, p2] = [...pointers.values()];
+    lastTwist = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+  }
+};
+el.addEventListener('pointerup', endPtr);
+el.addEventListener('pointercancel', endPtr);
+el.addEventListener('wheel', e => {
+  e.preventDefault();
+  initAudio(); takeOverFromDemo();
+  applyScreenRotation(0, 0, clamp(e.deltaY * 0.0016, -0.18, 0.18));
+}, { passive: false });
+
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(k)) e.preventDefault();
+  initAudio();
+  if (k === 'm') { toggleMute(); return; }
+  if (k === 'o') { toggleOutline(); return; }
+  if (k === 'h') { triggerHint(); return; }
+  if (k === 'r') { triggerReset(); return; }
+  if (k === 'n' || k === ' ') { triggerNext(); return; }
+  takeOverFromDemo();
+  keysDown.add(k);
+});
+window.addEventListener('keyup', e => keysDown.delete(e.key.toLowerCase()));
+
+// ---------- CanvasTexture museum HUD (renders AFTER post-processing so title/match/reveal appear in video!)
+const hudCanvas = document.createElement('canvas');
+const hx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+hudTex.magFilter = THREE.LinearFilter;
+hudTex.generateMipmaps = false;
+
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })
+);
+hudScene.add(hudMesh);
+
+let hudForceDirty = true, hudKey = '';
+function spaced(str, x, y, size, align, col, spacing = '0.18em', font = 'serif') {
+  hx.font = font === 'serif'
+    ? `400 ${size}px Georgia, "Times New Roman", serif`
+    : `500 ${size}px "Segoe UI", system-ui, -apple-system, sans-serif`;
+  hx.textAlign = align;
+  hx.textBaseline = 'middle';
+  if ('letterSpacing' in hx) hx.letterSpacing = spacing;
+  hx.fillStyle = col;
+  hx.fillText(str, x, y);
+  if ('letterSpacing' in hx) hx.letterSpacing = '0px';
+}
+
+function drawHud() {
+  const W = hudCanvas.width, H = hudCanvas.height;
+  const port = H > W;
+  const s = Math.min(H / 720, W / (port ? 460 : 900));
+  const hintFade = autoDemo ? 0.65 : clamp(1 - (controlsFadeT - 5.2) / 2.2, 0.30, 0.85);
+  const pct = Math.round(clamp(displayMatch, 0, 1) * 100);
+  const key = [W, H, levelIdx, pct, solved ? 1 : 0, Math.round(solveT * 30), outlineOn ? 1 : 0, muted ? 1 : 0, allDone ? 1 : 0, autoDemo ? 1 : 0, Math.round(hintFade * 20), Math.round(hintPulse * 20)].join('|');
+  if (!hudForceDirty && key === hudKey) return;
+  hudForceDirty = false; hudKey = key;
+
+  hx.clearRect(0, 0, W, H);
+
+  // Top-left gallery title plaque
+  hx.save();
+  hx.shadowColor = 'rgba(0,0,0,0.75)';
+  hx.shadowBlur = 16 * s;
+  spaced('SHADOW PLAY', (port ? 20 : 30) * s, (port ? 36 : 38) * s, (port ? 21 : 25) * s, 'left', 'rgba(248,236,214,0.96)', '0.24em', 'serif');
+  const lvlStr = `${String(levelIdx + 1).padStart(2, '0')} / ${String(LEVELS.length).padStart(2, '0')}` + (SEED_PARAM !== null ? `  ·  #${SEED_PARAM}` : '');
+  spaced(lvlStr, (port ? 22 : 32) * s, (port ? 60 : 66) * s, (port ? 11.5 : 12.5) * s, 'left', 'rgba(222,196,156,0.78)', '0.22em', 'sans');
+  hx.restore();
+
+  // Subtle interactive pill buttons
+  const btns = getHudButtons(W, H);
+  for (const b of btns) {
+    const active = (b.id === 'outline' && outlineOn) || (b.id === 'hint' && hintPulse > 0.1);
+    hx.fillStyle = active ? 'rgba(182,138,76,0.24)' : 'rgba(14,11,10,0.58)';
+    hx.strokeStyle = active ? 'rgba(232,196,132,0.72)' : 'rgba(220,198,162,0.32)';
+    hx.lineWidth = Math.max(1, 1.2 * s);
+    hx.beginPath(); hx.roundRect(b.x, b.y, b.w, b.h, b.h * 0.5); hx.fill(); hx.stroke();
+    spaced(b.label, b.x + b.w * 0.5, b.y + b.h * 0.52, 10.5 * s, 'center', active ? 'rgba(255,238,200,0.96)' : 'rgba(232,218,196,0.85)', '0.12em', 'sans');
+  }
+
+  // Bottom-center match meter + museum reveal title
+  const meterY = port ? H - 104 * s : H - 64 * s;
+  const barW = clamp(port ? W * 0.72 : 320 * s, 180, 420 * s);
+  const bx = (W - barW) * 0.5;
+  const prox = smooth(0.45, 0.88, displayMatch);
+
+  if (solveT > 0.02 && !allDone) {
+    hx.save();
+    hx.globalAlpha = smooth(0.05, 0.45, solveT);
+    const ry = meterY - 52 * s + (1 - smooth(0, 0.45, solveT)) * 14 * s;
+    const titleSz = (port ? 30 : 38) * s;
+    hx.shadowColor = curLevel.tint2;
+    hx.shadowBlur = 18 * s;
+    spaced(curLevel.name, W * 0.5, ry, titleSz, 'center', '#fff6e4', '0.32em', 'serif');
+    hx.shadowBlur = 0;
+    const lineW = (port ? 28 : 48) * s * smooth(0.15, 0.55, solveT);
+    const gap = hx.measureText(curLevel.name).width * 0.5 + (port ? 20 : 28) * s;
+    hx.strokeStyle = curLevel.tint2;
+    hx.globalAlpha *= 0.72;
+    hx.lineWidth = Math.max(1, 1.3 * s);
+    hx.beginPath();
+    hx.moveTo(W * 0.5 - gap - lineW, ry); hx.lineTo(W * 0.5 - gap, ry);
+    hx.moveTo(W * 0.5 + gap, ry); hx.lineTo(W * 0.5 + gap + lineW, ry);
+    hx.stroke();
+    hx.restore();
+  }
+
+  const fillFrac = solved ? 1.0 : clamp(displayMatch, 0, 1);
+  const barCol = solved ? curLevel.tint2 : (prox > 0.5 ? '#f5b856' : 'rgba(222,196,158,0.88)');
+  hx.save();
+  hx.fillStyle = 'rgba(255,244,224,0.16)';
+  hx.beginPath(); hx.roundRect(bx, meterY, barW, 3.5 * s, 2 * s); hx.fill();
+  if (solved || prox > 0.4) { hx.shadowColor = solved ? curLevel.tint2 : '#ffbe5c'; hx.shadowBlur = 10 * s; }
+  hx.fillStyle = barCol;
+  hx.beginPath(); hx.roundRect(bx, meterY, barW * fillFrac, 3.5 * s, 2 * s); hx.fill();
+  hx.shadowBlur = 0;
+  hx.fillStyle = 'rgba(255,232,188,0.62)';
+  hx.fillRect(bx + barW * SNAP_IOU, meterY - 3 * s, Math.max(1, 1.4 * s), 9.5 * s);
+  hx.restore();
+
+  const mLabel = solved ? '100%  ·  ALIGNED' : `${String(pct).padStart(2, '0')}%  ·  MATCH`;
+  hx.save();
+  hx.shadowColor = 'rgba(0,0,0,0.80)'; hx.shadowBlur = 8 * s;
+  spaced(mLabel, W * 0.5, meterY - 14 * s, (port ? 11.5 : 12) * s, 'center', solved ? curLevel.tint2 : (prox > 0.5 ? '#ffe3a8' : 'rgba(232,216,192,0.82)'), '0.22em', 'sans');
+  hx.restore();
+
+  if (!port) {
+    hx.save();
+    hx.globalAlpha = hintFade;
+    spaced(
+      autoDemo
+        ? 'DEMO  ·  drag or press any key to play'
+        : 'drag to rotate  ·  arrows / Q E roll  ·  H hint  ·  O chalk  ·  R reset  ·  N next  ·  M sound',
+      W * 0.5, H - 28 * s, 11 * s, 'center', 'rgba(222,208,186,0.92)', '0.12em', 'sans'
+    );
+    hx.restore();
+  }
+
+  if (allDone) {
+    hx.save();
+    hx.fillStyle = 'rgba(10,8,7,0.52)';
+    hx.fillRect(0, 0, W, H);
+    hx.shadowColor = '#ffd080'; hx.shadowBlur = 22 * s;
+    spaced('COLLECTION COMPLETE', W * 0.5, H * 0.45, (port ? 24 : 38) * s, 'center', '#fff4dc', '0.28em', 'serif');
+    hx.shadowBlur = 0;
+    spaced('ALL 7 SILHOUETTES RESTORED', W * 0.5, H * 0.51, (port ? 11.5 : 13.5) * s, 'center', 'rgba(230,204,162,0.85)', '0.22em', 'sans');
+    spaced('TAP OR PRESS R TO PLAY AGAIN', W * 0.5, H * 0.58, (port ? 11 : 12.5) * s, 'center', '#ffdca0', '0.20em', 'sans');
+    hx.restore();
+  }
+
+  hudTex.needsUpdate = true;
+}
+
+// ---------- responsive camera & resize
+function updateCamera(t) {
+  const aspect = innerWidth / innerHeight;
+  const port = aspect < 1;
+  camera.aspect = aspect;
+  camera.fov = port ? 50 : 39;
+  camera.updateProjectionMatrix();
+
+  const swayX = Math.sin(t * 0.24) * (port ? 0.12 : 0.20);
+  const swayY = Math.cos(t * 0.18) * 0.08;
+  const pull = smooth(0, 1, solveT) * (port ? 0.30 : 0.42);
+
+  if (port) {
+    camera.position.set(0.45 + swayX, 3.65 + swayY - pull * 0.22, 6.45 - pull);
+    camera.lookAt(0.0, 0.22, -2.05);
+  } else {
+    camera.position.set(5.38 + swayX - pull * 0.38, 1.15 + swayY - pull * 0.04, 4.95 - pull * 0.48);
+    camera.lookAt(-0.18, 0.40, -1.95);
+  }
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setPixelRatio(PR);
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+  composer.setPixelRatio(PR);
+  bloomPass.setSize(w, h);
+  hudCanvas.width = Math.max(1, Math.round(w * PR));
+  hudCanvas.height = Math.max(1, Math.round(h * PR));
+  dustUniforms.uPR.value = PR;
+  embUniforms.uPR.value = PR;
+  hudForceDirty = true;
+  updateCamera(T);
+}
+window.addEventListener('resize', resize);
+
+// ---------- read-only verification hook
+window.__sp = {
+  get state() {
+    return {
+      level: curLevel.id, levelIdx, match: +matchScore.toFixed(4),
+      solved, solveT: +solveT.toFixed(3), outlineOn, muted, autoDemo, pieces: pieces.length
+    };
+  },
+  evalPose(rx, ry, rz) {
+    const q = sculptGrp.quaternion.clone();
+    sculptGrp.quaternion.setFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ'));
+    const v = computeLiveIoU(true);
+    sculptGrp.quaternion.copy(q);
+    return +v.toFixed(4);
+  }
+};
+
+// ---------- main simulation update
+function triggerSolve() {
+  if (solved) return;
+  solved = true;
+  solveT = 0.001;
+  solveHold = 0;
+  matchScore = 1.0;
+  hintLerpT = 0;
+  angVel.set(0, 0, 0);
+  updatePlaque(levelIdx + 1, curLevel.name, true);
+  spawnSolveEmbers(curLevel.tint2);
+  playChime(curLevel.chord);
+  hudForceDirty = true;
+}
+
+function update(dt) {
+  T += dt;
+  controlsFadeT += dt;
+  updateCamera(T);
+
+  if (!solved && transitionT === 0) {
+    const spd = 1.55 * dt;
+    let kx = 0, ky = 0, kz = 0;
+    if (keysDown.has('arrowleft') || keysDown.has('a')) kx += spd;
+    if (keysDown.has('arrowright') || keysDown.has('d')) kx -= spd;
+    if (keysDown.has('arrowup') || keysDown.has('w')) ky += spd;
+    if (keysDown.has('arrowdown') || keysDown.has('s')) ky -= spd;
+    if (keysDown.has('q')) kz += spd * 0.95;
+    if (keysDown.has('e')) kz -= spd * 0.95;
+    if (kx || ky || kz) { applyScreenRotation(kx, ky, kz); angVel.set(0, 0, 0); }
+  }
+
+  if (!dragging && !solved && transitionT === 0 && !autoDemo && angVel.lengthSq() > 1e-5) {
+    applyScreenRotation(angVel.x * dt, angVel.y * dt, angVel.z * dt);
+    angVel.multiplyScalar(Math.exp(-dt * 6.5));
+  }
+  lastDragMag *= Math.exp(-dt * 9);
+
+  if (hintLerpT > 0) {
+    hintLerpT = Math.max(0, hintLerpT - dt * 1.45);
+    const k = 1 - hintLerpT;
+    sculptGrp.quaternion.copy(hintFromQ).slerp(hintToQ, 1 - Math.pow(1 - k, 3));
+    maskDirty = true;
+  }
+  if (hintPulse > 0) hintPulse = Math.max(0, hintPulse - dt * 0.42);
+
+  // Demo choreography tuned so Rabbit snaps at ~2.6s, holds CLEAN glowing jewel bloom across poster (~4.8s -> 5.4s!),
+  // then Bird sweeps smoothly at 6.0->8.5s and holds cerulean bloom across 8.6->11.5s!
+  if (autoDemo && transitionT === 0) {
+    if (!solved) {
+      const elapsed = T - demoLevelStartT;
+      if (elapsed < 0.72) {
+        sculptGrp.quaternion.copy(scrambleQuat).slerp(demoExploreQ, smooth(0, 0.72, elapsed) * 0.75);
+      } else {
+        const k = smooth(0.72, 2.75, elapsed);
+        const mid = demoExploreQ.clone().slerp(scrambleQuat, 0.25);
+        sculptGrp.quaternion.copy(mid).slerp(targetQuat, k * k * (3 - 2 * k));
+      }
+      maskDirty = true;
+    } else if (solveHold > 2.85) {
+      startTransitionTo((levelIdx + 1) % levelOrder.length);
+    }
+  }
+
+  // Smooth transition between levels — fades decal cleanly BEFORE shrinking geometry so NO dwarf double-shadow ever appears!
+  if (transitionT > 0) {
+    transitionT += dt * 3.0;
+    if (transitionPhase === 0) {
+      const f = clamp(transitionT, 0, 1);
+      // fade wall decal completely first (0..0.45), keep sculpture full-size while turning out!
+      decalUniforms.uFade.value = 1 - smooth(0, 0.45, f);
+      coneUniforms.uGain.value = lerp(1.0, 0.15, f);
+      sculptGrp.rotateY(dt * 2.2);
+      sculptRoot.scale.setScalar(Math.max(0.01, 1 - smooth(0.35, 1.0, f)));
+      if (transitionT >= 1) {
+        buildLevel(pendingIdx);
+        transitionPhase = 1;
+        transitionT = 0.001;
+      }
+    } else {
+      const f = clamp(transitionT, 0, 1);
+      const ease = 1 - Math.pow(1 - f, 3);
+      sculptRoot.scale.setScalar(Math.max(0.01, ease));
+      decalUniforms.uFade.value = smooth(0.25, 1.0, f);
+      coneUniforms.uGain.value = lerp(0.15, 1.0, ease);
+      if (transitionT >= 1) {
+        sculptRoot.scale.setScalar(1);
+        decalUniforms.uFade.value = 1;
+        coneUniforms.uGain.value = 1;
+        transitionT = 0;
+      }
+    }
+  } else {
+    sculptRoot.position.y = SCULPT_Y + Math.sin(T * 1.1) * (solved ? 0.012 : 0.036);
+    sculptRoot.scale.setScalar(1);
+  }
+
+  if (!solved && transitionT === 0 && maskDirty) {
+    iouTick++;
+    if (iouTick % 2 === 0 || autoDemo) {
+      computeLiveIoU(false);
+      maskDirty = false;
+      if (matchScore >= SNAP_IOU) triggerSolve();
+    }
+  }
+
+  if (solved) {
+    solveHold += dt;
+    solveT = Math.min(1, solveT + dt * 1.65);
+    sculptGrp.quaternion.slerp(targetQuat, Math.min(1, dt * 12));
+    displayMatch = lerp(displayMatch, 1.0, Math.min(1, dt * 10));
+    if (!autoDemo && solveHold > 2.8 && !allDone) {
+      if (levelIdx + 1 >= levelOrder.length) {
+        allDone = true;
+        hudForceDirty = true;
+      } else {
+        startTransitionTo(levelIdx + 1);
+      }
+    }
+  } else {
+    displayMatch = lerp(displayMatch, matchScore, Math.min(1, dt * 9));
+  }
+
+  // Atmospheric shift reactive to proximity & solve
+  const prox = smooth(0.50, 0.88, displayMatch);
+  coneUniforms.uTime.value = T;
+  coneUniforms.uColor.value.set('#ffd394').lerp(new THREE.Color(curLevel.tint2), prox * 0.25 + solveT * 0.55);
+  spotLight.color.set('#ffe4bc').lerp(new THREE.Color(curLevel.tint2), solveT * 0.14);
+  spotLight.intensity = 135 + prox * 12 + solveT * 10;
+
+  decalUniforms.uTime.value = T;
+  decalUniforms.uMatch.value = displayMatch;
+  decalUniforms.uSolve.value = smooth(0, 0.82, solveT);
+  decalUniforms.uHint.value = hintPulse;
+  decalUniforms.uOutlineOn.value = outlineOn ? 1.0 : 0.0;
+
+  dustUniforms.uTime.value = T;
+  dustUniforms.uBoost.value = prox * 0.4 + solveT * 0.7;
+  dustUniforms.uColor.value.set('#ffdf9e').lerp(new THREE.Color(curLevel.tint2), solveT * 0.52);
+
+  gradePass.uniforms.uTime.value = T;
+  gradePass.uniforms.uWarm.value = prox;
+  gradePass.uniforms.uSolve.value = solveT;
+
+  bloomPass.strength = 0.22 + prox * 0.06 + solveT * 0.16;
+
+  if (shimmerGain && AC) {
+    shimmerGain.gain.setTargetAtTime(solved ? 0.08 : prox * 0.22, AC.currentTime, 0.08);
+    if (curLevel.chord) for (let i = 0; i < 3; i++) shimmerOscs[i].frequency.setTargetAtTime(curLevel.chord[i], AC.currentTime, 0.25);
+    if (dragGain) dragGain.gain.setTargetAtTime(dragging ? lastDragMag * 0.045 : 0, AC.currentTime, 0.05);
+  }
+
+  let anyEmb = false;
+  for (let i = 0; i < EMB_N; i++) {
+    if (embLife[i] <= 0) continue;
+    anyEmb = true;
+    embLife[i] = Math.max(0, embLife[i] - dt * 0.46);
+    embPos[i * 3] += embVel[i * 3] * dt;
+    embPos[i * 3 + 1] += embVel[i * 3 + 1] * dt;
+    embPos[i * 3 + 2] += embVel[i * 3 + 2] * dt;
+  }
+  if (anyEmb) {
+    embGeo.attributes.position.needsUpdate = true;
+    embGeo.attributes.aLife.needsUpdate = true;
+  }
+}
+
+// ---------- boot
+resize();
+buildLevel(0);
+let lastNow = performance.now(), fSum = 0, fCnt = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const rawDt = (now - lastNow) / 1000;
+  lastNow = now;
+  const dt = Math.min(rawDt, 0.05);
+
+  update(dt);
+  composer.render();
+  drawHud();
+  renderer.render(hudScene, hudCam);
+
+  if (firstFrame) {
+    firstFrame = false;
+    window.__ready = true;
+  }
+  fSum += rawDt;
+  if (++fCnt >= 120) {
+    if (fSum / fCnt > 1 / 42 && PR > 1) { PR = Math.max(1, PR - 0.25); resize(); }
+    fSum = 0; fCnt = 0;
+  }
+});
+</script>
+</body>
+</html>

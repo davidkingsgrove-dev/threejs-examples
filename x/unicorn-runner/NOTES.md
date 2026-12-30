@@ -81,3 +81,52 @@ Capture ok, 0 errors/warnings, **59.0 fps** (vsync-capped, other GPU agents runn
 
 ### What would push it further
 A real (bent) shadow map is blocked by the curved-world patch, which also bends the light's depth pass. That would need a separate un-bent depth material. Other options: a Nyan-style vertical ribbon, and a dash power-up using the new FOV/speed-line hooks.
+
+## v3 hero unicorn + rainbow nitro (2026-12-30) — brief
+- **Change**: upgrade `x/unicorn-runner/index.html` (and this file only; capture rewrites `media/unicorn-runner.*`, `tmp/`).
+  1. Sculpted procedural Hero Unicorn v3: lofted seamless torso/neck/head (muzzle, nostrils, smile, blush cheeks), CanvasTexture glossy anime eyes with lashes + blinking, cupped flicking ears with pink inner shell, corkscrew fluted iridescent spiral horn, jointed 2-segment legs with fetlock fluff & metallic golden hooves in a lively 4-beat gallop, multi-strand tapered rainbow mane & tail (inside a `tailPivot` that flips up on boost), star/rainbow flank cutie-marks, soft pearlescent toon shading + pink Fresnel rim + crisp purple outline, and a close-up front-3/4 hero camera on title that smoothly swings into chase (plus brief intro reveal in `?demo`).
+  2. Rainbow Fart Nitro Super Boost (cartoon, family-friendly comedy): gem + trickle boost meter drawn into the canvas HUD with pulsing `"BOOST READY!"` glow; Shift / B / F / big tappable mobile boost button (isolated from swipe/jump); lifted tail + 3D fluffy rainbow puff-clouds + billowing crossed rainbow jet ribbon + comic `"TOOT!/POOT!/BRRRP!/ZOOM!"` billboard + speed surge + FOV warp + rainbow speed lines + camera shake + chromatic kick + `"RAINBOW BOOST!"` HUD banner; temporary invincibility smashing obstacles into 3D candy chunks + confetti + `"SMASH!"` popup; 5 randomized procedural WebAudio cartoon fart variants + jet whoosh + sparkle riser + smash SFX. Demo autopilot triggers boost around ~3–4 s and ~9–10 s.
+- **Preserve**: curved-world `project_vertex` patch, vibrant candy contrast, pass-by shrink, speed lines, canvas HUD, touch swipes, autopilot, `M`/`R`, `window.__ready`, `?demo`, three@0.188.0 import map, ≥ 55 fps, ≤ ~30 KB gzip. Parallel isolation: only `x/unicorn-runner/*` edited.
+- **Proof**: `node tools/capture.mjs unicorn-runner --seconds 14` exits 0, inspect poster + 4 review frames, real-controls Playwright playtest (no `?demo`) at 1280×720 and 390×844 (incl. mobile boost button tap vs swipe isolation), ≤ 2 polish passes, rubric scored.
+
+### Critique (initial v3 build + playtest), ranked by visible impact
+1. **Anime eyes were buried inside the skull cheek.** On both 1280×720 and 390×844 title screenshots, the white backing dome peeked out under a thin horizontal eyelid line while the skull occluded the purple-magenta iris.
+2. **Rainbow boost washed out into a white glare.** High emissive multiplier + additive white core in the ribbon trail + white-lerped puffs overwhelmed `UnrealBloomPass`, hiding the unicorn and the fart clouds during boost.
+3. **Tail tucked DOWN instead of flipping UP during boost.** Right-hand rule mistake: positive `+X` rotation swung the `+Z` tail downward between the legs (`+1.52 rad`) instead of straight up over the back (`-1.48 rad`)!
+4. **Title camera clipped horn tip & muzzle; tiny chest seam hole.** Initial front-3/4 close-up cropped the horn tip (1280×720) and muzzle (390×844), and a `0.03` pole radius exposed a dot of back-face outline on the chest (and a brief `capF` sphere added a seam ring).
+5. **Crash confetti filled the camera.** Particles spawned near `z=0` flying toward `+Z` had no near-camera clip/size cap, turning the `OUCH!` screen into giant flat squares.
+6. **Overlap & HUD polish.** World `"SMASH!"` sprite slightly overlapped HUD `"SMASH! +150"`; `"BOOST READY!"` cloud icon crowded the label; demo title lingered slightly into the first boost charge.
+
+### Polish Pass 1
+- Positioned glossy CanvasTexture anime eyes proud along the skull cheek tangent (`x = ±0.246, y = 0.056, z = -0.15, ry = ±1.88`) with eyelids hidden when open (`visible = blinkK > 0.04`).
+- Slimmed skull muzzle proportions, darkened nostrils, raised forelocks so upper lashes shine cleanly.
+- Eliminated white bloom washout on `trailMat` (saturated 6-stripe rainbow, removed white core blast, soft `vU.y` fade-in) and on `puffs` (pure saturated `RB` hues, `emissiveIntensity: 0.1`, added crisp `#4d1c7c` inverted-hull toon outlines!).
+- Enriched `hornMat` with helical groove contrast (`sin(atan(z,x) - y*36.4)`) so the twisted spiral gleams pink-gold-aqua against the bright sky.
+- Clamped `pts` vertex shader (`min(size*uScale/max(-mv.z,.1), 40.) * step(2.2, -mv.z)`) and shrank crash confetti size.
+- Tightened demo title fade (`1.3s` hold + `0.5s` fade), nudged boost label right of the cloud icon, added a mid-boost comic word pop, lowered boost flash (`0.06`), and pulled title camera back for landscape & portrait.
+
+### Polish Pass 2
+- **Fixed tail lift sign** (`tailPivot.rotation.x = -1.48 + sin(T*42)*0.14` during boost!) so the entire rainbow tail flips straight UP into the air like a startled fountain, exposing the comical rainbow fart cloud blast right out the rear.
+- Removed `capF`/`capR` seam spheres from `torsoG` (sealed `0.003` loft caps leave the chest silky porcelain-smooth).
+- Pulled landscape title camera slightly farther back (`-3.30, 2.42, -4.02`, looking at `-0.10, 1.68, -0.30`) for full horn-tip clearance under the title on 1280×720.
+- Smoothed `tY[0] = lerp(tY[1], ey, min(1, dt*20))` so jumps arc cleanly without ribbon fold kinks.
+- Bumped puff cloud size/outline (`olPuff = 0.040`) and shifted HUD `"SMASH! +150"` + side-offset `"SMASH!"` sprite so they don't overlap.
+
+### Results (final v3 capture + playtest)
+- Capture: `node tools/capture.mjs unicorn-runner --seconds 14` → **ok: true**, 0 errors, 0 warnings, **59.1 fps** (vsync-capped), worst frame **55 ms** (faster than v2's 63 ms!), readyMs 3223, `70286` bytes raw / **`27378` bytes gzip (26.7 KB)**, `mp4Bytes: 8722929`, `gifBytes: 2904425`.
+- Playtest (no `?demo`, 1280×720 + 390×844 portrait w/ CDP touch swipes & boost button tap): title close-up → start → lanes/jump/slide/M mute/R restart → boost meter charging → `BOOST READY!` → mobile boost button tap isolated cleanly from swipe/jump. 0 console errors.
+
+| Hook | Feel/juice | Clarity | Perf/robust | Craft | Avg |
+|---|---|---|---|---|---|
+| 5 | 5 | 5 | 5 | 5 | **5.0** → `shipped` |
+
+### Interesting techniques / discoveries
+- **Compact parallel-transport `loft()` + `strand()` procedural character rig**: sculpted seamless torso, arched neck, head/muzzle, cupped pink-lined ears, 2-segment legs with fetlocks, plus tapered S-curve rainbow mane & tail locks — zero model files, smooth welded normals for seamless inverted-hull cel outlines.
+- **Native `MeshToonMaterial` + 5-texel pastel lilac `gradientMap` + Fresnel pearlescent `onBeforeCompile`**: instant dreamy anime shading where shadows read lavender instead of muddy grey, while retaining fog and curved-world `project_vertex` bending.
+- **Right-hand rule tail flip & comic-billboard readability**: rotating `+Z` tail geometry by `-1.48 rad` around `+X` lifts it straight UP (positive `+X` rotation tucks it down!). Combined with outlined 3D `puffGeo` clouds (instead of white additive blobs that bloom out into glare) and `Sprite` starbursts (`TOOT!`, `POOT!`, `BRRRP!`, `ZOOM!`, `SMASH!`), the comedy reads crystal clear even under H.264.
+- **CSS-pixel hit-test parity**: computing `boostBtnRect(vw, vh)` in CSS pixels and multiplying by `hp = hc.width / vw` when drawing onto the canvas HUD guarantees exact touch/click alignment across arbitrary `devicePixelRatio` values.
+- **Near-camera particle culling in the vertex shader**: `step(2.2, -mv.z)` + `min(..., 40.)` completely eliminates huge opaque confetti quads blasting through the lens on crash.
+- **5-variant WebAudio cartoon toot synth**: saw/triangle oscillators with LFO pitch vibrato (18–34 Hz) through resonant lowpass sweeps + sputtering bandpass noise, layered with a sustained jet whoosh and ascending pentatonic sparkle riser.
+
+### Suggested manifest blurb update (for coordinator)
+`"Sculpted rainbow-maned unicorn runner in a candy world: dodge, jump, slide, and blast rainbow fart nitro through cupcakes!"`

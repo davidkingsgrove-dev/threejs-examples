@@ -1,0 +1,2316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Jelly Lab</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#fceae2;font-family:"Nunito","Quicksand","SF Pro Rounded",ui-rounded,system-ui,-apple-system,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;width:100%;height:100%}
+  .ui{position:fixed;top:16px;right:16px;display:flex;gap:8px;z-index:5;pointer-events:none}
+  .pill{pointer-events:auto;appearance:none;border:1.5px solid rgba(255,255,255,.88);background:rgba(255,250,247,.72);color:#613657;font:700 13px/1 inherit;padding:9px 14px;border-radius:999px;cursor:pointer;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 6px 18px rgba(176,92,128,.16),inset 0 1px 0 rgba(255,255,255,.95);transition:transform .14s cubic-bezier(.34,1.56,.64,1),background .14s}
+  .pill:hover{background:rgba(255,255,255,.9);transform:translateY(-1px) scale(1.03)}
+  .pill:active{transform:scale(.92)}
+  .pill.active{background:rgba(255,95,148,.88);color:#fff;border-color:#fff}
+  @media(max-width:520px){.ui{top:12px;right:12px;gap:6px}.pill{padding:8px 11px;font-size:12px}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div class="ui" aria-label="Jelly Lab Controls">
+  <button id="btnShake" class="pill" type="button" title="Shake table (Space)">Shake</button>
+  <button id="btnReset" class="pill" type="button" title="Reset jellies (R)">Reset</button>
+  <button id="btnMute" class="pill" type="button" title="Mute audio (M)">Sound</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+const SEED_PARAM = new URLSearchParams(location.search).get('seed');
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const PI = Math.PI, TAU = PI * 2;
+
+let rngState = SEED_PARAM ? ([...SEED_PARAM].reduce((h, c) => (Math.imul(h ^ c.charCodeAt(0), 16777619)) >>> 0, 2166136261) || 42) : 20261230;
+const rnd = () => { rngState = (rngState + 0x6D2B79F5) >>> 0; let t = rngState; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const rr = (a, b) => a + rnd() * (b - a);
+const pick = arr => arr[(rnd() * arr.length) | 0];
+
+// ---------- Config ----------
+const MAX_JELLIES = 10;
+const TABLE_W = 8.4, TABLE_D = 5.4;
+const HX = TABLE_W * 0.5 - 0.16;
+const HZ = TABLE_D * 0.5 - 0.16;
+const FLOOR_Y = 0;
+const CEIL_Y = 4.5;
+const GRAVITY = -16.8;
+const FIXED_DT = 1 / 120;
+
+// Vivid jewel-pastel candy flavours (rich core + bright rim + caustic glow)
+const FLAVORS = [
+  { name: 'strawberry', body: '#ff4f86', deep: '#c81252', rim: '#ffd1e2', caustic: '#ff3b7c', glow: '#ff96ba' },
+  { name: 'yuzu',       body: '#ffc524', deep: '#d96c00', rim: '#fff4b0', caustic: '#ffb000', glow: '#ffe17a' },
+  { name: 'melon',      body: '#26d699', deep: '#067d5d', rim: '#c1ffe6', caustic: '#18cf8e', glow: '#85f4ca' },
+  { name: 'soda',       body: '#2cb2ff', deep: '#0a5ec2', rim: '#c4ecff', caustic: '#20a5ff', glow: '#88d7ff' },
+  { name: 'grape',      body: '#9b62ff', deep: '#5220b5', rim: '#e4d3ff', caustic: '#904cff', glow: '#c8a6ff' },
+  { name: 'peach',      body: '#ff7e44', deep: '#c93a10', rim: '#ffd8c2', caustic: '#ff6929', glow: '#ffb38d' },
+];
+
+// ---------- Renderer / Scene / Camera ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 0.94;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(34, innerWidth / innerHeight, 0.2, 80);
+
+// Studio environment for sharp reflections on props/acrylic
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.16;
+
+// Warm sunlit pastel studio cyclorama backdrop (converted to linear!)
+const bgMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, depthTest: false,
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `varying vec3 vPos; void main(){ vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `varying vec3 vPos; uniform float uTime;
+    void main(){
+      vec3 d = normalize(vPos);
+      float h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+      vec3 botCol = vec3(0.97, 0.84, 0.86); // warm blush-cream beneath table
+      vec3 lowCol = vec3(1.00, 0.90, 0.86); // sunlit peach-cream horizon
+      vec3 midCol = vec3(0.99, 0.90, 0.95); // soft strawberry-milk pastel
+      vec3 topCol = vec3(0.79, 0.89, 0.99); // airy baby-sky blue crown
+      vec3 col = mix(botCol, lowCol, smoothstep(0.18, 0.44, h));
+      col = mix(col, midCol, smoothstep(0.42, 0.62, h));
+      col = mix(col, topCol, smoothstep(0.56, 0.86, h));
+      // Soft radial candy-studio softbox glow behind tray
+      float glow = pow(max(dot(d, normalize(vec3(0.20, 0.16, -0.96))), 0.0), 4.0);
+      col += vec3(0.99, 0.96, 0.90) * glow * 0.09;
+      gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+    }`
+});
+const bgDome = new THREE.Mesh(new THREE.SphereGeometry(40, 24, 16), bgMat);
+bgDome.renderOrder = -10;
+bgDome.frustumCulled = false;
+scene.add(bgDome);
+
+// Studio 3-point warm lighting + soft shadows (bright pastel candy-lab, gentle shadow density!)
+const hemiLight = new THREE.HemisphereLight(0xfff9f6, 0xf2c6e2, 0.72);
+scene.add(hemiLight);
+
+const keyDir = new THREE.Vector3(5.4, 10.2, 5.4).normalize();
+const keyLight = new THREE.DirectionalLight(0xfff4e4, 1.18);
+keyLight.position.set(5.4, 10.2, 5.4);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 2;
+keyLight.shadow.camera.far = 26;
+keyLight.shadow.camera.left = -6.2;
+keyLight.shadow.camera.right = 6.2;
+keyLight.shadow.camera.top = 5.2;
+keyLight.shadow.camera.bottom = -5.2;
+keyLight.shadow.bias = -0.0007;
+keyLight.shadow.normalBias = 0.025;
+keyLight.shadow.radius = 5.0;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0xc2e6ff, 0.48);
+rimLight.position.set(-6.5, 4.5, -5.8);
+scene.add(rimLight);
+
+const bounceLight = new THREE.DirectionalLight(0xffcde2, 0.28);
+bounceLight.position.set(0.5, -2.0, 5.0);
+scene.add(bounceLight);
+
+// ---------- Post-processing (restrained crisp bloom) ----------
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.07, 0.22, 0.99);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// ---------- Procedural Canvas Textures ----------
+function makeTableTexture() {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 682;
+  const g = c.getContext('2d');
+  // Crisp warm milk-porcelain base so candy gummies & caustics pop!
+  const bg = g.createRadialGradient(512, 330, 80, 512, 341, 620);
+  bg.addColorStop(0, '#fcf6f0');
+  bg.addColorStop(0.72, '#f5e9df');
+  bg.addColorStop(1, '#ead6cb');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, 1024, 682);
+
+  // Subtle pastel lab dot-grid
+  g.fillStyle = 'rgba(185, 138, 152, 0.22)';
+  for (let y = 44; y < 650; y += 44) {
+    for (let x = 44; x < 990; x += 44) {
+      g.beginPath(); g.arc(x, y, 2.1, 0, TAU); g.fill();
+    }
+  }
+
+  // Delicate candy-terrazzo flecks
+  const chips = ['#ffb5cc', '#ffe08a', '#9cebd0', '#a6dcff', '#cfb8ff', '#ffc4a3', '#ffffff'];
+  for (let i = 0; i < 240; i++) {
+    g.save();
+    g.translate(rnd() * 1024, rnd() * 682);
+    g.rotate(rnd() * TAU);
+    g.fillStyle = pick(chips);
+    g.globalAlpha = 0.26 + rnd() * 0.24;
+    const rx = 2.5 + rnd() * 6.5, ry = 1.6 + rnd() * 3.8;
+    g.beginPath();
+    g.moveTo(-rx, -ry * 0.3);
+    g.lineTo(rx * 0.3, -ry);
+    g.lineTo(rx, ry * 0.4);
+    g.lineTo(-rx * 0.4, ry);
+    g.closePath();
+    g.fill();
+    g.restore();
+  }
+  g.globalAlpha = 1;
+
+  // Inner tray calibration border + tiny pastel tick marks
+  g.strokeStyle = 'rgba(196, 146, 160, 0.30)';
+  g.lineWidth = 3;
+  g.beginPath(); g.roundRect(28, 28, 968, 626, 46); g.stroke();
+  g.strokeStyle = 'rgba(196, 146, 160, 0.28)';
+  g.lineWidth = 2;
+  for (let x = 96; x <= 928; x += 32) {
+    const major = ((x - 96) % 128 === 0);
+    g.beginPath(); g.moveTo(x, 636); g.lineTo(x, major ? 620 : 628); g.stroke();
+  }
+  // Cute tiny crosshair target in center
+  g.strokeStyle = 'rgba(216, 134, 162, 0.22)';
+  g.lineWidth = 2;
+  g.beginPath();
+  g.arc(512, 341, 68, 0, TAU);
+  g.moveTo(492, 341); g.lineTo(532, 341);
+  g.moveTo(512, 321); g.lineTo(512, 361);
+  g.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return tex;
+}
+
+// ---------- Table & Candy-Lab Props Group (moves on Shake!) ----------
+const tableGroup = new THREE.Group();
+scene.add(tableGroup);
+
+function buildRoundedSlab(w, h, d, r, seg = 6) {
+  const s = new THREE.Shape();
+  const hw = w * 0.5 - r, hd = d * 0.5 - r;
+  s.moveTo(-hw, -d * 0.5);
+  s.lineTo(hw, -d * 0.5);
+  s.quadraticCurveTo(w * 0.5, -d * 0.5, w * 0.5, -hd);
+  s.lineTo(w * 0.5, hd);
+  s.quadraticCurveTo(w * 0.5, d * 0.5, hw, d * 0.5);
+  s.lineTo(-hw, d * 0.5);
+  s.quadraticCurveTo(-w * 0.5, d * 0.5, -w * 0.5, hd);
+  s.lineTo(-w * 0.5, -hd);
+  s.quadraticCurveTo(-w * 0.5, -d * 0.5, -hw, -d * 0.5);
+  const g = new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: true, bevelThickness: 0.12, bevelSize: 0.12, bevelSegments: 4, curveSegments: seg });
+  g.rotateX(PI * 0.5);
+  // Shift top face flush to y = 0
+  g.computeBoundingBox();
+  g.translate(0, -g.boundingBox.max.y, 0);
+  g.computeVertexNormals();
+  return g;
+}
+
+// Main tabletop base slab
+const slabGeo = buildRoundedSlab(TABLE_W + 0.55, 0.44, TABLE_D + 0.55, 0.55, 8);
+const slabMat = new THREE.MeshStandardMaterial({ color: 0xfbeee8, roughness: 0.48, metalness: 0.03 });
+const slabMesh = new THREE.Mesh(slabGeo, slabMat);
+slabMesh.receiveShadow = true;
+slabMesh.castShadow = true;
+tableGroup.add(slabMesh);
+
+// Inlaid matte terrazzo surface top (exact y = 0.001)
+const topPlaneGeo = new THREE.PlaneGeometry(TABLE_W + 0.04, TABLE_D + 0.04);
+topPlaneGeo.rotateX(-PI * 0.5);
+const topMat = new THREE.MeshStandardMaterial({ map: makeTableTexture(), roughness: 0.80, metalness: 0.0 });
+const topMesh = new THREE.Mesh(topPlaneGeo, topMat);
+topMesh.position.y = 0.001;
+topMesh.receiveShadow = true;
+tableGroup.add(topMesh);
+
+// Soft warm brass-rose trim ring under slab
+const trimGeo = buildRoundedSlab(TABLE_W + 0.66, 0.14, TABLE_D + 0.66, 0.58, 8);
+const trimMat = new THREE.MeshStandardMaterial({ color: 0xf3bfd0, roughness: 0.36, metalness: 0.15 });
+const trimMesh = new THREE.Mesh(trimGeo, trimMat);
+trimMesh.position.y = -0.34;
+trimMesh.receiveShadow = true;
+tableGroup.add(trimMesh);
+
+// Subtle frosted acrylic bumper rails (back + sides tall-ish, front super low & clear so camera view is unobstructed)
+const acrylicMat = new THREE.MeshPhysicalMaterial({
+  color: 0xffffff, transparent: true, opacity: 0.24, roughness: 0.12, metalness: 0.0,
+  transmission: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.08, depthWrite: false,
+});
+const railEdgeMat = new THREE.MeshStandardMaterial({ color: 0xffd6e6, roughness: 0.25, emissive: 0xffc6de, emissiveIntensity: 0.18 });
+function addRail(w, h, d, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), acrylicMat);
+  m.position.set(x, y + h * 0.5, z);
+  tableGroup.add(m);
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.01, 0.032, d + 0.01), railEdgeMat);
+  cap.position.set(x, y + h, z);
+  tableGroup.add(cap);
+}
+addRail(TABLE_W + 0.12, 0.42, 0.09, 0, 0, -TABLE_D * 0.5 - 0.06);
+addRail(0.09, 0.36, TABLE_D + 0.04, -TABLE_W * 0.5 - 0.06, 0, -0.02);
+addRail(0.09, 0.36, TABLE_D + 0.04,  TABLE_W * 0.5 + 0.06, 0, -0.02);
+// Very low front beveled lip rail
+const frontLip = new THREE.Mesh(new THREE.BoxGeometry(TABLE_W + 0.16, 0.11, 0.08), acrylicMat);
+frontLip.position.set(0, 0.055, TABLE_D * 0.5 + 0.06);
+tableGroup.add(frontLip);
+const frontEdge = new THREE.Mesh(new THREE.BoxGeometry(TABLE_W + 0.18, 0.02, 0.085), railEdgeMat);
+frontEdge.position.set(0, 0.11, TABLE_D * 0.5 + 0.06);
+tableGroup.add(frontEdge);
+
+// Minimal candy-lab corner props outside the tray (add storytelling & depth!)
+function addCornerProps() {
+  const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.38, roughness: 0.1, clearcoat: 1, depthWrite: false });
+  // Back-left mini syrup beaker filled with strawberry syrup
+  const beakerG = new THREE.Group();
+  beakerG.position.set(-TABLE_W * 0.5 - 0.72, -0.08, -TABLE_D * 0.5 + 0.35);
+  const liq = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.28, 0.62, 20), new THREE.MeshStandardMaterial({ color: 0xff5a91, roughness: 0.2, emissive: 0xff3b78, emissiveIntensity: 0.18 }));
+  liq.position.y = 0.32;
+  beakerG.add(liq);
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 1.05, 22, 1, true), glassMat);
+  cup.position.y = 0.52;
+  beakerG.add(cup);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.024, 8, 24), glassMat);
+  rim.rotation.x = PI * 0.5; rim.position.y = 1.04;
+  beakerG.add(rim);
+  const coaster = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.48, 0.1, 24), new THREE.MeshStandardMaterial({ color: 0xffd7e5, roughness: 0.6 }));
+  coaster.position.y = 0.02; coaster.castShadow = true; coaster.receiveShadow = true;
+  beakerG.add(coaster);
+  tableGroup.add(beakerG);
+
+  // Back-right pastel sugar jar + tiny spoon + pastel candy spheres
+  const jarG = new THREE.Group();
+  jarG.position.set(TABLE_W * 0.5 + 0.75, -0.08, -TABLE_D * 0.5 + 0.5);
+  const saucer = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.5, 0.09, 24), new THREE.MeshStandardMaterial({ color: 0xd0f3e6, roughness: 0.55 }));
+  saucer.position.y = 0.02; saucer.receiveShadow = true; saucer.castShadow = true;
+  jarG.add(saucer);
+  const pearlCols = [0xff6b9e, 0xffd147, 0x3edba5, 0x56c3ff, 0xb084ff];
+  for (let i = 0; i < 6; i++) {
+    const a = i / 6 * TAU;
+    const p = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 12), new THREE.MeshStandardMaterial({ color: pearlCols[i % 5], roughness: 0.18, metalness: 0.05 }));
+    p.position.set(Math.cos(a) * 0.16, 0.18 + (i % 2) * 0.08, Math.sin(a) * 0.16);
+    p.castShadow = true;
+    jarG.add(p);
+  }
+  const topBall = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 12), new THREE.MeshStandardMaterial({ color: 0xff945c, roughness: 0.18 }));
+  topBall.position.set(0, 0.42, 0); jarG.add(topBall);
+  const jarCup = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.78, 22, 1, true), glassMat);
+  jarCup.position.y = 0.42; jarG.add(jarCup);
+  const cork = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.29, 0.16, 20), new THREE.MeshStandardMaterial({ color: 0xe6bf96, roughness: 0.85 }));
+  cork.position.y = 0.84; cork.castShadow = true; jarG.add(cork);
+  tableGroup.add(jarG);
+
+  // Soft ambient grounding shadow directly beneath the floating candy-lab tabletop!
+  const dropTex = (() => {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 192;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(128, 96, 18, 128, 96, 118);
+    gr.addColorStop(0, 'rgba(176, 118, 138, 0.30)');
+    gr.addColorStop(0.6, 'rgba(196, 144, 162, 0.14)');
+    gr.addColorStop(1, 'rgba(220, 180, 195, 0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 256, 192);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  })();
+  const tableShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(TABLE_W + 4.0, TABLE_D + 3.4),
+    new THREE.MeshBasicMaterial({ map: dropTex, transparent: true, depthWrite: false })
+  );
+  tableShadow.rotation.x = -PI * 0.5;
+  tableShadow.position.y = -0.68;
+  scene.add(tableShadow);
+}
+addCornerProps();
+
+// Subtle floating warm sugar-dust bokeh motes in background
+const dustN = 56;
+const dustPos = new Float32Array(dustN * 3);
+const dustBase = new Float32Array(dustN * 3);
+for (let i = 0; i < dustN; i++) {
+  const x = rr(-6.5, 6.5), y = rr(0.6, 5.2), z = rr(-4.8, 3.0);
+  dustPos[i * 3] = dustBase[i * 3] = x;
+  dustPos[i * 3 + 1] = dustBase[i * 3 + 1] = y;
+  dustPos[i * 3 + 2] = dustBase[i * 3 + 2] = z;
+}
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+const dustMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uTime: { value: 0 }, uPR: { value: PR } },
+  vertexShader: `uniform float uTime, uPR; varying float vA;
+    void main(){
+      vec3 p = position;
+      p.y += sin(uTime * 0.55 + position.x * 1.4) * 0.16;
+      p.x += cos(uTime * 0.4 + position.z * 1.2) * 0.12;
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_Position = projectionMatrix * mv;
+      gl_PointSize = clamp((18.0 + 10.0 * sin(uTime * 1.2 + position.y * 4.0)) * uPR / -mv.z, 2.0, 14.0);
+      vA = 0.22 + 0.12 * sin(uTime * 1.1 + position.x * 3.0);
+    }`,
+  fragmentShader: `varying float vA;
+    void main(){
+      float d = length(gl_PointCoord - 0.5) * 2.0;
+      float s = smoothstep(1.0, 0.1, d);
+      gl_FragColor = vec4(1.0, 0.96, 0.90, s * s * vA);
+    }`
+});
+scene.add(new THREE.Points(dustGeo, dustMat));
+
+// ---------- SDF Primitives & Surface Nets Mesher ----------
+const smin = (a, b, k) => {
+  const h = Math.max(k - Math.abs(a - b), 0.0) / k;
+  return Math.min(a, b) - h * h * k * 0.25;
+};
+const smax = (a, b, k) => -smin(-a, -b, k);
+
+function sdRoundBox(px, py, pz, bx, by, bz, r) {
+  const qx = Math.abs(px) - bx, qy = Math.abs(py) - by, qz = Math.abs(pz) - bz;
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qy, qz), 0) - r;
+}
+function sdEllipsoid(px, py, pz, rx, ry, rz) {
+  const k0 = Math.hypot(px / rx, py / ry, pz / rz);
+  if (k0 < 1e-6) return -Math.min(rx, ry, rz);
+  const k1 = Math.hypot(px / (rx * rx), py / (ry * ry), pz / (rz * rz));
+  return k0 * (k0 - 1.0) / k1;
+}
+function sdSphere(px, py, pz, r) { return Math.hypot(px, py, pz) - r; }
+function sdCapsule(px, py, pz, ax, ay, az, bx, by, bz, r) {
+  const pax = px - ax, pay = py - ay, paz = pz - az;
+  const bax = bx - ax, bay = by - ay, baz = bz - az;
+  const h = clamp((pax * bax + pay * bay + paz * baz) / (bax * bax + bay * bay + baz * baz), 0, 1);
+  return Math.hypot(pax - bax * h, pay - bay * h, paz - baz * h) - r;
+}
+
+// Exact 2D 5-pointed star SDF (rotated so top point is +Y)
+function sdStar5_2D(px, py, r, rf) {
+  const k1x = 0.809016994375, k1y = -0.587785252292;
+  const k2x = -k1x, k2y = k1y;
+  let x = Math.abs(px), y = py;
+  const d1 = 2 * Math.max(k1x * x + k1y * y, 0); x -= d1 * k1x; y -= d1 * k1y;
+  const d2 = 2 * Math.max(k2x * x + k2y * y, 0); x -= d2 * k2x; y -= d2 * k2y;
+  x = Math.abs(x);
+  y -= r;
+  const bax = rf * (-k1y), bay = rf * k1x - 1.0;
+  const h = clamp((x * bax + y * bay) / (bax * bax + bay * bay), 0, r);
+  const qx = x - bax * h, qy = y - bay * h;
+  return Math.hypot(qx, qy) * Math.sign(y * bax - x * bay);
+}
+
+// 4 Seamless Procedural Jelly Archetypes
+const SDF = {
+  cube(x, y, z) {
+    // Plump pillowy rounded gummy cube with soft dimple cushion
+    const d = sdRoundBox(x, y, z, 0.34, 0.31, 0.32, 0.19);
+    const puff = 0.025 * Math.exp(-(x * x + z * z) * 3.0);
+    return smax(d - puff, -(y + 0.48), 0.07);
+  },
+  star(x, y, z) {
+    // Chunky plump 5-pointed standing gummy star facing +Z (thick cushion so it stands upright proudly!)
+    const d2 = sdStar5_2D(x, y - 0.04, 0.67, 0.58);
+    const core = Math.max(0, 1.0 - (x * x + (y - 0.02) * (y - 0.02)) * 1.9);
+    const halfZ = 0.21 + 0.13 * core;
+    const qz = Math.abs(z) - halfZ;
+    const d = Math.hypot(Math.max(d2 + 0.055, 0), Math.max(qz, 0)) + Math.min(Math.max(d2 + 0.055, qz), 0) - 0.12;
+    return smax(d, -(y + 0.52), 0.06);
+  },
+  blob(x, y, z) {
+    // Japanese pudding/mochi dome drop with cute wide squishy skirt
+    const base = sdEllipsoid(x, y + 0.06, z, 0.56, 0.44, 0.54);
+    const dome = sdSphere(x, y - 0.12, z, 0.41);
+    const d = smin(base, dome, 0.22);
+    return smax(d, -(y + 0.42), 0.09);
+  },
+  bear(x, y, z) {
+    // Iconic seated Haribo-style gummy bear (facing +Z, zero seams!)
+    const ax = Math.abs(x);
+    let d = sdEllipsoid(x, y + 0.18, z + 0.02, 0.41, 0.39, 0.34); // chubby belly
+    d = smin(d, sdEllipsoid(x, y - 0.36, z, 0.38, 0.33, 0.33), 0.11); // plump head
+    d = smin(d, sdSphere(x, y - 0.28, z - 0.30, 0.125), 0.065); // cute snout
+    d = smin(d, sdSphere(ax - 0.28, y - 0.61, z + 0.02, 0.145), 0.055); // round ears
+    d = smin(d, sdCapsule(ax, y, z, 0.30, -0.02, 0.01, 0.44, -0.09, 0.22, 0.125), 0.065); // stubby arms
+    d = smin(d, sdCapsule(ax, y, z, 0.20, -0.42, 0.01, 0.22, -0.45, 0.31, 0.145), 0.065); // seated feet
+    d = smin(d, sdSphere(x, y + 0.33, z + 0.36, 0.095), 0.05); // tiny round tail
+    return smax(d, -(y + 0.56), 0.075);
+  }
+};
+
+// Compact Naive Surface Nets + Taubin smooth + SDF normal-snap + thickness baker
+function meshFromSDF(sdf, bound, N) {
+  const step = (bound * 2) / (N - 1);
+  const grid = new Float32Array(N * N * N);
+  const gIdx = (i, j, k) => i + N * (j + N * k);
+  for (let k = 0; k < N; k++) {
+    const z = -bound + k * step;
+    for (let j = 0; j < N; j++) {
+      const y = -bound + j * step;
+      for (let i = 0; i < N; i++) {
+        grid[gIdx(i, j, k)] = sdf(-bound + i * step, y, z);
+      }
+    }
+  }
+
+  const cellToVert = new Int32Array(N * N * N).fill(-1);
+  const verts = [];
+  const edges = [
+    [0,1],[2,3],[4,5],[6,7],
+    [0,2],[1,3],[4,6],[5,7],
+    [0,4],[1,5],[2,6],[3,7],
+  ];
+  const cornerOff = [
+    [0,0,0],[1,0,0],[0,1,0],[1,1,0],
+    [0,0,1],[1,0,1],[0,1,1],[1,1,1],
+  ];
+  const vals = new Float32Array(8);
+  for (let k = 0; k < N - 1; k++) {
+    for (let j = 0; j < N - 1; j++) {
+      for (let i = 0; i < N - 1; i++) {
+        let mask = 0;
+        for (let c = 0; c < 8; c++) {
+          const v = grid[gIdx(i + cornerOff[c][0], j + cornerOff[c][1], k + cornerOff[c][2])];
+          vals[c] = v;
+          if (v < 0) mask |= (1 << c);
+        }
+        if (mask === 0 || mask === 255) continue;
+        let sx = 0, sy = 0, sz = 0, cnt = 0;
+        for (let e = 0; e < 12; e++) {
+          const a = edges[e][0], b = edges[e][1];
+          const va = vals[a], vb = vals[b];
+          if ((va < 0) === (vb < 0)) continue;
+          const t = va / (va - vb);
+          sx += cornerOff[a][0] + t * (cornerOff[b][0] - cornerOff[a][0]);
+          sy += cornerOff[a][1] + t * (cornerOff[b][1] - cornerOff[a][1]);
+          sz += cornerOff[a][2] + t * (cornerOff[b][2] - cornerOff[a][2]);
+          cnt++;
+        }
+        cellToVert[gIdx(i, j, k)] = verts.length / 3;
+        verts.push(-bound + (i + sx / cnt) * step, -bound + (j + sy / cnt) * step, -bound + (k + sz / cnt) * step);
+      }
+    }
+  }
+
+  const tris = [];
+  const pushQuad = (a, b, c, d, flip) => {
+    if (a < 0 || b < 0 || c < 0 || d < 0) return;
+    if (!flip) { tris.push(a, b, c, a, c, d); }
+    else { tris.push(a, c, b, a, d, c); }
+  };
+
+  for (let k = 1; k < N - 1; k++) {
+    for (let j = 1; j < N - 1; j++) {
+      for (let i = 1; i < N - 1; i++) {
+        const v0 = grid[gIdx(i, j, k)];
+        const in0 = v0 < 0;
+        if (in0 !== (grid[gIdx(i + 1, j, k)] < 0)) {
+          pushQuad(cellToVert[gIdx(i, j-1, k-1)], cellToVert[gIdx(i, j, k-1)], cellToVert[gIdx(i, j, k)], cellToVert[gIdx(i, j-1, k)], !in0);
+        }
+        if (in0 !== (grid[gIdx(i, j + 1, k)] < 0)) {
+          pushQuad(cellToVert[gIdx(i-1, j, k-1)], cellToVert[gIdx(i-1, j, k)], cellToVert[gIdx(i, j, k)], cellToVert[gIdx(i, j, k-1)], !in0);
+        }
+        if (in0 !== (grid[gIdx(i, j, k + 1)] < 0)) {
+          pushQuad(cellToVert[gIdx(i-1, j-1, k)], cellToVert[gIdx(i, j-1, k)], cellToVert[gIdx(i, j, k)], cellToVert[gIdx(i-1, j, k)], !in0);
+        }
+      }
+    }
+  }
+
+  const vCount = verts.length / 3;
+  const pos = new Float32Array(verts);
+  const tmp = new Float32Array(verts.length);
+  const deg = new Uint16Array(vCount);
+  // Build unique edge pairs for smoothing
+  const edgeSet = new Set();
+  const adjA = [], adjB = [];
+  for (let t = 0; t < tris.length; t += 3) {
+    const tri = [tris[t], tris[t+1], tris[t+2]];
+    for (let e = 0; e < 3; e++) {
+      let a = tri[e], b = tri[(e + 1) % 3];
+      if (a > b) { const q = a; a = b; b = q; }
+      const key = a * 65536 + b;
+      if (!edgeSet.has(key)) { edgeSet.add(key); adjA.push(a); adjB.push(b); }
+    }
+  }
+  const smoothStep = (w) => {
+    tmp.fill(0); deg.fill(0);
+    for (let e = 0; e < adjA.length; e++) {
+      const a = adjA[e], b = adjB[e], a3 = a * 3, b3 = b * 3;
+      tmp[a3] += pos[b3]; tmp[a3+1] += pos[b3+1]; tmp[a3+2] += pos[b3+2]; deg[a]++;
+      tmp[b3] += pos[a3]; tmp[b3+1] += pos[a3+1]; tmp[b3+2] += pos[a3+2]; deg[b]++;
+    }
+    for (let v = 0; v < vCount; v++) {
+      const d = deg[v]; if (!d) continue;
+      const v3 = v * 3;
+      pos[v3]   += w * (tmp[v3] / d - pos[v3]);
+      pos[v3+1] += w * (tmp[v3+1] / d - pos[v3+1]);
+      pos[v3+2] += w * (tmp[v3+2] / d - pos[v3+2]);
+    }
+  };
+  // Taubin smoothing keeps plump volume intact
+  for (let it = 0; it < 4; it++) { smoothStep(0.5); smoothStep(-0.52); }
+
+  // Project vertices tightly back onto exact SDF zero-isosurface (2 Newton steps)
+  const eps = 0.008;
+  const gradSDF = (x, y, z) => {
+    const dx = sdf(x + eps, y, z) - sdf(x - eps, y, z);
+    const dy = sdf(x, y + eps, z) - sdf(x, y - eps, z);
+    const dz = sdf(x, y, z + eps) - sdf(x, y, z - eps);
+    const l = Math.hypot(dx, dy, dz) || 1;
+    return [dx / l, dy / l, dz / l];
+  };
+  for (let it = 0; it < 2; it++) {
+    for (let v = 0; v < vCount; v++) {
+      const i = v * 3, x = pos[i], y = pos[i+1], z = pos[i+2];
+      const f = sdf(x, y, z);
+      const [nx, ny, nz] = gradSDF(x, y, z);
+      pos[i] = x - f * nx * 0.85;
+      pos[i+1] = y - f * ny * 0.85;
+      pos[i+2] = z - f * nz * 0.85;
+    }
+  }
+
+  // Verify outward winding via signed volume
+  let signedVol = 0;
+  for (let t = 0; t < tris.length; t += 3) {
+    const a = tris[t] * 3, b = tris[t+1] * 3, c = tris[t+2] * 3;
+    const ax = pos[a], ay = pos[a+1], az = pos[a+2];
+    const bx = pos[b], by = pos[b+1], bz = pos[b+2];
+    const cx = pos[c], cy = pos[c+1], cz = pos[c+2];
+    signedVol += (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
+  }
+  if (signedVol < 0) {
+    for (let t = 0; t < tris.length; t += 3) { const q = tris[t+1]; tris[t+1] = tris[t+2]; tris[t+2] = q; }
+  }
+
+  // Shift geometry so lowest point sits cleanly at y = 0, then compute bounds
+  let minY = Infinity, maxY = -Infinity, maxR = 0;
+  for (let v = 0; v < vCount; v++) {
+    const y = pos[v * 3 + 1];
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const shiftY = -minY;
+  // Also precompute smooth local thickness attribute (thin tips/ears glow brightly!)
+  const thick = new Float32Array(vCount);
+  const restNormals = new Float32Array(vCount * 3);
+  for (let v = 0; v < vCount; v++) {
+    const i = v * 3, x = pos[i], y = pos[i+1], z = pos[i+2];
+    const [nx, ny, nz] = gradSDF(x, y, z);
+    restNormals[i] = nx; restNormals[i+1] = ny; restNormals[i+2] = nz;
+    let sum = 0;
+    for (const d of [0.10, 0.22, 0.36, 0.52]) {
+      const sv = sdf(x - nx * d, y - ny * d, z - nz * d);
+      sum += clamp(-sv / 0.28, 0, 1);
+    }
+    thick[v] = clamp(sum * 0.28, 0.08, 1.0);
+    pos[i+1] = y + shiftY;
+    maxR = Math.max(maxR, Math.hypot(x, pos[i+1] - (maxY - minY) * 0.5, z));
+  }
+  return { pos, indices: new Uint16Array(tris), thick, height: maxY - minY, shiftY, boundR: maxR };
+}
+
+// Hand-tuned shape-matched soft-body physics cages per archetype (zero wobble lag!)
+function makeCage(type, shiftY, sdf) {
+  const nodes = []; // [x, y, z, mass, radOverride]
+  const add = (x, y, z, m = 1.0, r = 0) => {
+    // Auto-inscribe maximal sphere radius clamped cleanly to SDF interior
+    const dist = Math.max(0.11, -sdf(x, y, z));
+    nodes.push({ x, y: y + shiftY, z, m, rad: r > 0 ? r : clamp(dist, 0.14, 0.30) });
+  };
+  if (type === 'cube') {
+    for (let iy = -1; iy <= 1; iy++) {
+      for (let iz = -1; iz <= 1; iz++) {
+        for (let ix = -1; ix <= 1; ix++) {
+          const k = (Math.abs(ix) + Math.abs(iy) + Math.abs(iz) === 3) ? 0.31 : 0.34;
+          const m = iy === -1 ? 1.45 : (iy === 1 ? 0.8 : 1.0);
+          add(ix * k, iy * 0.33, iz * k, m, iy === 0 && ix === 0 && iz === 0 ? 0.30 : 0.19);
+        }
+      }
+    }
+  } else if (type === 'star') {
+    // Chunky front/back braced star cage so all 5 points stay crisp & bottom legs stand proudly upright!
+    add(0, 0.04, 0, 1.2, 0.28);
+    add(0, 0.04, 0.20, 1.0, 0.20);
+    add(0, 0.04, -0.20, 1.0, 0.20);
+    for (let i = 0; i < 5; i++) {
+      const a = PI * 0.5 + i * TAU / 5;
+      const tipX = Math.cos(a) * 0.50, tipY = 0.04 + Math.sin(a) * 0.50;
+      const isFoot = Math.sin(a) < -0.35;
+      const mass = isFoot ? 2.6 : 0.72;
+      add(tipX, tipY, 0, mass, isFoot ? 0.20 : 0.16);
+      if (isFoot) {
+        add(tipX * 0.92, tipY + 0.02,  0.14, 1.9, 0.17);
+        add(tipX * 0.92, tipY + 0.02, -0.14, 1.9, 0.17);
+      }
+      const a2 = a + PI / 5;
+      add(Math.cos(a2) * 0.27, 0.04 + Math.sin(a2) * 0.27, 0, Math.sin(a2) < -0.2 ? 1.8 : 0.85, 0.21);
+    }
+    for (let i = 0; i < 3; i++) {
+      const a = PI * 0.5 + i * TAU / 3;
+      add(Math.cos(a) * 0.21, 0.04 + Math.sin(a) * 0.21,  0.17, 1.0, 0.18);
+      add(Math.cos(a) * 0.21, 0.04 + Math.sin(a) * 0.21, -0.17, 1.0, 0.18);
+    }
+  } else if (type === 'blob') {
+    add(0, 0.02, 0, 1.3, 0.29);
+    add(0, -0.24, 0, 1.8, 0.22);
+    for (let i = 0; i < 6; i++) {
+      const a = i * TAU / 6;
+      add(Math.cos(a) * 0.36, -0.24, Math.sin(a) * 0.36, 1.55, 0.20);
+      add(Math.cos(a) * 0.35, 0.04, Math.sin(a) * 0.35, 0.95, 0.20);
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = i * TAU / 4 + PI * 0.25;
+      add(Math.cos(a) * 0.21, 0.29, Math.sin(a) * 0.21, 0.72, 0.19);
+    }
+    add(0, 0.37, 0, 0.65, 0.17);
+  } else {
+    // Bear-ish gummy: every ear, arm, foot, cheek & belly is a real spring node!
+    add(0, -0.16, 0, 1.5, 0.28);       // belly core
+    add(0, -0.37, 0.02, 1.7, 0.20);    // lower bottom center
+    add(-0.22, -0.35, -0.02, 1.6, 0.20);
+    add( 0.22, -0.35, -0.02, 1.6, 0.20);
+    add(-0.21, -0.41, 0.26, 1.5, 0.17); // left foot
+    add( 0.21, -0.41, 0.26, 1.5, 0.17); // right foot
+    add(0, -0.29, -0.28, 1.3, 0.16);   // tail
+    add(-0.30, -0.08, 0.02, 1.0, 0.19); // left side belly
+    add( 0.30, -0.08, 0.02, 1.0, 0.19); // right side belly
+    add(-0.40, -0.06, 0.20, 0.8, 0.15); // left arm
+    add( 0.40, -0.06, 0.20, 0.8, 0.15); // right arm
+    add(0, -0.08, 0.25, 1.0, 0.18);    // tummy front
+    add(0, -0.08, -0.23, 1.0, 0.18);   // back
+    add(0, 0.35, 0, 0.9, 0.26);        // head core
+    add(-0.25, 0.33, 0.04, 0.8, 0.19); // left cheek
+    add( 0.25, 0.33, 0.04, 0.8, 0.19); // right cheek
+    add(0, 0.28, 0.27, 0.78, 0.16);    // snout
+    add(0, 0.38, -0.22, 0.8, 0.17);    // back head
+    add(0, 0.56, 0.02, 0.72, 0.17);    // crown
+    add(-0.28, 0.61, -0.02, 0.55, 0.15); // left ear!
+    add( 0.28, 0.61, -0.02, 0.55, 0.15); // right ear!
+  }
+
+  // Clamp bottom node center height cleanly above y = 0.002 + rad? Actually adjust rad <= y so rest sits perfectly on y = 0!
+  for (const n of nodes) {
+    if (n.y < n.rad) n.rad = Math.max(0.08, n.y);
+  }
+
+  // Compute rest CoM
+  let mSum = 0, cx = 0, cy = 0, cz = 0;
+  for (const n of nodes) { mSum += n.m; cx += n.x * n.m; cy += n.y * n.m; cz += n.z * n.m; }
+  cx /= mSum; cy /= mSum; cz /= mSum;
+
+  // Build structural + shear + bend springs automatically by distance tiers!
+  const springs = [];
+  const N = nodes.length;
+  const keepMul = type === 'star' ? 1.45 : 1.0;
+  for (let i = 0; i < N; i++) {
+    const dists = [];
+    for (let j = 0; j < N; j++) {
+      if (i === j) continue;
+      const d = Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y, nodes[i].z - nodes[j].z);
+      dists.push({ j, d });
+    }
+    dists.sort((a, b) => a.d - b.d);
+    const keep = Math.min(dists.length, type === 'star' ? 10 : 8);
+    for (let k = 0; k < keep; k++) {
+      const j = dists[k].j;
+      if (j < i) continue;
+      const stiff = (k < 4 ? 0.22 : (k < 6 ? 0.11 : 0.06)) * keepMul;
+      springs.push({ a: i, b: j, rest: dists[k].d, k: Math.min(0.40, stiff) });
+    }
+  }
+  // Add opposite-corner cross-braces on cubes + ensure every node connects to core node 0 as bend stabilizer
+  if (type === 'cube') {
+    for (let i = 0; i < 13; i++) {
+      const j = N - 1 - i;
+      const d = Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y, nodes[i].z - nodes[j].z);
+      springs.push({ a: i, b: j, rest: d, k: 0.24 });
+    }
+  }
+  const coreIdx = type === 'cube' ? 13 : 0;
+  for (let i = 0; i < N; i++) {
+    if (i === coreIdx) continue;
+    const d = Math.hypot(nodes[i].x - nodes[coreIdx].x, nodes[i].y - nodes[coreIdx].y, nodes[i].z - nodes[coreIdx].z);
+    springs.push({ a: coreIdx, b: i, rest: d, k: type === 'cube' ? 0.16 : 0.08 });
+  }
+  return { nodes, springs, cx, cy, cz, mSum };
+}
+
+// Precompute K=4 nearest RBF weights for any rest vertex list against cage nodes
+function buildRBFWeights(posArr, vCount, nodes, sigma) {
+  const K = 4;
+  const idx = new Uint8Array(vCount * K);
+  const wts = new Float32Array(vCount * K);
+  const inv2s2 = 1 / (2 * sigma * sigma);
+  const tmp = [];
+  for (let v = 0; v < vCount; v++) {
+    const x = posArr[v * 3], y = posArr[v * 3 + 1], z = posArr[v * 3 + 2];
+    tmp.length = 0;
+    for (let j = 0; j < nodes.length; j++) {
+      const n = nodes[j];
+      const d2 = (x - n.x) ** 2 + (y - n.y) ** 2 + (z - n.z) ** 2;
+      tmp.push({ j, d2 });
+    }
+    tmp.sort((a, b) => a.d2 - b.d2);
+    let sum = 0;
+    for (let k = 0; k < K; k++) {
+      const w = Math.exp(-tmp[k].d2 * inv2s2) + 1e-4;
+      idx[v * K + k] = tmp[k].j;
+      wts[v * K + k] = w;
+      sum += w;
+    }
+    for (let k = 0; k < K; k++) wts[v * K + k] /= sum;
+  }
+  return { K, idx, wts };
+}
+
+// Build a curved front face patch projected onto each creature's SDF surface!
+function buildFacePatch(type, shiftY, sdf) {
+  const cfg = {
+    cube: { w: 0.56, h: 0.34, y: 0.02, zStart: 0.72 },
+    star: { w: 0.44, h: 0.27, y: 0.04, zStart: 0.68 },
+    blob: { w: 0.56, h: 0.34, y: 0.01, zStart: 0.80 },
+    bear: { w: 0.44, h: 0.28, y: 0.37, zStart: 0.65 },
+  }[type];
+  const segX = 6, segY = 5;
+  const g = new THREE.PlaneGeometry(cfg.w, cfg.h, segX, segY);
+  const p = g.attributes.position.array;
+  const vCount = g.attributes.position.count;
+  const eps = 0.008;
+  for (let v = 0; v < vCount; v++) {
+    const x = p[v * 3];
+    const y = p[v * 3 + 1] + cfg.y;
+    // Ray-march from +Z onto SDF front face
+    let z = cfg.zStart;
+    for (let it = 0; it < 16; it++) {
+      const d = sdf(x, y, z);
+      if (d < 0.003) break;
+      z -= Math.max(0.012, d * 0.9);
+    }
+    // Push slightly outward along SDF gradient so it hugs skin with zero z-fight
+    const gx = sdf(x + eps, y, z) - sdf(x - eps, y, z);
+    const gy = sdf(x, y + eps, z) - sdf(x, y - eps, z);
+    const gz = sdf(x, y, z + eps) - sdf(x, y, z - eps);
+    const gl = Math.hypot(gx, gy, gz) || 1;
+    p[v * 3]     = x + (gx / gl) * 0.024;
+    p[v * 3 + 1] = y + (gy / gl) * 0.024 + shiftY;
+    p[v * 3 + 2] = z + (gz / gl) * 0.024;
+  }
+  return { pos: new Float32Array(p), uv: new Float32Array(g.attributes.uv.array), indices: new Uint16Array(g.index.array) };
+}
+
+// Prebuild all 4 archetypes once on startup (~25ms total!)
+const ARCHETYPES = {};
+for (const type of ['cube', 'star', 'blob', 'bear']) {
+  const bound = type === 'bear' ? 0.88 : (type === 'star' ? 0.84 : 0.78);
+  const meshData = meshFromSDF(SDF[type], bound, 22);
+  const cage = makeCage(type, meshData.shiftY, SDF[type]);
+  const rbf = buildRBFWeights(meshData.pos, meshData.pos.length / 3, cage.nodes, 0.34);
+  const face = buildFacePatch(type, meshData.shiftY, SDF[type]);
+  const faceRbf = buildRBFWeights(face.pos, face.pos.length / 3, cage.nodes, 0.34);
+  ARCHETYPES[type] = { type, ...meshData, cage, rbf, face, faceRbf };
+}
+
+// ---------- Glossy Translucent Candy Shader ----------
+const JELLY_VERT_REST = `
+  attribute float aThick;
+  attribute vec3 aRest;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNorm;
+  varying vec3 vRestPos;
+  varying float vThick;
+  void main(){
+    vThick = aThick;
+    vRestPos = aRest;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vWorldNorm = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }`;
+
+const JELLY_FRAG = `
+  uniform vec3 uColor;
+  uniform vec3 uDeep;
+  uniform vec3 uRim;
+  uniform vec3 uLightDir;
+  uniform float uTime;
+  uniform float uStress;
+  uniform float uShadowFade;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNorm;
+  varying vec3 vRestPos;
+  varying float vThick;
+
+  float hash31(vec3 p){
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+  }
+  float bubbleField(vec3 p){
+    vec3 i = floor(p);
+    vec3 f = fract(p) - 0.5;
+    float h = hash31(i);
+    if(h < 0.72) return 0.0;
+    vec3 off = vec3(fract(h * 13.7), fract(h * 27.3), fract(h * 41.9)) - 0.5;
+    float r = 0.06 + 0.07 * fract(h * 9.1);
+    float d = length(f - off * 0.42);
+    return smoothstep(r, r * 0.25, d) * smoothstep(0.0, 0.25, h - 0.72);
+  }
+
+  void main(){
+    vec3 N = normalize(vWorldNorm);
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    vec3 L = normalize(uLightDir);
+    vec3 R = reflect(-V, N);
+
+    float ndv = clamp(dot(N, V), 0.0, 1.0);
+    float fres = pow(1.0 - ndv, 3.0);
+
+    // Beer-Lambert-inspired core saturation (thin ears/edges glow pastel; thick belly is juicy jewel-tone!)
+    float absorb = smoothstep(0.10, 0.92, vThick * (0.68 + 0.55 * ndv));
+    vec3 baseCol = mix(uRim * 0.92, mix(uColor, uDeep, absorb * 0.72), smoothstep(0.0, 0.58, absorb + 0.18));
+
+    // Wrapped studio diffuse (never muddy grey!)
+    float wrap = max(0.0, (dot(N, L) + 0.58) / 1.58);
+    float fill = max(0.0, (dot(N, normalize(vec3(-0.7, 0.45, -0.5))) + 0.5) / 1.5);
+    float upBounce = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 diffuse = baseCol * (0.28 + 0.56 * wrap + 0.16 * fill + 0.10 * (1.0 - upBounce));
+
+    // Backlit subsurface scattering (glows bright where light passes through thin jelly!)
+    vec3 backDir = normalize(-L + N * 0.42);
+    float sss = pow(clamp(dot(V, backDir), 0.0, 1.0), 2.8);
+    float thin = 1.0 - smoothstep(0.12, 0.88, vThick);
+    vec3 sssCol = mix(uColor, uRim, 0.42) * (sss * (0.48 + 0.72 * thin) + thin * 0.14 * (0.5 + 0.5 * wrap));
+
+    // Warm tabletop bottom glow (floor bounces candy light back up through base!)
+    float floorNear = exp(-max(vWorldPos.y, 0.0) * 1.8) * smoothstep(0.25, -0.65, N.y);
+    vec3 innerGlow = mix(uColor, vec3(1.0, 0.92, 0.82), 0.20) * (floorNear * 0.24 + 0.05 + uStress * 0.18);
+
+    // Subtle suspended air micro-bubbles inside rest-space jelly!
+    vec3 bp = vRestPos * 6.8 + vec3(0.0, -sin(uTime * 0.9 + vRestPos.x * 4.0) * 0.03, 0.0);
+    float bub = (bubbleField(bp) + bubbleField(bp * 1.45 + 7.1) * 0.65) * (1.0 - fres * 0.5);
+    vec3 bubCol = mix(uRim, vec3(1.0), 0.70) * bub * 0.34;
+
+    // Sharp wet candy studio reflections (overhead softbox strip + side cool fill card + pinpoint glint)
+    vec3 H = normalize(L + V);
+    float specSharp = pow(max(dot(N, H), 0.0), 120.0) * 1.18;
+    float specSoft  = pow(max(dot(N, H), 0.0), 24.0) * 0.16;
+    // Shaped overhead softbox card reflection
+    float boxTop = smoothstep(0.32, 0.68, R.y) * smoothstep(0.86, 0.66, abs(R.x - 0.12)) * smoothstep(0.75, 0.45, abs(R.z - 0.10));
+    float boxSide = smoothstep(0.38, 0.62, -R.x) * smoothstep(0.72, 0.32, abs(R.y - 0.24));
+    vec3 specCol = vec3(1.0, 0.97, 0.93) * (specSharp + specSoft + boxTop * 0.32)
+                 + vec3(0.78, 0.89, 1.0) * (boxSide * 0.20);
+
+    // Glossy candy Fresnel rim (bright peach-pearl top, cool mint-lavender side)
+    vec3 rimCol = mix(vec3(0.84, 0.80, 1.0), uRim, 0.65) * fres * (0.58 + 0.24 * upBounce);
+
+    // Subtle candy depth translucency along edges
+    float alpha = clamp(0.80 + absorb * 0.14 + fres * 0.16 + specSharp * 0.14, 0.78, 0.98);
+    vec3 color = diffuse + sssCol + innerGlow + bubCol + specCol + rimCol;
+
+    // Tiny gentle warm tone at peak squish stress
+    color = mix(color, color * vec3(1.06, 0.98, 1.02) + uRim * 0.08, uStress * 0.28);
+
+    gl_FragColor = vec4(color, alpha);
+  }`;
+
+// ---------- Cute Procedural SDF Face Shader ----------
+const FACE_VERT = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const FACE_FRAG = `
+  uniform float uBlink;    // 0 open -> 1 shut
+  uniform float uSquish;   // 0 idle -> 1 squeezed > <
+  uniform float uStretch;  // 0 idle -> 1 wide O surprise!
+  uniform vec3 uBlush;
+  varying vec2 vUv;
+
+  float sdSeg(vec2 p, vec2 a, vec2 b){
+    vec2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h);
+  }
+  void main(){
+    // Centered coordinates: x in [-1,1], y in [-0.65, 0.65]
+    vec2 p = (vUv - 0.5) * vec2(2.0, 1.25);
+    vec3 ink = vec3(0.045, 0.006, 0.032); // rich linear cocoa-plum ink!
+    float alpha = 0.0;
+    vec3 col = ink;
+
+    // Rosy glowing cheek ovals
+    float blushBoost = 0.34 + 0.28 * uSquish + 0.18 * uStretch;
+    float chL = length((p - vec2(-0.56, -0.14)) / vec2(0.18, 0.11));
+    float chR = length((p - vec2( 0.56, -0.14)) / vec2(0.18, 0.11));
+    float cheek = smoothstep(1.0, 0.15, min(chL, chR));
+    col = mix(uBlush, col, 0.0);
+    alpha = cheek * blushBoost;
+
+    // Symmetrical eye coordinates
+    float ex = abs(p.x) - 0.38;
+    float ey = p.y - 0.10;
+    vec2 ep = vec2(ex, ey);
+
+    float eyeA = 0.0;
+    vec3 eyeCol = ink;
+    if (uSquish > 0.32) {
+      // Squeezed-shut cute > < chevrons!
+      float s = smoothstep(0.32, 0.55, uSquish);
+      float top = sdSeg(ep, vec2(-0.14,  0.12), vec2( 0.10,  0.00));
+      float bot = sdSeg(ep, vec2(-0.14, -0.12), vec2( 0.10,  0.00));
+      // Mirror x so left eye is '>' and right eye is '<'
+      vec2 mp = vec2(p.x < 0.0 ? p.x + 0.38 : 0.38 - p.x, ey);
+      float d = min(sdSeg(mp, vec2(-0.12, 0.11), vec2(0.09, 0.0)), sdSeg(mp, vec2(-0.12, -0.11), vec2(0.09, 0.0)));
+      eyeA = smoothstep(0.048, 0.022, d) * s;
+    } else {
+      // Open round glossy eyes / blink / excited wide eyes
+      float wide = 1.0 + uStretch * 0.24;
+      float blinkScaleY = max(0.08, (1.0 - uBlink) * wide);
+      float dEye = length(ep / vec2(0.135 * wide, 0.145 * blinkScaleY));
+      if (uBlink > 0.62) {
+        // Curved sleepy smile blink arc
+        float arc = abs(length(ep - vec2(0.0, 0.06)) - 0.11);
+        eyeA = smoothstep(0.045, 0.018, arc) * step(ep.y, 0.05);
+      } else {
+        eyeA = smoothstep(1.06, 0.84, dEye);
+        // Double sparkly white catchlights
+        float sp1 = length(ep - vec2(-0.042,  0.048 * blinkScaleY)) / (0.046 * wide);
+        float sp2 = length(ep - vec2( 0.045, -0.040 * blinkScaleY)) / (0.024 * wide);
+        float glint = max(smoothstep(1.0, 0.55, sp1), smoothstep(1.0, 0.55, sp2) * 0.85);
+        eyeCol = mix(ink, vec3(1.0, 0.99, 1.0), glint * (1.0 - uBlink));
+      }
+    }
+    col = mix(col, eyeCol, eyeA);
+    alpha = max(alpha, eyeA * 0.94);
+
+    // Mouth: idle happy 'u', squish wavy 'w' / squiggle, stretch wide cute 'O'!
+    vec2 mp = vec2(p.x, p.y + 0.14);
+    float mouthA = 0.0;
+    vec3 mouthCol = ink;
+    if (uStretch > 0.28) {
+      // Adorable wide open 'O' mouth with tiny coral tongue!
+      float openK = smoothstep(0.28, 0.65, uStretch);
+      float rX = 0.135 + 0.03 * openK;
+      float rY = 0.165 + 0.045 * openK;
+      float dO = length((mp + vec2(0.0, 0.03)) / vec2(rX, rY));
+      float inner = smoothstep(1.0, 0.80, dO);
+      vec3 tongue = mix(vec3(0.18, 0.012, 0.04), vec3(0.92, 0.18, 0.36), smoothstep(0.65, 0.2, length((mp + vec2(0.0, 0.11)) / vec2(0.11, 0.08))));
+      mouthCol = tongue;
+      // Crisp dark rim
+      mouthCol = mix(ink, tongue, smoothstep(0.86, 0.64, dO));
+      mouthA = inner * openK;
+    } else if (uSquish > 0.32) {
+      // Cute squished wavy tiny mouth
+      float wy = mp.y - 0.02 + sin(mp.x * 24.0) * 0.028;
+      float dW = abs(wy) + max(0.0, abs(mp.x) - 0.18) * 1.5;
+      mouthA = smoothstep(0.042, 0.018, dW);
+    } else {
+      // Friendly tiny curved smile
+      float dS = abs(length(vec2(mp.x * 0.82, mp.y - 0.055)) - 0.12);
+      float mask = smoothstep(0.08, 0.01, mp.y - 0.01);
+      mouthA = smoothstep(0.038, 0.016, dS) * mask;
+    }
+    col = mix(col, mouthCol, mouthA);
+    alpha = max(alpha, mouthA * 0.94);
+
+    if (alpha < 0.02) discard;
+    gl_FragColor = vec4(col, alpha);
+  }`;
+
+// ---------- Coloured Caustic-Tinted Soft Shadow Shader ----------
+const CAUSTIC_VERT = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const CAUSTIC_FRAG = `
+  uniform vec3 uColor;
+  uniform float uHeight;  // normalized 0..1 above table
+  uniform float uTime;
+  uniform float uPhase;
+  varying vec2 vUv;
+  void main(){
+    vec2 p = (vUv - 0.5) * 2.0;
+    float r = length(p);
+    if (r > 1.0) discard;
+    float fade = 1.0 - smoothstep(0.0, 1.0, uHeight * 0.44);
+    // Soft tinted shadow ring around outer edge + bright shimmering caustic jelly focus inside!
+    float baseShadow = exp(-r * r * 3.8) * (0.34 * fade);
+    // Animated undulating refractive caustic arcs
+    float ang = atan(p.y, p.x);
+    float w1 = sin(r * 13.0 - uTime * 2.3 + uPhase + sin(ang * 3.0 + uTime * 1.1) * 1.1);
+    float w2 = cos(r * 9.0 + ang * 2.0 - uTime * 1.8 - uPhase);
+    float causticBand = smoothstep(0.25, 0.95, w1 * 0.5 + 0.5) * 0.55 + smoothstep(0.35, 0.98, w2 * 0.5 + 0.5) * 0.45;
+    float focusRing = exp(-pow((r - 0.32) / 0.26, 2.0)) * (0.65 + 0.55 * causticBand);
+    float coreGlow  = exp(-r * r * 7.5) * (0.32 + 0.28 * causticBand);
+    float causticAmt = (focusRing + coreGlow) * fade * smoothstep(1.0, 0.35, r);
+    // Blend dark candy shadow tint under rim with glowing saturated caustic hue in refracted center
+    vec3 darkTint = mix(vec3(0.24, 0.10, 0.15), uColor * 0.45, 0.65);
+    vec3 glowTint = mix(uColor * 1.42, vec3(1.0, 0.96, 0.85), 0.16);
+    float alpha = clamp(baseShadow * 0.42 + causticAmt * 0.68, 0.0, 0.66);
+    vec3 col = mix(darkTint, glowTint, clamp(causticAmt * 1.55, 0.0, 1.0));
+    gl_FragColor = vec4(col, alpha);
+  }`;
+
+const causticGeo = new THREE.PlaneGeometry(2.0, 2.0);
+causticGeo.rotateX(-PI * 0.5);
+
+// ---------- Müller 2016 Fast Polar Decomposition ----------
+// Extracts closest orthonormal rotation matrix R (and updates quaternion q) from 3x3 covariance A
+function extractRotation(A, q) {
+  // q = [x, y, z, w]
+  let qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+  for (let iter = 0; iter < 4; iter++) {
+    // Columns of rotation matrix R(q)
+    const xx = qx * qx, yy = qy * qy, zz = qz * qz;
+    const xy = qx * qy, xz = qx * qz, yz = qy * qz;
+    const wx = qw * qx, wy = qw * qy, wz = qw * qz;
+    const r0x = 1 - 2 * (yy + zz), r0y = 2 * (xy + wz),     r0z = 2 * (xz - wy);
+    const r1x = 2 * (xy - wz),     r1y = 1 - 2 * (xx + zz), r1z = 2 * (yz + wx);
+    const r2x = 2 * (xz + wy),     r2y = 2 * (yz - wx),     r2z = 1 - 2 * (xx + yy);
+
+    // omega = sum(r_col x a_col) / (|sum(r_col . a_col)| + eps)
+    const c0x = r0y * A[6] - r0z * A[3], c0y = r0z * A[0] - r0x * A[6], c0z = r0x * A[3] - r0y * A[0];
+    const c1x = r1y * A[7] - r1z * A[4], c1y = r1z * A[1] - r1x * A[7], c1z = r1x * A[4] - r1y * A[1];
+    const c2x = r2y * A[8] - r2z * A[5], c2y = r2z * A[2] - r2x * A[8], c2z = r2x * A[5] - r2y * A[2];
+    const dot = Math.abs(
+      r0x * A[0] + r0y * A[3] + r0z * A[6] +
+      r1x * A[1] + r1y * A[4] + r1z * A[7] +
+      r2x * A[2] + r2y * A[5] + r2z * A[8]
+    ) + 1e-6;
+    const ox = (c0x + c1x + c2x) / dot;
+    const oy = (c0y + c1y + c2y) / dot;
+    const oz = (c0z + c1z + c2z) / dot;
+    const w = Math.hypot(ox, oy, oz);
+    if (w < 1e-5) break;
+    const half = w * 0.5, sh = Math.sin(half) / w;
+    const dx = ox * sh, dy = oy * sh, dz = oz * sh, dw = Math.cos(half);
+    // q = dq * q
+    const nx = dw * qx + dx * qw + dy * qz - dz * qy;
+    const ny = dw * qy - dx * qz + dy * qw + dz * qx;
+    const nz = dw * qz + dx * qy - dy * qx + dz * qw;
+    const nw = dw * qw - dx * qx - dy * qy - dz * qz;
+    const inv = 1 / Math.hypot(nx, ny, nz, nw);
+    qx = nx * inv; qy = ny * inv; qz = nz * inv; qw = nw * inv;
+  }
+  q[0] = qx; q[1] = qy; q[2] = qz; q[3] = qw;
+  const xx = qx * qx, yy = qy * qy, zz = qz * qz;
+  const xy = qx * qy, xz = qx * qz, yz = qy * qz;
+  const wx = qw * qx, wy = qw * qy, wz = qw * qz;
+  return [
+    1 - 2 * (yy + zz), 2 * (xy - wz),     2 * (xz + wy),
+    2 * (xy + wz),     1 - 2 * (xx + zz), 2 * (yz - wx),
+    2 * (xz - wy),     2 * (yz + wx),     1 - 2 * (xx + yy),
+  ];
+}
+
+// ---------- Pop / Sparkle Particle Pool ----------
+const BURST_MAX = 160;
+const bPos = new Float32Array(BURST_MAX * 3);
+const bVel = new Float32Array(BURST_MAX * 3);
+const bCol = new Float32Array(BURST_MAX * 3);
+const bLife = new Float32Array(BURST_MAX);
+const bMaxL = new Float32Array(BURST_MAX);
+const bSize = new Float32Array(BURST_MAX);
+let bCursor = 0;
+const burstGeo = new THREE.BufferGeometry();
+burstGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
+burstGeo.setAttribute('color', new THREE.BufferAttribute(bCol, 3));
+burstGeo.setAttribute('aSize', new THREE.BufferAttribute(bSize, 1));
+const burstMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { uPR: { value: PR } },
+  vertexShader: `attribute float aSize; varying vec3 vCol; uniform float uPR;
+    void main(){ vCol = color; vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * mv; gl_PointSize = clamp(aSize * uPR * 180.0 / -mv.z, 0.0, 40.0); }`,
+  fragmentShader: `varying vec3 vCol;
+    void main(){
+      vec2 p = gl_PointCoord - 0.5;
+      float d = length(p) * 2.0;
+      if (d > 1.0) discard;
+      float rim = smoothstep(0.95, 0.65, d) - smoothstep(0.55, 0.25, d) * 0.45;
+      float hi = smoothstep(0.35, 0.0, length(p - vec2(-0.15, -0.15)));
+      gl_FragColor = vec4(mix(vCol, vec3(1.0), hi * 0.8), smoothstep(1.0, 0.55, d) * (0.6 + rim * 0.4));
+    }`,
+  vertexColors: true,
+});
+scene.add(new THREE.Points(burstGeo, burstMat));
+
+const _tc = new THREE.Color();
+function spawnBurst(x, y, z, hex, count = 14, speed = 3.6) {
+  _tc.set(hex);
+  for (let i = 0; i < count; i++) {
+    const k = bCursor++ % BURST_MAX;
+    const a = rr(0, TAU), el = rr(0.1, 1.25), sp = speed * rr(0.45, 1.25);
+    bPos[k * 3] = x + rr(-0.18, 0.18); bPos[k * 3 + 1] = Math.max(0.08, y + rr(-0.1, 0.2)); bPos[k * 3 + 2] = z + rr(-0.18, 0.18);
+    bVel[k * 3] = Math.cos(a) * Math.cos(el) * sp; bVel[k * 3 + 1] = Math.sin(el) * sp + 1.4; bVel[k * 3 + 2] = Math.sin(a) * Math.cos(el) * sp;
+    const mixW = rnd() < 0.35 ? 0.85 : 0.2;
+    bCol[k * 3] = lerp(_tc.r, 1, mixW); bCol[k * 3 + 1] = lerp(_tc.g, 1, mixW); bCol[k * 3 + 2] = lerp(_tc.b, 1, mixW);
+    bMaxL[k] = bLife[k] = rr(0.38, 0.72);
+    bSize[k] = rr(0.12, 0.26);
+  }
+}
+
+// Expanding tabletop ripple rings on drop / bounce / shake
+const rings = [];
+const ringGeo = new THREE.RingGeometry(0.36, 0.47, 32);
+ringGeo.rotateX(-PI * 0.5);
+for (let i = 0; i < 8; i++) {
+  const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xffa0c8, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+  m.visible = false; m.position.y = 0.012;
+  tableGroup.add(m);
+  rings.push({ m, t: 0, maxT: 0.45, maxS: 2.2 });
+}
+function spawnRing(x, z, hex, maxS = 2.1, maxT = 0.42) {
+  const r = rings.find(o => o.t <= 0) || rings[0];
+  r.m.position.set(x, 0.012, z);
+  r.m.material.color.set(hex);
+  r.m.visible = true;
+  r.t = r.maxT = maxT;
+  r.maxS = maxS;
+}
+
+// ---------- Soft-Body Jelly Creature Class ----------
+const jellies = [];
+let nextJellyId = 1;
+
+function createJelly(type, flavor, x, y, z, yaw = 0, scale = 1.0) {
+  const arch = ARCHETYPES[type];
+  const cage = arch.cage;
+  const N = cage.nodes.length;
+  const cy0 = Math.cos(yaw), sy0 = Math.sin(yaw);
+
+  // Clone physics nodes into world space
+  const nodes = cage.nodes.map(n => {
+    const lx = n.x * scale, ly = n.y * scale, lz = n.z * scale;
+    const wx = x + lx * cy0 + lz * sy0;
+    const wy = y + ly;
+    const wz = z - lx * sy0 + lz * cy0;
+    return {
+      x: wx, y: wy, z: wz,
+      px: wx, py: wy, pz: wz, // previous Verlet position
+      rx: (n.x - cage.cx) * scale, ry: (n.y - cage.cy) * scale, rz: (n.z - cage.cz) * scale,
+      m: n.m, im: 1 / n.m, rad: n.rad * scale,
+    };
+  });
+  const springs = cage.springs.map(s => ({ a: s.a, b: s.b, rest: s.rest * scale, k: s.k }));
+
+  // Live deformed visual mesh (exact SDF surface + RBF skinning + dynamic normals)
+  const vCount = arch.pos.length / 3;
+  const restLocal = new Float32Array(arch.pos.length);
+  for (let v = 0; v < vCount; v++) {
+    restLocal[v * 3]     = (arch.pos[v * 3]     - cage.cx) * scale;
+    restLocal[v * 3 + 1] = (arch.pos[v * 3 + 1] - cage.cy) * scale;
+    restLocal[v * 3 + 2] = (arch.pos[v * 3 + 2] - cage.cz) * scale;
+  }
+  const geo = new THREE.BufferGeometry();
+  const livePos = new Float32Array(arch.pos.length);
+  const liveNorm = new Float32Array(arch.pos.length);
+  geo.setAttribute('position', new THREE.BufferAttribute(livePos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(liveNorm, 3));
+  geo.setAttribute('aThick', new THREE.BufferAttribute(arch.thick, 1));
+  geo.setAttribute('aRest', new THREE.BufferAttribute(arch.pos, 3));
+  geo.setIndex(new THREE.BufferAttribute(arch.indices, 1));
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    uniforms: {
+      uColor: { value: new THREE.Color(flavor.body) },
+      uDeep: { value: new THREE.Color(flavor.deep) },
+      uRim: { value: new THREE.Color(flavor.rim) },
+      uLightDir: { value: keyDir.clone() },
+      uTime: { value: 0 },
+      uStress: { value: 0 },
+    },
+    vertexShader: JELLY_VERT_REST,
+    fragmentShader: JELLY_FRAG,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.frustumCulled = false;
+  tableGroup.add(mesh);
+
+  // Cute face patch skinned to exact same RBF cage
+  const fCount = arch.face.pos.length / 3;
+  const faceRest = new Float32Array(arch.face.pos.length);
+  for (let v = 0; v < fCount; v++) {
+    faceRest[v * 3]     = (arch.face.pos[v * 3]     - cage.cx) * scale;
+    faceRest[v * 3 + 1] = (arch.face.pos[v * 3 + 1] - cage.cy) * scale;
+    faceRest[v * 3 + 2] = (arch.face.pos[v * 3 + 2] - cage.cz) * scale;
+  }
+  const faceGeo = new THREE.BufferGeometry();
+  const facePos = new Float32Array(arch.face.pos.length);
+  faceGeo.setAttribute('position', new THREE.BufferAttribute(facePos, 3));
+  faceGeo.setAttribute('uv', new THREE.BufferAttribute(arch.face.uv, 2));
+  faceGeo.setIndex(new THREE.BufferAttribute(arch.face.indices, 1));
+  const faceMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2,
+    uniforms: {
+      uBlink: { value: 0 }, uSquish: { value: 0 }, uStretch: { value: 0 },
+      uBlush: { value: new THREE.Color('#ff6e9c') },
+    },
+    vertexShader: FACE_VERT,
+    fragmentShader: FACE_FRAG,
+  });
+  const faceMesh = new THREE.Mesh(faceGeo, faceMat);
+  faceMesh.renderOrder = 2;
+  faceMesh.frustumCulled = false;
+  tableGroup.add(faceMesh);
+
+  // Dynamic coloured caustic soft shadow decal on tabletop
+  const cMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1,
+    uniforms: {
+      uColor: { value: new THREE.Color(flavor.caustic) },
+      uHeight: { value: 0 }, uTime: { value: 0 }, uPhase: { value: rr(0, TAU) },
+    },
+    vertexShader: CAUSTIC_VERT,
+    fragmentShader: CAUSTIC_FRAG,
+  });
+  const caustic = new THREE.Mesh(causticGeo, cMat);
+  caustic.position.y = 0.004;
+  caustic.renderOrder = 0;
+  tableGroup.add(caustic);
+
+  // Initial quaternion matches yaw around +Y
+  const qInit = [0, Math.sin(yaw * 0.5), 0, Math.cos(yaw * 0.5)];
+  const j = {
+    id: nextJellyId++, type, flavor, scale, arch, nodes, springs, mSum: cage.mSum,
+    cx: x, cy: y + cage.cy * scale, cz: z,
+    boundR: arch.boundR * scale * 1.18,
+    q: qInit, R: extractRotation([1,0,0,0,1,0,0,0,1], qInit.slice()),
+    dispX: new Float32Array(N), dispY: new Float32Array(N), dispZ: new Float32Array(N),
+    restLocal, livePos, liveNorm, geo, mat, mesh,
+    faceRest, facePos, faceGeo, faceMat, faceMesh, caustic, cMat,
+    // Expression state
+    blinkTimer: rr(1.2, 4.2), blink: 0,
+    squishHold: 0, squish: 0, stretch: 0, stress: 0, lastImpactT: 0,
+    vxAvg: 0, vyAvg: 0, vzAvg: 0,
+    soundCd: 0, grabbed: false,
+    birthT: 0,
+  };
+  syncJellyGeometry(j, 0);
+  jellies.push(j);
+  return j;
+}
+
+function removeJelly(j) {
+  spawnBurst(j.cx, j.cy, j.cz, j.flavor.body, 16, 4.0);
+  spawnRing(j.cx, j.cz, j.flavor.caustic, 1.8, 0.35);
+  tableGroup.remove(j.mesh, j.faceMesh, j.caustic);
+  j.geo.dispose(); j.mat.dispose();
+  j.faceGeo.dispose(); j.faceMat.dispose();
+  j.cMat.dispose();
+  const idx = jellies.indexOf(j);
+  if (idx >= 0) jellies.splice(idx, 1);
+}
+
+// ---------- Soft-Body Physics Step ----------
+const A_MAT = new Float32Array(9);
+
+function stepPhysics(dt) {
+  const damping = 0.9965;
+  const gdt2 = GRAVITY * dt * dt;
+
+  // 1) Verlet integration + external drag spring
+  for (const j of jellies) {
+    const nodes = j.nodes;
+    let vxS = 0, vyS = 0, vzS = 0;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const vx = (n.x - n.px) * damping;
+      const vy = (n.y - n.py) * damping;
+      const vz = (n.z - n.pz) * damping;
+      // Clamp runaway velocity for guaranteed stability
+      const sp = Math.hypot(vx, vy, vz);
+      const cap = 0.32;
+      const s = sp > cap ? cap / sp : 1;
+      n.px = n.x; n.py = n.y; n.pz = n.z;
+      n.x += vx * s;
+      n.y += vy * s + gdt2;
+      n.z += vz * s;
+      vxS += vx; vyS += vy; vzS += vz;
+    }
+    const inv = 1 / (nodes.length * dt);
+    j.vxAvg = vxS * inv; j.vyAvg = vyS * inv; j.vzAvg = vzS * inv;
+  }
+
+  // Interactive grab spring (pulls grabbed cluster smoothly toward 3D target!)
+  if (grabState.jelly) {
+    const gj = grabState.jelly;
+    const t = grabState.target;
+    for (let k = 0; k < grabState.weights.length; k++) {
+      const { idx, w } = grabState.weights[k];
+      const n = gj.nodes[idx];
+      const pull = w * 0.31;
+      n.x += (t.x + grabState.offsets[k * 3]     - n.x) * pull;
+      n.y += (t.y + grabState.offsets[k * 3 + 1] - n.y) * pull;
+      n.z += (t.z + grabState.offsets[k * 3 + 2] - n.z) * pull;
+    }
+  }
+
+  // 2) Constraint solver iterations (springs + shape-matching + volume conservation!)
+  for (const j of jellies) {
+    const nodes = j.nodes, N = nodes.length;
+    // Distance springs (structural + shear + bend)
+    for (let iter = 0; iter < 2; iter++) {
+      for (let s = 0; s < j.springs.length; s++) {
+        const sp = j.springs[s];
+        const a = nodes[sp.a], b = nodes[sp.b];
+        const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        const d = Math.hypot(dx, dy, dz) || 1e-5;
+        const diff = (d - sp.rest) / d;
+        const wSum = a.im + b.im;
+        const corr = sp.k * diff / wSum;
+        a.x += dx * corr * a.im; a.y += dy * corr * a.im; a.z += dz * corr * a.im;
+        b.x -= dx * corr * b.im; b.y -= dy * corr * b.im; b.z -= dz * corr * b.im;
+      }
+    }
+
+    // Center of mass
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < N; i++) { const n = nodes[i]; cx += n.x * n.m; cy += n.y * n.m; cz += n.z * n.m; }
+    cx /= j.mSum; cy /= j.mSum; cz /= j.mSum;
+    j.cx = cx; j.cy = cy; j.cz = cz;
+
+    // Covariance matrix A = sum m_i (p_i - c) (r_i)^T
+    A_MAT.fill(0);
+    for (let i = 0; i < N; i++) {
+      const n = nodes[i], m = n.m;
+      const px = (n.x - cx) * m, py = (n.y - cy) * m, pz = (n.z - cz) * m;
+      A_MAT[0] += px * n.rx; A_MAT[1] += px * n.ry; A_MAT[2] += px * n.rz;
+      A_MAT[3] += py * n.rx; A_MAT[4] += py * n.ry; A_MAT[5] += py * n.rz;
+      A_MAT[6] += pz * n.rx; A_MAT[7] += pz * n.ry; A_MAT[8] += pz * n.rz;
+    }
+    const R = extractRotation(A_MAT, j.q);
+    j.R = R;
+
+    // Compute rotated-frame axis squash/stretch ratio for juicy volume-preserving bulging!
+    let sx = 0, sy = 0, sz = 0, rxS = 1e-5, ryS = 1e-5, rzS = 1e-5;
+    for (let i = 0; i < N; i++) {
+      const n = nodes[i];
+      const dx = n.x - cx, dy = n.y - cy, dz = n.z - cz;
+      // Local = R^T * d
+      const lx = R[0] * dx + R[3] * dy + R[6] * dz;
+      const ly = R[1] * dx + R[4] * dy + R[7] * dz;
+      const lz = R[2] * dx + R[5] * dy + R[8] * dz;
+      sx += lx * lx; sy += ly * ly; sz += lz * lz;
+      rxS += n.rx * n.rx; ryS += n.ry * n.ry; rzS += n.rz * n.rz;
+    }
+    const scX = clamp(Math.sqrt(sx / rxS), 0.55, 1.85);
+    const scY = clamp(Math.sqrt(sy / ryS), 0.55, 1.85);
+    const scZ = clamp(Math.sqrt(sz / rzS), 0.55, 1.85);
+    // Desired volume-preserving boost factor: V = scX*scY*scZ => scale^( -1/3 )
+    const volErr = Math.pow(clamp(scX * scY * scZ, 0.38, 2.6), -0.333);
+    const volMix = lerp(1.0, volErr, 0.54);
+
+    // Shape-matching restoration (soft elastic stretch when grabbed, firm anti-fold silhouettes!)
+    const baseShapeK = j.type === 'star' ? 0.098 : (j.type === 'cube' ? 0.086 : (j.type === 'bear' ? 0.068 : 0.052));
+    const shapeK = j.grabbed ? 0.030 : baseShapeK;
+    const maxNodeDisp = (j.grabbed ? 0.44 : 0.26) * j.scale;
+    let maxDisp = 0;
+    for (let i = 0; i < N; i++) {
+      const n = nodes[i];
+      const gx = cx + (R[0] * n.rx + R[1] * n.ry + R[2] * n.rz) * volMix;
+      const gy = cy + (R[3] * n.rx + R[4] * n.ry + R[5] * n.rz) * volMix;
+      const gz = cz + (R[6] * n.rx + R[7] * n.ry + R[8] * n.rz) * volMix;
+      const dx = gx - n.x, dy = gy - n.y, dz = gz - n.z;
+      const dl = Math.hypot(dx, dy, dz);
+      // Anti-inversion safety tether prevents any face/corner from collapsing through the center!
+      const pull = dl > maxNodeDisp ? Math.max(shapeK, 1.0 - maxNodeDisp / dl) : shapeK;
+      n.x += dx * pull;
+      n.y += dy * pull;
+      n.z += dz * pull;
+      maxDisp = Math.max(maxDisp, dl);
+    }
+
+    // Subtle roly-poly upright bias only when near the floor & calm (keeps faces & star points adorable & upright!)
+    const calm = clamp(1 - Math.hypot(j.vxAvg, j.vyAvg, j.vzAvg) * 0.20, 0, 1);
+    if (!j.grabbed && cy < 1.65 && calm > 0.12) {
+      const upY = R[4];
+      if (upY < 0.996) {
+        const s = (j.type === 'star' ? 0.030 : 0.011) * calm;
+        for (let i = 0; i < N; i++) {
+          const n = nodes[i];
+          const gy = R[3] * n.rx + R[4] * n.ry + R[5] * n.rz;
+          n.y += (n.ry - gy) * s;
+        }
+      }
+      // Also keep star/bear facing gently toward camera (+Z) when resting
+      const fZ = R[8];
+      if (fZ < 0.42) {
+        const s = (j.type === 'star' ? 0.012 : 0.003) * calm;
+        for (let i = 0; i < N; i++) {
+          const n = nodes[i];
+          if (Math.abs(n.rz) > 0.05) {
+            const wx = R[0] * n.rx + R[1] * n.ry + R[2] * n.rz;
+            n.x += (n.rx - wx) * s * 0.45;
+            n.z += s * 0.35 * Math.sign(n.rz);
+          }
+        }
+      }
+    }
+
+    // Track deformation stress + stretch / squish expressions!
+    const vertSquish = clamp((1.0 - scY) * 2.1, 0, 1);
+    const vertStretch = clamp((scY - 1.0) * 2.3 + maxDisp * 1.4, 0, 1);
+    j.stress = Math.max(j.stress * 0.988, clamp(maxDisp * 2.2, 0, 1));
+    if (j.grabbed) {
+      j.stretch = lerp(j.stretch, clamp(0.65 + maxDisp * 1.8, 0, 1), 0.12);
+    } else {
+      const speed = Math.hypot(j.vxAvg, j.vyAvg, j.vzAvg);
+      const flightStretch = clamp((speed - 2.6) * 0.25 + vertStretch * 0.65, 0, 1);
+      j.stretch = lerp(j.stretch, flightStretch, 0.08);
+    }
+    if (vertSquish > 0.26) j.squishHold = Math.max(j.squishHold, vertSquish * 0.7);
+  }
+
+  // 3) Inter-jelly node-to-node collisions (broadphase bounding spheres first!)
+  const J = jellies.length;
+  for (let aIdx = 0; aIdx < J; aIdx++) {
+    const ja = jellies[aIdx];
+    for (let bIdx = aIdx + 1; bIdx < J; bIdx++) {
+      const jb = jellies[bIdx];
+      const dxC = jb.cx - ja.cx, dyC = jb.cy - ja.cy, dzC = jb.cz - ja.cz;
+      const rSum = ja.boundR + jb.boundR;
+      const d2C = dxC * dxC + dyC * dyC + dzC * dzC;
+      if (d2C > rSum * rSum) continue;
+      // Gentle core push prevents violent slams from punching a corner inside another jelly
+      const minCore = (ja.scale + jb.scale) * 0.34;
+      if (d2C < minCore * minCore && d2C > 1e-6) {
+        const dc = Math.sqrt(d2C), push = (minCore - dc) * 0.25 / dc;
+        for (const n of ja.nodes) { n.x -= dxC * push; n.y -= dyC * push; n.z -= dzC * push; }
+        for (const n of jb.nodes) { n.x += dxC * push; n.y += dyC * push; n.z += dzC * push; }
+      }
+      let hitStrength = 0;
+      const na = ja.nodes, nb = jb.nodes;
+      for (let i = 0; i < na.length; i++) {
+        const a = na[i];
+        for (let k = 0; k < nb.length; k++) {
+          const b = nb[k];
+          const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+          const minD = (a.rad + b.rad) * 0.94;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= minD * minD || d2 < 1e-8) continue;
+          const d = Math.sqrt(d2);
+          const pen = minD - d;
+          const nx = dx / d, ny = dy / d, nz = dz / d;
+          const wSum = a.im + b.im;
+          const pa = pen * (a.im / wSum) * 0.62;
+          const pb = pen * (b.im / wSum) * 0.62;
+          a.x -= nx * pa; a.y -= ny * pa; a.z -= nz * pa;
+          b.x += nx * pb; b.y += ny * pb; b.z += nz * pb;
+          // Tangential friction so stacked jellies stick wobbly without skating off!
+          const dvx = (b.x - b.px) - (a.x - a.px);
+          const dvy = (b.y - b.py) - (a.y - a.py);
+          const dvz = (b.z - b.pz) - (a.z - a.pz);
+          const vn = dvx * nx + dvy * ny + dvz * nz;
+          if (vn < -0.025) hitStrength = Math.max(hitStrength, -vn);
+          const tx = dvx - vn * nx, ty = dvy - vn * ny, tz = dvz - vn * nz;
+          const fr = 0.09;
+          a.px -= tx * fr; a.py -= ty * fr; a.pz -= tz * fr;
+          b.px += tx * fr; b.py += ty * fr; b.pz += tz * fr;
+        }
+      }
+      if (hitStrength > 0.055) {
+        const s = clamp(hitStrength * 11, 0, 1);
+        ja.squishHold = Math.max(ja.squishHold, s * 0.85);
+        jb.squishHold = Math.max(jb.squishHold, s * 0.85);
+        ja.stress = Math.max(ja.stress, s * 0.8);
+        jb.stress = Math.max(jb.stress, s * 0.8);
+        if (ja.soundCd <= 0 && jb.soundCd <= 0) {
+          audio.boing(s * 0.7, 0.9 + (ja.id % 3) * 0.14);
+          ja.soundCd = jb.soundCd = 0.14;
+        }
+      }
+    }
+  }
+
+  // 4) Tabletop Floor + Acrylic Wall Containment
+  for (const j of jellies) {
+    let maxImpact = 0;
+    for (let i = 0; i < j.nodes.length; i++) {
+      const n = j.nodes[i];
+      // Floor
+      if (n.y < FLOOR_Y + n.rad) {
+        const vy = n.y - n.py;
+        n.y = FLOOR_Y + n.rad;
+        if (vy < -0.015) {
+          n.py = n.y + vy * 0.42; // juicy bouncy restitution!
+          maxImpact = Math.max(maxImpact, -vy);
+        } else {
+          n.py = n.y;
+        }
+        // Floor grip friction
+        n.px += (n.x - n.px) * 0.22;
+        n.pz += (n.z - n.pz) * 0.22;
+      }
+      // Ceiling
+      if (n.y > CEIL_Y - n.rad) { n.y = CEIL_Y - n.rad; n.py = n.y + (n.y - n.py) * 0.35; }
+      // Acrylic walls
+      if (n.x < -HX + n.rad) { const vx = n.x - n.px; n.x = -HX + n.rad; n.px = n.x + vx * 0.52; maxImpact = Math.max(maxImpact, Math.abs(vx)); }
+      if (n.x >  HX - n.rad) { const vx = n.x - n.px; n.x =  HX - n.rad; n.px = n.x + vx * 0.52; maxImpact = Math.max(maxImpact, Math.abs(vx)); }
+      if (n.z < -HZ + n.rad) { const vz = n.z - n.pz; n.z = -HZ + n.rad; n.pz = n.z + vz * 0.52; maxImpact = Math.max(maxImpact, Math.abs(vz)); }
+      if (n.z >  HZ - n.rad) { const vz = n.z - n.pz; n.z =  HZ - n.rad; n.pz = n.z + vz * 0.52; maxImpact = Math.max(maxImpact, Math.abs(vz)); }
+    }
+    if (maxImpact > 0.032) {
+      const k = clamp(maxImpact * 14, 0, 1);
+      j.squishHold = Math.max(j.squishHold, k);
+      j.stress = Math.max(j.stress, k);
+      if (j.soundCd <= 0 && k > 0.16) {
+        audio.boing(k, j.type === 'star' ? 1.18 : (j.type === 'bear' ? 0.92 : (j.type === 'blob' ? 0.84 : 1.0)));
+        j.soundCd = 0.13;
+        if (k > 0.42) spawnRing(j.cx, j.cz, j.flavor.caustic, 1.3 + k * 0.9, 0.35);
+      }
+    }
+  }
+}
+
+// ---------- Sync Smooth RBF Mesh + Exact Vertex Normals + Face + Caustic ----------
+function syncJellyGeometry(j, time) {
+  const nodes = j.nodes, N = nodes.length, R = j.R;
+  const cx = j.cx, cy = j.cy, cz = j.cz;
+  const dX = j.dispX, dY = j.dispY, dZ = j.dispZ;
+  // Elastic displacement of each physics node (clamped gently so visuals never self-intersect!)
+  const maxD = (j.grabbed ? 0.42 : 0.28) * j.scale;
+  for (let i = 0; i < N; i++) {
+    const n = nodes[i];
+    let dx = n.x - (cx + R[0] * n.rx + R[1] * n.ry + R[2] * n.rz);
+    let dy = n.y - (cy + R[3] * n.rx + R[4] * n.ry + R[5] * n.rz);
+    let dz = n.z - (cz + R[6] * n.rx + R[7] * n.ry + R[8] * n.rz);
+    const dl = Math.hypot(dx, dy, dz);
+    if (dl > maxD) { const sc = maxD / dl; dx *= sc; dy *= sc; dz *= sc; }
+    dX[i] = dx; dY[i] = dy; dZ[i] = dz;
+  }
+
+  // Deform body visual vertices
+  const rbf = j.arch.rbf, K = rbf.K, rIdx = rbf.idx, rWts = rbf.wts;
+  const rest = j.restLocal, lp = j.livePos, ln = j.liveNorm;
+  const vCount = rest.length / 3;
+  let minY = Infinity;
+  for (let v = 0; v < vCount; v++) {
+    const v3 = v * 3;
+    const lx = rest[v3], ly = rest[v3 + 1], lz = rest[v3 + 2];
+    let wx = cx + R[0] * lx + R[1] * ly + R[2] * lz;
+    let wy = cy + R[3] * lx + R[4] * ly + R[5] * lz;
+    let wz = cz + R[6] * lx + R[7] * ly + R[8] * lz;
+    const b = v * K;
+    for (let k = 0; k < K; k++) {
+      const ni = rIdx[b + k], w = rWts[b + k];
+      wx += dX[ni] * w; wy += dY[ni] * w; wz += dZ[ni] * w;
+    }
+    // Real flush pancake flattening against tabletop + acrylic walls!
+    if (wy < 0.005) {
+      const pen = 0.005 - wy;
+      wy = 0.005;
+      wx += (wx - cx) * Math.min(0.45, pen * 1.4);
+      wz += (wz - cz) * Math.min(0.45, pen * 1.4);
+    }
+    if (wx < -HX + 0.008) wx = -HX + 0.008;
+    if (wx >  HX - 0.008) wx =  HX - 0.008;
+    if (wz < -HZ + 0.008) wz = -HZ + 0.008;
+    if (wz >  HZ - 0.008) wz =  HZ - 0.008;
+    lp[v3] = wx; lp[v3 + 1] = wy; lp[v3 + 2] = wz;
+    if (wy < minY) minY = wy;
+  }
+
+  // Recompute exact smooth vertex normals for crisp wet specular highlights!
+  ln.fill(0);
+  const idx = j.arch.indices;
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
+    const abx = lp[b] - lp[a], aby = lp[b + 1] - lp[a + 1], abz = lp[b + 2] - lp[a + 2];
+    const acx = lp[c] - lp[a], acy = lp[c + 1] - lp[a + 1], acz = lp[c + 2] - lp[a + 2];
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    ln[a] += nx; ln[a + 1] += ny; ln[a + 2] += nz;
+    ln[b] += nx; ln[b + 1] += ny; ln[b + 2] += nz;
+    ln[c] += nx; ln[c + 1] += ny; ln[c + 2] += nz;
+  }
+  for (let v = 0; v < vCount; v++) {
+    const i = v * 3;
+    const l = Math.hypot(ln[i], ln[i + 1], ln[i + 2]) || 1;
+    ln[i] /= l; ln[i + 1] /= l; ln[i + 2] /= l;
+  }
+  j.geo.attributes.position.needsUpdate = true;
+  j.geo.attributes.normal.needsUpdate = true;
+
+  // Deform cute face patch along exact same RBF field!
+  const frbf = j.arch.faceRbf, fK = frbf.K, fIdx = frbf.idx, fWts = frbf.wts;
+  const fRest = j.faceRest, fp = j.facePos;
+  const fCount = fRest.length / 3;
+  for (let v = 0; v < fCount; v++) {
+    const v3 = v * 3;
+    const lx = fRest[v3], ly = fRest[v3 + 1], lz = fRest[v3 + 2];
+    let wx = cx + R[0] * lx + R[1] * ly + R[2] * lz;
+    let wy = cy + R[3] * lx + R[4] * ly + R[5] * lz;
+    let wz = cz + R[6] * lx + R[7] * ly + R[8] * lz;
+    const b = v * fK;
+    for (let k = 0; k < fK; k++) {
+      const ni = fIdx[b + k], w = fWts[b + k];
+      wx += dX[ni] * w; wy += dY[ni] * w; wz += dZ[ni] * w;
+    }
+    if (wy < 0.014) wy = 0.014;
+    fp[v3] = wx; fp[v3 + 1] = wy; fp[v3 + 2] = wz;
+  }
+  j.faceGeo.attributes.position.needsUpdate = true;
+
+  // Update uniforms & coloured caustic decal projected along key light!
+  j.mat.uniforms.uTime.value = time;
+  j.mat.uniforms.uStress.value = j.stress;
+  j.faceMat.uniforms.uBlink.value = j.blink;
+  j.faceMat.uniforms.uSquish.value = j.squish;
+  j.faceMat.uniforms.uStretch.value = j.stretch;
+
+  const h = Math.max(0, minY);
+  const shOffX = -keyDir.x * (cy * 0.42);
+  const shOffZ = -keyDir.z * (cy * 0.42);
+  j.caustic.position.set(cx + shOffX * 0.65, 0.005, cz + shOffZ * 0.65);
+  const sC = (0.86 + j.stress * 0.25 + clamp(h * 0.14, 0, 0.45)) * j.scale;
+  j.caustic.scale.set(sC * 1.15, 1, sC);
+  j.cMat.uniforms.uHeight.value = h;
+  j.cMat.uniforms.uTime.value = time;
+}
+
+// ---------- Procedural WebAudio SFX ----------
+const audio = {
+  ctx: null, muted: false, ready: false,
+  unlock() {
+    if (DEMO || this.ready) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+      this.ready = true;
+    } catch {}
+  },
+  toggleMute() {
+    this.muted = !this.muted;
+    btnMute.textContent = this.muted ? 'Muted' : 'Sound';
+    btnMute.classList.toggle('active', this.muted);
+    return this.muted;
+  },
+  boing(intensity = 0.6, pitchMul = 1.0) {
+    if (this.muted || !this.ctx || DEMO) return;
+    const t = this.ctx.currentTime, v = clamp(intensity, 0.1, 1.0);
+    // Harmonic jelly wobble-boing!
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    const base = (135 + 115 * v) * pitchMul;
+    osc.frequency.setValueAtTime(base * 0.72, t);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.75, t + 0.045);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.92, t + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.24, t + 0.22);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.95, t + 0.34);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.14 * v, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+    osc.connect(g).connect(this.ctx.destination);
+    osc.start(t); osc.stop(t + 0.38);
+
+    // Filtered wet squelch burst
+    const bufLen = (this.ctx.sampleRate * 0.07) | 0;
+    const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / bufLen);
+    const src = this.ctx.createBufferSource(); src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter(); bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(600 * pitchMul, t);
+    bp.frequency.exponentialRampToValueAtTime(1600 * pitchMul, t + 0.06);
+    bp.Q.value = 3.2;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.06 * v, t);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+    src.connect(bp).connect(ng).connect(this.ctx.destination);
+    src.start(t);
+  },
+  grab() {
+    if (this.muted || !this.ctx || DEMO) return;
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(240, t);
+    o.frequency.exponentialRampToValueAtTime(520, t + 0.08);
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.08, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+    o.connect(g).connect(this.ctx.destination); o.start(t); o.stop(t + 0.12);
+  },
+  pop() {
+    if (this.muted || !this.ctx || DEMO) return;
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(280, t);
+    o.frequency.exponentialRampToValueAtTime(760, t + 0.065);
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.11, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+    o.connect(g).connect(this.ctx.destination); o.start(t); o.stop(t + 0.1);
+  },
+  shake() {
+    if (this.muted || !this.ctx || DEMO) return;
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(95, t);
+    o.frequency.exponentialRampToValueAtTime(42, t + 0.24);
+    const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 260;
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.14, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+    o.connect(lp).connect(g).connect(this.ctx.destination); o.start(t); o.stop(t + 0.3);
+    setTimeout(() => this.boing(0.85, 0.92), 60);
+    setTimeout(() => this.boing(0.65, 1.24), 140);
+  }
+};
+
+// ---------- Initial Hero Lab Cast & Actions ----------
+function seedLab() {
+  while (jellies.length) removeJelly(jellies[jellies.length - 1]);
+  // Curated sunlit candy arrangement facing the camera with ZERO occlusion!
+  createJelly('bear', FLAVORS[0], -1.85, 0.28,  0.22,  0.20, 1.05); // Strawberry Bear (left)
+  createJelly('star', FLAVORS[1],  0.12, 0.22, -0.35,  0.04, 1.06); // Yuzu Star (center hero!)
+  createJelly('cube', FLAVORS[2],  1.30, 0.22,  0.68, -0.22, 0.98); // Melon Cube (right-front)
+  createJelly('blob', FLAVORS[3], -0.78, 0.18,  0.96,  0.08, 0.96); // Sky Soda Blob (front left-center)
+  createJelly('bear', FLAVORS[4],  1.95, 0.30, -0.75, -0.18, 1.04); // Grape Bear (right-back)
+  createJelly('cube', FLAVORS[5], -2.35, 0.20, -1.05,  0.26, 0.94); // Peach Cube (left-back)
+}
+
+function dropJelly(x, z, forceType = null, forceFlavor = null) {
+  x = clamp(x, -HX + 0.85, HX - 0.85);
+  z = clamp(z, -HZ + 0.85, HZ - 0.85);
+  if (jellies.length >= MAX_JELLIES) {
+    // Pop oldest non-grabbed jelly cleanly
+    const victim = jellies.find(j => !j.grabbed) || jellies[0];
+    removeJelly(victim);
+  }
+  const type = forceType || pick(['cube', 'star', 'blob', 'bear']);
+  const flavor = forceFlavor || pick(FLAVORS);
+  const j = createJelly(type, flavor, x, 2.75, z, rr(-0.24, 0.24), rr(0.92, 1.06));
+  spawnBurst(x, 2.5, z, flavor.rim, 12, 2.6);
+  spawnRing(x, z, flavor.caustic, 1.9, 0.45);
+  audio.pop();
+  return j;
+}
+
+let tableShakeT = 0, shakeBannerT = 0, camShake = 0;
+function triggerShake() {
+  tableShakeT = 0.72;
+  shakeBannerT = 1.05;
+  camShake = 0.22;
+  audio.shake();
+  for (const j of jellies) {
+    const up = rr(0.056, 0.086); // stays joyfully inside camera frame!
+    const sx = rr(-0.032, 0.032), sz = rr(-0.032, 0.032);
+    for (const n of j.nodes) {
+      n.py -= up + rr(-0.010, 0.010);
+      n.px -= sx + rr(-0.006, 0.006);
+      n.pz -= sz + rr(-0.006, 0.006);
+    }
+    j.squishHold = 0.85;
+    j.stress = 0.9;
+  }
+  spawnRing(0, 0, '#ff8cb8', 4.2, 0.60);
+  spawnBurst(0, 0.55, 0, '#ffd6e6', 18, 3.8);
+}
+
+// ---------- Interactive Grab / Drag / Drop / Demo Cursor ----------
+const grabState = {
+  jelly: null,
+  plane: new THREE.Plane(),
+  target: new THREE.Vector3(),
+  weights: [],
+  offsets: [],
+  prevTarget: new THREE.Vector3(),
+};
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const hitPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+// Delicate translucent glowing candy cursor orb (never blocks cute faces!)
+const orbGroup = new THREE.Group();
+const orbCore = new THREE.Mesh(
+  new THREE.SphereGeometry(0.052, 14, 10),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.56, depthTest: false })
+);
+const orbHalo = new THREE.Mesh(
+  new THREE.SphereGeometry(0.145, 14, 10),
+  new THREE.MeshBasicMaterial({ color: 0xff80b5, transparent: true, opacity: 0.18, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false })
+);
+const orbRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.125, 0.152, 28),
+  new THREE.MeshBasicMaterial({ color: 0xff6fa8, transparent: true, opacity: 0.44, side: THREE.DoubleSide, depthWrite: false, depthTest: false })
+);
+orbGroup.add(orbHalo, orbRing, orbCore);
+orbGroup.renderOrder = 10;
+orbGroup.visible = false;
+scene.add(orbGroup);
+
+function startGrab(jelly, worldHit, planeNormal) {
+  grabState.jelly = jelly;
+  jelly.grabbed = true;
+  grabState.plane.setFromNormalAndCoplanarPoint(planeNormal, worldHit);
+  grabState.target.copy(worldHit);
+  grabState.prevTarget.copy(worldHit);
+  // Select nearest 3 nodes so grabbing an ear/corner stretches like real taffy!
+  const list = jelly.nodes.map((n, idx) => ({
+    idx, d2: (n.x - worldHit.x) ** 2 + (n.y - worldHit.y) ** 2 + (n.z - worldHit.z) ** 2,
+  })).sort((a, b) => a.d2 - b.d2).slice(0, 3);
+  grabState.weights = list.map((o, k) => ({ idx: o.idx, w: k === 0 ? 1.0 : (k === 1 ? 0.55 : 0.28) }));
+  grabState.offsets = [];
+  for (const o of grabState.weights) {
+    const n = jelly.nodes[o.idx];
+    grabState.offsets.push(n.x - worldHit.x, n.y - worldHit.y, n.z - worldHit.z);
+  }
+  audio.grab();
+}
+
+function endGrab(throwVel = null) {
+  const j = grabState.jelly;
+  if (!j) return;
+  if (throwVel) {
+    const vx = clamp(throwVel.x * FIXED_DT, -0.22, 0.22);
+    const vy = clamp(throwVel.y * FIXED_DT, -0.18, 0.24);
+    const vz = clamp(throwVel.z * FIXED_DT, -0.22, 0.22);
+    for (const n of j.nodes) {
+      n.px = n.x - vx;
+      n.py = n.y - vy;
+      n.pz = n.z - vz;
+    }
+    j.stretch = 0.85;
+  }
+  j.grabbed = false;
+  grabState.jelly = null;
+}
+
+const mouseParallax = { x: 0, y: 0 };
+let pointerDown = false;
+const downPt = new THREE.Vector2();
+const curTargetVel = new THREE.Vector3();
+
+function setNDC(clientX, clientY) {
+  ndc.x = (clientX / innerWidth) * 2 - 1;
+  ndc.y = -(clientY / innerHeight) * 2 + 1;
+}
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (DEMO) return;
+  audio.unlock();
+  pointerDown = true;
+  downPt.set(e.clientX, e.clientY);
+  setNDC(e.clientX, e.clientY);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(jellies.map(j => j.mesh), false);
+  if (hits.length) {
+    const hit = hits[0];
+    const j = jellies.find(o => o.mesh === hit.object);
+    if (j) {
+      const pn = new THREE.Vector3().subVectors(camera.position, hit.point).normalize();
+      pn.y *= 0.25; pn.normalize();
+      startGrab(j, hit.point, pn);
+      orbGroup.visible = true;
+      orbGroup.position.copy(hit.point);
+      return;
+    }
+  }
+  // Empty tabletop tap -> drop a fresh random jelly!
+  const pt = new THREE.Vector3();
+  if (raycaster.ray.intersectPlane(hitPlane, pt)) {
+    dropJelly(pt.x, pt.z);
+  }
+});
+
+addEventListener('pointermove', e => {
+  setNDC(e.clientX, e.clientY);
+  mouseParallax.x = ndc.x;
+  mouseParallax.y = ndc.y;
+  if (!pointerDown || !grabState.jelly || DEMO) return;
+  raycaster.setFromCamera(ndc, camera);
+  const pt = new THREE.Vector3();
+  if (raycaster.ray.intersectPlane(grabState.plane, pt)) {
+    pt.x = clamp(pt.x, -HX + 0.35, HX - 0.35);
+    pt.y = clamp(pt.y, 0.28, 4.4);
+    pt.z = clamp(pt.z, -HZ + 0.35, HZ - 0.35);
+    grabState.target.copy(pt);
+    orbGroup.position.copy(pt);
+  }
+});
+
+const releasePointer = () => {
+  pointerDown = false;
+  if (!DEMO && grabState.jelly) {
+    endGrab(curTargetVel);
+    orbGroup.visible = false;
+  }
+};
+addEventListener('pointerup', releasePointer);
+addEventListener('pointercancel', releasePointer);
+
+// Buttons & Keyboard
+const btnShake = document.getElementById('btnShake');
+const btnReset = document.getElementById('btnReset');
+const btnMute = document.getElementById('btnMute');
+btnShake.addEventListener('click', () => { audio.unlock(); triggerShake(); });
+btnReset.addEventListener('click', () => { audio.unlock(); seedLab(); audio.pop(); });
+btnMute.addEventListener('click', () => { audio.unlock(); audio.toggleMute(); });
+
+addEventListener('keydown', e => {
+  if (e.repeat) return;
+  audio.unlock();
+  if (e.code === 'Space') { e.preventDefault(); triggerShake(); }
+  else if (e.key === 'r' || e.key === 'R') { seedLab(); audio.pop(); }
+  else if (e.key === 'm' || e.key === 'M') { audio.toggleMute(); }
+});
+
+// ---------- CanvasTexture HUD Overlay (Captured directly into MP4!) ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+hudTex.generateMipmaps = false;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudQuad = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })
+);
+hudScene.add(hudQuad);
+
+function resizeHUD() {
+  hudCanvas.width = Math.max(1, Math.round(innerWidth * Math.min(devicePixelRatio, 2)));
+  hudCanvas.height = Math.max(1, Math.round(innerHeight * Math.min(devicePixelRatio, 2)));
+  hudTex.needsUpdate = true;
+}
+resizeHUD();
+
+let lastHudDraw = 0;
+function drawHUD(now, elapsed) {
+  if (now - lastHudDraw < 33 && shakeBannerT <= 0) return;
+  lastHudDraw = now;
+  const w = hudCanvas.width, h = hudCanvas.height;
+  const s = Math.min(devicePixelRatio, 2);
+  const g = hudCtx;
+  g.clearRect(0, 0, w, h);
+  g.save();
+  g.scale(s, s);
+  const vw = w / s, vh = h / s;
+  const mobile = vw < 520;
+
+  // Title + Jelly counter pill (top-left)
+  const padX = mobile ? 14 : 22, padY = mobile ? 16 : 22;
+  g.font = `900 ${mobile ? 22 : 30}px "Nunito","SF Pro Rounded",ui-rounded,system-ui,sans-serif`;
+  g.textBaseline = 'top';
+  // Soft warm pastel drop shadow
+  g.fillStyle = 'rgba(182, 74, 118, 0.24)';
+  g.fillText('JELLY LAB', padX, padY + 2.5);
+  const grad = g.createLinearGradient(padX, padY, padX + 160, padY + 30);
+  grad.addColorStop(0, '#e33b7a');
+  grad.addColorStop(0.55, '#a44de0');
+  grad.addColorStop(1, '#1d9be8');
+  g.fillStyle = grad;
+  g.fillText('JELLY LAB', padX, padY);
+
+  // Subtle counter badge
+  const pillY = padY + (mobile ? 28 : 37);
+  const badgeText = `${jellies.length} / ${MAX_JELLIES} jellies`;
+  g.font = `700 ${mobile ? 11.5 : 12.5}px "Nunito",ui-rounded,system-ui,sans-serif`;
+  const bw = g.measureText(badgeText).width + 26;
+  g.fillStyle = 'rgba(255, 250, 247, 0.72)';
+  g.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+  g.lineWidth = 1.5;
+  g.beginPath(); g.roundRect(padX, pillY, bw, 22, 11); g.fill(); g.stroke();
+  g.fillStyle = '#ff4f86';
+  g.beginPath(); g.arc(padX + 10, pillY + 11, 4, 0, TAU); g.fill();
+  g.fillStyle = '#6c3f62';
+  g.textBaseline = 'middle';
+  g.fillText(badgeText, padX + 19, pillY + 11.5);
+
+  // Action pop badge when Table Shake fires!
+  if (shakeBannerT > 0) {
+    const k = clamp(shakeBannerT / 1.05, 0, 1);
+    const popS = k > 0.78 ? lerp(1.3, 1.0, (1 - k) / 0.22) : 1.0;
+    g.save();
+    g.translate(vw * 0.5, mobile ? vh * 0.16 : vh * 0.13);
+    g.scale(popS, popS);
+    g.globalAlpha = Math.min(1, k * 2.2);
+    g.font = `900 ${mobile ? 20 : 26}px "Nunito",ui-rounded,system-ui,sans-serif`;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    const tw = g.measureText('BOING!').width + 36;
+    g.fillStyle = '#ff4f86';
+    g.strokeStyle = '#fff';
+    g.lineWidth = 3;
+    g.beginPath(); g.roundRect(-tw * 0.5, -20, tw, 40, 20); g.fill(); g.stroke();
+    g.fillStyle = '#fff';
+    g.fillText('BOING!', 0, 1);
+    g.restore();
+  }
+
+  // Fading 1-line controls hint (bottom-center; always slightly visible during demo)
+  const hintAlpha = DEMO ? 0.85 : clamp(1.0 - (elapsed - 6.0) / 2.2, 0.22, 0.90);
+  g.globalAlpha = hintAlpha;
+  const hint = mobile
+    ? 'Drag jelly to squish & fling · Tap table to drop'
+    : 'Drag to squish & fling  ·  Tap table to drop  ·  Space shake  ·  R reset  ·  M mute';
+  g.font = `700 ${mobile ? 11.5 : 13}px "Nunito",ui-rounded,system-ui,sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  const hw = g.measureText(hint).width + 28;
+  const hy = vh - (mobile ? 24 : 28);
+  g.fillStyle = 'rgba(255, 250, 247, 0.68)';
+  g.beginPath(); g.roundRect(vw * 0.5 - hw * 0.5, hy - 14, hw, 28, 14); g.fill();
+  g.fillStyle = '#6c3f62';
+  g.fillText(hint, vw * 0.5, hy + 0.5);
+
+  g.restore();
+  hudTex.needsUpdate = true;
+}
+
+// ---------- Demo Choreography (12s Seamless Attract Mode!) ----------
+let demoDropDone = false, demoShakeDone = false, demoPhaseGrab = 0;
+function updateDemo(t) {
+  const loopT = t % 12.2;
+  if (loopT < 0.08) { demoDropDone = false; demoShakeDone = false; demoPhaseGrab = 0; }
+  orbGroup.visible = true;
+  const ox = orbGroup.position;
+  orbRing.lookAt(camera.position);
+
+  // 0.0 -> 0.7: Glide playfully onto Strawberry Bear
+  if (loopT < 0.65) {
+    const k = smooth(0, 0.65, loopT);
+    const j0 = jellies[0];
+    if (j0) ox.set(lerp(0.8, j0.cx, k), lerp(2.2, j0.cy + 0.35, k), lerp(2.4, j0.cz + 0.1, k));
+    orbRing.scale.setScalar(1.0 + Math.sin(t * 9) * 0.08);
+  }
+  // 0.65 -> 2.15: Grab Strawberry Bear by the EAR, stretch UP & sideways, then fling into pile!
+  else if (loopT < 2.15) {
+    const j0 = jellies[0];
+    if (demoPhaseGrab !== 1 && j0) {
+      demoPhaseGrab = 1;
+      startGrab(j0, new THREE.Vector3(j0.cx - 0.28, j0.cy + 0.56, j0.cz), new THREE.Vector3(0, 0.25, 1).normalize());
+    }
+    const u = (loopT - 0.65) / 1.5;
+    if (u < 0.55) {
+      const s = smooth(0, 0.55, u);
+      grabState.target.set(lerp(-2.05, -2.55, s), lerp(1.15, 2.55, s), lerp(0.22, 0.25, s));
+    } else {
+      const s = smooth(0.55, 1.0, u);
+      grabState.target.set(lerp(-2.55, 0.45, s), lerp(2.55, 1.25, s), lerp(0.25, 0.10, s));
+    }
+    ox.copy(grabState.target);
+    orbRing.scale.setScalar(1.3);
+  }
+  // 2.15 -> 3.05: Release fling! Glide to Melon Cube
+  else if (loopT < 3.05) {
+    if (demoPhaseGrab === 1) { endGrab(new THREE.Vector3(6.8, 0.8, -0.4)); demoPhaseGrab = 2; }
+    const j2 = jellies[2] || jellies[0];
+    const k = smooth(2.15, 3.05, loopT);
+    if (j2) ox.set(lerp(0.85, j2.cx, k), lerp(1.25, j2.cy + 0.32, k), lerp(0.15, j2.cz, k));
+    orbRing.scale.setScalar(0.95);
+  }
+  // 3.05 -> 4.95: Lift Melon Cube by top corner & slam onto the wobbly pile!
+  else if (loopT < 4.95) {
+    const j2 = jellies[2] || jellies[0];
+    if (demoPhaseGrab !== 3 && j2) {
+      demoPhaseGrab = 3;
+      startGrab(j2, new THREE.Vector3(j2.cx + 0.26, j2.cy + 0.42, j2.cz), new THREE.Vector3(0, 0.2, 1).normalize());
+    }
+    const u = (loopT - 3.05) / 1.9;
+    if (u < 0.55) {
+      const s = smooth(0, 0.55, u);
+      grabState.target.set(lerp(1.4, -0.05, s), lerp(0.85, 2.35, s), lerp(0.55, 0.35, s));
+    } else {
+      const s = smooth(0.55, 1.0, u);
+      grabState.target.set(-0.05, lerp(2.35, 1.15, s * s), 0.30);
+    }
+    ox.copy(grabState.target);
+    orbRing.scale.setScalar(1.25);
+  }
+  // 4.95 -> 6.1: Drop a fresh Peach Star jelly!
+  else if (loopT < 6.1) {
+    if (demoPhaseGrab === 3) { endGrab(new THREE.Vector3(0, -1.5, 0)); demoPhaseGrab = 4; }
+    const k = smooth(4.95, 5.55, loopT);
+    ox.set(lerp(-0.15, 0.95, k), lerp(1.2, 3.05, k), lerp(0.35, 0.55, k));
+    if (loopT > 5.55 && !demoDropDone) {
+      demoDropDone = true;
+      dropJelly(0.95, 0.55, 'star', FLAVORS[5]);
+    }
+    orbRing.scale.setScalar(demoDropDone ? 1.5 - (loopT - 5.55) * 0.8 : 1.0);
+  }
+  // 6.1 -> 8.2: Grab Yuzu Star / Grape Bear, stretch wide, fling right across table
+  else if (loopT < 8.2) {
+    const pickJ = jellies[1] || jellies[0];
+    if (loopT < 6.65) {
+      const k = smooth(6.1, 6.65, loopT);
+      if (pickJ) ox.set(lerp(0.95, pickJ.cx, k), lerp(2.6, pickJ.cy + 0.3, k), lerp(0.55, pickJ.cz, k));
+    } else {
+      if (demoPhaseGrab !== 5 && pickJ) {
+        demoPhaseGrab = 5;
+        startGrab(pickJ, new THREE.Vector3(pickJ.cx, pickJ.cy + 0.25, pickJ.cz), new THREE.Vector3(0, 0.25, 1).normalize());
+      }
+      const u = (loopT - 6.65) / 1.55;
+      grabState.target.set(lerp(pickJ.cx, -1.9, Math.sin(u * PI * 0.72)), 1.65 + Math.sin(u * PI) * 0.95, 0.25);
+      ox.copy(grabState.target);
+    }
+  }
+  // 8.2 -> 9.2: Release, hover to center-back & wait for big shake!
+  else if (loopT < 9.2) {
+    if (demoPhaseGrab === 5) { endGrab(new THREE.Vector3(5.4, 2.2, 0.6)); demoPhaseGrab = 6; }
+    const k = smooth(8.2, 9.2, loopT);
+    ox.set(lerp(-1.2, 0.0, k), lerp(2.0, 1.5, k), lerp(0.25, 1.9, k));
+    orbRing.scale.setScalar(1.0 + Math.sin(t * 10) * 0.12);
+  }
+  // 9.2: Trigger Table Shake!!
+  else {
+    if (!demoShakeDone) { demoShakeDone = true; triggerShake(); }
+    const k = smooth(9.2, 12.2, loopT);
+    ox.set(Math.sin(k * TAU) * 1.4, 1.6 + Math.cos(k * TAU) * 0.35, 1.8);
+    orbRing.scale.setScalar(1.0 + Math.sin(t * 8) * 0.1);
+  }
+}
+
+// ---------- Resize Handler ----------
+function resize() {
+  renderer.setPixelRatio(PR);
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+  composer.setPixelRatio(PR);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  dustMat.uniforms.uPR.value = PR;
+  burstMat.uniforms.uPR.value = PR;
+  resizeHUD();
+}
+addEventListener('resize', resize);
+
+// ---------- Init & Animation Loop ----------
+seedLab();
+
+let last = performance.now();
+let acc = 0, elapsed = 0, first = true;
+let fpsSum = 0, fpsCount = 0;
+
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const rawDt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  elapsed += rawDt;
+
+  if (DEMO) updateDemo(elapsed);
+
+  // Track pointer/demo drag target velocity for authentic fling!
+  if (grabState.jelly && rawDt > 1e-4) {
+    curTargetVel.lerp(grabState.target.clone().sub(grabState.prevTarget).divideScalar(rawDt), 0.38);
+    grabState.prevTarget.copy(grabState.target);
+    orbCore.scale.setScalar(1.18 + Math.sin(elapsed * 16) * 0.1);
+    orbRing.lookAt(camera.position);
+  }
+
+  // Fixed timestep XPBD/Verlet soft-body physics
+  acc += rawDt;
+  let steps = 0;
+  while (acc >= FIXED_DT && steps < 4) {
+    stepPhysics(FIXED_DT);
+    acc -= FIXED_DT;
+    steps++;
+  }
+
+  // Update jelly expressions (blinking, squish > < hold, sound cooldowns)
+  for (const j of jellies) {
+    j.soundCd = Math.max(0, j.soundCd - rawDt);
+    j.squishHold = Math.max(0, j.squishHold - rawDt * 2.1);
+    j.squish = lerp(j.squish, j.squishHold, Math.min(1, rawDt * 18));
+    j.blinkTimer -= rawDt;
+    if (j.blinkTimer <= 0) j.blinkTimer = rr(2.4, 5.2);
+    j.blink = j.blinkTimer < 0.15 ? Math.sin((j.blinkTimer / 0.15) * PI) : 0;
+    syncJellyGeometry(j, elapsed);
+  }
+
+  // Update tabletop shake transform
+  if (tableShakeT > 0) {
+    tableShakeT = Math.max(0, tableShakeT - rawDt);
+    const k = tableShakeT / 0.72;
+    const env = k * k;
+    tableGroup.position.y = Math.sin(elapsed * 46) * 0.14 * env;
+    tableGroup.position.x = Math.cos(elapsed * 37) * 0.08 * env;
+    tableGroup.rotation.z = Math.sin(elapsed * 32) * 0.036 * env;
+    tableGroup.rotation.x = Math.cos(elapsed * 29) * 0.022 * env;
+  } else {
+    tableGroup.position.set(0, 0, 0);
+    tableGroup.rotation.set(0, 0, 0);
+  }
+  shakeBannerT = Math.max(0, shakeBannerT - rawDt);
+  camShake *= Math.exp(-rawDt * 6.5);
+
+  // Update particles & ripples
+  for (let i = 0; i < BURST_MAX; i++) {
+    if (bLife[i] <= 0) { bSize[i] = 0; continue; }
+    bLife[i] -= rawDt;
+    const k = i * 3;
+    bVel[k + 1] += GRAVITY * 0.65 * rawDt;
+    bPos[k] += bVel[k] * rawDt;
+    bPos[k + 1] += bVel[k + 1] * rawDt;
+    bPos[k + 2] += bVel[k + 2] * rawDt;
+    if (bPos[k + 1] < 0.04) { bPos[k + 1] = 0.04; bVel[k + 1] *= -0.45; }
+    bSize[i] *= 0.96;
+  }
+  burstGeo.attributes.position.needsUpdate = true;
+  burstGeo.attributes.color.needsUpdate = true;
+  burstGeo.attributes.aSize.needsUpdate = true;
+
+  for (const r of rings) {
+    if (r.t <= 0) continue;
+    r.t -= rawDt;
+    const f = 1 - Math.max(0, r.t) / r.maxT;
+    r.m.scale.setScalar(0.35 + r.maxS * (1 - (1 - f) ** 3));
+    r.m.material.opacity = (1 - f) * 0.58;
+    if (r.t <= 0) r.m.visible = false;
+  }
+
+  // Camera framing adapts cleanly for desktop 16:9 AND portrait mobile 390x844 (entire tray fits!)
+  const asp = camera.aspect;
+  const targetFov = asp < 0.85 ? lerp(46, 36, clamp((asp - 0.44) / 0.41, 0, 1)) : 34;
+  if (Math.abs(camera.fov - targetFov) > 0.05) { camera.fov = targetFov; camera.updateProjectionMatrix(); }
+  const dist = asp < 1.05 ? lerp(18.6, 12.6, clamp((asp - 0.44) / 0.61, 0, 1)) : 11.4;
+  const swayX = DEMO ? Math.sin(elapsed * 0.45) * 0.48 : mouseParallax.x * 0.40;
+  const swayY = DEMO ? Math.cos(elapsed * 0.35) * 0.14 : mouseParallax.y * 0.16;
+  const shX = (Math.random() - 0.5) * camShake * 0.45;
+  const shY = (Math.random() - 0.5) * camShake * 0.45;
+  camera.position.set(swayX + shX, dist * 0.46 + swayY + shY, dist * 0.88);
+  camera.lookAt(0, 0.62, 0.05);
+
+  bgMat.uniforms.uTime.value = elapsed;
+  dustMat.uniforms.uTime.value = elapsed;
+
+  composer.render();
+  drawHUD(now, elapsed);
+  renderer.render(hudScene, hudCam);
+
+  if (first) { first = false; window.__ready = true; }
+  // Auto-scale pixel ratio slightly if fps drops consistently on weaker hardware
+  fpsSum += rawDt;
+  if (++fpsCount >= 120) {
+    if (fpsSum / fpsCount > 1 / 42 && PR > 1.0) { PR = Math.max(1.0, PR - 0.25); resize(); }
+    fpsSum = 0; fpsCount = 0;
+  }
+});
+</script>
+</body>
+</html>
