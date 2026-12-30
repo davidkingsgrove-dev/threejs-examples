@@ -25,6 +25,7 @@ docs/                   BACKLOG.md, HANDOFF.md, LOG.md
 - `<link rel="icon" href="data:,">` (avoid favicon 404).
 - `const DEMO = new URLSearchParams(location.search).has('demo');` — **demo/attract mode** plays itself convincingly (autopilot, scripted camera, auto-interactions), hides "click to start" gates, and still shows the title/HUD. It's what the video shows, so make it look great in the first 2 seconds.
 - Set `window.__ready = true` after the first rendered frame.
+- The capture video records **only the largest WebGL canvas** (the poster JPG includes HTML). If the title/score/HUD matters in the clip, draw it into the canvas (e.g. a CanvasTexture overlay rendered after post-processing) — see `x/unicorn-runner`. Very fine additive particles blur under H.264; keep them a little brighter/larger in demo mode.
 - Mouse + keyboard **and** touch. Resize-safe. `renderer.setPixelRatio(Math.min(devicePixelRatio, 2))`.
 - Title + one-line controls hint visible on load (fades after a few seconds), restart without reload, `M` mutes if there's audio. Audio only starts after a user gesture (demo mode may stay silent).
 - No console errors. Target ≥ 55 fps at 1280×720 on the capture machine (RTX-class GPU), and keep it sensible for laptops (quality scales down if fps drops is a nice-to-have).

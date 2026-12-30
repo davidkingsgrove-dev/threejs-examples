@@ -87,8 +87,8 @@ try {
   fs.writeFileSync(webm, Buffer.concat(chunks));
   const mp4 = path.join(root, 'media', id + '.mp4');
   const ff = (...a) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...a]);
-  ff('-i', webm, '-vf', 'fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '24', '-preset', 'slow', '-movflags', '+faststart', '-an', mp4);
-  ff('-i', mp4, '-t', '8', '-vf', 'fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3', path.join(root, 'media', id + '.gif'));
+  ff('-i', webm, '-vf', 'fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '27', '-preset', 'slow', '-movflags', '+faststart', '-an', mp4);
+  ff('-i', mp4, '-t', '7', '-vf', 'fps=10,scale=420:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3', path.join(root, 'media', id + '.gif'));
   for (const f of fs.readdirSync(path.join(root, 'tmp/review')).filter(f => f.startsWith(id + '_'))) fs.rmSync(path.join(root, 'tmp/review', f));
   ff('-i', mp4, '-vf', `fps=4/${secs},scale=640:-1`, '-q:v', '4', path.join(root, 'tmp/review', id + '_%d.jpg'));
   if (!fs.existsSync(path.join(root, 'media', id + '.jpg'))) await page.screenshot({ path: path.join(root, 'media', id + '.jpg'), type: 'jpeg', quality: 82 });

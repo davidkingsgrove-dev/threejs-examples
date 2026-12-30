@@ -3,3 +3,5 @@
 | Date | Run | Result | Notes |
 |---|---|---|---|
 | 2026-12-30 | setup | ok | Repo, capture tool, gallery, backlog (22 concepts) created |
+| 2026-12-30 | batch 1 (main chat) | shipped ×3 | black-hole 7.2 KB avg 4.2 · particle-morph 8.4 KB avg 4.4 · unicorn-runner 14.6 KB avg 4.4 |
+| 2026-12-30 | tool fix | ok | capture: CRF 24→27, GIF 420px/10fps/7s to keep repo/media small (mp4s were 5–7 MB); AGENTS note: video is canvas-only |

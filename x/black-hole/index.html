@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Black Hole Lens</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#f3e6d4;font-family:ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+canvas{display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#hud{position:fixed;left:28px;top:24px;pointer-events:none;text-shadow:0 0 12px #000}
+#hud h1{margin:0;font-weight:200;font-size:30px;letter-spacing:.42em;text-transform:uppercase}
+#hud p{margin:8px 0 0;font-size:13px;letter-spacing:.08em;opacity:.75;transition:opacity 1.5s}
+#ro{position:fixed;right:24px;bottom:20px;font:12px ui-monospace,Consolas,monospace;letter-spacing:.1em;opacity:.6;pointer-events:none;text-align:right}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="hud"><h1>Black Hole Lens</h1><p id="hint">drag to orbit · scroll / pinch to zoom · click to drop a star · M mute · R reset</p></div>
+<div id="ro"></div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+const V3 = THREE.Vector3, NP = 128, NG = NP / 16;
+
+// ---------- renderer / post ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance' });
+let PR = Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.appendChild(renderer.domElement);
+
+const PD = new Float32Array(NP * 4), GD = new Float32Array(NG * 4);
+const U = {
+  uCam: { value: new V3() }, uF: { value: new V3() }, uR: { value: new V3() }, uU: { value: new V3() },
+  uTan: { value: Math.tan(26 * Math.PI / 180) }, uAsp: { value: 1 }, uTime: { value: 0 }, uFlash: { value: 0 },
+  uP: { value: PD }, uG: { value: GD }, uNG: { value: 0 },
+};
+
+const frag = /* glsl */`
+precision highp float;
+#define NP ${NP}
+#define NG ${NG}
+uniform vec3 uCam,uF,uR,uU; uniform float uTan,uAsp,uTime,uFlash;
+uniform vec4 uP[NP]; uniform vec4 uG[NG]; uniform int uNG;
+varying vec2 vUv;
+const float RIN=2.6, ROUT=14.;
+float h31(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
+vec3 h33(vec3 p){uvec3 v=uvec3(ivec3(p)+4096)*1664525u+1013904223u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;v^=v>>16u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;return vec3(v>>8u)/16777216.;}
+float n3(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
+ return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
+            mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+1.),f.x),f.y),f.z);}
+float fbm(vec3 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*n3(p);p=p*2.03+vec3(1.7,9.2,3.1);a*=.5;}return s;}
+// blackbody chroma: Planck sampled at 3 wavelengths (um), normalised
+vec3 bb(float T){vec3 l=vec3(.61,.55,.465);vec3 b=1./(l*l*l*l*l*(exp(14388./(l*T))-1.));return b/max(b.r,max(b.g,b.b));}
+float dn(float r,float a){vec2 c=vec2(cos(a),sin(a));float n=fbm(vec3(c*2.,r*1.3));return n*.7+fbm(vec3(c*5.,r*10.+n*3.))*.55;}
+vec4 disk(vec3 p,vec3 v){
+ float r=length(p.xz); if(r<RIN*.8||r>ROUT) return vec4(0);
+ float a=atan(p.z,p.x), om=3.2*pow(r,-1.5), f1=fract(uTime*.125), f2=fract(uTime*.125+.5), w=1.-abs(2.*f1-1.);
+ float den=mix(dn(r,a-om*f2*8.),dn(r,a-om*f1*8.),w);
+ float prof=smoothstep(RIN*.8,RIN*1.2,r)*(1.-smoothstep(ROUT*.45,ROUT,r));
+ den=smoothstep(.28,.95,den)*prof;
+ vec3 vd=normalize(vec3(-p.z,0.,p.x)); float b=min(sqrt(.5/(r-1.)),.7);
+ float D=1./((1./sqrt(1.-b*b))*(1.-b*dot(vd,-normalize(v)))), gr=sqrt(1.-1./r), x=RIN/r;
+ vec3 c=bb(5600.*pow(x,.75)*D*gr)*pow(D,2.6)*gr*pow(x,1.6)*(1.3+uFlash*3.*x*x);
+ return vec4(c*den,clamp(den*1.4,0.,1.));
+}
+vec3 sky(vec3 d){
+ vec3 bn=normalize(vec3(.35,1.,.15)); float band=exp(-pow(dot(d,bn),2.)*9.);
+ float n=fbm(d*2.3+4.), m=fbm(d*5.-n*1.5);
+ vec3 c=(vec3(.32,.12,.42)*m*m+vec3(.05,.13,.28)*n)*(.12+band*.7)*smoothstep(.3,.75,m)*.9;
+ c+=vec3(.5,.42,.35)*band*band*pow(fbm(d*14.),3.)*.35;
+ for(int i=0;i<3;i++){float s=float(i)*120.+80.; vec3 q=d*s, id=floor(q), o=h33(id);
+  float e=o.x>(.9-band*.18-float(i)*.02)?1.:0.; vec3 dd=fract(q)-.5-(o-.5)*.6;
+  c+=bb(2800.+o.y*9000.)*e*exp(-dot(dd,dd)*90.)*(.3+o.z*o.z*2.5)/(1.+float(i));}
+ return c;
+}
+void main(){
+ vec2 uv=vUv*2.-1.;
+ vec3 p=uCam, v=normalize(uF+uv.x*uAsp*uTan*uR+uv.y*uTan*uU), cr=cross(p,v);
+ float h2=dot(cr,cr), acc=0., ring=0.; vec3 col=vec3(0); bool hole=false;
+ for(int i=0;i<240;i++){
+  float r2=dot(p,p), r=sqrt(r2), dt=clamp(r*.06,.03,1.6)/length(v);
+  vec3 pp=p; v+=-1.5*h2*p/(r2*r2*r)*dt; p+=v*dt;
+  ring+=exp(-pow(r-1.5,2.)*60.)*dt;
+  if(pp.y*p.y<0.){vec4 d=disk(mix(pp,p,pp.y/(pp.y-p.y)),v);col+=(1.-acc)*d.rgb;acc+=(1.-acc)*d.a;}
+  if(uNG>0){ vec3 sg=p-pp; float sl=dot(sg,sg), pe=0.;
+   for(int g=0;g<NG;g++){ if(g>=uNG)break; vec4 G=uG[g]; vec3 w=G.xyz-pp;
+    vec3 dd=w-sg*clamp(dot(w,sg)/sl,0.,1.); if(dot(dd,dd)>G.w*G.w)continue;
+    for(int j=0;j<16;j++){ vec4 q=uP[g*16+j]; if(q.w<=0.)continue; w=q.xyz-pp; float t=dot(w,sg)/sl;
+     if(t<0.||t>=1.)continue; dd=w-sg*t; pe+=q.w*exp(-dot(dd,dd)*260.);}}
+   col+=(1.-acc)*pe*vec3(1.,.82,.62); }
+  if(r2<1.){hole=true;break;}
+  if(acc>.98||(r>40.&&dot(p,v)>0.))break;
+ }
+ col+=(1.-acc)*vec3(1.,.7,.45)*min(ring*ring,25.)*.025;
+ if(!hole)col+=(1.-acc)*sky(normalize(v));
+ col/=1.+max(col.r,max(col.g,col.b))*.1;
+ gl_FragColor=vec4(col,1.);
+}`;
+
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  uniforms: U, fragmentShader: frag, depthTest: false, depthWrite: false,
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+}));
+quad.frustumCulled = false;
+const scene = new THREE.Scene(); scene.add(quad);
+const cam0 = new THREE.Camera();
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, cam0));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .8, .12, .8);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+const grain = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: `uniform sampler2D tDiffuse;uniform float uT;varying vec2 vUv;
+  float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+  void main(){vec2 d=vUv-.5;float k=dot(d,d);vec2 o=d*k*.018;
+  vec3 c=vec3(texture2D(tDiffuse,vUv-o).r,texture2D(tDiffuse,vUv).g,texture2D(tDiffuse,vUv+o).b);
+  c*=1.-smoothstep(.12,.75,k)*.75; c+=(h(vUv*1e3+fract(uT)*91.)-.5)*.045;
+  gl_FragColor=vec4(c,1.);}`,
+});
+composer.addPass(grain);
+
+// ---------- camera ----------
+const C = { az: .7, el: .11, d: 17, taz: .7, tel: .11, td: 17 };
+const cam = new V3(), F = new V3(), R = new V3(), UP = new V3();
+let shake = 0, flash = 0, lastInput = -1e9, swallowed = 0;
+function updCam(dt) {
+  const k = 1 - Math.exp(-dt * 4);
+  C.az += (C.taz - C.az) * k; C.el += (C.tel - C.el) * k; C.d += (C.td - C.d) * k;
+  const ce = Math.cos(C.el);
+  cam.set(ce * Math.cos(C.az), Math.sin(C.el), ce * Math.sin(C.az)).multiplyScalar(C.d);
+  F.copy(cam).negate().normalize();
+  if (shake > 0) F.add(new V3(Math.random() - .5, Math.random() - .5, Math.random() - .5).multiplyScalar(shake * .03)).normalize();
+  R.crossVectors(F, new V3(0, 1, 0)).normalize(); UP.crossVectors(R, F);
+  U.uCam.value.copy(cam); U.uF.value.copy(F); U.uR.value.copy(R); U.uU.value.copy(UP);
+}
+
+// ---------- particles (pseudo-Newtonian Paczynski-Wiita gravity, rs = 1) ----------
+const pos = new Float32Array(NP * 3), vel = new Float32Array(NP * 3), age = new Float32Array(NP).fill(-1);
+let slot = 0;
+function spawn(c) {
+  const r = c.length(), t = new V3(-c.z, 0, c.x);
+  if (t.lengthSq() < 1e-6) t.set(1, 0, 0);
+  t.normalize().multiplyScalar(Math.sqrt(.5 * r) / (r - 1) * (.55 + Math.random() * .2));
+  for (let k = 0; k < 64; k++, slot = (slot + 1) % NP) {
+    const i = slot * 3, u = new V3().randomDirection().multiplyScalar(.3 * Math.cbrt(Math.random()));
+    pos[i] = c.x + u.x; pos[i + 1] = c.y + u.y; pos[i + 2] = c.z + u.z;
+    vel[i] = t.x; vel[i + 1] = t.y; vel[i + 2] = t.z; age[slot] = 0;
+  }
+  sfx('drop');
+}
+function drop(sx, sy) {
+  const nx = sx / innerWidth * 2 - 1, ny = 1 - sy / innerHeight * 2, tn = U.uTan.value;
+  const d = F.clone().addScaledVector(R, nx * tn * U.uAsp.value).addScaledVector(UP, ny * tn).normalize();
+  let c = null;
+  if (Math.abs(d.y) > 1e-3) { const t = -cam.y / d.y; if (t > 0) c = cam.clone().addScaledVector(d, t); }
+  if (!c || c.length() < 4.5 || c.length() > 22) {
+    c = cam.clone().addScaledVector(d, Math.max(-cam.dot(d), 2));
+    c.setLength(THREE.MathUtils.clamp(c.length(), 6, 18));
+  }
+  c.y += .25; spawn(c);
+}
+const order = [...Array(NP).keys()], ang = new Float32Array(NP);
+function stepParticles(dt) {
+  const TS = 12, sub = 10, h = dt * TS / sub;
+  let eaten = 0;
+  for (let n = 0; n < NP; n++) {
+    if (age[n] < 0) continue;
+    age[n] += dt;
+    const i = n * 3;
+    for (let s = 0; s < sub; s++) {
+      const x = pos[i], y = pos[i + 1], z = pos[i + 2], r = Math.hypot(x, y, z);
+      if (r < 1.12) { age[n] = -1; eaten++; break; }
+      const a = -.5 / ((r - 1) * (r - 1) * r) * h, dr = 1 - .004 * h;
+      vel[i] = (vel[i] + a * x) * dr; vel[i + 1] = (vel[i + 1] + a * y) * dr; vel[i + 2] = (vel[i + 2] + a * z) * dr;
+      pos[i] += vel[i] * h; pos[i + 1] += vel[i + 1] * h; pos[i + 2] += vel[i + 2] * h;
+    }
+    if (age[n] > 45) age[n] = -1;
+  }
+  if (eaten) { swallowed += eaten; flash = Math.min(flash + eaten * .025, 1.2); shake = Math.min(shake + eaten * .012, .6); sfx('boom', eaten); }
+  // sort by angle so 16-particle groups are spatially compact -> cheap bounding-sphere culling in the shader
+  for (let n = 0; n < NP; n++) ang[n] = age[n] < 0 ? 99 : Math.atan2(pos[n * 3 + 2], pos[n * 3]);
+  order.sort((a, b) => ang[a] - ang[b]);
+  let g = 0;
+  for (; g < NG; g++) {
+    let cx = 0, cy = 0, cz = 0, m = 0;
+    for (let j = 0; j < 16; j++) {
+      const n = order[g * 16 + j], o = (g * 16 + j) * 4;
+      if (age[n] < 0) { PD[o + 3] = 0; continue; }
+      const x = pos[n * 3], y = pos[n * 3 + 1], z = pos[n * 3 + 2], r = Math.hypot(x, y, z);
+      PD[o] = x; PD[o + 1] = y; PD[o + 2] = z;
+      PD[o + 3] = .5 * (1 + 4 / r) * Math.min(age[n] * 3, 1) * Math.min((45 - age[n]) / 5, 1);
+      cx += x; cy += y; cz += z; m++;
+    }
+    if (!m) break;
+    cx /= m; cy /= m; cz /= m;
+    let rad = 0;
+    for (let j = 0; j < 16; j++) { const o = (g * 16 + j) * 4; if (PD[o + 3] > 0) rad = Math.max(rad, Math.hypot(PD[o] - cx, PD[o + 1] - cy, PD[o + 2] - cz)); }
+    GD.set([cx, cy, cz, rad + .3], g * 4);
+  }
+  U.uNG.value = g;
+}
+
+// ---------- audio ----------
+let AC, MG, dF, NB, muted = false;
+function audio() {
+  if (AC) { AC.resume(); return; }
+  AC = new (window.AudioContext || window.webkitAudioContext)();
+  MG = AC.createGain(); MG.gain.value = 0; MG.gain.linearRampToValueAtTime(muted ? 0 : .7, AC.currentTime + 4);
+  const comp = AC.createDynamicsCompressor(); MG.connect(comp).connect(AC.destination);
+  const bus = AC.createGain(), dl = AC.createDelay(1), fb = AC.createGain(), lp = AC.createBiquadFilter();
+  dl.delayTime.value = .41; fb.gain.value = .5; lp.frequency.value = 900;
+  dl.connect(lp).connect(fb).connect(dl); lp.connect(MG); bus.connect(MG); bus.connect(dl);
+  AC.bus = bus;
+  dF = AC.createBiquadFilter(); dF.type = 'lowpass'; dF.frequency.value = 380; dF.Q.value = 6; dF.connect(bus);
+  [55, 55.4, 82.6, 110.3, 164.4].forEach((f, i) => { const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sawtooth'; o.frequency.value = f; g.gain.value = .05 / (1 + i * .3); o.connect(g).connect(dF); o.start(); });
+  const sub = AC.createOscillator(), sg = AC.createGain(); sub.frequency.value = 36.7; sg.gain.value = .22; sub.connect(sg).connect(bus); sub.start();
+  const l = AC.createOscillator(), lg = AC.createGain(); l.frequency.value = .06; lg.gain.value = 220; l.connect(lg).connect(dF.frequency); l.start();
+  NB = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate); const nd = NB.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const ns = AC.createBufferSource(), nf = AC.createBiquadFilter(), ng = AC.createGain(); ns.buffer = NB; ns.loop = true;
+  nf.type = 'bandpass'; nf.frequency.value = 260; nf.Q.value = .6; ng.gain.value = .05; ns.connect(nf).connect(ng).connect(bus); ns.start();
+}
+function sfx(type, k = 1) {
+  if (!AC || muted) return;
+  const t = AC.currentTime, g = AC.createGain(), ns = AC.createBufferSource(), f = AC.createBiquadFilter();
+  g.connect(AC.bus); ns.buffer = NB; ns.connect(f).connect(g);
+  if (type === 'drop') {
+    f.type = 'bandpass'; f.Q.value = 3; f.frequency.setValueAtTime(3000, t); f.frequency.exponentialRampToValueAtTime(200, t + 1.2);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.25, t + .15); g.gain.exponentialRampToValueAtTime(.001, t + 1.3);
+    const o = AC.createOscillator(), og = AC.createGain(); o.frequency.setValueAtTime(880, t); o.frequency.exponentialRampToValueAtTime(220, t + 1.5);
+    og.gain.setValueAtTime(.08, t); og.gain.exponentialRampToValueAtTime(.001, t + 1.5); o.connect(og).connect(AC.bus); o.start(t); o.stop(t + 1.6);
+  } else {
+    if (t - (sfx.lb || 0) < .25) return; sfx.lb = t;
+    const a = Math.min(.15 + k * .04, .6);
+    f.type = 'lowpass'; f.frequency.setValueAtTime(900, t); f.frequency.exponentialRampToValueAtTime(60, t + 1.5);
+    g.gain.setValueAtTime(a, t); g.gain.exponentialRampToValueAtTime(.001, t + 1.6);
+    const o = AC.createOscillator(), og = AC.createGain(); o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(28, t + 1.4);
+    og.gain.setValueAtTime(a * 1.4, t); og.gain.exponentialRampToValueAtTime(.001, t + 1.5); o.connect(og).connect(AC.bus); o.start(t); o.stop(t + 1.6);
+  }
+  ns.start(t); ns.stop(t + 1.7);
+}
+
+// ---------- input ----------
+const cv = renderer.domElement, ptr = new Map();
+let tap = null, pinch = 0;
+const pinchDist = () => { const [a, b] = [...ptr.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+cv.addEventListener('pointerdown', e => {
+  audio(); cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  tap = ptr.size === 1 ? { t: performance.now(), m: 0 } : null; if (ptr.size === 2) pinch = pinchDist(); lastInput = performance.now();
+});
+cv.addEventListener('pointermove', e => {
+  const p = ptr.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; lastInput = performance.now();
+  if (ptr.size === 1) { C.taz += dx * .006; C.tel = THREE.MathUtils.clamp(C.tel + dy * .005, -1.45, 1.45); if (tap) tap.m += Math.abs(dx) + Math.abs(dy); }
+  else if (ptr.size === 2) { const d = pinchDist(); C.td = THREE.MathUtils.clamp(C.td * pinch / d, 3.5, 40); pinch = d; }
+});
+const up = e => {
+  if (tap && ptr.size === 1 && tap.m < 8 && performance.now() - tap.t < 450) drop(e.clientX, e.clientY);
+  ptr.delete(e.pointerId); tap = null;
+};
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', e => { ptr.delete(e.pointerId); tap = null; });
+cv.addEventListener('wheel', e => { e.preventDefault(); C.td = THREE.MathUtils.clamp(C.td * Math.exp(e.deltaY * .0012), 3.5, 40); lastInput = performance.now(); }, { passive: false });
+function reset() { for (let n = 0; n < NP; n++) age[n] = -1; Object.assign(C, { taz: C.az + .3, tel: .11, td: 17 }); swallowed = 0; }
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase(); audio();
+  if (k === 'm') { muted = !muted; if (MG) MG.gain.setTargetAtTime(muted ? 0 : .7, AC.currentTime, .1); }
+  else if (k === 'r') reset();
+  else if (k === ' ') drop(innerWidth * (.3 + Math.random() * .4), innerHeight * (.4 + Math.random() * .3));
+  else if (k === 'arrowleft') C.taz -= .2; else if (k === 'arrowright') C.taz += .2;
+  else if (k === 'arrowup') C.td = Math.max(3.5, C.td * .9); else if (k === 'arrowdown') C.td = Math.min(40, C.td * 1.1);
+});
+function resize() {
+  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+  composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
+  U.uAsp.value = innerWidth / innerHeight;
+}
+addEventListener('resize', resize); resize();
+setTimeout(() => document.getElementById('hint').style.opacity = DEMO ? .75 : 0, 7000);
+
+// ---------- loop ----------
+const ro = document.getElementById('ro');
+let last = performance.now(), t = 0, nextDrop = 1.2, fAcc = 0, fN = 0;
+const demoDrops = [[.62, .56], [.36, .6], [.7, .45], [.3, .5]];
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, .05); last = now; t += dt;
+  const idle = now - lastInput > 6000;
+  if (DEMO) {
+    C.taz = .7 + t * .075; C.tel = .1 + .07 * Math.sin(t * .23); C.td = 17 - 4.5 * Math.sin(t * .14);
+    if (t > nextDrop) { const [a, b] = demoDrops[Math.floor(nextDrop) % 4]; drop(innerWidth * a, innerHeight * b); nextDrop += 4.2; }
+  } else if (idle) C.taz += dt * .03;
+  updCam(dt);
+  stepParticles(dt);
+  shake *= Math.exp(-dt * 4); flash *= Math.exp(-dt * 2.5);
+  U.uTime.value = t; U.uFlash.value = flash; grain.uniforms.uT.value = t;
+  if (dF) dF.frequency.setTargetAtTime(160 + 2600 / C.d, AC.currentTime, .3);
+  composer.render(dt);
+  if (!window.__ready) window.__ready = true;
+  ro.textContent = `r ${C.d.toFixed(1)} rs   swallowed ${swallowed}`;
+  // adaptive resolution if the GPU struggles
+  fAcc += dt; fN++;
+  if (fAcc > 2) { const fps = fN / fAcc; if (fps < 42 && PR > .5) { PR = Math.max(.5, PR * .8); resize(); } fAcc = 0; fN = 0; }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

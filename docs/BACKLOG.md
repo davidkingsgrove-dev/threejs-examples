@@ -7,12 +7,12 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 
 | # | id | Title | Hook / technique | Cx | Status |
 |---|---|---|---|---|---|
-| 1 | black-hole | Black Hole Lens | Raymarched gravitational lensing, Doppler-bright accretion disk, starfield; orbit camera | S | todo |
-| 2 | particle-morph | Particle Morph + Sound | ~100k particles morph text→shapes with curl noise; mic/synth bass bursts | S | todo |
+| 1 | black-hole | Black Hole Lens | Raymarched gravitational lensing, Doppler-bright accretion disk, starfield; orbit camera | S | shipped (2026-12-30) |
+| 2 | particle-morph | Particle Morph + Sound | ~100k particles morph text→shapes with curl noise; mic/synth bass bursts | S | shipped (2026-12-30) |
 | 3 | neon-city-drive | Neon Infinite City Drive | Endless instanced cyberpunk city, shader-lit windows, fog, bloom; drive/hover | S–M | todo |
 | 4 | tiny-planet | Tiny Planet Walker | Spherical gravity walker, light stars to form constellations | S–M | todo |
 | 5 | cymatics | Cymatics Plate | Particles settle to Chladni nodal lines; frequency slider / mic | S | todo |
-| 6 | unicorn-runner | Rainbow Unicorn Runner | js13k-style lane runner, rainbow ribbon trail, synth SFX | S | todo |
+| 6 | unicorn-runner | Rainbow Unicorn Runner | js13k-style lane runner, rainbow ribbon trail, synth SFX | S | shipped (2026-12-30) |
 | 7 | voxel-wrecker | Voxel Wrecker | Instanced voxel building, wrecking ball/rockets, debris + falling chunks | M | todo |
 | 8 | seed-planet | Seed Planet Generator | Seeded noise planet, biomes, atmosphere rim, moons | M | todo |
 | 9 | grass-field | Grass Field | 100k instanced blades, vertex-shader wind, bend around cursor/player | S–M | todo |
