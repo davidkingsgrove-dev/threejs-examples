@@ -1,0 +1,1835 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Slime Mold</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#04060a;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- Constants & Seeded PRNG
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 2049;
+let rngState = seedVal | 0;
+const rng = () => {
+  rngState = (rngState + 0x6D2B79F5) | 0;
+  let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+const PI = Math.PI, TAU = PI * 2;
+const min = Math.min, max = Math.max, sin = Math.sin, cos = Math.cos, abs = Math.abs;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+const AGENT_RES = 512;      // 512 x 512 = 262,144 GPU agents
+const TRAIL_RES = 1024;     // 1024 x 1024 pheromone ping-pong FBO
+const BARRIER_RES = 512;    // 512 x 512 carved obstacle canvas mask
+const R_DISH = 3.12;        // world radius of optical petri lens
+const DISH_UV_R = 0.478;    // normalized UV radius inside trail FBO
+const MAX_FOOD = 16;
+
+// ---------- Four Distinct Species Presets (behavior matrix + bioluminescent palette)
+const PRESETS = [
+  {
+    id: 0, key: '1', name: 'NEURAL WEB', short: 'WEB',
+    sAngle: 0.44, sDist: 0.0155, turn: 0.50, speed: 0.00192, decay: 0.944, deposit: 0.095,
+    diffuseMix: 0.56, pulseMode: 0.0,
+    // Attraction rows (R, G, B) -> crisp electric cyan + ice mint + royal cobalt layering
+    a0: [1.10, 0.58, 0.42], a1: [0.54, 1.12, 0.62], a2: [0.44, 0.56, 1.10],
+    c0: '#00dcff', c1: '#3bf7c6', c2: '#5572ff', core: '#e6fdff',
+    food: '#ffbc42', barrierEdge: '#ff5238', bg: '#020408', pool: '#06202c',
+    freq: 110, scale: [0, 3, 7, 10, 12, 15, 19]
+  },
+  {
+    id: 1, key: '2', name: 'CORAL VEINS', short: 'CORAL',
+    sAngle: 0.52, sDist: 0.0138, turn: 0.62, speed: 0.00178, decay: 0.942, deposit: 0.105,
+    diffuseMix: 0.52, pulseMode: 0.0,
+    // Braided mutual repulsion + self attraction -> arterial weaving coral/gold/teal rivers
+    a0: [1.30, -0.58, -0.28], a1: [-0.48, 1.30, -0.48], a2: [-0.32, -0.45, 1.25],
+    c0: '#ff3366', c1: '#ff9d2e', c2: '#1ad4e8', core: '#ffebd6',
+    food: '#72ffaa', barrierEdge: '#ff5252', bg: '#050205', pool: '#2a0d16',
+    freq: 98, scale: [0, 2, 5, 7, 9, 12, 14]
+  },
+  {
+    id: 2, key: '3', name: 'COSMIC FILAMENTS', short: 'COSMIC',
+    sAngle: 0.72, sDist: 0.0255, turn: 0.30, speed: 0.00215, decay: 0.958, deposit: 0.082,
+    diffuseMix: 0.44, pulseMode: 0.0,
+    // Long-range spanning bridges like galaxy supercluster webs
+    a0: [1.10, 0.35, 0.55], a1: [0.32, 1.15, 0.42], a2: [0.48, 0.38, 1.10],
+    c0: '#7e4cff', c1: '#00d9ff', c2: '#ff42b8', core: '#f6edff',
+    food: '#ffd25a', barrierEdge: '#ff4d6d', bg: '#030208', pool: '#180e34',
+    freq: 82.4, scale: [0, 4, 7, 11, 14, 16, 19]
+  },
+  {
+    id: 3, key: '4', name: 'MITOSIS PULSES', short: 'MITOSIS',
+    sAngle: 0.84, sDist: 0.0175, turn: 0.92, speed: 0.00168, decay: 0.936, deposit: 0.112,
+    diffuseMix: 0.48, pulseMode: 1.0,
+    // Strong self-clustering + cross-repulsion + oscillating sensor dist -> dividing membranes
+    a0: [1.40, -0.92, -0.82], a1: [-0.92, 1.40, -0.82], a2: [-0.82, -0.92, 1.40],
+    c0: '#10e88a', c1: '#ff2e92', c2: '#1cb4ff', core: '#e6fff5',
+    food: '#ffe047', barrierEdge: '#ff6040', bg: '#020505', pool: '#0a2922',
+    freq: 130.8, scale: [0, 2, 4, 6, 9, 11, 14]
+  }
+];
+let presetIdx = 0;
+
+// Smoothly interpolated palette & sim parameters
+const curC0 = new THREE.Color(PRESETS[0].c0);
+const curC1 = new THREE.Color(PRESETS[0].c1);
+const curC2 = new THREE.Color(PRESETS[0].c2);
+const curCore = new THREE.Color(PRESETS[0].core);
+const curFood = new THREE.Color(PRESETS[0].food);
+const curEdge = new THREE.Color(PRESETS[0].barrierEdge);
+const curBg = new THREE.Color(PRESETS[0].bg);
+const curPool = new THREE.Color(PRESETS[0].pool);
+const tgtC0 = curC0.clone(), tgtC1 = curC1.clone(), tgtC2 = curC2.clone();
+const tgtCore = curCore.clone(), tgtFood = curFood.clone(), tgtEdge = curEdge.clone();
+const tgtBg = curBg.clone(), tgtPool = curPool.clone();
+
+const curSim = {
+  sAngle: PRESETS[0].sAngle, sDist: PRESETS[0].sDist, turn: PRESETS[0].turn,
+  speed: PRESETS[0].speed, decay: PRESETS[0].decay, deposit: PRESETS[0].deposit,
+  diffuseMix: PRESETS[0].diffuseMix, pulseMode: PRESETS[0].pulseMode,
+  a0: new THREE.Vector3(...PRESETS[0].a0),
+  a1: new THREE.Vector3(...PRESETS[0].a1),
+  a2: new THREE.Vector3(...PRESETS[0].a2),
+};
+
+// ---------- Renderer & WebGL2 Capability Probe
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+let PR = min(devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.96;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+const extFloat = gl.getExtension('EXT_color_buffer_float');
+const extHalf = gl.getExtension('EXT_color_buffer_half_float');
+gl.getExtension('OES_texture_float_linear');
+gl.getExtension('OES_texture_half_float_linear');
+
+function canRenderTo(type) {
+  try {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    const isW2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+    if (isW2) {
+      const internal = type === THREE.FloatType ? gl.RGBA32F : type === THREE.HalfFloatType ? gl.RGBA16F : gl.RGBA8;
+      const srcType = type === THREE.FloatType ? gl.FLOAT : type === THREE.HalfFloatType ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+      gl.texImage2D(gl.TEXTURE_2D, 0, internal, 4, 4, 0, gl.RGBA, srcType, null);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.deleteFramebuffer(fb);
+    gl.deleteTexture(tex);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+const agentType = (extFloat && canRenderTo(THREE.FloatType))
+  ? THREE.FloatType
+  : ((extFloat || extHalf) && canRenderTo(THREE.HalfFloatType))
+    ? THREE.HalfFloatType
+    : THREE.UnsignedByteType;
+
+const trailType = ((extFloat || extHalf) && canRenderTo(THREE.HalfFloatType))
+  ? THREE.HalfFloatType
+  : (extFloat && canRenderTo(THREE.FloatType))
+    ? THREE.FloatType
+    : THREE.UnsignedByteType;
+
+// ---------- Main Scene, Camera, Studio Environment
+const scene = new THREE.Scene();
+scene.background = curBg.clone();
+scene.fog = new THREE.FogExp2(curBg.getHex(), 0.042);
+
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 80);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.24;
+
+scene.add(new THREE.HemisphereLight(0x88a4c4, 0x101014, 0.36));
+const keyLight = new THREE.SpotLight(0xfff0d8, 12.5, 38, 0.78, 0.75, 1.4);
+keyLight.position.set(5.2, 10.5, 5.4);
+scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0x74b8f0, 0.58);
+rimLight.position.set(-6.5, 4.2, -5.0);
+scene.add(rimLight);
+const warmFill = new THREE.DirectionalLight(0xffb470, 0.24);
+warmFill.position.set(5.5, 2.2, -5.5);
+scene.add(warmFill);
+
+// ---------- Post-Processing (Tight High-Threshold Bloom + Crisp Obsidian Grade)
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.24, 0.20, 1.10);
+composer.addPass(bloom);
+const gradePass = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null },
+    uPulse: { value: 0 },
+    uTime: { value: 0 }
+  },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uPulse, uTime;
+    varying vec2 vUv;
+    void main(){
+      vec2 d = vUv - 0.5;
+      float r = length(d);
+      float ca = (0.0005 + uPulse * 0.0018) * r;
+      vec2 dir = r > 1e-4 ? d / r : vec2(0.);
+      vec3 col = vec3(
+        texture2D(tDiffuse, vUv + dir * ca).r,
+        texture2D(tDiffuse, vUv).g,
+        texture2D(tDiffuse, vUv - dir * ca).b
+      );
+      float vig = 1.0 - smoothstep(0.36, 0.96, r) * 0.44;
+      col *= vig;
+      // Subtle lift contrast curve keeping dark obsidian crisp
+      col = mix(col, smoothstep(0.0, 1.0, col), 0.08);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- GPU Render Targets
+function makeRT(w, h, type, filter) {
+  return new THREE.WebGLRenderTarget(w, h, {
+    type,
+    format: THREE.RGBAFormat,
+    minFilter: filter,
+    magFilter: filter,
+    depthBuffer: false,
+    stencilBuffer: false,
+    wrapS: THREE.ClampToEdgeWrapping,
+    wrapT: THREE.ClampToEdgeWrapping,
+    generateMipmaps: false
+  });
+}
+let agentSrc = makeRT(AGENT_RES, AGENT_RES, agentType, THREE.NearestFilter);
+let agentDst = makeRT(AGENT_RES, AGENT_RES, agentType, THREE.NearestFilter);
+let trailSrc = makeRT(TRAIL_RES, TRAIL_RES, trailType, THREE.LinearFilter);
+let trailDst = makeRT(TRAIL_RES, TRAIL_RES, trailType, THREE.LinearFilter);
+
+// ---------- Persistent Barrier Mask CanvasTexture (512x512)
+const barrierCanvas = document.createElement('canvas');
+barrierCanvas.width = BARRIER_RES;
+barrierCanvas.height = BARRIER_RES;
+const barrierCtx = barrierCanvas.getContext('2d');
+const barrierTex = new THREE.CanvasTexture(barrierCanvas);
+barrierTex.minFilter = THREE.LinearFilter;
+barrierTex.magFilter = THREE.LinearFilter;
+barrierTex.wrapS = THREE.ClampToEdgeWrapping;
+barrierTex.wrapT = THREE.ClampToEdgeWrapping;
+barrierTex.generateMipmaps = false;
+
+function clearBarriers() {
+  barrierCtx.fillStyle = '#000';
+  barrierCtx.fillRect(0, 0, BARRIER_RES, BARRIER_RES);
+  barrierTex.needsUpdate = true;
+}
+function paintBarrierSegment(u0, v0, u1, v1, radiusUv = 0.022) {
+  const x0 = u0 * BARRIER_RES, y0 = (1 - v0) * BARRIER_RES;
+  const x1 = u1 * BARRIER_RES, y1 = (1 - v1) * BARRIER_RES;
+  const r = radiusUv * BARRIER_RES;
+  barrierCtx.save();
+  barrierCtx.lineCap = 'round';
+  barrierCtx.lineJoin = 'round';
+  // Multi-step smooth Gaussian-like bevel so barrier normals & basalt walls are silky smooth
+  const layers = [
+    [2.65, 'rgba(255,255,255,0.16)'],
+    [2.15, 'rgba(255,255,255,0.34)'],
+    [1.68, 'rgba(255,255,255,0.70)'],
+    [1.25, '#ffffff']
+  ];
+  for (const [mul, style] of layers) {
+    barrierCtx.strokeStyle = style;
+    barrierCtx.lineWidth = r * mul;
+    barrierCtx.beginPath(); barrierCtx.moveTo(x0, y0); barrierCtx.lineTo(x1, y1); barrierCtx.stroke();
+  }
+  barrierCtx.restore();
+  barrierTex.needsUpdate = true;
+}
+clearBarriers();
+
+// ---------- Food Attractors State & Uniform Arrays
+const foodArr = Array.from({ length: MAX_FOOD }, () => new THREE.Vector4(-10, -10, 0, 0));
+const foodMeta = Array.from({ length: MAX_FOOD }, () => ({ active: false, u: 0.5, v: 0.5, birth: 0, phase: 0, strength: 0 }));
+let foodCursor = 0;
+
+function activeFoodCount() {
+  let n = 0;
+  for (let i = 0; i < MAX_FOOD; i++) if (foodMeta[i].active) n++;
+  return n;
+}
+function clearFoods() {
+  for (let i = 0; i < MAX_FOOD; i++) {
+    foodMeta[i].active = false;
+    foodArr[i].set(-10, -10, 0, 0);
+  }
+  foodCursor = 0;
+}
+function addFood(u, v, simT, silent = false) {
+  const dx = u - 0.5, dy = v - 0.5;
+  const d = Math.hypot(dx, dy);
+  if (d > DISH_UV_R - 0.03) {
+    const s = (DISH_UV_R - 0.03) / d;
+    u = 0.5 + dx * s; v = 0.5 + dy * s;
+  }
+  const idx = foodCursor % MAX_FOOD;
+  foodCursor++;
+  foodMeta[idx] = { active: true, u, v, birth: simT, phase: rng() * TAU, strength: 1.0 };
+  foodArr[idx].set(u, v, 1.0, 0.01);
+  if (!silent) {
+    audioChime(d / DISH_UV_R, Math.atan2(dy, dx));
+    fxPulse = min(1, fxPulse + 0.42);
+  }
+  return idx;
+}
+
+// ---------- Offscreen GPGPU Quad Scene
+const gpuScene = new THREE.Scene();
+const gpuCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const gpuQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), null);
+gpuScene.add(gpuQuad);
+
+// ---------- 1) Agent Seed / Init Shader (ring + inner colonies)
+const initMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSeed: { value: seedVal * 0.01 },
+    uMode: { value: 0 }, // 0=ring+satellites, 1=double ring burst
+  },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    uniform float uSeed, uMode;
+    varying vec2 vUv;
+    float h12(vec2 p){
+      p = fract(p * vec2(0.1031, 0.1030));
+      p += dot(p, p.yx + 33.33);
+      return fract((p.x + p.y) * p.x);
+    }
+    vec2 h22(vec2 p){
+      return vec2(h12(p), h12(p + vec2(37.2, 19.7)));
+    }
+    void main(){
+      vec2 r1 = h22(vUv * 512.0 + vec2(uSeed * 13.7, uSeed * 4.3));
+      vec2 r2 = h22(vUv * 512.0 + vec2(uSeed * 29.1 + 7.1, uSeed * 9.7 + 3.2));
+      float sp = floor(h12(vUv * 256.0 + vec2(uSeed * 3.1, 11.7)) * 3.0);
+      vec2 p;
+      float ang;
+      if (uMode < 0.5) {
+        // Organic tangled culture: broad disk + logarithmic spiral arms + asymmetric offset seeds (no circular holes!)
+        float sel = r2.x;
+        if (sel < 0.58) {
+          float th = r1.x * 6.2831853;
+          float rad = sqrt(r1.y) * 0.442;
+          p = vec2(0.5) + vec2(cos(th), sin(th)) * rad;
+          ang = th + 1.5707963 * (r2.y < 0.5 ? 1.0 : -1.0) + (r2.y - 0.5) * 2.4;
+        } else if (sel < 0.86) {
+          float arm = floor(r2.y * 5.0);
+          float u = r1.y;
+          float th = arm * 1.256637 + u * 2.85 + (r1.x - 0.5) * 0.55;
+          float rad = 0.06 + u * 0.375;
+          p = vec2(0.5) + vec2(cos(th), sin(th)) * rad;
+          ang = th + 1.25 + (r1.x - 0.5) * 1.4;
+        } else {
+          float th = r1.x * 6.2831853;
+          float rad = 0.26 + (r1.y - 0.5) * 0.16;
+          p = vec2(0.5) + vec2(cos(th), sin(th)) * rad;
+          ang = th + 3.14159265 + (r2.y - 0.5) * 1.8;
+        }
+      } else {
+        // Space ring re-seed: expansive dual rings filling entire petri lens
+        float th = r1.x * 6.2831853;
+        float ring = r2.x < 0.58 ? 0.395 : (r2.x < 0.84 ? 0.215 : 0.085);
+        float rad = ring + (r1.y - 0.5) * 0.028;
+        p = vec2(0.5) + vec2(cos(th), sin(th)) * rad;
+        ang = th + (r2.y < 0.65 ? 3.14159265 : 0.0) + (r2.y - 0.5) * 0.55;
+      }
+      gl_FragColor = vec4(p, mod(ang, 6.2831853), sp);
+    }
+  `
+});
+
+// ---------- 2) Agent Sensing, Chemotaxis, Deflection & Move Shader
+const agentMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tAgents: { value: null },
+    tTrail: { value: null },
+    tBarrier: { value: barrierTex },
+    uTime: { value: 0 },
+    uSAngle: { value: curSim.sAngle },
+    uSDist: { value: curSim.sDist },
+    uTurn: { value: curSim.turn },
+    uSpeed: { value: curSim.speed },
+    uPulseMode: { value: curSim.pulseMode },
+    uA0: { value: curSim.a0 },
+    uA1: { value: curSim.a1 },
+    uA2: { value: curSim.a2 },
+    uFood: { value: foodArr }
+  },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tAgents, tTrail, tBarrier;
+    uniform float uTime, uSAngle, uSDist, uTurn, uSpeed, uPulseMode;
+    uniform vec3 uA0, uA1, uA2;
+    uniform vec4 uFood[${MAX_FOOD}];
+    varying vec2 vUv;
+
+    float h12(vec2 p){
+      p = fract(p * vec2(0.1031, 0.1030));
+      p += dot(p, p.yx + 33.33);
+      return fract((p.x + p.y) * p.x);
+    }
+
+    float senseAt(vec2 uv, vec3 w){
+      float dCenter = length(uv - 0.5);
+      if (dCenter > ${DISH_UV_R.toFixed(4)}) return -4.0;
+      float wall = texture2D(tBarrier, uv).r;
+      if (wall > 0.18) return -6.5 * wall;
+      vec3 tr = texture2D(tTrail, uv).rgb;
+      float val = dot(tr, w);
+      // Long-range food chemotaxis scent gradient
+      for (int i = 0; i < ${MAX_FOOD}; i++) {
+        vec4 f = uFood[i];
+        if (f.z > 0.01) {
+          float fd = length(uv - f.xy);
+          float pulse = 0.85 + 0.15 * sin(uTime * 4.5 - fd * 28.0 + float(i));
+          val += f.z * pulse * (1.25 * exp(-fd * fd / 0.0085) + 0.42 / (fd + 0.085));
+        }
+      }
+      return val;
+    }
+
+    void main(){
+      vec4 st = texture2D(tAgents, vUv);
+      vec2 p = st.xy;
+      float ang = st.z;
+      float sp = floor(st.w + 0.5);
+      vec3 w = sp < 0.5 ? uA0 : (sp < 1.5 ? uA1 : uA2);
+
+      float osc = 1.0 + uPulseMode * 0.28 * sin(uTime * 2.2 + sp * 2.094);
+      float sDist = uSDist * osc;
+      float sAng = uSAngle * (1.0 + uPulseMode * 0.15 * cos(uTime * 1.6));
+      float turnSpd = uTurn * (1.0 + uPulseMode * 0.12 * sin(uTime * 3.1));
+
+      float rnd = h12(vUv * 512.0 + vec2(uTime * 17.3, uTime * 9.1));
+      float rnd2 = h12(vUv * 384.0 + vec2(uTime * 5.7, uTime * 23.4));
+
+      vec2 dirF = vec2(cos(ang), sin(ang));
+      vec2 dirL = vec2(cos(ang + sAng), sin(ang + sAng));
+      vec2 dirR = vec2(cos(ang - sAng), sin(ang - sAng));
+
+      float vF = senseAt(p + dirF * sDist, w);
+      float vL = senseAt(p + dirL * sDist, w);
+      float vR = senseAt(p + dirR * sDist, w);
+
+      if (vF > vL && vF > vR) {
+        ang += (rnd - 0.5) * 0.04;
+      } else if (vF < vL && vF < vR) {
+        ang += (rnd < 0.5 ? -1.0 : 1.0) * turnSpd * (0.65 + 0.7 * rnd2);
+      } else if (vL > vR) {
+        ang += turnSpd * (0.75 + 0.5 * rnd);
+      } else if (vR > vL) {
+        ang -= turnSpd * (0.75 + 0.5 * rnd);
+      } else {
+        ang += (rnd - 0.5) * 0.14;
+      }
+
+      vec2 dir = vec2(cos(ang), sin(ang));
+      float stepSpd = uSpeed * (0.9 + 0.2 * rnd2);
+      vec2 np = p + dir * stepSpd;
+
+      // Smooth barrier deflection & tangential gliding
+      float bw = texture2D(tBarrier, np).r;
+      if (bw > 0.24) {
+        float e = 0.008;
+        vec2 g = vec2(
+          texture2D(tBarrier, np + vec2(e, 0.)).r - texture2D(tBarrier, np - vec2(e, 0.)).r,
+          texture2D(tBarrier, np + vec2(0., e)).r - texture2D(tBarrier, np - vec2(0., e)).r
+        );
+        float gl2 = dot(g, g);
+        if (gl2 > 1e-6) {
+          vec2 nOut = -normalize(g);
+          vec2 tang = vec2(-nOut.y, nOut.x);
+          float side = dot(dir, tang) >= 0.0 ? 1.0 : -1.0;
+          vec2 slide = normalize(mix(tang * side, nOut, 0.52));
+          ang = atan(slide.y, slide.x) + (rnd - 0.5) * 0.22;
+          np = p + nOut * stepSpd * 1.4;
+        } else {
+          ang += 3.14159265 + (rnd - 0.5) * 0.8;
+          np = p;
+        }
+        if (texture2D(tBarrier, np).r > 0.55) {
+          np = p;
+        }
+      }
+
+      // Smooth circular petri boundary reflection
+      vec2 cOff = np - vec2(0.5);
+      float rad = length(cOff);
+      float maxR = ${DISH_UV_R.toFixed(4)} - 0.006;
+      if (rad > maxR) {
+        vec2 nIn = -cOff / max(rad, 1e-5);
+        np = vec2(0.5) + (-nIn) * (maxR - 0.003);
+        ang = atan(nIn.y, nIn.x) + (rnd - 0.5) * 1.1;
+      }
+
+      gl_FragColor = vec4(np, mod(ang, 6.2831853), sp);
+    }
+  `
+});
+
+// ---------- 3) Trail Diffuse (3x3 Gaussian blur) + Decay + Food Pulse Injection
+const diffuseMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tTrail: { value: null },
+    tBarrier: { value: barrierTex },
+    uDecay: { value: curSim.decay },
+    uDiffMix: { value: curSim.diffuseMix },
+    uTime: { value: 0 },
+    uTexel: { value: 1.0 / TRAIL_RES },
+    uFood: { value: foodArr }
+  },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tTrail, tBarrier;
+    uniform float uDecay, uDiffMix, uTime, uTexel;
+    uniform vec4 uFood[${MAX_FOOD}];
+    varying vec2 vUv;
+
+    void main(){
+      vec2 e = vec2(uTexel, 0.0);
+      vec3 c  = texture2D(tTrail, vUv).rgb;
+      vec3 n  = texture2D(tTrail, vUv + vec2(0., e.x)).rgb;
+      vec3 s  = texture2D(tTrail, vUv - vec2(0., e.x)).rgb;
+      vec3 w  = texture2D(tTrail, vUv - e).rgb;
+      vec3 ea = texture2D(tTrail, vUv + e).rgb;
+      vec3 nw = texture2D(tTrail, vUv + vec2(-e.x, e.x)).rgb;
+      vec3 ne = texture2D(tTrail, vUv + vec2( e.x, e.x)).rgb;
+      vec3 sw = texture2D(tTrail, vUv + vec2(-e.x,-e.x)).rgb;
+      vec3 se = texture2D(tTrail, vUv + vec2( e.x,-e.x)).rgb;
+
+      vec3 blur = (c * 4.0 + (n + s + w + ea) * 2.0 + (nw + ne + sw + se)) / 16.0;
+      vec3 col = mix(c, blur, uDiffMix) * uDecay;
+
+      // Soft pulsing food scent seeding so newly dropped orbs bloom outward immediately
+      for (int i = 0; i < ${MAX_FOOD}; i++) {
+        vec4 f = uFood[i];
+        if (f.z > 0.01) {
+          float fd = length(vUv - f.xy);
+          if (fd < 0.055) {
+            float ring = smoothstep(0.030, 0.006, fd);
+            float wave = 0.65 + 0.35 * sin(uTime * 5.2 - fd * 140.0 + float(i));
+            col += vec3(0.018, 0.018, 0.018) * ring * wave * f.z;
+          }
+        }
+      }
+
+      // Dynamic-range compression preserves deep colour & crisp highway separation
+      col = min(col, vec3(5.0));
+      col = col / (1.0 + col * 0.24);
+
+      // Erase pheromone smoothly inside carved barrier walls & outside dish lip
+      float wall = texture2D(tBarrier, vUv).r;
+      col *= (1.0 - smoothstep(0.18, 0.58, wall));
+      col *= smoothstep(${(DISH_UV_R + 0.012).toFixed(4)}, ${(DISH_UV_R - 0.006).toFixed(4)}, length(vUv - 0.5));
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+
+// ---------- 4) 262,144 Agent Splat Pass (gl.POINTS additive into trailDst)
+const splatGeo = new THREE.BufferGeometry();
+const agentCount = AGENT_RES * AGENT_RES;
+const splatUvs = new Float32Array(agentCount * 2);
+const splatPos = new Float32Array(agentCount * 3);
+for (let y = 0; y < AGENT_RES; y++) {
+  for (let x = 0; x < AGENT_RES; x++) {
+    const i = y * AGENT_RES + x;
+    splatUvs[i * 2] = (x + 0.5) / AGENT_RES;
+    splatUvs[i * 2 + 1] = (y + 0.5) / AGENT_RES;
+  }
+}
+splatGeo.setAttribute('position', new THREE.BufferAttribute(splatPos, 3));
+splatGeo.setAttribute('aUv', new THREE.BufferAttribute(splatUvs, 2));
+
+const splatMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tAgents: { value: null },
+    uDeposit: { value: curSim.deposit }
+  },
+  vertexShader: `
+    attribute vec2 aUv;
+    uniform sampler2D tAgents;
+    varying vec3 vDep;
+    void main(){
+      vec4 st = texture2D(tAgents, aUv);
+      vec2 p = st.xy;
+      float sp = floor(st.w + 0.5);
+      vDep = sp < 0.5 ? vec3(1.0, 0.0, 0.0) : (sp < 1.5 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
+      float d = length(p - 0.5);
+      gl_Position = d < ${(DISH_UV_R + 0.002).toFixed(4)} ? vec4(p * 2.0 - 1.0, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+      gl_PointSize = 1.15;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform float uDeposit;
+    varying vec3 vDep;
+    void main(){
+      gl_FragColor = vec4(vDep * uDeposit, 0.0);
+    }
+  `,
+  transparent: true,
+  depthTest: false,
+  depthWrite: false,
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation,
+  blendSrc: THREE.OneFactor,
+  blendDst: THREE.OneFactor,
+  blendEquationAlpha: THREE.AddEquation,
+  blendSrcAlpha: THREE.OneFactor,
+  blendDstAlpha: THREE.OneFactor
+});
+const splatScene = new THREE.Scene();
+const splatCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+splatScene.add(new THREE.Points(splatGeo, splatMat));
+
+// ---------- GPU Sim Execution Helpers
+let simTime = 0;
+function clearTrailRTs() {
+  renderer.setClearColor(0x000000, 0);
+  renderer.setRenderTarget(trailSrc); renderer.clear(true, false, false);
+  renderer.setRenderTarget(trailDst); renderer.clear(true, false, false);
+  renderer.setRenderTarget(null);
+}
+function seedAgents(mode = 0) {
+  initMat.uniforms.uSeed.value = (seedVal * 0.013 + simTime * 1.17 + rng() * 19.3) % 997;
+  initMat.uniforms.uMode.value = mode;
+  gpuQuad.material = initMat;
+  renderer.setRenderTarget(agentSrc);
+  renderer.render(gpuScene, gpuCam);
+  renderer.setRenderTarget(agentDst);
+  renderer.render(gpuScene, gpuCam);
+  renderer.setRenderTarget(null);
+}
+function stepSimulation(steps = 1) {
+  for (let i = 0; i < steps; i++) {
+    simTime += 0.0166;
+    // 1. Update 262k agents reading trailSrc -> agentDst
+    agentMat.uniforms.tAgents.value = agentSrc.texture;
+    agentMat.uniforms.tTrail.value = trailSrc.texture;
+    agentMat.uniforms.uTime.value = simTime;
+    agentMat.uniforms.uSAngle.value = curSim.sAngle;
+    agentMat.uniforms.uSDist.value = curSim.sDist;
+    agentMat.uniforms.uTurn.value = curSim.turn;
+    agentMat.uniforms.uSpeed.value = curSim.speed;
+    agentMat.uniforms.uPulseMode.value = curSim.pulseMode;
+    gpuQuad.material = agentMat;
+    renderer.setRenderTarget(agentDst);
+    renderer.render(gpuScene, gpuCam);
+    [agentSrc, agentDst] = [agentDst, agentSrc];
+
+    // 2. Diffuse + decay trailSrc -> trailDst (overwrites full screen)
+    diffuseMat.uniforms.tTrail.value = trailSrc.texture;
+    diffuseMat.uniforms.uDecay.value = curSim.decay;
+    diffuseMat.uniforms.uDiffMix.value = curSim.diffuseMix;
+    diffuseMat.uniforms.uTime.value = simTime;
+    gpuQuad.material = diffuseMat;
+    renderer.setRenderTarget(trailDst);
+    renderer.render(gpuScene, gpuCam);
+
+    // 3. Splat agentSrc additively into trailDst (crisp leading filament tips!)
+    splatMat.uniforms.tAgents.value = agentSrc.texture;
+    splatMat.uniforms.uDeposit.value = curSim.deposit;
+    renderer.setRenderTarget(trailDst);
+    renderer.render(splatScene, splatCam);
+
+    [trailSrc, trailDst] = [trailDst, trailSrc];
+  }
+  renderer.setRenderTarget(null);
+}
+
+// ---------- Procedural Brushed Brass & Knurled Obsidian Textures
+function makeBrushedBrassMaps() {
+  const s = 512;
+  const cCol = document.createElement('canvas'); cCol.width = cCol.height = s;
+  const gCol = cCol.getContext('2d');
+  gCol.fillStyle = '#c99c52'; gCol.fillRect(0, 0, s, s);
+  const cRough = document.createElement('canvas'); cRough.width = cRough.height = s;
+  const gR = cRough.getContext('2d');
+  gR.fillStyle = '#4a4a4a'; gR.fillRect(0, 0, s, s);
+  for (let i = 0; i < 650; i++) {
+    const y = rng() * s;
+    const lum = (rng() - 0.5) * 28;
+    gCol.fillStyle = `rgba(${210 + lum | 0},${165 + lum * 0.8 | 0},${92 + lum * 0.5 | 0},0.22)`;
+    gCol.fillRect(0, y, s, 1 + rng() * 1.5);
+    const rv = 58 + rng() * 44 | 0;
+    gR.fillStyle = `rgba(${rv},${rv},${rv},0.25)`;
+    gR.fillRect(0, y, s, 1 + rng() * 1.5);
+  }
+  const map = new THREE.CanvasTexture(cCol);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping; map.repeat.set(3, 1); map.colorSpace = THREE.SRGBColorSpace;
+  const rough = new THREE.CanvasTexture(cRough);
+  rough.wrapS = rough.wrapT = THREE.RepeatWrapping; rough.repeat.set(3, 1);
+  return { map, rough };
+}
+function makeObsidianKnurlTex() {
+  const w = 512, h = 128;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.fillStyle = '#404040'; g.fillRect(0, 0, w, h);
+  for (let x = 0; x < w; x += 4) {
+    g.fillStyle = x % 8 === 0 ? '#b8b8b8' : '#282828';
+    g.fillRect(x, 0, 2, h);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(6, 1);
+  return t;
+}
+function makeTickRingTex() {
+  const s = 1024;
+  const c = document.createElement('canvas'); c.width = c.height = s;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, s, s);
+  g.translate(s / 2, s / 2);
+  g.strokeStyle = 'rgba(255, 224, 152, 0.55)';
+  for (let i = 0; i < 72; i++) {
+    const a = i * TAU / 72;
+    const major = i % 6 === 0;
+    const r0 = s * (major ? 0.448 : 0.462);
+    const r1 = s * 0.486;
+    g.lineWidth = major ? 3.5 : 1.8;
+    g.beginPath(); g.moveTo(cos(a) * r0, sin(a) * r0); g.lineTo(cos(a) * r1, sin(a) * r1); g.stroke();
+  }
+  g.lineWidth = 2;
+  g.strokeStyle = 'rgba(255, 224, 152, 0.25)';
+  g.beginPath(); g.arc(0, 0, s * 0.442, 0, TAU); g.stroke();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// ---------- 3D Hero Dish: Polar Bioluminescent Heightfield Lens
+const dishGroup = new THREE.Group();
+scene.add(dishGroup);
+
+function buildPolarLensGeo(rSeg = 112, aSeg = 224) {
+  const pos = [], uvs = [], idx = [];
+  for (let ri = 0; ri <= rSeg; ri++) {
+    const t = ri / rSeg;
+    const rn = Math.pow(t, 0.90);
+    const r = rn * R_DISH;
+    for (let ai = 0; ai <= aSeg; ai++) {
+      const th = (ai / aSeg) * TAU;
+      const x = cos(th) * r;
+      const z = sin(th) * r;
+      pos.push(x, 0, z);
+      // Map world circle cleanly into trail FBO circle of radius DISH_UV_R
+      uvs.push(0.5 + (x / R_DISH) * DISH_UV_R, 0.5 - (z / R_DISH) * DISH_UV_R);
+    }
+  }
+  const stride = aSeg + 1;
+  for (let ri = 0; ri < rSeg; ri++) {
+    for (let ai = 0; ai < aSeg; ai++) {
+      const a = ri * stride + ai;
+      const b = a + stride;
+      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  return geo;
+}
+
+const lensUniforms = {
+  tTrail: { value: trailSrc.texture },
+  tBarrier: { value: barrierTex },
+  uTime: { value: 0 },
+  uC0: { value: curC0 },
+  uC1: { value: curC1 },
+  uC2: { value: curC2 },
+  uCore: { value: curCore },
+  uFoodCol: { value: curFood },
+  uEdgeCol: { value: curEdge },
+  uFood: { value: foodArr },
+  uKeyPos: { value: new THREE.Vector3(4.5, 9.5, 4.8) },
+  uRimDir: { value: new THREE.Vector3(-0.75, 0.52, -0.58).normalize() },
+  uDishR: { value: R_DISH },
+  uUvR: { value: DISH_UV_R }
+};
+
+const lensMat = new THREE.ShaderMaterial({
+  uniforms: lensUniforms,
+  vertexShader: `
+    uniform sampler2D tTrail, tBarrier;
+    uniform float uDishR, uUvR;
+    varying vec2 vUv;
+    varying vec3 vWPos;
+    varying float vRNorm;
+    varying float vHeight;
+    void main(){
+      vUv = uv;
+      float rNorm = clamp(length(position.xz) / uDishR, 0.0, 1.0);
+      vRNorm = rNorm;
+      vec3 tr = texture2D(tTrail, uv).rgb;
+      float rho = dot(tr, vec3(0.45, 0.45, 0.45));
+      float wall = texture2D(tBarrier, uv).r;
+      // Gentle convex optical petri dome + subtle meniscus lip near rim
+      float dome = 0.165 * (1.0 - rNorm * rNorm) - 0.045 * smoothstep(0.90, 1.0, rNorm);
+      float veinH = 0.150 * (1.0 - exp(-rho * 0.92)) * (1.0 - smoothstep(0.92, 1.0, rNorm));
+      float wallH = 0.155 * smoothstep(0.14, 0.72, wall);
+      float y = dome + veinH + wallH;
+      vHeight = veinH;
+      vec3 displaced = vec3(position.x, y, position.z);
+      vec4 wp = modelMatrix * vec4(displaced, 1.0);
+      vWPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tTrail, tBarrier;
+    uniform float uTime, uDishR, uUvR;
+    uniform vec3 uC0, uC1, uC2, uCore, uFoodCol, uEdgeCol, uKeyPos, uRimDir;
+    uniform vec4 uFood[${MAX_FOOD}];
+    varying vec2 vUv;
+    varying vec3 vWPos;
+    varying float vRNorm;
+    varying float vHeight;
+
+    float trailRho(vec2 uv){
+      vec3 t = texture2D(tTrail, uv).rgb;
+      return (t.r + t.g + t.b) * 0.46;
+    }
+    float totalH(vec2 uv){
+      float rho = trailRho(uv);
+      float wall = texture2D(tBarrier, uv).r;
+      return 0.165 * (1.0 - exp(-rho * 0.95)) + 0.24 * smoothstep(0.08, 0.68, wall);
+    }
+
+    void main(){
+      vec3 tr = max(texture2D(tTrail, vUv).rgb, vec3(0.0));
+      float wall = texture2D(tBarrier, vUv).r;
+      float rho = (tr.r + tr.g + tr.b) * 0.46;
+
+      // High-res 1024x1024 finite-difference gradient normal (micro-vein relief!)
+      float e = 1.0 / 1024.0;
+      float eb = 1.0 / 512.0;
+      float hxL = trailRho(vUv - vec2(e * 1.4, 0.0));
+      float hxR = trailRho(vUv + vec2(e * 1.4, 0.0));
+      float hzD = trailRho(vUv - vec2(0.0, e * 1.4));
+      float hzU = trailRho(vUv + vec2(0.0, e * 1.4));
+      float bxL = texture2D(tBarrier, vUv - vec2(eb * 1.6, 0.0)).r;
+      float bxR = texture2D(tBarrier, vUv + vec2(eb * 1.6, 0.0)).r;
+      float bzD = texture2D(tBarrier, vUv - vec2(0.0, eb * 1.6)).r;
+      float bzU = texture2D(tBarrier, vUv + vec2(0.0, eb * 1.6)).r;
+
+      // Laplacian ridge sharpening -> razor-crisp filament spines!
+      float avg = (hxL + hxR + hzD + hzU) * 0.25;
+      float ridge = clamp((rho - avg) * 2.2, 0.0, 1.0);
+
+      // Base dome geometric normal
+      vec2 radial = vWPos.xz / max(uDishR, 1e-4);
+      vec3 nDome = normalize(vec3(radial.x * 0.14, 1.0, radial.y * 0.14));
+      vec2 gradV = vec2(hxL - hxR, hzU - hzD) * 1.95;
+      vec2 gradB = vec2(bxL - bxR, bzU - bzD) * 3.4;
+      vec3 N = normalize(nDome + vec3(gradV.x + gradB.x, 0.0, gradV.y + gradB.y));
+
+      vec3 V = normalize(cameraPosition - vWPos);
+      vec3 Lkey = normalize(uKeyPos - vWPos);
+      vec3 Hkey = normalize(Lkey + V);
+      vec3 Hrim = normalize(uRimDir + V);
+      float NoV = max(dot(N, V), 0.001);
+      float fres = pow(1.0 - NoV, 3.6);
+
+      // Abyssal dark optical agar glass floor + faint engraved microscope reticle
+      float r = vRNorm;
+      float ang = atan(vWPos.z, vWPos.x);
+      float ring1 = smoothstep(0.0045, 0.001, abs(r - 0.30));
+      float ring2 = smoothstep(0.0045, 0.001, abs(r - 0.60));
+      float ring3 = smoothstep(0.0045, 0.001, abs(r - 0.88));
+      float crossHair = smoothstep(0.0032, 0.0008, min(abs(vWPos.x), abs(vWPos.z)) / uDishR) * smoothstep(0.95, 0.15, r) * (0.45 + 0.55 * step(0.0, sin(r * 90.0)));
+      float ticks = smoothstep(0.008, 0.002, abs(sin(ang * 18.0))) * smoothstep(0.84, 0.86, r) * smoothstep(0.90, 0.88, r);
+      float reticle = (ring1 * 0.35 + ring2 * 0.45 + ring3 * 0.55 + crossHair * 0.25 + ticks * 0.65) * 0.22;
+
+      vec3 glassBase = mix(vec3(0.008, 0.015, 0.024), vec3(0.003, 0.005, 0.009), smoothstep(0.0, 0.95, r));
+      glassBase += (uC0 * 0.45 + vec3(0.12)) * reticle * (1.0 - smoothstep(0.1, 0.7, wall));
+
+      // Subtle dark glass ambient occlusion crevice shadow right around carved basalt walls
+      float aoWall = smoothstep(0.02, 0.24, wall) * (1.0 - smoothstep(0.24, 0.55, wall));
+
+      // Multi-species bioluminescent colour mix (rich saturated gelatin -> crisp bright spine ONLY at crest)
+      vec3 spMix = tr.r * uC0 + tr.g * uC1 + tr.b * uC2;
+      float spSum = max(tr.r + tr.g + tr.b, 1e-4);
+      vec3 chroma = spMix / spSum;
+      // Boost chroma saturation slightly so mixed multi-species trails never wash pastel-white
+      float lum = dot(chroma, vec3(0.299, 0.587, 0.114));
+      chroma = clamp(mix(vec3(lum), chroma, 1.32), 0.0, 1.0);
+
+      // Calibrated tonal curve keeping fine capillaries crisp & peaks tightly controlled (NO whiteout!)
+      float energy = 1.0 - exp(-rho * 0.68);
+      float bodyMask = smoothstep(0.03, 0.58, rho);
+      float crest = pow(smoothstep(0.62, 1.85, rho), 1.8) + ridge * smoothstep(0.18, 0.85, rho) * 0.42;
+
+      // Wet gelatinous subsurface lighting on raised veins
+      float specK = pow(max(dot(N, Hkey), 0.0), 110.0);
+      float specR = pow(max(dot(N, Hrim), 0.0), 56.0);
+      float glassSpec = pow(max(dot(nDome, Hkey), 0.0), 180.0) * 0.16;
+
+      vec3 bioCol = chroma * (0.14 * bodyMask + 0.96 * pow(energy, 1.15));
+      bioCol += mix(chroma, uCore, 0.55) * crest * 0.52;
+      bioCol += chroma * fres * (0.14 + energy * 0.34);
+
+      vec3 col = mix(glassBase, bioCol, clamp(bodyMask * 0.90 + energy * 0.35, 0.0, 1.0));
+      col *= (1.0 - aoWall * 0.42);
+      col += mix(vec3(0.85, 0.94, 1.0), uCore, 0.35) * (specK * (0.12 + energy * 0.38) + specR * 0.14 * energy + glassSpec);
+
+      // Subtle chemotaxis ripples on dish surface around each active food orb
+      for (int i = 0; i < ${MAX_FOOD}; i++) {
+        vec4 f = uFood[i];
+        if (f.z > 0.01) {
+          float fd = length(vUv - f.xy);
+          if (fd < 0.19) {
+            float rip = sin(fd * 155.0 - uTime * 5.0 + float(i) * 1.3);
+            float env = exp(-fd * fd / 0.0042) * smoothstep(0.19, 0.025, fd);
+            float glow = exp(-fd * fd / 0.00045);
+            col += uFoodCol * (smoothstep(0.62, 0.97, rip) * env * 0.36 + glow * 0.72) * f.z;
+          }
+        }
+      }
+
+      // Sculptural carved volcanic basalt barrier walls + clean bevelled top & smooth rim accent
+      float wallSolid = smoothstep(0.24, 0.62, wall);
+      float wallTop = smoothstep(0.62, 0.88, wall);
+      float wallEdge = smoothstep(0.16, 0.36, wall) * (1.0 - smoothstep(0.38, 0.62, wall));
+      vec3 obsCol = mix(vec3(0.020, 0.022, 0.028), vec3(0.048, 0.052, 0.064), wallTop);
+      obsCol += vec3(0.22, 0.24, 0.30) * pow(max(dot(N, Hkey), 0.0), 48.0) * 0.55;
+      obsCol += vec3(0.10, 0.14, 0.20) * fres * 0.65;
+      obsCol += uEdgeCol * wallEdge * 0.42;
+      col = mix(col, obsCol, wallSolid);
+      col += uEdgeCol * wallEdge * 0.10;
+
+      // Optical meniscus glass sheen right along the brass dish retaining wall
+      float meniscus = smoothstep(0.90, 0.996, r);
+      col += mix(uC0, vec3(0.80, 0.92, 1.0), 0.40) * meniscus * (0.06 + fres * 0.32);
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+
+const lensMesh = new THREE.Mesh(buildPolarLensGeo(112, 224), lensMat);
+lensMesh.position.y = 0.0;
+dishGroup.add(lensMesh);
+
+// ---------- Machined Satin Brass & Anodized Obsidian Vessel Ring
+const brassMaps = makeBrushedBrassMaps();
+const knurlTex = makeObsidianKnurlTex();
+const tickTex = makeTickRingTex();
+
+const obsidianMat = new THREE.MeshStandardMaterial({
+  color: '#151920', metalness: 0.72, roughness: 0.42, bumpMap: knurlTex, bumpScale: 0.012
+});
+const brassMat = new THREE.MeshStandardMaterial({
+  color: '#c99f57', map: brassMaps.map, roughnessMap: brassMaps.rough,
+  bumpMap: brassMaps.rough, bumpScale: 0.008, metalness: 0.86, roughness: 0.42
+});
+const darkStageMat = new THREE.MeshStandardMaterial({
+  color: '#080b10', metalness: 0.22, roughness: 0.86
+});
+
+// Outer chamfered obsidian barrel
+const outerProfile = [
+  new THREE.Vector2(R_DISH + 0.04, -0.58),
+  new THREE.Vector2(R_DISH + 0.48, -0.58),
+  new THREE.Vector2(R_DISH + 0.52, -0.50),
+  new THREE.Vector2(R_DISH + 0.46, -0.10),
+  new THREE.Vector2(R_DISH + 0.44, 0.08),
+  new THREE.Vector2(R_DISH + 0.34, 0.205),
+  new THREE.Vector2(R_DISH + 0.22, 0.215),
+  new THREE.Vector2(R_DISH + 0.20, 0.06),
+  new THREE.Vector2(R_DISH + 0.04, -0.58)
+];
+dishGroup.add(new THREE.Mesh(new THREE.LatheGeometry(outerProfile, 160), obsidianMat));
+
+// Inner stepped brushed brass retaining bezel
+const brassProfile = [
+  new THREE.Vector2(R_DISH - 0.03, -0.02),
+  new THREE.Vector2(R_DISH + 0.015, 0.145),
+  new THREE.Vector2(R_DISH + 0.045, 0.195),
+  new THREE.Vector2(R_DISH + 0.21, 0.218),
+  new THREE.Vector2(R_DISH + 0.245, 0.195),
+  new THREE.Vector2(R_DISH + 0.255, 0.155),
+  new THREE.Vector2(R_DISH + 0.09, -0.04),
+  new THREE.Vector2(R_DISH - 0.03, -0.02)
+];
+dishGroup.add(new THREE.Mesh(new THREE.LatheGeometry(brassProfile, 160), brassMat));
+
+// Bottom brass trim collar
+const footRing = new THREE.Mesh(new THREE.TorusGeometry(R_DISH + 0.47, 0.028, 16, 160), brassMat);
+footRing.rotation.x = PI / 2;
+footRing.position.y = -0.55;
+dishGroup.add(footRing);
+
+// Engraved vernier degree ticks on top flat brass flange
+const tickRing = new THREE.Mesh(
+  new THREE.RingGeometry(R_DISH + 0.025, R_DISH + 0.23, 144),
+  new THREE.MeshBasicMaterial({ map: tickTex, transparent: true, opacity: 0.72, depthWrite: false })
+);
+tickRing.rotation.x = -PI / 2;
+tickRing.position.y = 0.221;
+dishGroup.add(tickRing);
+
+// Optical glass rim lip Fresnel ring
+const glassLip = new THREE.Mesh(
+  new THREE.TorusGeometry(R_DISH + 0.008, 0.022, 16, 160),
+  new THREE.MeshStandardMaterial({ color: '#c8f0ff', emissive: '#226688', emissiveIntensity: 0.35, metalness: 0.1, roughness: 0.08, transparent: true, opacity: 0.48 })
+);
+glassLip.rotation.x = PI / 2;
+glassLip.position.y = 0.145;
+dishGroup.add(glassLip);
+
+// Matte microscope stage floor beneath dish + subtle bioluminescent underglow pool
+const stageFloor = new THREE.Mesh(new THREE.CircleGeometry(28, 96), darkStageMat);
+stageFloor.rotation.x = -PI / 2;
+stageFloor.position.y = -0.58;
+scene.add(stageFloor);
+
+const poolMat = new THREE.ShaderMaterial({
+  uniforms: { uCol: { value: curPool }, uC0: { value: curC0 } },
+  vertexShader: `varying vec2 vP;void main(){vP=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    uniform vec3 uCol, uC0;
+    varying vec2 vP;
+    void main(){
+      float r = length(vP);
+      float glow = smoothstep(6.2, 3.2, r) * smoothstep(2.9, 3.55, r);
+      float rim = exp(-(r - 3.62) * (r - 3.62) / 0.14) * 0.42;
+      gl_FragColor = vec4((uCol * 0.85 + uC0 * 0.14) * (glow * 0.26 + rim * 0.24), 1.0);
+    }
+  `,
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+});
+const poolMesh = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), poolMat);
+poolMesh.rotation.x = -PI / 2;
+poolMesh.position.y = -0.576;
+scene.add(poolMesh);
+
+// ---------- Pulsing 3D Food Attractor Beacons
+const foodGroup = new THREE.Group();
+scene.add(foodGroup);
+const orbGeo = new THREE.SphereGeometry(0.082, 20, 14);
+const haloGeo = new THREE.RingGeometry(0.11, 0.142, 36);
+haloGeo.rotateX(-PI / 2);
+const orbMat = new THREE.MeshBasicMaterial({ color: curFood });
+const coreMat = new THREE.MeshBasicMaterial({ color: '#fff8e8' });
+const haloMat = new THREE.MeshBasicMaterial({ color: curFood, transparent: true, opacity: 0.72, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+
+const foodNodes = Array.from({ length: MAX_FOOD }, () => {
+  const g = new THREE.Group();
+  const outer = new THREE.Mesh(orbGeo, orbMat);
+  outer.scale.set(1, 0.72, 1);
+  const inner = new THREE.Mesh(orbGeo, coreMat);
+  inner.scale.set(0.55, 0.42, 0.55);
+  const h1 = new THREE.Mesh(haloGeo, haloMat.clone());
+  const h2 = new THREE.Mesh(haloGeo, haloMat.clone());
+  g.add(outer, inner, h1, h2);
+  g.visible = false;
+  foodGroup.add(g);
+  return { g, outer, inner, h1, h2 };
+});
+
+function uvToWorld(u, v) {
+  const x = ((u - 0.5) / DISH_UV_R) * R_DISH;
+  const z = -((v - 0.5) / DISH_UV_R) * R_DISH;
+  const rNorm = clamp(Math.hypot(x, z) / R_DISH, 0, 1);
+  const y = 0.165 * (1 - rNorm * rNorm) - 0.045 * smooth(0.90, 1.0, rNorm);
+  return { x, y, z, rNorm };
+}
+
+// ---------- Subtle Floating Bioluminescent Spores (Atmospheric Parallax)
+const SPORE_N = 360;
+const sporePos = new Float32Array(SPORE_N * 3);
+const sporeSeed = new Float32Array(SPORE_N * 2);
+for (let i = 0; i < SPORE_N; i++) {
+  const a = rng() * TAU;
+  const r = Math.sqrt(rng()) * R_DISH * 1.12;
+  sporePos[i * 3] = cos(a) * r;
+  sporePos[i * 3 + 1] = 0.15 + rng() * 2.4;
+  sporePos[i * 3 + 2] = sin(a) * r;
+  sporeSeed[i * 2] = rng() * TAU;
+  sporeSeed[i * 2 + 1] = 0.6 + rng() * 1.4;
+}
+const sporeGeo = new THREE.BufferGeometry();
+sporeGeo.setAttribute('position', new THREE.BufferAttribute(sporePos, 3));
+sporeGeo.setAttribute('aSeed', new THREE.BufferAttribute(sporeSeed, 2));
+const sporeMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uCol: { value: curC0 }, uPR: { value: PR } },
+  vertexShader: `
+    attribute vec2 aSeed;
+    uniform float uTime, uPR;
+    varying float vA;
+    void main(){
+      vec3 p = position;
+      p.y = 0.16 + mod(p.y + uTime * 0.085 * aSeed.y, 2.35);
+      p.x += sin(uTime * 0.35 + aSeed.x) * 0.14;
+      p.z += cos(uTime * 0.28 + aSeed.x * 1.3) * 0.14;
+      float hFade = smoothstep(0.16, 0.45, p.y) * smoothstep(2.50, 1.55, p.y);
+      vA = hFade * (0.42 + 0.58 * sin(uTime * 1.8 + aSeed.x * 3.0));
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_PointSize = clamp((18.0 * uPR * aSeed.y) / max(-mv.z, 1.0), 1.8, 7.5);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform vec3 uCol;
+    varying float vA;
+    void main(){
+      float d = length(gl_PointCoord - 0.5) * 2.0;
+      float m = smoothstep(1.0, 0.15, d);
+      gl_FragColor = vec4(mix(uCol, vec3(1.0), 0.35) * m * vA * 0.72, m * vA * 0.72);
+    }
+  `,
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+});
+scene.add(new THREE.Points(sporeGeo, sporeMat));
+
+// ---------- Procedural WebAudio Generative Ambient Synth (user-gesture gated)
+let audioCtx = null, audioMaster = null, audioDroneG = null, audioOsc1 = null, audioOsc2 = null;
+let audioFilter = null, audioMuted = false, audioReady = false;
+let scrapeGain = null, scrapeFilter = null;
+
+function initAudio() {
+  if (DEMO || audioReady) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC();
+    audioMaster = audioCtx.createGain();
+    audioMaster.gain.value = audioMuted ? 0 : 0.28;
+    audioMaster.connect(audioCtx.destination);
+
+    // Subtle stereo feedback shimmer delay
+    const delay = audioCtx.createDelay(0.6);
+    delay.delayTime.value = 0.34;
+    const fb = audioCtx.createGain(); fb.gain.value = 0.36;
+    const dFilter = audioCtx.createBiquadFilter(); dFilter.type = 'lowpass'; dFilter.frequency.value = 1800;
+    delay.connect(dFilter); dFilter.connect(fb); fb.connect(delay); dFilter.connect(audioMaster);
+
+    audioFilter = audioCtx.createBiquadFilter();
+    audioFilter.type = 'lowpass';
+    audioFilter.frequency.value = 340;
+    audioFilter.Q.value = 2.6;
+    audioFilter.connect(audioMaster);
+    audioFilter.connect(delay);
+
+    audioDroneG = audioCtx.createGain();
+    audioDroneG.gain.value = 0.22;
+    audioDroneG.connect(audioFilter);
+
+    audioOsc1 = audioCtx.createOscillator();
+    audioOsc1.type = 'sine';
+    audioOsc1.frequency.value = PRESETS[presetIdx].freq;
+    audioOsc2 = audioCtx.createOscillator();
+    audioOsc2.type = 'triangle';
+    audioOsc2.frequency.value = PRESETS[presetIdx].freq * 1.498;
+    const g2 = audioCtx.createGain(); g2.gain.value = 0.32;
+    audioOsc1.connect(audioDroneG);
+    audioOsc2.connect(g2); g2.connect(audioDroneG);
+    audioOsc1.start(); audioOsc2.start();
+
+    // Barrier obsidian etch noise
+    const nb = audioCtx.createBuffer(1, audioCtx.sampleRate * 1.2, audioCtx.sampleRate);
+    const nd = nb.getChannelData(0);
+    for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+    const ns = audioCtx.createBufferSource(); ns.buffer = nb; ns.loop = true;
+    scrapeFilter = audioCtx.createBiquadFilter(); scrapeFilter.type = 'bandpass'; scrapeFilter.frequency.value = 1400; scrapeFilter.Q.value = 5.0;
+    scrapeGain = audioCtx.createGain(); scrapeGain.gain.value = 0;
+    ns.connect(scrapeFilter); scrapeFilter.connect(scrapeGain); scrapeGain.connect(audioMaster);
+    ns.start();
+
+    audioReady = true;
+  } catch { /* ignore unsupported audio */ }
+}
+function ensureAudio() {
+  if (DEMO) return;
+  if (!audioReady) initAudio();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+}
+function setMute(m) {
+  audioMuted = m;
+  if (audioMaster && audioCtx) {
+    audioMaster.gain.cancelScheduledValues(audioCtx.currentTime);
+    audioMaster.gain.setTargetAtTime(m ? 0 : 0.28, audioCtx.currentTime, 0.04);
+  }
+}
+function audioChime(rNorm, angle) {
+  if (!audioReady || audioMuted || !audioCtx) return;
+  const t = audioCtx.currentTime;
+  const p = PRESETS[presetIdx];
+  const noteIdx = clamp(Math.floor(((angle + PI) / TAU) * p.scale.length), 0, p.scale.length - 1);
+  const semi = p.scale[noteIdx] + (rNorm < 0.45 ? 12 : 0);
+  const freq = p.freq * 2 * Math.pow(2, semi / 12);
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(freq, t);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.16, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 1.35);
+  osc.connect(g); g.connect(audioFilter);
+  osc.start(t); osc.stop(t + 1.45);
+}
+function audioSeedChord() {
+  if (!audioReady || audioMuted || !audioCtx) return;
+  const p = PRESETS[presetIdx];
+  const t = audioCtx.currentTime;
+  [0, 2, 4, 5].forEach((si, k) => {
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = k % 2 ? 'triangle' : 'sine';
+    osc.frequency.value = p.freq * 2 * Math.pow(2, p.scale[si % p.scale.length] / 12);
+    g.gain.setValueAtTime(0.0001, t + k * 0.045);
+    g.gain.exponentialRampToValueAtTime(0.09, t + k * 0.045 + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + k * 0.045 + 1.8);
+    osc.connect(g); g.connect(audioFilter);
+    osc.start(t + k * 0.045); osc.stop(t + k * 0.045 + 1.9);
+  });
+}
+function retuneDrone() {
+  if (!audioReady || !audioCtx) return;
+  const f = PRESETS[presetIdx].freq;
+  const t = audioCtx.currentTime;
+  audioOsc1.frequency.setTargetAtTime(f, t, 0.25);
+  audioOsc2.frequency.setTargetAtTime(f * 1.498, t, 0.25);
+}
+
+// ---------- CanvasTexture HUD Overlay (rendered after bloom so text stays razor sharp!)
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter = THREE.LinearFilter;
+hudTex.magFilter = THREE.LinearFilter;
+hudTex.generateMipmaps = false;
+hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudQuad = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })
+);
+hudScene.add(hudQuad);
+
+let hudW = 1280, hudH = 720, hudButtons = [], hudDirty = true, lastHudDraw = 0;
+let toolMode = 'food'; // 'food' | 'barrier'
+let realT = 0, hintAlpha = 1.0, fxPulse = 0, scrapeEnergy = 0;
+
+function syncHudSize() {
+  hudW = innerWidth;
+  hudH = innerHeight;
+  const s = min(devicePixelRatio || 1, 2);
+  hudCanvas.width = max(1, Math.round(hudW * s));
+  hudCanvas.height = max(1, Math.round(hudH * s));
+  hudCtx.setTransform(s, 0, 0, s, 0, 0);
+  hudDirty = true;
+}
+
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+
+function drawHud(now) {
+  if (!hudDirty && now - lastHudDraw < 90) return;
+  hudDirty = false; lastHudDraw = now;
+  const g = hudCtx, W = hudW, H = hudH;
+  const mob = W < 620;
+  g.clearRect(0, 0, W, H);
+  hudButtons = [];
+  const P = PRESETS[presetIdx];
+  const padX = mob ? 16 : 28, padY = mob ? 16 : 24;
+
+  // Top-left editorial title + subtitle + active species indicator
+  g.save();
+  g.shadowColor = 'rgba(0,0,0,0.65)';
+  g.shadowBlur = 14;
+  g.fillStyle = 'rgba(244, 249, 255, 0.96)';
+  g.font = `600 ${mob ? 18 : 26}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  g.textBaseline = 'top';
+  g.textAlign = 'left';
+  g.letterSpacing = mob ? '0.18em' : '0.24em';
+  g.fillText('SLIME MOLD', padX, padY);
+  g.letterSpacing = '0.14em';
+  g.font = `500 ${mob ? 9.5 : 11}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  g.fillStyle = 'rgba(182, 206, 224, 0.78)';
+  g.fillText('262K PHYSARUM  ·  GPU', padX + 1, padY + (mob ? 24 : 34));
+
+  // Species colour dots + active name badge right below subtitle
+  const chipY = padY + (mob ? 40 : 54);
+  const chipLabel = `${P.key} · ${P.name}`;
+  g.letterSpacing = '0.10em';
+  g.font = `600 ${mob ? 9.5 : 10.5}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const tw = g.measureText(chipLabel).width;
+  const cw = tw + (mob ? 40 : 48), ch = mob ? 20 : 22;
+  g.shadowBlur = 0;
+  g.fillStyle = 'rgba(8, 12, 18, 0.62)';
+  g.strokeStyle = 'rgba(218, 190, 130, 0.34)';
+  g.lineWidth = 1;
+  roundRect(g, padX, chipY, cw, ch, ch / 2);
+  g.fill(); g.stroke();
+  [P.c0, P.c1, P.c2].forEach((hex, idx) => {
+    g.fillStyle = hex;
+    g.beginPath(); g.arc(padX + 11 + idx * 7, chipY + ch / 2, 2.8, 0, TAU); g.fill();
+  });
+  g.fillStyle = 'rgba(240, 248, 255, 0.92)';
+  g.textBaseline = 'middle';
+  g.fillText(chipLabel, padX + (mob ? 31 : 34), chipY + ch / 2 + 0.5);
+  g.restore();
+
+  // Top-right species preset pills (desktop: full row; mobile: compact 1..4)
+  g.save();
+  const pillH = mob ? 26 : 28, gap = mob ? 5 : 6;
+  let px = W - padX;
+  const py = padY;
+  for (let i = PRESETS.length - 1; i >= 0; i--) {
+    const pr = PRESETS[i];
+    const lbl = mob ? pr.key : `${pr.key} ${pr.short}`;
+    g.font = `600 ${mob ? 10.5 : 10}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    g.letterSpacing = '0.08em';
+    const pw = mob ? 28 : Math.ceil(g.measureText(lbl).width + 26);
+    px -= pw;
+    const active = i === presetIdx;
+    g.fillStyle = active ? 'rgba(22, 30, 44, 0.88)' : 'rgba(8, 12, 18, 0.52)';
+    g.strokeStyle = active ? pr.c0 : 'rgba(255,255,255,0.16)';
+    g.lineWidth = active ? 1.4 : 1;
+    roundRect(g, px, py, pw, pillH, pillH / 2);
+    g.fill(); g.stroke();
+    if (!mob) {
+      g.fillStyle = pr.c0;
+      g.beginPath(); g.arc(px + 10, py + pillH / 2, 3.0, 0, TAU); g.fill();
+    }
+    g.fillStyle = active ? '#ffffff' : 'rgba(210, 224, 238, 0.72)';
+    g.textBaseline = 'middle';
+    g.textAlign = mob ? 'center' : 'left';
+    g.fillText(lbl, mob ? px + pw / 2 : px + 17, py + pillH / 2 + 0.5);
+    hudButtons.push({ x: px, y: py, w: pw, h: pillH, id: 'preset', idx: i });
+    px -= gap;
+  }
+  g.restore();
+
+  // Bottom bar: Mode pill (FOOD / BARRIER) + action pills (SEED, RESET, MUTE)
+  g.save();
+  const barY = H - (mob ? 72 : 70);
+  const bh = mob ? 28 : 28;
+  g.font = `600 ${mob ? 10 : 10.5}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  g.letterSpacing = '0.09em';
+
+  // Left: Food / Barrier mode segmented pill
+  const items = [
+    { id: 'food', label: mob ? '● FOOD' : '● FOOD ATTRACTOR', active: toolMode === 'food', col: P.food },
+    { id: 'barrier', label: mob ? '■ BARRIER' : '■ CARVE BARRIER', active: toolMode === 'barrier', col: P.barrierEdge }
+  ];
+  let bx = padX;
+  for (const it of items) {
+    const bw = Math.ceil(g.measureText(it.label).width + (mob ? 18 : 22));
+    g.fillStyle = it.active ? 'rgba(18, 26, 38, 0.90)' : 'rgba(8, 12, 18, 0.52)';
+    g.strokeStyle = it.active ? it.col : 'rgba(255,255,255,0.16)';
+    g.lineWidth = it.active ? 1.5 : 1;
+    roundRect(g, bx, barY, bw, bh, bh / 2);
+    g.fill(); g.stroke();
+    g.fillStyle = it.active ? it.col : 'rgba(215, 226, 236, 0.68)';
+    g.textBaseline = 'middle'; g.textAlign = 'center';
+    g.fillText(it.label, bx + bw / 2, barY + bh / 2 + 0.5);
+    hudButtons.push({ x: bx, y: barY, w: bw, h: bh, id: it.id });
+    bx += bw + 7;
+  }
+
+  // Right: Action buttons (SEED, RESET, AUDIO)
+  const acts = [
+    { id: 'mute', label: DEMO ? 'DEMO' : (audioMuted ? 'MUTED' : (audioReady ? 'AUDIO ON' : 'AUDIO')), active: !DEMO && audioReady && !audioMuted },
+    { id: 'reset', label: 'RESET', active: false },
+    { id: 'seed', label: 'SEED', active: false }
+  ];
+  let rx = W - padX;
+  for (const ac of acts) {
+    const bw = Math.ceil(g.measureText(ac.label).width + (mob ? 16 : 20));
+    rx -= bw;
+    g.fillStyle = ac.active ? 'rgba(18, 30, 38, 0.85)' : 'rgba(8, 12, 18, 0.52)';
+    g.strokeStyle = ac.active ? P.c0 : 'rgba(255,255,255,0.16)';
+    g.lineWidth = ac.active ? 1.3 : 1;
+    roundRect(g, rx, barY, bw, bh, bh / 2);
+    g.fill(); g.stroke();
+    g.fillStyle = ac.active ? P.c0 : 'rgba(220, 232, 244, 0.78)';
+    g.textBaseline = 'middle'; g.textAlign = 'center';
+    g.fillText(ac.label, rx + bw / 2, barY + bh / 2 + 0.5);
+    if (!(DEMO && ac.id === 'mute')) hudButtons.push({ x: rx, y: barY, w: bw, h: bh, id: ac.id });
+    rx -= 6;
+  }
+  g.restore();
+
+  // Bottom-center fading single-line hint inside crisp dark translucent pill
+  if (hintAlpha > 0.02) {
+    g.save();
+    g.globalAlpha = hintAlpha;
+    g.font = `500 ${mob ? 9 : 10}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    g.letterSpacing = '0.06em';
+    const hint = mob
+      ? 'Tap dish: Place  ·  Drag outside: Orbit  ·  Pinch zoom'
+      : 'Click: Food  ·  Right-Drag: Barrier  ·  Drag Outside: Orbit  ·  1–4: Species  ·  Space: Seed  ·  R: Reset  ·  M: Mute';
+    const hw = g.measureText(hint).width + 26;
+    const hh = mob ? 20 : 21;
+    const hy = H - (mob ? 23 : 25);
+    g.fillStyle = 'rgba(4, 7, 12, 0.72)';
+    g.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+    g.lineWidth = 1;
+    roundRect(g, W / 2 - hw / 2, hy - hh / 2, hw, hh, hh / 2);
+    g.fill(); g.stroke();
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = 'rgba(224, 236, 246, 0.88)';
+    g.fillText(hint, W / 2, hy + 0.5);
+    g.restore();
+  }
+
+  hudTex.needsUpdate = true;
+}
+
+// ---------- State Actions (Preset, Seed, Reset)
+function setPreset(i, flash = true, soften = false) {
+  presetIdx = ((i % PRESETS.length) + PRESETS.length) % PRESETS.length;
+  const p = PRESETS[presetIdx];
+  tgtC0.set(p.c0); tgtC1.set(p.c1); tgtC2.set(p.c2);
+  tgtCore.set(p.core); tgtFood.set(p.food); tgtEdge.set(p.barrierEdge);
+  tgtBg.set(p.bg); tgtPool.set(p.pool);
+  retuneDrone();
+  if (soften) {
+    // Give Cosmic / Mitosis switching an unmistakable dynamic re-weaving impulse
+    stepSimulation(14);
+  }
+  if (flash) fxPulse = min(1, fxPulse + 0.3);
+  hudDirty = true;
+}
+
+function ringReseed() {
+  seedAgents(1);
+  fxPulse = min(1, fxPulse + 0.55);
+  audioSeedChord();
+  hudDirty = true;
+}
+
+function resetDish(prewarmSteps = 60, keepBarriers = false) {
+  clearFoods();
+  if (!keepBarriers) clearBarriers();
+  clearTrailRTs();
+  seedAgents(0);
+  stepSimulation(prewarmSteps);
+  fxPulse = min(1, fxPulse + 0.35);
+  hudDirty = true;
+}
+
+// ---------- Camera Orbit Controller (aspect-aware framing so dish never clips on portrait mobile!)
+function computeFitDist(asp) {
+  const fovDeg = asp < 1 ? lerp(54, 40, clamp(asp, 0.35, 1)) : 40;
+  camera.fov = fovDeg;
+  camera.updateProjectionMatrix();
+  const halfTanV = Math.tan(fovDeg * PI / 360);
+  const halfTanH = halfTanV * max(asp, 0.35);
+  return asp < 1 ? max(10.8, 4.15 / halfTanH) : 10.35;
+}
+let camYaw = 0.52, camPitch = innerWidth < innerHeight ? 0.96 : 0.90;
+let camDist = computeFitDist(innerWidth / innerHeight);
+let tgtYaw = camYaw, tgtPitch = camPitch, tgtDist = camDist;
+let autoOrbit = true, lastUserCamT = -10;
+const _camTarget = new THREE.Vector3(0, -0.05, 0);
+
+function updateCamera(dt) {
+  const asp = innerWidth / innerHeight;
+  const port = asp < 1;
+  if (DEMO) {
+    tgtYaw += dt * 0.14;
+    tgtPitch = (port ? 0.92 : 0.84) + sin(realT * 0.24) * 0.10;
+    const base = port ? computeFitDist(asp) : 10.15;
+    tgtDist = base + sin(realT * 0.31) * 0.36;
+  } else if (autoOrbit && realT - lastUserCamT > 4.5) {
+    tgtYaw += dt * 0.055;
+  }
+  camYaw = lerp(camYaw, tgtYaw, min(1, dt * 6));
+  camPitch = lerp(camPitch, clamp(tgtPitch, 0.32, 1.48), min(1, dt * 6));
+  camDist = lerp(camDist, clamp(tgtDist, 4.9, 22.0), min(1, dt * 6));
+  const cy = sin(camPitch) * camDist;
+  const cr = cos(camPitch) * camDist;
+  camera.position.set(cos(camYaw) * cr, cy, sin(camYaw) * cr);
+  camera.lookAt(_camTarget);
+}
+
+// ---------- Raycasting onto Curved Lens Surface
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const hitPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.09);
+const _hit = new THREE.Vector3();
+
+function pointerToDishUV(clientX, clientY) {
+  ndc.x = (clientX / innerWidth) * 2 - 1;
+  ndc.y = -(clientY / innerHeight) * 2 + 1;
+  raycaster.setFromCamera(ndc, camera);
+  if (!raycaster.ray.intersectPlane(hitPlane, _hit)) return null;
+  // Refine intersection height once against convex lens dome
+  const r0 = clamp(Math.hypot(_hit.x, _hit.z) / R_DISH, 0, 1.15);
+  const yDom = 0.165 * (1 - min(r0, 1) * min(r0, 1));
+  hitPlane.constant = -yDom;
+  raycaster.ray.intersectPlane(hitPlane, _hit);
+  const r = Math.hypot(_hit.x, _hit.z);
+  if (r > R_DISH * 1.01) return null;
+  return {
+    u: 0.5 + (_hit.x / R_DISH) * DISH_UV_R,
+    v: 0.5 - (_hit.z / R_DISH) * DISH_UV_R
+  };
+}
+
+function hitHudButton(x, y) {
+  for (const b of hudButtons) {
+    if (x >= b.x - 4 && x <= b.x + b.w + 4 && y >= b.y - 4 && y <= b.y + b.h + 4) return b;
+  }
+  return null;
+}
+
+// ---------- Input Handling (Mouse + Touch + Keyboard)
+const cv = renderer.domElement;
+let dragMode = null; // 'food' | 'barrier' | 'orbit'
+let lastUv = null, lastFoodDropUv = null;
+const pointers = new Map();
+let lastPinch = 0, lastTwoMid = null;
+
+function applyHudButton(b) {
+  ensureAudio();
+  if (b.id === 'preset') setPreset(b.idx, true, true);
+  else if (b.id === 'food') { toolMode = 'food'; hudDirty = true; }
+  else if (b.id === 'barrier') { toolMode = 'barrier'; hudDirty = true; }
+  else if (b.id === 'seed') ringReseed();
+  else if (b.id === 'reset') resetDish(60, false);
+  else if (b.id === 'mute') { setMute(!audioMuted); hudDirty = true; }
+}
+
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('pointerdown', e => {
+  ensureAudio();
+  cv.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pointers.size === 2) {
+    dragMode = 'pinch';
+    const [a, b] = [...pointers.values()];
+    lastPinch = Math.hypot(a.x - b.x, a.y - b.y);
+    lastTwoMid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    return;
+  }
+
+  const hb = hitHudButton(e.clientX, e.clientY);
+  if (hb) { applyHudButton(hb); dragMode = 'hud'; return; }
+
+  const forceOrbit = e.button === 1 || e.shiftKey || e.altKey;
+  const forceBarrier = e.button === 2;
+  const uv = forceOrbit ? null : pointerToDishUV(e.clientX, e.clientY);
+
+  if (uv && !forceOrbit) {
+    if (forceBarrier || toolMode === 'barrier') {
+      dragMode = 'barrier';
+      paintBarrierSegment(uv.u, uv.v, uv.u, uv.v, 0.022);
+      lastUv = uv;
+      scrapeEnergy = 1.0;
+    } else {
+      dragMode = 'food';
+      addFood(uv.u, uv.v, simTime);
+      lastFoodDropUv = uv;
+      lastUv = uv;
+    }
+  } else {
+    dragMode = 'orbit';
+    lastUserCamT = realT;
+    lastUv = { x: e.clientX, y: e.clientY };
+  }
+});
+
+cv.addEventListener('pointermove', e => {
+  const hb = hitHudButton(e.clientX, e.clientY);
+  cv.style.cursor = hb ? 'pointer' : (dragMode === 'orbit' ? 'grabbing' : 'crosshair');
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pointers.size === 2 && dragMode === 'pinch') {
+    const [a, b] = [...pointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (lastPinch > 0) tgtDist = clamp(tgtDist * (lastPinch / dist), 4.9, 14.5);
+    if (lastTwoMid) {
+      tgtYaw -= (mid.x - lastTwoMid.x) * 0.0065;
+      tgtPitch = clamp(tgtPitch + (mid.y - lastTwoMid.y) * 0.0055, 0.32, 1.48);
+    }
+    lastPinch = dist; lastTwoMid = mid; lastUserCamT = realT;
+    return;
+  }
+
+  if (dragMode === 'orbit' && lastUv) {
+    const dx = e.clientX - lastUv.x, dy = e.clientY - lastUv.y;
+    tgtYaw -= dx * 0.0068;
+    tgtPitch = clamp(tgtPitch + dy * 0.0058, 0.32, 1.48);
+    lastUserCamT = realT;
+    lastUv = { x: e.clientX, y: e.clientY };
+  } else if (dragMode === 'barrier') {
+    const uv = pointerToDishUV(e.clientX, e.clientY);
+    if (uv && lastUv) {
+      paintBarrierSegment(lastUv.u, lastUv.v, uv.u, uv.v, 0.022);
+      scrapeEnergy = min(1, scrapeEnergy + 0.55);
+      lastUv = uv;
+    }
+  } else if (dragMode === 'food') {
+    const uv = pointerToDishUV(e.clientX, e.clientY);
+    if (uv && lastFoodDropUv && Math.hypot(uv.u - lastFoodDropUv.u, uv.v - lastFoodDropUv.v) > 0.115) {
+      addFood(uv.u, uv.v, simTime);
+      lastFoodDropUv = uv;
+    }
+  }
+});
+
+function endPointer(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2 && dragMode === 'pinch') dragMode = null;
+  if (pointers.size === 0) { dragMode = null; lastUv = null; lastFoodDropUv = null; }
+}
+cv.addEventListener('pointerup', endPointer);
+cv.addEventListener('pointercancel', endPointer);
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  tgtDist = clamp(tgtDist + e.deltaY * 0.0048, 4.9, 14.5);
+  lastUserCamT = realT;
+}, { passive: false });
+
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === '1' || k === '2' || k === '3' || k === '4') { ensureAudio(); setPreset(Number(k) - 1, true, true); }
+  else if (k === ' ') { e.preventDefault(); ensureAudio(); ringReseed(); }
+  else if (k === 'r') { ensureAudio(); resetDish(60, false); }
+  else if (k === 'm') { ensureAudio(); setMute(!audioMuted); hudDirty = true; }
+  else if (k === 'b' || k === 'f') { toolMode = k === 'b' ? 'barrier' : 'food'; hudDirty = true; }
+});
+
+// ---------- Resize Handling
+function onResize() {
+  renderer.setPixelRatio(PR);
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  const fit = computeFitDist(camera.aspect);
+  if (camera.aspect < 1) tgtDist = max(tgtDist, fit * 0.96);
+  composer.setSize(innerWidth, innerHeight);
+  bloom.setSize(innerWidth, innerHeight);
+  sporeMat.uniforms.uPR.value = PR;
+  syncHudSize();
+}
+window.addEventListener('resize', onResize);
+syncHudSize();
+
+// ---------- Initial Pre-Warm & Demo Choreography
+resetDish(DEMO ? 88 : 92, false);
+// Demo events: frame 1 already shows crisp full-dish filaments, then drop pulsing attractors & carve a sleek barrier
+const demoState = { f1: false, f2: false, f3: false, b1: 0, p2: false };
+if (!DEMO) {
+  addFood(0.24, 0.66, simTime, true);
+  addFood(0.76, 0.34, simTime, true);
+}
+
+function updateDemoDirector(t) {
+  if (!DEMO) return;
+  if (!demoState.f1 && t >= 0.45) {
+    demoState.f1 = true;
+    addFood(0.22, 0.68, simTime, true);
+    fxPulse = min(1, fxPulse + 0.40);
+  }
+  if (!demoState.f2 && t >= 1.65) {
+    demoState.f2 = true;
+    addFood(0.78, 0.33, simTime, true);
+    fxPulse = min(1, fxPulse + 0.40);
+  }
+  // Gradually carve a sleek curved basalt barrier arc forcing living highways to split & re-route!
+  if (t >= 3.4 && t <= 5.0 && demoState.b1 < 1.0) {
+    const prev = demoState.b1;
+    const next = min(1.0, (t - 3.4) / 1.5);
+    const a0 = lerp(-0.90, 0.95, prev), a1 = lerp(-0.90, 0.95, next);
+    paintBarrierSegment(
+      0.5 + cos(a0 + 2.35) * 0.16, 0.5 + sin(a0 + 2.35) * 0.16,
+      0.5 + cos(a1 + 2.35) * 0.16, 0.5 + sin(a1 + 2.35) * 0.16,
+      0.022
+    );
+    demoState.b1 = next;
+  }
+  if (!demoState.f3 && t >= 5.8) {
+    demoState.f3 = true;
+    addFood(0.68, 0.78, simTime, true);
+  }
+  if (!demoState.p2 && t >= 6.8) {
+    demoState.p2 = true;
+    setPreset(1, true, true); // Shift gracefully into braided Coral Veins!
+  }
+}
+
+// ---------- Per-Frame Update & Render Loop
+let lastNow = performance.now();
+let firstFrame = true, fpsAcc = 0, fpsCount = 0;
+
+function animate(now) {
+  const rawDt = (now - lastNow) / 1000;
+  lastNow = now;
+  const dt = min(rawDt, 0.05);
+  realT += dt;
+
+  // Smooth palette & parameter morphing
+  const k = min(1, dt * 3.8);
+  const p = PRESETS[presetIdx];
+  curC0.lerp(tgtC0, k); curC1.lerp(tgtC1, k); curC2.lerp(tgtC2, k);
+  curCore.lerp(tgtCore, k); curFood.lerp(tgtFood, k); curEdge.lerp(tgtEdge, k);
+  curBg.lerp(tgtBg, k); curPool.lerp(tgtPool, k);
+  scene.background.copy(curBg);
+  scene.fog.color.copy(curBg);
+
+  curSim.sAngle = lerp(curSim.sAngle, p.sAngle, k);
+  curSim.sDist = lerp(curSim.sDist, p.sDist, k);
+  curSim.turn = lerp(curSim.turn, p.turn, k);
+  curSim.speed = lerp(curSim.speed, p.speed, k);
+  curSim.decay = lerp(curSim.decay, p.decay, k);
+  curSim.deposit = lerp(curSim.deposit, p.deposit, k);
+  curSim.diffuseMix = lerp(curSim.diffuseMix, p.diffuseMix, k);
+  curSim.pulseMode = lerp(curSim.pulseMode, p.pulseMode, k);
+  curSim.a0.set(lerp(curSim.a0.x, p.a0[0], k), lerp(curSim.a0.y, p.a0[1], k), lerp(curSim.a0.z, p.a0[2], k));
+  curSim.a1.set(lerp(curSim.a1.x, p.a1[0], k), lerp(curSim.a1.y, p.a1[1], k), lerp(curSim.a1.z, p.a1[2], k));
+  curSim.a2.set(lerp(curSim.a2.x, p.a2[0], k), lerp(curSim.a2.y, p.a2[1], k), lerp(curSim.a2.z, p.a2[2], k));
+
+  updateDemoDirector(realT);
+
+  // Step GPU Physarum simulation
+  stepSimulation(1);
+
+  // Keep orb material color synced with active preset's food color
+  orbMat.color.copy(curFood);
+  // Update 3D food attractor beacon visuals
+  const fc = activeFoodCount();
+  for (let i = 0; i < MAX_FOOD; i++) {
+    const m = foodMeta[i];
+    const node = foodNodes[i];
+    if (!m.active) { node.g.visible = false; continue; }
+    node.g.visible = true;
+    const age = simTime - m.birth;
+    const pop = age < 0.35 ? (1 + sin(age / 0.35 * PI) * 0.45) * smooth(0, 0.14, age) : 1.0;
+    const wPos = uvToWorld(m.u, m.v);
+    const pulse = 0.88 + 0.18 * sin(realT * 4.4 + m.phase);
+    node.g.position.set(wPos.x, wPos.y + 0.088 + sin(realT * 2.8 + m.phase) * 0.012, wPos.z);
+    node.outer.scale.set(pop * pulse * 0.92, pop * 0.65 * pulse, pop * pulse * 0.92);
+    node.inner.scale.set(pop * 0.48, pop * 0.36, pop * 0.48);
+    const r1 = (realT * 0.72 + m.phase) % 1;
+    const r2 = (realT * 0.72 + m.phase + 0.5) % 1;
+    node.h1.position.y = -0.04;
+    node.h1.scale.setScalar(0.75 + r1 * 2.0);
+    node.h1.material.color.copy(curFood);
+    node.h1.material.opacity = (1 - r1) * 0.56;
+    node.h2.position.y = -0.04;
+    node.h2.scale.setScalar(0.75 + r2 * 2.0);
+    node.h2.material.color.copy(curFood);
+    node.h2.material.opacity = (1 - r2) * 0.56;
+    foodArr[i].w = age;
+  }
+
+  // Update uniforms
+  lensUniforms.tTrail.value = trailSrc.texture;
+  lensUniforms.uTime.value = realT;
+  sporeMat.uniforms.uTime.value = realT;
+  fxPulse *= Math.exp(-dt * 3.8);
+  scrapeEnergy *= Math.exp(-dt * 12);
+  gradePass.uniforms.uPulse.value = fxPulse;
+  gradePass.uniforms.uTime.value = realT;
+
+  // Modulate ambient audio filter from colony activity & carving
+  if (audioReady && audioCtx && !audioMuted) {
+    const targetCutoff = 280 + fc * 48 + sin(realT * 0.55) * 90 + fxPulse * 480;
+    audioFilter.frequency.setTargetAtTime(clamp(targetCutoff, 180, 2200), audioCtx.currentTime, 0.12);
+    scrapeGain.gain.setTargetAtTime(scrapeEnergy * 0.08, audioCtx.currentTime, 0.04);
+  }
+
+  // Fade bottom controls hint smoothly
+  const tgtHint = DEMO ? (realT < 5.0 ? 0.92 : max(0.0, 0.92 - (realT - 5.0) * 0.45)) : (realT < 6.0 ? 0.95 : max(0.0, 0.95 - (realT - 6.0) * 0.45));
+  if (abs(tgtHint - hintAlpha) > 0.01) { hintAlpha = tgtHint; hudDirty = true; }
+
+  updateCamera(dt);
+
+  // Render 3D scene + bloom + grade, then crisp post-bloom HUD overlay
+  composer.render();
+  drawHud(now);
+  renderer.render(hudScene, hudCam);
+
+  if (firstFrame) {
+    firstFrame = false;
+    window.__ready = true;
+  }
+
+  // Adaptive pixel ratio guard if sustained drop below 42 fps
+  fpsAcc += rawDt;
+  if (++fpsCount >= 120) {
+    if (fpsAcc / fpsCount > 1 / 42 && PR > 1.0) {
+      PR = max(1.0, PR - 0.25);
+      onResize();
+    }
+    fpsAcc = 0; fpsCount = 0;
+  }
+}
+
+renderer.setAnimationLoop(animate);
+</script>
+</body>
+</html>

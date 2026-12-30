@@ -18,7 +18,7 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 7 | tiny-planet | Tiny Planet Walker | Spherical gravity walker, light stars to form constellations | S–M | todo |
 | 8 | sun-surface | ☄ Living Star | Close-up star: granulation convection shader, limb darkening, prominence loops along magnetic arcs, click to trigger a flare + coronal mass ejection | M | todo |
 | 9 | cymatics | Cymatics Plate | Particles settle to Chladni nodal lines; frequency slider / mic | S | shipped (2026-12-30) |
-| 10 | galaxy-collision | ☄ Galaxy Collision | GPU restricted N-body (Toomre-style): two spiral galaxies merge with tidal tails/bridges; drag to aim the second galaxy, time scrub | M | wip (2026-12-30, main chat) |
+| 10 | galaxy-collision | ☄ Galaxy Collision | GPU restricted N-body (Toomre-style): two spiral galaxies merge with tidal tails/bridges; drag to aim the second galaxy, time scrub | M | shipped (2026-12-30) |
 | 11 | voxel-wrecker | Voxel Wrecker | Instanced voxel building, wrecking ball/rockets, debris + falling chunks | M | shipped (2026-12-30) |
 | 12 | gas-giant | ☄ Gas Giant | Jupiter-like flow-advected bands, Great-Red-Spot vortex, particle-shaded rings casting shadows, transiting moons; fly-by camera | M | todo |
 | 13 | seed-planet | Seed Planet Generator | Seeded noise planet, biomes, atmosphere rim, moons | M | todo |
@@ -56,10 +56,10 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 45 | cell-explorer | 🎓 Living 3D Cell Explorer | Biology KS3/GCSE/A-Level: translucent cutaway 3D Animal↔Plant cell morphing with pulsing mitochondria, rough ER, Golgi vesicles trafficking along cytoskeleton, chloroplasts, vacuole & organelle inspector | M | wip (2026-12-30, secondary chat) |
 | 46 | dna-transcription | 🎓 DNA Replication & Protein Synth | Biology GCSE/A-Level: glowing 3D double helix unzipping via Helicase, live A-T/C-G base-pair snapping, mRNA transcription, Ribosome codon translation into folding 3D polypeptide + point mutations | M | wip (2026-12-30, secondary chat) |
 | 47 | heart-circulation | 🎓 Beating 3D Heart & Circulation | Biology GCSE/A-Level: sculpted translucent 4-chamber 3D heart beating with valve snaps, red oxygenated & blue deoxygenated blood streams in pulmonary/systemic loops, live ECG + exercise BPM slider | M | wip (2026-12-30, secondary chat) |
-| 48 | fluid-ink | Fluid Ink | GPU Navier-Stokes fluid ink on a 3D specular relief surface; swirl vortices, colour jets & presets | M | wip (2026-12-30, main chat) |
-| 49 | slime-mold | Slime Mold | 262k GPU Physarum agents forming glowing 3D bioluminescent neural webs; place attractors/repulsors | M | wip (2026-12-30, main chat) |
-| 50 | reaction-diffusion | Morphogenesis | Live GPU Gray-Scott Turing patterns growing in 3D relief on sculptures; paint seeds directly on the mesh | M | wip (2026-12-30, main chat) |
-| 51 | boids-murmuration | Murmuration | 3k–5k instanced flapping 3D starlings in golden twilight; cursor steers hawk predator / vortex | M | wip (2026-12-30, main chat) |
+| 48 | fluid-ink | Fluid Ink | GPU Navier-Stokes fluid ink on a 3D specular relief surface; swirl vortices, colour jets & presets | M | shipped (2026-12-30) |
+| 49 | slime-mold | Slime Mold | 262k GPU Physarum agents forming glowing 3D bioluminescent neural webs; place attractors/repulsors | M | shipped (2026-12-30) |
+| 50 | reaction-diffusion | Morphogenesis | Live GPU Gray-Scott Turing patterns growing in 3D relief on sculptures; paint seeds directly on the mesh | M | shipped (2026-12-30) |
+| 51 | boids-murmuration | Murmuration | 3k–5k instanced flapping 3D starlings in golden twilight; cursor steers hawk predator / vortex | M | shipped (2026-12-30) |
 | 52 | nuclear-fission | 🎓 Nuclear Fission & Chain Reaction Lab | Physics GCSE/A-Level: 3D Cherenkov-lit reactor core with U-235/U-238 fuel rods, thermal neutron firing, Boron control rods & graphite moderator controlling subcritical→critical→meltdown + live neutron-flux graph | S–M | wip (2026-12-30, secondary chat) |
 | 53 | earth-seasons | 🎓 Earth Seasons, Tides & Moon Phases | Geography/Physics KS3–GCSE: 3D tilted Earth (axial-tilt slider) orbiting Sun with terminator, polar day/night, subsolar beam flux, orbiting Moon eclipses & live Spring/Neap ocean tidal bulges | S–M | wip (2026-12-30, secondary chat) |
 | 54 | enzyme-kinetics | 🎓 Enzyme Lock-and-Key & Kinetics Lab | Biology/Chemistry GCSE/A-Level: 3D colliding substrates & induced-fit enzyme active sites; heat visibly denatures active site, pH + competitive/non-competitive inhibitors + live Michaelis–Menten rate graph | S–M | wip (2026-12-30, secondary chat) |

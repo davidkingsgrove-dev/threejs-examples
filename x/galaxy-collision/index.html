@@ -1,0 +1,1191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Galaxy Collision</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#010206;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;cursor:grab}
+canvas:active{cursor:grabbing}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 4038;
+let rngState = seedVal | 0;
+const rand = () => {
+  rngState = (rngState + 0x6D2B79F5) | 0;
+  let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const gauss = () => Math.sqrt(-2 * Math.log(Math.max(rand(), 1e-6))) * Math.cos(rand() * Math.PI * 2);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const V3 = THREE.Vector3;
+
+// ---------- Simulation constants (compact coordinate space so HalfFloat fallback stays precise) ----------
+const SIM_S = 362;                 // 362 x 362 = 131,044 GPU particles
+const COUNT = SIM_S * SIM_S;
+const WORLD_SCALE = 10.0;          // 1 sim unit = 10 world units (10 kpc)
+const TIME_RATE = 0.65;            // sim time units per real second at 1x
+const MYR_PER_SIM = 90.0;          // ~90 Myr per sim time unit (~58 Myr/s)
+const G = 1.0;
+
+// ---------- 4 Iconic Toomre Merger Scenarios ----------
+// Each core has bulge (b, eb) + extended dark-matter halo (h, eh) giving a flat rotation curve
+// plus disk radius R, scale length Rs, vertical height hz, spin axis normal, spiral arms, twist, starburst bias
+const SCENARIOS = [
+  {
+    id: 1, key: 'ANTENNAE', label: 'I · ANTENNAE COLLISION',
+    sub: 'NGC 4038 / 4039  ·  prograde twin merger',
+    m0: { b: 1.0, eb: 0.28, h: 2.6, eh: 1.35 },
+    m1: { b: 1.0, eb: 0.28, h: 2.6, eh: 1.35 },
+    c1: [1.46, -0.14, 0.66], v1: [-0.76, 0.08, -0.66],
+    df: 0.30, share: 0.50, sbGain: 1.18, sbThresh: 0.50,
+    g0: { R: 1.48, Rs: 0.48, hz: 0.036, arms: 2, pitch: 3.2, n: [0.18, 0.85, 0.49], dir: 1, hue: 0.0 },
+    g1: { R: 1.44, Rs: 0.46, hz: 0.036, arms: 2, pitch: 3.0, n: [-0.36, 0.72, -0.59], dir: 1, hue: 0.14 },
+    cam: { az: 0.64, el: 0.54, d: 44 },
+  },
+  {
+    id: 2, key: 'WHIRLPOOL', label: 'II · WHIRLPOOL FLYBY',
+    sub: 'M51 grand-design tidal bridge',
+    m0: { b: 1.25, eb: 0.30, h: 3.1, eh: 1.45 },
+    m1: { b: 0.44, eb: 0.20, h: 1.08, eh: 0.96 },
+    c1: [1.90, 0.36, 0.96], v1: [-0.98, -0.22, -1.08],
+    df: 0.28, share: 0.76, sbGain: 1.22, sbThresh: 0.46,
+    g0: { R: 1.78, Rs: 0.56, hz: 0.032, arms: 2, pitch: 3.5, n: [0.05, 0.98, 0.18], dir: 1, hue: -0.04 },
+    g1: { R: 0.86, Rs: 0.28, hz: 0.048, arms: 2, pitch: 2.5, n: [0.58, 0.52, -0.63], dir: -1, hue: 0.32 },
+    cam: { az: 0.28, el: 1.08, d: 48 },
+  },
+  {
+    id: 3, key: 'CARTWHEEL', label: 'III · CARTWHEEL RING',
+    sub: 'head-on polar shockwave ring',
+    m0: { b: 1.25, eb: 0.30, h: 3.1, eh: 1.45 },
+    m1: { b: 0.52, eb: 0.20, h: 1.28, eh: 0.95 },
+    c1: [0.07, 0.03, 1.84], v1: [-0.02, -0.01, -1.16],
+    df: 0.11, share: 0.82, sbGain: 1.38, sbThresh: 0.44,
+    g0: { R: 1.72, Rs: 0.55, hz: 0.028, arms: 2, pitch: 3.2, n: [0.0, 0.0, 1.0], dir: 1, hue: -0.06 },
+    g1: { R: 0.72, Rs: 0.24, hz: 0.055, arms: 2, pitch: 2.4, n: [0.42, 0.84, 0.34], dir: 1, hue: 0.24 },
+    cam: { az: 1.06, el: 0.44, d: 52 },
+  },
+  {
+    id: 4, key: 'POLAR', label: 'IV · POLAR RING',
+    sub: 'perpendicular halo accretion',
+    m0: { b: 1.22, eb: 0.28, h: 3.0, eh: 1.42 },
+    m1: { b: 0.48, eb: 0.20, h: 1.18, eh: 0.96 },
+    c1: [1.05, 1.68, -0.45], v1: [-0.27, -0.92, 0.92],
+    df: 0.26, share: 0.56, sbGain: 1.24, sbThresh: 0.46,
+    g0: { R: 1.38, Rs: 0.44, hz: 0.034, arms: 2, pitch: 3.0, n: [0.06, 0.99, 0.12], dir: 1, hue: 0.18 },
+    g1: { R: 1.08, Rs: 0.35, hz: 0.040, arms: 2, pitch: 2.7, n: [0.96, 0.08, 0.26], dir: 1, hue: -0.08 },
+    cam: { az: 0.95, el: 0.28, d: 44 },
+  },
+];
+
+let scenIdx = 0;
+const qsScen = parseInt(qs.get('scenario'), 10);
+if (qsScen >= 1 && qsScen <= 4) scenIdx = qsScen - 1;
+
+// ---------- Renderer & Post-Processing ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+const PRMAX = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+let PR = PRMAX, ups = 0;
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.NoToneMapping; // hue-preserving HDR soft-knee before bloom + OutputPass
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+// Probe renderable floating-point FBO format explicitly (zero warnings on ANGLE D3D11)
+function canRenderRT(type) {
+  const rt = new THREE.WebGLRenderTarget(4, 4, {
+    type, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    depthBuffer: false, stencilBuffer: false,
+  });
+  const prev = renderer.getRenderTarget();
+  renderer.setRenderTarget(rt);
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  renderer.setRenderTarget(prev);
+  rt.dispose();
+  return ok;
+}
+const hasExtF = !!renderer.extensions.get('EXT_color_buffer_float');
+const hasExtH = !!renderer.extensions.get('EXT_color_buffer_half_float');
+const hasFloat = hasExtF && canRenderRT(THREE.FloatType);
+const hasHalf = (hasExtH || hasExtF) && canRenderRT(THREE.HalfFloatType);
+const simType = hasFloat ? THREE.FloatType : THREE.HalfFloatType;
+const hdrType = hasHalf ? THREE.HalfFloatType : (hasFloat ? THREE.FloatType : THREE.UnsignedByteType);
+
+// ---------- Ping-Pong GPU Simulation Render Targets ----------
+function makeSimRT() {
+  return new THREE.WebGLRenderTarget(SIM_S, SIM_S, {
+    type: simType, format: THREE.RGBAFormat,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    depthBuffer: false, stencilBuffer: false,
+    wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
+  });
+}
+let posA = makeSimRT(), posB = makeSimRT();
+let velA = makeSimRT(), velB = makeSimRT();
+
+// Static Float32 seed DataTextures (copied into FBOs by a 1-frame blit so HalfFloat uploads never warn)
+const initPosData = new Float32Array(COUNT * 4);
+const initVelData = new Float32Array(COUNT * 4);
+const metaData = new Float32Array(COUNT * 4);
+const makeSeedTex = arr => {
+  const t = new THREE.DataTexture(arr, SIM_S, SIM_S, THREE.RGBAFormat, THREE.FloatType);
+  t.minFilter = THREE.NearestFilter; t.magFilter = THREE.NearestFilter;
+  t.wrapS = THREE.ClampToEdgeWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+  t.needsUpdate = true;
+  return t;
+};
+const initPosTex = makeSeedTex(initPosData);
+const initVelTex = makeSeedTex(initVelData);
+const metaTex = makeSeedTex(metaData);
+
+// ---------- Core Two-Body Physics (softened bulge + dark halo + dynamical friction) ----------
+let c0 = new V3(), v0 = new V3(), c1 = new V3(), v1 = new V3();
+let a0AtC1 = new V3(), a1AtC0 = new V3();
+let simTime = 0, paused = false, speed = 1.0;
+const SPEEDS = [0.5, 1.0, 2.0];
+let minSepEver = 999, tidalProx = 0, periFlash = 0, pericenterCount = 0, lastSep = 999, sepTrend = -1;
+
+function selfAccelMag(r, m) {
+  const r2 = r * r;
+  return G * r * (m.b / Math.pow(r2 + m.eb * m.eb, 1.5) + m.h / Math.pow(r2 + m.eh * m.eh, 1.5));
+}
+function coreAccel(out, d, vRel, mOther, mSelf, df) {
+  const r2 = d.lengthSq();
+  const eb = Math.hypot(mSelf.eb, mOther.eb);
+  const eh = Math.hypot(mSelf.eh, mOther.eh);
+  const f = -G * (mOther.b / Math.pow(r2 + eb * eb, 1.5) + mOther.h / Math.pow(r2 + eh * eh, 1.5));
+  const v2 = vRel.lengthSq();
+  const drag = df * (mOther.h / Math.pow(r2 + 1.0, 1.15)) / Math.sqrt(v2 + 0.55);
+  out.set(f * d.x - drag * vRel.x, f * d.y - drag * vRel.y, f * d.z - drag * vRel.z);
+}
+const _d = new V3(), _vr = new V3(), _a0 = new V3(), _a1 = new V3();
+function updateCoreTidalRefs() {
+  const sc = SCENARIOS[scenIdx];
+  _d.subVectors(c0, c1);
+  const r2 = _d.lengthSq();
+  const f1 = -G * (sc.m1.b / Math.pow(r2 + sc.m1.eb * sc.m1.eb, 1.5) + sc.m1.h / Math.pow(r2 + sc.m1.eh * sc.m1.eh, 1.5));
+  const f0 = -G * (sc.m0.b / Math.pow(r2 + sc.m0.eb * sc.m0.eb, 1.5) + sc.m0.h / Math.pow(r2 + sc.m0.eh * sc.m0.eh, 1.5));
+  a1AtC0.copy(_d).multiplyScalar(f1);
+  a0AtC1.copy(_d).multiplyScalar(-f0);
+}
+function stepCores(h) {
+  const sc = SCENARIOS[scenIdx];
+  const sub = 6, dh = h / sub;
+  for (let i = 0; i < sub; i++) {
+    _d.subVectors(c0, c1);
+    _vr.subVectors(v0, v1);
+    coreAccel(_a0, _d, _vr, sc.m1, sc.m0, sc.df);
+    _d.negate(); _vr.negate();
+    coreAccel(_a1, _d, _vr, sc.m0, sc.m1, sc.df);
+    v0.addScaledVector(_a0, dh); v1.addScaledVector(_a1, dh);
+    c0.addScaledVector(v0, dh); c1.addScaledVector(v1, dh);
+  }
+  updateCoreTidalRefs();
+  const sep = c0.distanceTo(c1);
+  minSepEver = Math.min(minSepEver, sep);
+  // Detect pericenter crossing for tidal flare & subtle audio swell
+  if (sep > lastSep + 0.004 && sepTrend < 0 && sep < 1.8) {
+    pericenterCount++;
+    periFlash = Math.min(1.0, periFlash + 0.9);
+  }
+  sepTrend = sep < lastSep ? -1 : (sep > lastSep ? 1 : sepTrend);
+  lastSep = sep;
+  tidalProx = Math.exp(-Math.max(sep - 0.45, 0) * 0.95);
+}
+
+// ---------- GPU Simulation Shaders ----------
+const simScene = new THREE.Scene();
+const simCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const simQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+simScene.add(simQuad);
+
+const copyMat = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: null } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader: 'precision highp float;uniform sampler2D tSrc;varying vec2 vUv;void main(){gl_FragColor=texture2D(tSrc,vUv);}',
+  depthTest: false, depthWrite: false,
+});
+
+const velMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tPos: { value: null }, tVel: { value: null }, tMeta: { value: metaTex },
+    uC0: { value: new V3() }, uC1: { value: new V3() },
+    uV0: { value: new V3() }, uV1: { value: new V3() },
+    uM0: { value: new THREE.Vector4() }, uM1: { value: new THREE.Vector4() },
+    uA1atC0: { value: new V3() }, uA0atC1: { value: new V3() },
+    uDt: { value: 0.01 }, uSbGain: { value: 1.1 }, uSbThresh: { value: 0.4 },
+  },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader: /* glsl */`
+precision highp float;
+uniform sampler2D tPos, tVel, tMeta;
+uniform vec3 uC0, uC1, uV0, uV1, uA1atC0, uA0atC1;
+uniform vec4 uM0, uM1; // x=mB, y=eB, z=mH, w=eH
+uniform float uDt, uSbGain, uSbThresh;
+varying vec2 vUv;
+vec3 gAcc(vec3 d, vec4 m){
+  float r2 = dot(d, d);
+  float fb = m.x * inversesqrt((r2 + m.y*m.y)*(r2 + m.y*m.y)*(r2 + m.y*m.y));
+  float fh = m.z * inversesqrt((r2 + m.w*m.w)*(r2 + m.w*m.w)*(r2 + m.w*m.w));
+  return -d * (fb + fh);
+}
+void main(){
+  vec4 p = texture2D(tPos, vUv);
+  vec4 v = texture2D(tVel, vUv);
+  vec4 meta = texture2D(tMeta, vUv);
+  vec3 d0 = p.xyz - uC0;
+  vec3 d1 = p.xyz - uC1;
+  vec3 a0 = gAcc(d0, uM0);
+  vec3 a1 = gAcc(d1, uM1);
+  vec3 nv = v.xyz + (a0 + a1) * uDt;
+
+  // Differential tidal force exerted by companion galaxy (real Toomre tidal field!)
+  bool is0 = meta.x < 0.5;
+  vec3 aTidal = is0 ? (a1 - uA1atC0) : (a0 - uA0atC1);
+  float tidalMag = length(aTidal);
+
+  // Add radial compression shock term when sweeping close through companion disk/halo
+  vec3 dOth = is0 ? d1 : d0;
+  vec3 vOth = is0 ? uV1 : uV0;
+  float rOth = length(dOth);
+  float vIn = max(-dot(nv - vOth, dOth / max(rOth, 0.08)), 0.0);
+  float shock = vIn * exp(-rOth * 1.15) * 0.65;
+
+  // Smooth tidal strain signal in vel.w (peaks strictly near close passages & shocks)
+  float rawStrain = clamp((tidalMag - uSbThresh * 0.45) * 0.62 + shock * 0.72, 0.0, 1.4);
+  float strain = max(v.w * exp(-uDt * 0.48), rawStrain * 0.88);
+  gl_FragColor = vec4(nv, clamp(strain, 0.0, 1.4));
+}`,
+  depthTest: false, depthWrite: false,
+});
+
+const posMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tPos: { value: null }, tVel: { value: null }, tMeta: { value: metaTex },
+    uDt: { value: 0.01 }, uSbGain: { value: 1.1 }, uSbThresh: { value: 0.4 },
+  },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader: /* glsl */`
+precision highp float;
+uniform sampler2D tPos, tVel, tMeta;
+uniform float uDt, uSbGain, uSbThresh;
+varying vec2 vUv;
+void main(){
+  vec4 p = texture2D(tPos, vUv);
+  vec4 v = texture2D(tVel, vUv);
+  vec4 meta = texture2D(tMeta, vUv);
+  vec3 np = p.xyz + v.xyz * uDt;
+
+  // Accumulate localized H-II starburst energy when tidal shear peaks; cools cleanly over ~200 Myr
+  float diskBias = smoothstep(0.14, 0.42, meta.y);
+  float knotBias = meta.z >= 0.96 ? 1.85 : (meta.z >= 0.76 ? 0.55 : 0.35);
+  float trig = max(v.w - uSbThresh, 0.0) * uSbGain * diskBias * knotBias;
+  float sb = p.w * exp(-uDt * 0.46) + trig * uDt * 1.15;
+  gl_FragColor = vec4(np, clamp(sb, 0.0, 1.4));
+}`,
+  depthTest: false, depthWrite: false,
+});
+
+function blit(mat, target) {
+  simQuad.material = mat;
+  renderer.setRenderTarget(target);
+  renderer.render(simScene, simCam);
+}
+
+// ---------- Build Initial Spiral Galaxies ----------
+function buildGalaxy(sc, g, corePos, coreVel, m, coreId, iStart, iCount) {
+  const N = new V3(g.n[0], g.n[1], g.n[2]).normalize();
+  const ref = Math.abs(N.y) < 0.88 ? new V3(0, 1, 0) : new V3(1, 0, 0);
+  const U = new V3().crossVectors(ref, N).normalize();
+  const W = new V3().crossVectors(N, U).normalize();
+  const lp = new V3(), lv = new V3(), wp = new V3(), wv = new V3();
+
+  for (let k = 0; k < iCount; k++) {
+    const idx = iStart + k;
+    const o = idx * 4;
+    const seed = rand();
+    const uKind = rand();
+    let kind;
+    // Bulge 12% | Disk stars 64.5% | Warm/cool soft gas/dust clouds 21% | H-II starburst knots 2.5%
+    if (uKind < 0.12) kind = rand() * 0.119;
+    else if (uKind < 0.765) kind = 0.12 + rand() * 0.639;
+    else if (uKind < 0.975) kind = 0.76 + rand() * 0.204;
+    else kind = 0.965 + rand() * 0.034;
+
+    let r0Norm = 0;
+    if (kind < 0.12) {
+      // Spheroidal Hernquist-like central bulge (warm golden nucleus)
+      const u = Math.pow(rand(), 0.55);
+      const r = 0.03 + g.R * 0.25 * u / (1.0 - 0.35 * u);
+      const ct = 2 * rand() - 1, st = Math.sqrt(Math.max(0, 1 - ct * ct)), ph = rand() * Math.PI * 2;
+      lp.set(st * Math.cos(ph) * r, ct * r * 0.62, st * Math.sin(ph) * r);
+      const vc = Math.sqrt(r * selfAccelMag(r, m)) * 0.68;
+      // Mixed rotation + isotropic dispersion so bulge stays plump & glowing
+      lv.set(-Math.sin(ph) * vc * g.dir + gauss() * vc * 0.58,
+             gauss() * vc * 0.42,
+             Math.cos(ph) * vc * g.dir + gauss() * vc * 0.58);
+      r0Norm = clamp(r / g.R, 0, 1);
+    } else {
+      // Exponential disk with grand-design logarithmic spiral density wave
+      const u = rand();
+      const rawR = -g.Rs * Math.log(1 - u * 0.945);
+      const r = clamp(0.055 + rawR * 0.92, 0.055, g.R);
+      r0Norm = clamp(r / g.R, 0, 1);
+      // Place gas/H-II knots tighter along spiral arm ridges; disk stars slightly broader
+      const armTight = kind >= 0.965 ? 0.18 : (kind >= 0.76 ? 0.30 : 0.48);
+      const armIdx = Math.floor(rand() * g.arms);
+      const baseAngle = armIdx * (Math.PI * 2 / g.arms);
+      const isInterarm = rand() < (kind >= 0.76 ? 0.12 : 0.28);
+      const spiralPhi = -g.dir * g.pitch * Math.log(r + 0.18);
+      // Secondary faint spur arms for authentic Hubble texture
+      const spur = (rand() < 0.25 && kind < 0.76) ? Math.PI / g.arms : 0;
+      const th = isInterarm
+        ? rand() * Math.PI * 2
+        : baseAngle + spiralPhi + spur + gauss() * armTight * (0.62 + 0.52 * r0Norm);
+
+      // Slight vertical disk flare outward, thin plane overall
+      const zH = g.hz * (0.72 + 0.90 * Math.exp(-r0Norm * 3.0) + 0.22 * r0Norm) * (kind >= 0.965 ? 0.55 : 1.0);
+      lp.set(Math.cos(th) * r, gauss() * zH, Math.sin(th) * r);
+
+      // Exact local circular velocity in potential of host galaxy (flat dark-halo curve!)
+      const vc = Math.sqrt(r * selfAccelMag(r, m));
+      const disp = (kind >= 0.76 ? 0.024 : 0.042) * (1.2 - 0.5 * r0Norm);
+      lv.set(
+        -Math.sin(th) * vc * g.dir + Math.cos(th) * gauss() * vc * disp,
+        gauss() * vc * disp * 0.45,
+        Math.cos(th) * vc * g.dir + Math.sin(th) * gauss() * vc * disp
+      );
+    }
+
+    // Rotate from local galaxy frame (U, N, W) into world frame
+    wp.copy(corePos).addScaledVector(U, lp.x).addScaledVector(N, lp.y).addScaledVector(W, lp.z);
+    wv.copy(coreVel).addScaledVector(U, lv.x).addScaledVector(N, lv.y).addScaledVector(W, lv.z);
+
+    initPosData[o] = wp.x; initPosData[o + 1] = wp.y; initPosData[o + 2] = wp.z;
+    // Slight initial H-II sparkle along spiral arms so galaxies look alive before t_peri
+    initPosData[o + 3] = (kind >= 0.965 && r0Norm > 0.28 && rand() < 0.45) ? (0.35 + rand() * 0.40) : 0.0;
+    initVelData[o] = wv.x; initVelData[o + 1] = wv.y; initVelData[o + 2] = wv.z;
+    initVelData[o + 3] = 0.0;
+    metaData[o] = coreId; metaData[o + 1] = r0Norm; metaData[o + 2] = kind; metaData[o + 3] = seed;
+  }
+}
+
+function resetScenario(idx, resetCam = true) {
+  scenIdx = idx;
+  const sc = SCENARIOS[scenIdx];
+  rngState = (seedVal + idx * 7919) | 0;
+  const M0 = sc.m0.b + sc.m0.h, M1 = sc.m1.b + sc.m1.h;
+  c1.set(sc.c1[0], sc.c1[1], sc.c1[2]);
+  v1.set(sc.v1[0], sc.v1[1], sc.v1[2]);
+  c0.copy(c1).multiplyScalar(-M1 / M0);
+  v0.copy(v1).multiplyScalar(-M1 / M0);
+  updateCoreTidalRefs();
+
+  simTime = 0;
+  minSepEver = c0.distanceTo(c1);
+  lastSep = minSepEver;
+  sepTrend = -1;
+  tidalProx = Math.exp(-Math.max(lastSep - 0.45, 0) * 0.95);
+  periFlash = 0;
+  pericenterCount = 0;
+
+  const n0 = Math.floor(COUNT * sc.share);
+  const n1 = COUNT - n0;
+  buildGalaxy(sc, sc.g0, c0, v0, sc.m0, 0.0, 0, n0);
+  buildGalaxy(sc, sc.g1, c1, v1, sc.m1, 1.0, n0, n1);
+
+  initPosTex.needsUpdate = true;
+  initVelTex.needsUpdate = true;
+  metaTex.needsUpdate = true;
+
+  // Blit initial Float32 state into ping-pong FBOs (handles both FloatType and HalfFloatType cleanly!)
+  copyMat.uniforms.tSrc.value = initPosTex;
+  blit(copyMat, posA); blit(copyMat, posB);
+  copyMat.uniforms.tSrc.value = initVelTex;
+  blit(copyMat, velA); blit(copyMat, velB);
+  renderer.setRenderTarget(null);
+
+  // Sync shader uniforms
+  velMat.uniforms.uM0.value.set(sc.m0.b, sc.m0.eb, sc.m0.h, sc.m0.eh);
+  velMat.uniforms.uM1.value.set(sc.m1.b, sc.m1.eb, sc.m1.h, sc.m1.eh);
+  velMat.uniforms.uSbGain.value = sc.sbGain;
+  velMat.uniforms.uSbThresh.value = sc.sbThresh;
+  posMat.uniforms.uSbGain.value = sc.sbGain;
+  posMat.uniforms.uSbThresh.value = sc.sbThresh;
+  starMat.uniforms.uHue0.value = sc.g0.hue;
+  starMat.uniforms.uHue1.value = sc.g1.hue;
+
+  if (resetCam) {
+    camState.taz = sc.cam.az;
+    camState.tel = sc.cam.el;
+    camState.td = sc.cam.d;
+    if (DEMO) {
+      camState.az = sc.cam.az; camState.el = sc.cam.el; camState.d = sc.cam.d;
+    }
+  }
+  hudDirty = true;
+  sfxSwell('switch');
+}
+
+// ---------- Main Render Scene ----------
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.5, 900);
+
+// 1. Deep space backdrop sphere (integer-hashed blackbody starfield + faint Milky Way dust band + distant galaxies)
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, depthTest: false,
+  vertexShader: 'varying vec3 vDir;void main(){vDir=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: /* glsl */`
+precision highp float;
+varying vec3 vDir;
+float h31(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
+vec3 h33(vec3 p){uvec3 v=uvec3(ivec3(p)+4096)*1664525u+1013904223u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;v^=v>>16u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;return vec3(v>>8u)/16777216.;}
+float n3(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
+  return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+1.),f.x),f.y),f.z);}
+float fbm(vec3 p){float s=0.,a=.5;for(int i=0;i<4;i++){s+=a*n3(p);p=p*2.04+vec3(2.1,7.3,4.7);a*=.5;}return s;}
+vec3 bb(float T){vec3 l=vec3(.61,.55,.465);vec3 b=1./(l*l*l*l*l*(exp(14388./(l*T))-1.));return b/max(b.r,max(b.g,b.b));}
+vec3 distGal(vec3 d,vec3 g,vec3 t,float s,float inc,vec3 k){
+  float cg=dot(d,g); if(cg<.985) return vec3(0);
+  vec3 b=normalize(cross(g,t)); t=cross(b,g);
+  vec2 q=vec2(dot(d,t),dot(d,b)/inc)/s; float r=length(q);
+  return k*(exp(-r*r*18.)*1.2+exp(-r*3.5)*.35);
+}
+void main(){
+  vec3 d = normalize(vDir);
+  // Deep velvety cosmic space backdrop (true sibling of x/black-hole)
+  vec3 c = vec3(0.0012, 0.0018, 0.0046);
+  float bd = dot(d, normalize(vec3(0.32, 0.88, -0.35)));
+  float band = exp(-bd * bd * 11.0);
+  float n = fbm(d * 3.0 + 4.0), m = fbm(d * 5.2 - n * 1.4);
+  c += (vec3(0.006, 0.009, 0.020) * band * (0.3 + n * 0.85));
+  c += vec3(0.011, 0.005, 0.016) * pow(smoothstep(0.50, 0.88, m), 2.0) * (0.12 + band * 0.50);
+  // 3 layers of sharp background stars with blackbody temperatures
+  for(int i=0;i<3;i++){
+    float fi=float(i), s=54.+fi*56., k=170.-fi*45.;
+    vec3 q=d*s, id=floor(q), o=h33(id+fi*701.);
+    float e=step(0.958 - band*0.07 - fi*0.01, o.x);
+    vec3 dd=fract(q)-0.5-(o-0.5)*0.44;
+    c += bb(2800.+o.y*o.y*12000.)*e*max(exp(-dot(dd,dd)*k)-0.06,0.)*(0.065+pow(o.z,7.)*2.1);
+  }
+  c += distGal(d, normalize(vec3(-0.62, 0.34, -0.70)), vec3(0.2,1.0,0.1), 0.028, 0.42, vec3(0.32,0.24,0.18));
+  c += distGal(d, normalize(vec3(0.68, -0.25, -0.69)), vec3(0.8,0.2,0.3), 0.019, 0.30, vec3(0.18,0.24,0.38));
+  c += distGal(d, normalize(vec3(-0.18, -0.56, 0.81)), vec3(0.4,0.8,0.2), 0.015, 0.50, vec3(0.28,0.19,0.24));
+  gl_FragColor = vec4(c, 1.0);
+}`,
+});
+const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(400, 32, 20), skyMat);
+skyMesh.frustumCulled = false;
+skyMesh.renderOrder = -10;
+scene.add(skyMesh);
+
+// 2. 131,044 GPU Particles (stars + core dust clouds + flaring magenta H-II starburst knots)
+const starGeo = new THREE.BufferGeometry();
+const uvAttr = new Float32Array(COUNT * 2);
+const dummyPos = new Float32Array(COUNT * 3);
+for (let y = 0; y < SIM_S; y++) {
+  for (let x = 0; x < SIM_S; x++) {
+    const i = y * SIM_S + x;
+    uvAttr[i * 2] = (x + 0.5) / SIM_S;
+    uvAttr[i * 2 + 1] = (y + 0.5) / SIM_S;
+  }
+}
+starGeo.setAttribute('position', new THREE.BufferAttribute(dummyPos, 3));
+starGeo.setAttribute('aUv', new THREE.BufferAttribute(uvAttr, 2));
+
+const starMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, depthTest: false,
+  blending: THREE.AdditiveBlending,
+  uniforms: {
+    tPos: { value: posA.texture },
+    tVel: { value: velA.texture },
+    tMeta: { value: metaTex },
+    uScale: { value: WORLD_SCALE },
+    uPx: { value: 1.0 },
+    uHue0: { value: 0.0 },
+    uHue1: { value: 0.14 },
+  },
+  vertexShader: /* glsl */`
+precision highp float;
+attribute vec2 aUv;
+uniform sampler2D tPos, tVel, tMeta;
+uniform float uScale, uPx, uHue0, uHue1;
+varying vec3 vCol;
+varying float vAlpha;
+varying float vKind;
+void main(){
+  vec4 p = texture2D(tPos, aUv);
+  vec4 v = texture2D(tVel, aUv);
+  vec4 meta = texture2D(tMeta, aUv);
+  float coreId = meta.x;
+  float r0 = meta.y;
+  float kind = meta.z;
+  float seed = meta.w;
+  float sb = p.w;        // accumulated tidal starburst heat [0..1.6]
+  float strain = v.w;    // instantaneous/recent tidal shear [0..1.5]
+  float hueOff = coreId < 0.5 ? uHue0 : uHue1;
+
+  vec3 wp = p.xyz * uScale;
+  vec4 mv = modelViewMatrix * vec4(wp, 1.0);
+  gl_Position = projectionMatrix * mv;
+  float dist = max(-mv.z, 6.0);
+  float dScale = clamp(44.0 / dist, 0.45, 2.5);
+
+  vec3 col;
+  float size, alpha;
+
+  if (kind < 0.12) {
+    // Warm golden-amber galactic bulge stars (silky high-dynamic-range core)
+    col = mix(vec3(1.0, 0.68, 0.32), vec3(1.0, 0.89, 0.68), smoothstep(0.0, 0.28, r0) * 0.6 + seed * 0.4);
+    col += vec3(0.06, -0.02, -0.04) * hueOff;
+    size = (1.15 + seed * 1.65) * dScale;
+    alpha = 0.026 + seed * 0.036;
+    vKind = 0.0;
+  } else if (kind < 0.76) {
+    // Spiral disk stars: honey-gold inner arms -> pearly silver -> electric sapphire-ice blue outer arms & tails
+    vec3 cIn = vec3(1.0, 0.76, 0.42);
+    vec3 cMid = mix(vec3(0.84, 0.91, 1.0), vec3(0.56, 0.80, 1.0), clamp(hueOff + 0.32, 0.0, 1.0));
+    vec3 cOut = mix(vec3(0.24, 0.62, 1.0), vec3(0.46, 0.84, 1.0), seed);
+    col = mix(cIn, cMid, smoothstep(0.06, 0.40, r0));
+    col = mix(col, cOut, smoothstep(0.30, 0.80, r0));
+    // Tidally stripped stars shimmer cool sapphire-white (young O/B spark)
+    float pull = clamp(strain * 0.65 + sb * 0.30, 0.0, 1.0);
+    col = mix(col, vec3(0.58, 0.86, 1.0), pull * 0.56);
+    // Sparse warm amber giants for authentic Hubble colour texture
+    if (seed > 0.88) col = mix(col, vec3(1.0, 0.68, 0.38), 0.60);
+    size = (1.15 + pow(seed, 3.8) * 2.6 + pull * 0.42) * dScale;
+    float outerLift = 1.0 + smoothstep(0.28, 0.82, r0) * 0.55;
+    alpha = (0.032 + pow(seed, 2.8) * 0.14) * outerLift * (1.0 + pull * 0.55);
+    vKind = 0.0;
+  } else if (kind < 0.965) {
+    // Painterly galactic gas & dust clouds: rich amber-ochre cores, luminous sapphire outer arms, faint rose at extreme shock
+    vec3 gCore = mix(vec3(0.96, 0.48, 0.18), vec3(0.84, 0.36, 0.12), seed);
+    vec3 gArm  = mix(vec3(0.14, 0.38, 0.88), vec3(0.22, 0.56, 0.96), clamp(hueOff + seed * 0.6, 0.0, 1.0));
+    vec3 gBurst = vec3(0.94, 0.14, 0.52);
+    col = mix(gCore, gArm, smoothstep(0.10, 0.50, r0));
+    col = mix(col, gBurst, clamp((sb - 0.30) * 0.95, 0.0, 0.62));
+    size = (12.0 + seed * 15.5) * dScale;
+    float gasOuter = 1.0 + smoothstep(0.32, 0.85, r0) * 0.65;
+    alpha = (0.0046 + 0.0044 * seed) * gasOuter * (1.0 + clamp(sb - 0.16, 0.0, 0.9) * 0.65);
+    vKind = 1.0;
+  } else {
+    // Jewel-like H-II starburst knots: electric magenta-pink pearls along shock ridges & colliding bridge!
+    float flare = clamp((sb - 0.05) * 1.45, 0.0, 1.45);
+    vec3 cIdle = vec3(0.36, 0.64, 1.0);
+    vec3 cPink = mix(vec3(1.0, 0.12, 0.54), vec3(1.0, 0.48, 0.80), smoothstep(0.30, 1.15, flare));
+    col = mix(cIdle, cPink, smoothstep(0.06, 0.44, flare));
+    size = (1.9 + seed * 2.0 + flare * 2.8) * dScale;
+    alpha = (0.058 + flare * 0.54) * (0.78 + 0.48 * seed);
+    vKind = 2.0;
+  }
+
+  gl_PointSize = clamp(size * uPx, 1.0, 38.0 * uPx);
+  vCol = col;
+  vAlpha = alpha;
+}`,
+  fragmentShader: /* glsl */`
+precision highp float;
+varying vec3 vCol;
+varying float vAlpha;
+varying float vKind;
+void main(){
+  vec2 q = gl_PointCoord - 0.5;
+  float r2 = dot(q, q);
+  if (r2 > 0.25) discard;
+  float g;
+  vec3 c = vCol;
+  if (vKind > 1.5) {
+    // H-II starburst knot: jewel-like pink-white pinpoint + saturated magenta halo
+    g = exp(-r2 * 28.0) * 0.78 + exp(-r2 * 9.5) * 0.22;
+    c = mix(c, vec3(1.0, 0.86, 0.94), exp(-r2 * 44.0) * 0.45);
+  } else if (vKind > 0.5) {
+    // Soft gas puff: smooth wide feather, zero square edge
+    g = pow(max(1.0 - r2 * 4.0, 0.0), 2.4);
+  } else {
+    // Crisp starlight pinpoint: tight Gaussian core + delicate diffraction halo
+    g = exp(-r2 * 34.0) * 0.82 + exp(-r2 * 10.0) * 0.18;
+    g *= smoothstep(0.25, 0.14, r2);
+  }
+  gl_FragColor = vec4(c * (g * vAlpha), 1.0);
+}`,
+});
+const stars = new THREE.Points(starGeo, starMat);
+stars.frustumCulled = false;
+scene.add(stars);
+
+// 3. Soft HDR Galactic Core Glow Billboards (anchor both nuclei seamlessly through collision & merger)
+function makeCoreGlow(scaleMul) {
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, depthTest: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { uBoost: { value: 1.0 }, uTint: { value: new THREE.Color(1.0, 0.78, 0.48) } },
+    vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader: /* glsl */`
+precision highp float;
+uniform float uBoost;
+uniform vec3 uTint;
+varying vec2 vUv;
+void main(){
+  vec2 d = (vUv - 0.5) * 2.0;
+  float r2 = dot(d, d);
+  if (r2 > 1.0) discard;
+  float hot = exp(-r2 * 52.0) * 1.45;
+  float inner = exp(-r2 * 11.0) * 0.52;
+  float halo = pow(max(1.0 - r2, 0.0), 2.8) * 0.14;
+  vec3 c = vec3(1.0, 0.94, 0.82) * hot + uTint * inner + mix(uTint, vec3(0.85, 0.46, 0.22), 0.5) * halo;
+  gl_FragColor = vec4(c * uBoost, 1.0);
+}`,
+  });
+  const q = new THREE.Mesh(new THREE.PlaneGeometry(scaleMul, scaleMul), mat);
+  q.frustumCulled = false;
+  q.renderOrder = 2;
+  return q;
+}
+const core0Mesh = makeCoreGlow(12.0);
+const core1Mesh = makeCoreGlow(11.0);
+core1Mesh.material.uniforms.uTint.value.set(1.0, 0.72, 0.42);
+scene.add(core0Mesh, core1Mesh);
+
+// ---------- Post-Processing Pipeline (sibling of x/black-hole: HDR soft-knee + tight bloom + grain) ----------
+const composerRT = new THREE.WebGLRenderTarget(innerWidth * PR, innerHeight * PR, {
+  type: hdrType, format: THREE.RGBAFormat,
+  minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+});
+const composer = new EffectComposer(renderer, composerRT);
+composer.addPass(new RenderPass(scene, camera));
+
+// Strictly bounded pre-bloom HDR soft-knee: keeps dense additive nuclei luminous & warm gold (NEVER > 2.8!)
+const softKnee = new ShaderPass({
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: /* glsl */`
+precision highp float;
+uniform sampler2D tDiffuse;
+varying vec2 vUv;
+void main(){
+  vec3 c = max(texture2D(tDiffuse, vUv).rgb, vec3(0.0));
+  float m = max(c.r, max(c.g, c.b));
+  if (m > 0.0) {
+    // Smooth bounded Reinhard compression preserving hue ratios across extreme core densities
+    float outM = (m * 1.18) / (1.0 + m * 0.42);
+    c *= outM / m;
+  }
+  gl_FragColor = vec4(c, 1.0);
+}`,
+});
+composer.addPass(softKnee);
+
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.52, 0.0, 0.64);
+bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.68, 0.32, 0.11, 0.03]; // tight telescope glow
+composer.addPass(bloom);
+
+// Strictly bounded post-bloom hue-preserving filmic roll-off + gentle AgX-style core whitening!
+const tonePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: /* glsl */`
+precision highp float;
+uniform sampler2D tDiffuse;
+varying vec2 vUv;
+void main(){
+  vec3 c = max(texture2D(tDiffuse, vUv).rgb, vec3(0.0));
+  float m = max(c.r, max(c.g, c.b));
+  if (m > 0.0) {
+    // Lift faint sapphire tails while bounding intense nuclei smoothly below 1.0
+    float tm = clamp((m * 1.34) / (1.0 + m * 0.80), 0.0, 1.0);
+    c *= tm / m;
+    // Gentle perceptual highlight whitening only at the very hot core (AgX-like incandescent ivory)
+    float hot = smoothstep(1.35, 3.8, m);
+    c = mix(c, vec3(tm), hot * 0.52);
+  }
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}`,
+});
+composer.addPass(tonePass);
+composer.addPass(new OutputPass());
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: /* glsl */`
+precision highp float;
+uniform sampler2D tDiffuse;
+uniform float uT, uFade;
+varying vec2 vUv;
+float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+void main(){
+  vec2 d = vUv - 0.5;
+  float k = dot(d, d);
+  vec2 o = d * k * 0.0018;
+  vec3 c = vec3(texture2D(tDiffuse, vUv - o).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv + o).b);
+  c = clamp(c, 0.0, 1.0);
+  float l = dot(c, vec3(0.3, 0.6, 0.1));
+  c = clamp(mix(vec3(l), c, 1.15), 0.0, 1.0);
+  c = mix(c, c * c * (3.0 - 2.0 * c), 0.26);
+  c *= 1.0 - smoothstep(0.18, 0.86, k) * 0.52;
+  l = dot(c, vec3(0.3, 0.6, 0.1));
+  c += (hash(vUv * 1024.0 + fract(uT) * 91.0) - 0.5) * (0.003 + 0.036 * sqrt(max(l, 0.0)));
+  c *= uFade;
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}`,
+});
+composer.addPass(gradePass);
+
+// ---------- Canvas HUD Overlay (rendered after post-processing so video captures crisp typography!) ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+let hudTex = null;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudMat = new THREE.ShaderMaterial({
+  transparent: true, depthTest: false, depthWrite: false,
+  uniforms: { tHud: { value: null } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader: 'precision highp float;uniform sampler2D tHud;varying vec2 vUv;void main(){gl_FragColor=texture2D(tHud,vUv);}',
+});
+const hudQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat);
+hudScene.add(hudQuad);
+
+let hudDirty = true, hudRects = [], lastHudDraw = 0;
+let realTime = 0, hintAlpha = 1.0;
+
+function rebuildHudTexture() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  hudCanvas.width = Math.max(1, Math.round(innerWidth * dpr));
+  hudCanvas.height = Math.max(1, Math.round(innerHeight * dpr));
+  if (hudTex) hudTex.dispose(); // critical: Three.js allocates immutable WebGL2 texture storage
+  hudTex = new THREE.CanvasTexture(hudCanvas);
+  hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = THREE.LinearFilter;
+  hudTex.magFilter = THREE.LinearFilter;
+  hudMat.uniforms.tHud.value = hudTex;
+  hudDirty = true;
+}
+
+function drawSpaced(ctx, text, x, y, spacing) {
+  let cx = x;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    ctx.fillText(ch, cx, y);
+    cx += ctx.measureText(ch).width + spacing;
+  }
+  return cx - x - spacing;
+}
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function renderHud() {
+  const dpr = hudCanvas.width / Math.max(innerWidth, 1);
+  const w = innerWidth, h = innerHeight, narrow = w < 640;
+  const ctx = hudCtx;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const sc = SCENARIOS[scenIdx];
+  const titleFade = DEMO ? clamp(realTime / 0.55, 0, 1) : clamp((realTime - 0.15) / 1.4, 0, 1);
+  const easeTitle = titleFade * titleFade * (3 - 2 * titleFade);
+  const yLift = (1 - easeTitle) * 6;
+  const padX = narrow ? 18 : 28, padY = narrow ? 18 : 24;
+
+  // Top-left Celestial spaced-caps title
+  ctx.save();
+  ctx.globalAlpha = easeTitle;
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = '#f3e6d4';
+  const titlePx = narrow ? 19 : 27;
+  ctx.font = `200 ${titlePx}px ui-sans-serif, system-ui, "Segoe UI", sans-serif`;
+  ctx.textBaseline = 'top';
+  drawSpaced(ctx, 'GALAXY COLLISION', padX, padY + yLift, narrow ? titlePx * 0.28 : titlePx * 0.38);
+
+  // Scenario label
+  ctx.fillStyle = 'rgba(243, 224, 196, 0.88)';
+  ctx.font = `400 ${narrow ? 11 : 12}px ui-monospace, Consolas, monospace`;
+  drawSpaced(ctx, sc.label, padX, padY + titlePx + (narrow ? 10 : 12) + yLift, 1.4);
+
+  // Controls hint (fades out after 8s live, stays subtly visible in DEMO)
+  const hintA = DEMO ? 0.68 : clamp(1.0 - (realTime - 7.5) / 1.8, 0, 1) * 0.72;
+  hintAlpha = hintA;
+  if (hintA > 0.01) {
+    ctx.globalAlpha = easeTitle * hintA;
+    ctx.fillStyle = '#f3e6d4';
+    ctx.font = `300 ${narrow ? 10.5 : 12}px ui-sans-serif, system-ui, "Segoe UI", sans-serif`;
+    const hint = narrow
+      ? 'drag orbit · pinch zoom · tap pills · R relaunch'
+      : 'drag to orbit · scroll / pinch to zoom · 1–4 scenarios · space pause · [ ] speed · R relaunch · M mute';
+    ctx.fillText(hint, padX, padY + titlePx + (narrow ? 28 : 32) + yLift);
+  }
+  ctx.restore();
+
+  // Bottom-right monospace telemetry (matching Celestial series readout!)
+  ctx.save();
+  ctx.globalAlpha = easeTitle * 0.74;
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = '#f3e6d4';
+  ctx.font = `400 ${narrow ? 10.5 : 12}px ui-monospace, Consolas, monospace`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'bottom';
+  const myr = Math.round(simTime * MYR_PER_SIM);
+  const sepKpc = (c0.distanceTo(c1) * WORLD_SCALE).toFixed(1);
+  const statusTag = paused ? 'PAUSED  ·  ' : '';
+  const readout = narrow
+    ? `${statusTag}${myr} Myr  ·  d ${sepKpc} kpc`
+    : `${statusTag}t ${String(myr).padStart(3, ' ')} Myr   d ${sepKpc} kpc   ${(COUNT / 1000).toFixed(0)}k stars`;
+  ctx.fillText(readout, w - padX, h - (narrow ? 18 : 20));
+  ctx.restore();
+
+  // Bottom-left restrained hairline interactive chips (scenario 1-4 + speed + pause + relaunch)
+  hudRects = [];
+  if (!DEMO || w >= 640) {
+    ctx.save();
+    ctx.globalAlpha = easeTitle * (DEMO ? 0.62 : 0.88);
+    ctx.font = `400 ${narrow ? 10 : 10.5}px ui-monospace, Consolas, monospace`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    const chipH = narrow ? 26 : 24, gap = 6;
+    const by = narrow ? h - 50 - chipH : h - padY - chipH;
+    let cx = padX;
+
+    const addChip = (text, cw, active, action) => {
+      drawRoundedRect(ctx, cx, by, cw, chipH, 4);
+      ctx.fillStyle = active ? 'rgba(243, 214, 170, 0.20)' : 'rgba(4, 7, 15, 0.60)';
+      ctx.fill();
+      ctx.strokeStyle = active ? 'rgba(243, 214, 170, 0.68)' : 'rgba(243, 230, 212, 0.26)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = active ? '#ffe8c2' : 'rgba(243, 230, 212, 0.78)';
+      ctx.fillText(text, cx + cw * 0.5, by + chipH * 0.5 + 0.5);
+      hudRects.push({ x: cx, y: by, w: cw, h: chipH, action });
+      cx += cw + gap;
+    };
+
+    SCENARIOS.forEach((s, i) => {
+      const label = narrow ? `${i + 1}` : `${i + 1} ${s.key}`;
+      const cw = narrow ? 28 : Math.ceil(ctx.measureText(label).width + 16);
+      addChip(label, cw, i === scenIdx, () => resetScenario(i, true));
+    });
+    cx += narrow ? 4 : 8;
+    SPEEDS.forEach(sp => {
+      const label = `${sp}×`;
+      const cw = narrow ? 36 : 38;
+      addChip(label, cw, !paused && Math.abs(speed - sp) < 0.01, () => { paused = false; speed = sp; hudDirty = true; });
+    });
+    addChip(paused ? '▶' : '❚❚', 28, paused, () => { paused = !paused; hudDirty = true; });
+    addChip('↺', 28, false, () => resetScenario(scenIdx, false));
+    ctx.restore();
+  }
+
+  ctx.restore();
+  hudTex.needsUpdate = true;
+  hudDirty = false;
+  lastHudDraw = realTime;
+}
+
+// ---------- WebAudio: Deep Cosmic Drone + Tidal Closest-Approach Shimmer ----------
+let AC, MG, padFilter, subGain, hissFilter, shimmerGain, shimmerFilter, muted = false;
+function initAudio() {
+  if (AC) { AC.resume(); return; }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+  AC = new AudioCtx();
+  const sr = AC.sampleRate;
+  MG = AC.createGain();
+  MG.gain.value = 0;
+  MG.gain.linearRampToValueAtTime(muted ? 0 : 0.62, AC.currentTime + 3.2);
+  const comp = AC.createDynamicsCompressor();
+  MG.connect(comp).connect(AC.destination);
+
+  // Generated 4s stereo convolution reverb impulse for vast cosmic depth
+  const rv = AC.createConvolver(), L = sr * 4, ib = AC.createBuffer(2, L, sr), wet = AC.createGain();
+  for (let ch = 0; ch < 2; ch++) {
+    const d = ib.getChannelData(ch);
+    for (let i = 0; i < L; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / L, 3.8);
+  }
+  rv.buffer = ib; wet.gain.value = 0.58;
+  rv.connect(wet).connect(MG);
+  const bus = AC.createGain(); bus.connect(MG); bus.connect(rv); AC.bus = bus;
+
+  // Deep D-minor / A-sus cosmic pad
+  padFilter = AC.createBiquadFilter(); padFilter.type = 'lowpass'; padFilter.frequency.value = 260; padFilter.Q.value = 2.6;
+  padFilter.connect(bus);
+  [36.71, 55.0, 73.42, 110.0, 146.83, 164.81].forEach((f, i) => {
+    [-5, 4.5].forEach(det => {
+      const o = AC.createOscillator(), g = AC.createGain(), l = AC.createOscillator(), lg = AC.createGain();
+      o.type = i < 3 ? 'sawtooth' : 'triangle'; o.frequency.value = f; o.detune.value = det;
+      g.gain.value = 0.024 / (1 + i * 0.28);
+      l.frequency.value = 0.028 + Math.random() * 0.065; lg.gain.value = g.gain.value * 0.72;
+      l.connect(lg).connect(g.gain); o.connect(g).connect(padFilter); o.start(); l.start();
+    });
+  });
+
+  // Sub-bass gravitational pulse
+  const sub = AC.createOscillator(); subGain = AC.createGain();
+  sub.frequency.value = 36.71; subGain.gain.value = 0.14;
+  sub.connect(subGain).connect(bus); sub.start();
+
+  // High shimmering tidal choir (swells organically at closest approach!)
+  shimmerFilter = AC.createBiquadFilter(); shimmerFilter.type = 'bandpass'; shimmerFilter.frequency.value = 980; shimmerFilter.Q.value = 1.4;
+  shimmerGain = AC.createGain(); shimmerGain.gain.value = 0.004;
+  shimmerFilter.connect(shimmerGain).connect(bus);
+  [293.66, 440.0, 587.33, 659.25, 880.0].forEach((f, i) => {
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = 'sine'; o.frequency.value = f; o.detune.value = (i - 2) * 3.5;
+    g.gain.value = 0.045 / (1 + i * 0.22);
+    o.connect(g).connect(shimmerFilter); o.start();
+  });
+
+  // Whisper interstellar dust noise
+  const nb = AC.createBuffer(1, sr * 2, sr), nd = nb.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const ns = AC.createBufferSource(), ng = AC.createGain();
+  hissFilter = AC.createBiquadFilter(); hissFilter.type = 'bandpass'; hissFilter.frequency.value = 420; hissFilter.Q.value = 0.6;
+  ns.buffer = nb; ns.loop = true; ng.gain.value = 0.032;
+  ns.connect(hissFilter).connect(ng).connect(bus); ns.start();
+}
+function sfxSwell(kind) {
+  if (!AC || muted) return;
+  const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
+  o.type = 'triangle';
+  if (kind === 'switch') {
+    o.frequency.setValueAtTime(146.83, t);
+    o.frequency.exponentialRampToValueAtTime(73.42, t + 1.2);
+    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.09, t + 0.08); g.gain.exponentialRampToValueAtTime(0.001, t + 1.4);
+  }
+  o.connect(g).connect(AC.bus); o.start(t); o.stop(t + 1.5);
+}
+
+// ---------- Camera & Input ----------
+const camState = { az: 0.62, el: 0.58, d: 44, taz: 0.62, tel: 0.58, td: 44 };
+const cv = renderer.domElement;
+const ptrs = new Map();
+let tapInfo = null, pinchStart = 0, lastInput = -1e9;
+const pinchDist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+
+function hitHud(x, y) {
+  for (const r of hudRects) {
+    if (x >= r.x - 4 && x <= r.x + r.w + 4 && y >= r.y - 4 && y <= r.y + r.h + 4) return r;
+  }
+  return null;
+}
+
+cv.addEventListener('pointerdown', e => {
+  initAudio();
+  cv.setPointerCapture(e.pointerId);
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  lastInput = performance.now();
+  if (ptrs.size === 1) tapInfo = { x: e.clientX, y: e.clientY, t: performance.now(), move: 0 };
+  else { tapInfo = null; if (ptrs.size === 2) pinchStart = pinchDist(); }
+});
+cv.addEventListener('pointermove', e => {
+  const p = ptrs.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  lastInput = performance.now();
+  if (ptrs.size === 1) {
+    camState.taz -= dx * 0.006;
+    camState.tel = clamp(camState.tel + dy * 0.005, -1.48, 1.48);
+    if (tapInfo) tapInfo.move += Math.abs(dx) + Math.abs(dy);
+  } else if (ptrs.size === 2) {
+    const d = pinchDist();
+    if (d > 4 && pinchStart > 4) { camState.td = clamp(camState.td * pinchStart / d, 14, 125); pinchStart = d; }
+  }
+});
+const onUp = e => {
+  if (tapInfo && ptrs.size === 1 && tapInfo.move < 10 && performance.now() - tapInfo.t < 450) {
+    const hit = hitHud(tapInfo.x, tapInfo.y);
+    if (hit) hit.action();
+  }
+  ptrs.delete(e.pointerId);
+  tapInfo = null;
+};
+cv.addEventListener('pointerup', onUp);
+cv.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); tapInfo = null; });
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  camState.td = clamp(camState.td * Math.exp(e.deltaY * 0.0012), 14, 125);
+  lastInput = performance.now();
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  initAudio();
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); paused = !paused; hudDirty = true; }
+  else if (k === '1' || k === '2' || k === '3' || k === '4') resetScenario(parseInt(k, 10) - 1, true);
+  else if (k === 'r') resetScenario(scenIdx, false);
+  else if (k === 'm') { muted = !muted; if (MG) MG.gain.setTargetAtTime(muted ? 0 : 0.62, AC.currentTime, 0.1); }
+  else if (k === '[') { const i = SPEEDS.indexOf(speed); speed = SPEEDS[Math.max(0, i - 1)]; paused = false; hudDirty = true; }
+  else if (k === ']') { const i = SPEEDS.indexOf(speed); speed = SPEEDS[Math.min(SPEEDS.length - 1, i + 1)]; paused = false; hudDirty = true; }
+  else if (k === 'arrowleft') { camState.taz -= 0.18; lastInput = performance.now(); }
+  else if (k === 'arrowright') { camState.taz += 0.18; lastInput = performance.now(); }
+  else if (k === 'arrowup') { camState.td = Math.max(14, camState.td * 0.9); lastInput = performance.now(); }
+  else if (k === 'arrowdown') { camState.td = Math.min(125, camState.td * 1.1); lastInput = performance.now(); }
+});
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setPixelRatio(PR);
+  renderer.setSize(w, h);
+  composer.setPixelRatio(PR);
+  composer.setSize(w, h);
+  camera.aspect = w / Math.max(h, 1);
+  camera.updateProjectionMatrix();
+  starMat.uniforms.uPx.value = PR;
+  rebuildHudTexture();
+}
+addEventListener('resize', resize);
+
+// ---------- Init & Main Loop ----------
+resetScenario(scenIdx, true);
+resize();
+
+const _com = new V3();
+let lastNow = performance.now(), fAcc = 0, fN = 0;
+
+function stepSim(dtReal) {
+  if (paused || dtReal <= 0) return;
+  const dtSim = dtReal * TIME_RATE * speed;
+  const sub = dtSim > 0.028 ? 2 : 1;
+  const h = dtSim / sub;
+  for (let s = 0; s < sub; s++) {
+    stepCores(h);
+    velMat.uniforms.tPos.value = posA.texture;
+    velMat.uniforms.tVel.value = velA.texture;
+    velMat.uniforms.uC0.value.copy(c0);
+    velMat.uniforms.uC1.value.copy(c1);
+    velMat.uniforms.uV0.value.copy(v0);
+    velMat.uniforms.uV1.value.copy(v1);
+    velMat.uniforms.uA1atC0.value.copy(a1AtC0);
+    velMat.uniforms.uA0atC1.value.copy(a0AtC1);
+    velMat.uniforms.uDt.value = h;
+    blit(velMat, velB);
+
+    posMat.uniforms.tPos.value = posA.texture;
+    posMat.uniforms.tVel.value = velB.texture;
+    posMat.uniforms.uDt.value = h;
+    blit(posMat, posB);
+
+    let tmp = posA; posA = posB; posB = tmp;
+    tmp = velA; velA = velB; velB = tmp;
+    simTime += h;
+  }
+  renderer.setRenderTarget(null);
+}
+
+function frame(now) {
+  const dt = Math.min((now - lastNow) / 1000, 0.05);
+  lastNow = now;
+  realTime += dt;
+
+  // Cinematic camera choreography in DEMO, gentle idle drift live
+  const sc = SCENARIOS[scenIdx];
+  // Slightly gentler demo zoom-out so the sweeping twin tails fill the entire 16:9 canvas dramatically
+  if (DEMO) {
+    camState.taz = sc.cam.az + realTime * 0.095;
+    camState.tel = sc.cam.el + 0.16 * Math.sin(realTime * 0.28);
+    camState.td = sc.cam.d - 6.0 * Math.exp(-realTime * 0.42) + Math.min(realTime * 1.15, 12.5);
+  } else if (now - lastInput > 6500 && !paused) {
+    camState.taz += dt * 0.032;
+  }
+
+  stepSim(dt);
+  periFlash *= Math.exp(-dt * 1.4);
+
+  // Smooth camera tracking of center of mass (origin stays cleanly framed even on narrow portrait phones!)
+  const ck = 1 - Math.exp(-dt * 4.5);
+  camState.az += (camState.taz - camState.az) * ck;
+  camState.el += (camState.tel - camState.el) * ck;
+  camState.d += (camState.td - camState.d) * ck;
+  const aspectZoom = camera.aspect < 1.0 ? 1.0 / Math.max(camera.aspect, 0.46) * 0.96 : 1.0;
+  const dist = camState.d * aspectZoom;
+  const ce = Math.cos(camState.el);
+  camera.position.set(ce * Math.cos(camState.az) * dist, Math.sin(camState.el) * dist, ce * Math.sin(camState.az) * dist);
+  _com.set(0, 0, 0);
+  camera.lookAt(_com);
+
+  // Update particle & core glow bindings
+  starMat.uniforms.tPos.value = posA.texture;
+  starMat.uniforms.tVel.value = velA.texture;
+  core0Mesh.position.copy(c0).multiplyScalar(WORLD_SCALE);
+  core1Mesh.position.copy(c1).multiplyScalar(WORLD_SCALE);
+  core0Mesh.quaternion.copy(camera.quaternion);
+  core1Mesh.quaternion.copy(camera.quaternion);
+  const b0 = (0.38 + tidalProx * 0.22 + periFlash * 0.20) * (sc.m0.b / 1.0);
+  const b1 = (0.36 + tidalProx * 0.22 + periFlash * 0.20) * (sc.m1.b / 1.0);
+  core0Mesh.material.uniforms.uBoost.value = b0;
+  core1Mesh.material.uniforms.uBoost.value = b1;
+
+  // Dynamic cosmic audio modulation
+  if (AC) {
+    const ct = AC.currentTime;
+    const closeness = tidalProx;
+    padFilter.frequency.setTargetAtTime(200 + closeness * 620 + periFlash * 420 + 600 / Math.max(dist * 0.1, 1), ct, 0.25);
+    subGain.gain.setTargetAtTime(0.11 + closeness * 0.14 + periFlash * 0.08, ct, 0.3);
+    shimmerGain.gain.setTargetAtTime(0.008 + closeness * 0.24 + periFlash * 0.22, ct, 0.45);
+    shimmerFilter.frequency.setTargetAtTime(760 + closeness * 1150, ct, 0.35);
+    hissFilter.frequency.setTargetAtTime(320 + closeness * 1400, ct, 0.4);
+  }
+
+  // Render HDR scene + bloom + grade + sharp canvas HUD overlay
+  const fade = Math.min(realTime / (DEMO ? 0.4 : 1.15), 1);
+  gradePass.uniforms.uT.value = realTime;
+  gradePass.uniforms.uFade.value = fade * fade * (3 - 2 * fade);
+  composer.render();
+
+  if (hudDirty || realTime - lastHudDraw > 0.12 || realTime < 2.2 || (realTime > 7.3 && realTime < 9.6)) {
+    renderHud();
+  }
+  renderer.autoClear = false;
+  renderer.setRenderTarget(null);
+  renderer.render(hudScene, hudCam);
+
+  if (!window.__ready) window.__ready = true;
+
+  // Adaptive resolution scale (drops if GPU dips, climbs back slowly if headroom exists)
+  fAcc += dt; fN++;
+  if (fAcc > 1.5) {
+    const fps = fN / fAcc;
+    if (realTime > 3.2) {
+      if (fps < 45 && PR > 0.55) { PR = Math.max(0.55, PR * 0.8); resize(); }
+      else if (fps > 58 && PR < PRMAX && ups < 2) { PR = Math.min(PRMAX, PR * 1.15); ups++; resize(); }
+    }
+    fAcc = 0; fN = 0;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
