@@ -38,3 +38,10 @@ Final capture: `ok: true`, `58.4 fps`, zero errors/warnings, `26.0 KB` gzip (`70
 ## What to try next
 - Add a compound 2-lens telescope / microscope preset on the optical rail.
 - Add a polarisation filter pair (Malus's Law `I = I₀ cos²θ`) mode.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `81,000` B raw / **`29.2 KB` gz** (`29,850` B) · **`58.1 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Fixed Magnifying Glass (`u < f`) ray disappearance & virtual arrow alignment; added **`SAME SIZE`** (`u = 2f`), `F`/`2F`/`F'`/`2F'` labels, honest **`Power (D)`** slider (`1/f`); fixed photon speed (`v = c/n(λ)` inside glass, equal `c` in air); added **Air → Block** Snell toggle + live numeric substitution; Cauchy `(dispersion ×4 for clarity)` disclosure; realistic silica fibre (`n₁=1.52, n₂=1.45`) with entry Snell refraction, `NA`, `θa`, & `θc`.
+- **Graphics**: Replaced floating mid-air prism sheet with symmetric volumetric fan; raised Snell protractor & sectors to beam height (`SY`); calm translucent dashed virtual image; bench contact shadows.
+- **UI/UX & Mobile**: Fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px` mobile); added **`Pause` (`P`)**, **`0.25×` Slow-Mo**, & **Desktop Dock Collapse**; stopped unsolicited 3.2 s auto-pulses; preserved camera angle across mode switches; hover grab cursors; cancelled queued Mode 3 timeouts; fixed mute inversion; tightened portrait zoom (`ab <= 1.85`); `>= 40 CSS px` mobile buttons & `22px` thumbs; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

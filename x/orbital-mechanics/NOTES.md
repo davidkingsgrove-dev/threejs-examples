@@ -52,3 +52,10 @@ Final capture: `ok: true`, `58.8 fps`, zero console errors/warnings, `25.5 KB` g
 - Toggleable **Lagrange Points ($L_1\text{–}L_5$)** effective-potential contour overlay in the co-rotating frame of Aurelia or Chronos.
 - Interactive **Binary Star Mode** showing figure-8 and circumbinary Tatooine orbits inside a twin-funnel spacetime well.
 - Optional **Perihelion Precession (GR $1/r^4$ correction)** slider to visualize Mercury's relativistic rosette orbit for A-Level / undergraduate enrichment.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `86,743` B raw / **`28.2 KB` gz** (`28,852` B) · **`58.9 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Live **`KE + GPE = E_tot = const`** conservation bar (`MJ/kg`); added **`PARABOLA`** conic state (`0.985..1.02`) + `F = GMm/r²`, `v_circ`, `v_esc` formulae; lowered Chronos mass (`0.24 → 0.035 M☉`) so custom launches match analytical conic previews; Star Mass slider cleanly resets Kepler wedges & cancels active Hohmann transfers; phased Hohmann burn with live **`φ` Launch Window** angle & wedge.
+- **Graphics**: Live 3D **`v` (cyan)** & **`F_g` (coral)** arrows on tracked planet; thicker 3D cylinder plumbs for HiDPI clarity; decluttered orbital labels.
+- **UI/UX & Mobile**: Fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px`); **restored Kepler's 3rd Law (`T²/a³` + `log T vs log a`) on mobile**; tightened portrait `aspectBoost` (`<= 2.42`) & mobile dock labels; touch preview badge offset above thumb; `1–4` planet focus keys & **Desktop Dock Collapse** (`max-width: 1320px` compact media query so `#deskToggle` fits inside `1280px` with zero clipping); fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

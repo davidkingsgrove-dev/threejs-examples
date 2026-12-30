@@ -57,3 +57,10 @@ Final capture: `ok: true`, `58.9 fps`, zero console errors/warnings, `22.5 KB` g
 - Interactive wave-probe cursor readout (hover anywhere in the tank to inspect live path difference $\Delta r = r_2 - r_1$ in multiples of $\lambda$ and instantaneous oscillation graph).
 - Draw-your-own barrier / prism / concave-mirror sketch tool directly onto the ripple tank floor.
 - Supersonic Mach cone preset ($v_s / c > 1.0$) in Doppler mode with live Mach angle $\sin\theta = c / v_s$ overlay.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `84,035` B raw / **`26.5 KB` gz** (`27,174` B) · **`58.3 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Replaced static hardcoded `m` ticks with dynamic hyperbolic order markers; relabelled X-axis **`-20 cm … +20 cm`**; live **`w = λD/s`** (`D = 21.2 cm`); widened Single-Slit default so dark minima (`a sin θ = mλ`) appear on load; removed fake refraction focus floors & highlighted `f₁ = f₂`, `v ↓`, `λ ↓`; upgraded Doppler HUD to a **live stationary receiver waveform oscilloscope** + buoy; interactive **Path-Difference Probe** (`Δr = |r₂ - r₁|`, `Δφ`).
+- **Graphics**: Aligned projection screen sampling plane closer to mesh; toggleable **Nodal/Antinodal Hyperbola Overlay** (`H`); stopped empty-tank noise auto-scaling on `I(x)`.
+- **UI/UX & Mobile**: Fixed `390px` `.mob-top` overflow via crisp `2×3` grid (`>= 40 CSS px`); fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px`); raised mode warm-up (`120 → 360`); added **`0.25×` Slow-Mo**, full **`Reset`**, slit-overlap guard, **`Ripple/Probe/Orbit`** tool toggle + 2-finger midpoint orbit (`d > 4`), **Desktop Dock Collapse**; fixed mute inversion; throttled GPU readback to every 6 frames; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

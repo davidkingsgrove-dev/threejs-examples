@@ -64,3 +64,9 @@ Final capture: `ok: true`, `58.6 fps`, zero console errors/warnings, `26.4 KB` g
 - Interactive electronegativity / bond-polarity inspector (Paulings $\Delta\chi$ live slider showing partial $\delta^+ / \delta^-$ charge colour gradients across bonds).
 - Lone-pair count sandbox builder (click `+Bond` / `+Lone Pair` up to steric number 6 to discover seesaw `SF₄`, T-shaped `ClF₃`, and square planar `XeF₄` geometries).
 - Infrared vibrational modes viewer (toggle symmetric stretch, asymmetric stretch, and scissoring bend animations on H₂O and CO₂).
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `90,730` B raw / **`29.4 KB` gz** (`30,102` B) · **`58.8 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Fixed nonsensical `DIPOLE` string bug (mode-branched `NET DIPOLE` / `BONDING & PROPERTIES` / `H-BOND NETWORK`); replaced `SF₆` `sp³d²` with **`Expanded Octet (6 BP)`**; clarified **`0 LP (central)`**; added Pauling **`Δχ`** + individual 3D **`δ⁺→δ⁻` bond polarity arrows**; rebuilt Phase Mode on a genuine **Bernal-Fowler Ice Ih hexagonal lattice** with continuous geometric `O···O` distance + `O–H···O` angle H-bonds (no step-function cutoffs!); enabled 3D dipole & LP repulsion arcs by default in interactive mode.
+- **UI/UX & Mobile**: Added always-visible `#subRow` with **`Diamond | Graphite`** and **`Ice 150 K | Liquid 298 K | Steam 500 K`** presets (`0–600 K` slider doubling liquid window); draggable **Lone Pairs**; **`Pause` (`P`)** & **Desktop Dock Collapse**; fixed `390px` text overflow (`maxWidth`), clamped 3D callouts inside `[10, cw-10]`, **restored mobile Thermal / VSEPR gauge**; CSS-pixel `sc` (`hudTex.dispose()`, `>= 10 CSS px`, `>= 40 CSS px` mobile buttons, `22px` thumbs); fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

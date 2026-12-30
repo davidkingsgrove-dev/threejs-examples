@@ -60,3 +60,9 @@
 ## What to Try Next
 - Add an optional **Heat Exchanger & Steam Turbine** cutaway side-loop showing primary coolant transferring thermal MW into a spinning secondary turbine generator.
 - Add **Delayed Neutron Precursor** mode (~0.7% delayed emissions) with a slow-motion time-scale toggle (`0.25×` / `1×`) so A-Level students can study why prompt criticality vs delayed criticality makes real reactors controllable.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `87,320` B raw / **`29.3 KB` gz** (`30,034` B) · **`59.3 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Fixed nucleon conservation error with stacked colour-coded notation **`²³⁵₉₂U + ¹₀n → ²³⁶₉₂U* → ¹⁴¹₅₆Ba + ⁹²₃₆Kr + 3 ¹₀n + γ (~200 MeV)`**, `E = Δmc²`, `Fast ~2 MeV → Thermal ~0.025 eV`, `k` regime key & live **delayed neutron (`~0.65%`)** queue; drained/voided moderating water when Moderator is OFF; pure sapphire-only Cherenkov scaling cleanly to `0` at SCRAM (meltdown heat moved onto fuel rods & top alarm beacon!); removed mid-air thermalization; weighted empirical `k` at `62%`; added **`4% LEU` (Power Plant)** vs **`20% Core`** presets; fixed injector port spawn radius.
+- **UI/UX & Mobile**: Fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px`); **restored Fission Equation & Colour Legend on mobile**; pushed mobile labels cleanly below cards & lifted title/event banner clear of CRDM shafts; added **`Pause` (`P`)**, **`0.2×` Slow-Mo (`T`)**, **Desktop Dock Collapse**, `<kbd>` badges, 3-neutron **`Reload (R)`**; fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; `>= 42 CSS px` mobile buttons & `22px` thumbs; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

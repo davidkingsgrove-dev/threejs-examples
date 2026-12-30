@@ -63,3 +63,10 @@ Final capture: `ok: true`, `58.2 fps`, zero console errors/warnings, `25.1 KB` g
 - Interactive 3D vector-field slice plane slider (drag the equipotential/iso-flux plane vertically along `Y` to inspect 3D equipotential shells and coil cross-sections).
 - Live 3D Fleming's Left-Hand Rule / Right-Hand Grip Rule animated hand-glyph helper toggle for GCSE revision.
 - Editable charge magnitude slider (`-3q` to `+3q`) and quadrupole / Faraday cage presets for A-Level extension work.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `86,648` B raw / **`27.6 KB` gz** (`28,238` B) · **`58.3 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Fixed `"Iron-Filing Dipoles"` misconception (`E-Field Test Dipoles (Dielectric)` vs `Iron Filings (B-Field)`); unified SI physical model with clickable **`p⁺ / e⁻ / α²⁺`** selector (`F = q(E + v×B)`, `r = mv/qB`, `E = ΔV/d` numerically consistent); set Helmholtz coil spacing **`d = R`** (`x = ±R/2`); replaced fake `evalFlux` with exact Biot–Savart `Iso-|B| Map` & tuned Cyclotron RF to `f_c = qB/2πm`; numeric **`+10 kV / 0 V / -10 kV`** equipotential tags; added emerald/cyan 3D **`B`** arrow completing the **Fleming's Left-Hand Rule (`v, B, F`)** triad.
+- **Graphics**: Fixed identical pale-grey legend dots (`● v` white, `● B` emerald, `● F` magenta); toned down right Helmholtz coil glare.
+- **UI/UX & Mobile**: Fixed catastrophic `mob = w < 640` DPR bug (3 CSS px → `>= 10 CSS px`, `hudTex.dispose()`); added **`Pause` (`P`)**, **`0.25×` Slow-Mo**, **Desktop Dock Collapse**, inactive slider dimming, and **`Orbit / +q / −q` + `Undo`**; fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; `>= 40 CSS px` mobile buttons & `22px` thumbs; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.
