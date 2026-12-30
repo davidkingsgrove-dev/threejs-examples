@@ -18,15 +18,15 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 5 | neon-city-drive | Neon Infinite City Drive | Endless instanced cyberpunk city, shader-lit windows, fog, bloom; drive/hover | S–M | shipped (2026-12-30) |
 | 6 | pulsar | ☄ Pulsar / Magnetar | Spinning neutron star, dipole magnetic field lines, sweeping lighthouse beams, pulse clicks sonified in sync; spin-up/glitch & magnetar flare on click | S | wip (2026-12-30, main chat) |
 | 7 | tiny-planet | Tiny Planet Walker | Spherical gravity walker, light stars to form constellations | S–M | shipped (2026-12-30) |
-| 8 | sun-surface | ☄ Living Star | Close-up star: granulation convection shader, limb darkening, prominence loops along magnetic arcs, click to trigger a flare + coronal mass ejection | M | wip (2026-12-30, main chat) |
+| 8 | sun-surface | ☄ Living Star | Close-up star: granulation convection shader, limb darkening, prominence loops along magnetic arcs, click to trigger a flare + coronal mass ejection | M | shipped (2026-12-30) |
 | 9 | cymatics | Cymatics Plate | Particles settle to Chladni nodal lines; frequency slider / mic | S | shipped (2026-12-30) |
 | 10 | galaxy-collision | ☄ Galaxy Collision | GPU restricted N-body (Toomre-style): two spiral galaxies merge with tidal tails/bridges; drag to aim the second galaxy, time scrub | M | shipped (2026-12-30) |
 | 11 | voxel-wrecker | Voxel Wrecker | Instanced voxel building, wrecking ball/rockets, debris + falling chunks | M | shipped (2026-12-30) |
-| 12 | gas-giant | ☄ Gas Giant | Jupiter-like flow-advected bands, Great-Red-Spot vortex, particle-shaded rings casting shadows, transiting moons; fly-by camera | M | wip (2026-12-30, main chat) |
+| 12 | gas-giant | ☄ Gas Giant | Jupiter-like flow-advected bands, Great-Red-Spot vortex, particle-shaded rings casting shadows, transiting moons; fly-by camera | M | shipped (2026-12-30) |
 | 13 | seed-planet | Seed Planet Generator | Seeded noise planet, biomes, atmosphere rim, moons | M | shipped (2026-12-30) |
-| 14 | supernova | ☄ Supernova | Star core collapse → flash → volumetric expanding shock shell → Crab-like filament remnant; click to detonate, scrub time | M | wip (2026-12-30, main chat) |
+| 14 | supernova | ☄ Supernova | Star core collapse → flash → volumetric expanding shock shell → Crab-like filament remnant; click to detonate, scrub time | M | shipped (2026-12-30) |
 | 15 | grass-field | Grass Field | 100k instanced blades, vertex-shader wind, bend around cursor/player | S–M | shipped (2026-12-30) |
-| 16 | nebula-flight | ☄ Nebula Fly-through | Raymarched emission + dust clouds (Pillars-of-Creation palette), embedded young stars, free-fly camera | M | wip (2026-12-30, main chat) |
+| 16 | nebula-flight | ☄ Nebula Fly-through | Raymarched emission + dust clouds (Pillars-of-Creation palette), embedded young stars, free-fly camera | M | shipped (2026-12-30) |
 | 17 | flight-sim | Vibe Flight Sim | Arcade flight model, procedural terrain/clouds, HUD, rings | M | shipped (2026-12-30) |
 | 18 | comet | ☄ Comet | Keplerian orbit speeding up at perihelion; ion tail anti-sunward + curved dust tail, coma glow, outgassing jets; drag to set orbit | S | wip (2026-12-30, main chat) |
 | 19 | ocean-boat | Gerstner Ocean + Boat | Sum-of-Gerstner waves, buoyant boat, foam, storm slider | M | shipped (2026-12-30) |
