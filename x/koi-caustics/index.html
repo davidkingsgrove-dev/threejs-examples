@@ -1,0 +1,2008 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Koi &amp; Caustics Sanctuary</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--sab:env(safe-area-inset-bottom,0px);--sat:env(safe-area-inset-top,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:#0a1416;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:pointer}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// ---------- Seeded PRNG & Helpers ----------
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let autoDemo = DEMO;
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 108;
+let rng = seedVal | 0;
+const rand = () => {
+  rng = (rng + 0x6D2B79F5) | 0;
+  let t = Math.imul(rng ^ (rng >>> 15), 1 | rng);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const V3 = THREE.Vector3;
+
+// ---------- Renderer & Capability Probe ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+const PRMAX = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+let PR = PRMAX, ups = 0;
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+function canRenderRT(type) {
+  const gl = renderer.getContext();
+  const rt = new THREE.WebGLRenderTarget(4, 4, { type, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+  renderer.setRenderTarget(rt);
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  renderer.setRenderTarget(null);
+  rt.dispose();
+  return ok;
+}
+const simType = canRenderRT(THREE.FloatType) ? THREE.FloatType : THREE.HalfFloatType;
+
+// ---------- Lighting Moods (Morning Sun, Golden Dusk, Moonlit Lanterns) ----------
+const MOODS = [
+  {
+    name: 'MORNING SUN',
+    sunDir: new V3(0.42, 0.85, -0.32).normalize(),
+    sunCol: new THREE.Color(1.26, 1.18, 0.98),
+    skyZenith: new THREE.Color(0.20, 0.50, 0.82),
+    skyHorizon: new THREE.Color(0.68, 0.86, 0.94),
+    waterTint: new THREE.Color(0.025, 0.16, 0.17),
+    causticGain: 1.46,
+    ambient: 0.25,
+    lanternGlow: 0.0,
+    stoneTint: new THREE.Color(0.68, 0.67, 0.63),
+    fogCol: new THREE.Color(0.45, 0.65, 0.74),
+  },
+  {
+    name: 'GOLDEN DUSK',
+    sunDir: new V3(-0.56, 0.54, -0.62).normalize(),
+    sunCol: new THREE.Color(1.32, 0.72, 0.36),
+    skyZenith: new THREE.Color(0.11, 0.15, 0.34),
+    skyHorizon: new THREE.Color(0.88, 0.44, 0.24),
+    waterTint: new THREE.Color(0.04, 0.11, 0.15),
+    causticGain: 1.08,
+    ambient: 0.19,
+    lanternGlow: 0.72,
+    stoneTint: new THREE.Color(0.54, 0.46, 0.42),
+    fogCol: new THREE.Color(0.32, 0.22, 0.22),
+  },
+  {
+    name: 'MOONLIT LANTERNS',
+    sunDir: new V3(0.28, 0.80, 0.53).normalize(),
+    sunCol: new THREE.Color(0.32, 0.48, 0.82),
+    skyZenith: new THREE.Color(0.008, 0.018, 0.050),
+    skyHorizon: new THREE.Color(0.032, 0.068, 0.140),
+    waterTint: new THREE.Color(0.008, 0.035, 0.068),
+    causticGain: 0.68,
+    ambient: 0.08,
+    lanternGlow: 1.25,
+    stoneTint: new THREE.Color(0.18, 0.23, 0.30),
+    fogCol: new THREE.Color(0.015, 0.03, 0.07),
+  }
+];
+let moodIdx = 0;
+const curMood = {
+  sunDir: MOODS[0].sunDir.clone(),
+  sunCol: MOODS[0].sunCol.clone(),
+  skyZenith: MOODS[0].skyZenith.clone(),
+  skyHorizon: MOODS[0].skyHorizon.clone(),
+  waterTint: MOODS[0].waterTint.clone(),
+  causticGain: MOODS[0].causticGain,
+  ambient: MOODS[0].ambient,
+  lanternGlow: MOODS[0].lanternGlow,
+  stoneTint: MOODS[0].stoneTint.clone(),
+  fogCol: MOODS[0].fogCol.clone(),
+};
+
+// ---------- Pond Geometry Constants ----------
+const POND_SIZE = 16.0;      // Pond spans [-8, 8] in X & Z
+const POND_HALF = POND_SIZE * 0.5;
+const BED_DEPTH = -1.75;     // Riverbed center depth below y=0 water plane
+const SIM_RES = 256;
+
+// ---------- 1) GPGPU 2D Shallow-Water Wave Solver (Ping-Pong FBOs) ----------
+// RGBA: R = height h, G = vertical velocity v, B = normal.x, A = normal.z
+const waterRTOpts = { type: simType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping, depthBuffer: false };
+let waterA = new THREE.WebGLRenderTarget(SIM_RES, SIM_RES, waterRTOpts);
+let waterB = new THREE.WebGLRenderTarget(SIM_RES, SIM_RES, waterRTOpts);
+
+const MAX_DROPS = 12;
+const dropUniforms = [];
+for (let i = 0; i < MAX_DROPS; i++) dropUniforms.push(new THREE.Vector4(-9, -9, 0, 0)); // xy=uv, z=radius, w=strength
+const pendingDrops = [];
+function addRippleWorld(wx, wz, radius = 0.032, strength = 0.24) {
+  const u = (wx + POND_HALF) / POND_SIZE;
+  const v = (wz + POND_HALF) / POND_SIZE;
+  if (u < 0.04 || u > 0.96 || v < 0.04 || v > 0.96) return;
+  if (pendingDrops.length < MAX_DROPS) pendingDrops.push([u, v, radius, strength]);
+}
+
+const simScene = new THREE.Scene();
+const simCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const waveStepMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tWater: { value: null },
+    uTexel: { value: new THREE.Vector2(1 / SIM_RES, 1 / SIM_RES) },
+    uDrops: { value: dropUniforms },
+    uDropCount: { value: 0 },
+    uTime: { value: 0 },
+  },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tWater;
+    uniform vec2 uTexel;
+    uniform vec4 uDrops[${MAX_DROPS}];
+    uniform int uDropCount;
+    uniform float uTime;
+    varying vec2 vUv;
+    void main(){
+      vec4 cur = texture2D(tWater, vUv);
+      float h = cur.r;
+      float v = cur.g;
+      // 4-neighbor Laplacian wave equation
+      float hL = texture2D(tWater, vUv - vec2(uTexel.x, 0.0)).r;
+      float hR = texture2D(tWater, vUv + vec2(uTexel.x, 0.0)).r;
+      float hD = texture2D(tWater, vUv - vec2(0.0, uTexel.y)).r;
+      float hU = texture2D(tWater, vUv + vec2(0.0, uTexel.y)).r;
+      float avg = (hL + hR + hD + hU) * 0.25;
+      v += (avg - h) * 1.88;
+      v *= 0.986; // serene Zen damping
+      h += v;
+      h *= 0.996;
+
+      // Soft circular-oval stone bank absorption near rim
+      vec2 p = vUv * 2.0 - 1.0;
+      float edge = smoothstep(0.98, 0.86, max(abs(p.x), abs(p.y)));
+      h *= (0.85 + 0.15 * edge);
+      v *= (0.85 + 0.15 * edge);
+
+      // Inject interactive drops, Koi wakes, & rain
+      for (int i = 0; i < ${MAX_DROPS}; i++) {
+        if (i >= uDropCount) break;
+        vec4 dr = uDrops[i];
+        float d = length(vUv - dr.xy) / max(dr.z, 0.004);
+        if (d < 1.0) {
+          float s = 0.5 + 0.5 * cos(d * 3.14159265);
+          h += s * dr.w;
+        }
+      }
+      h = clamp(h, -1.6, 1.6);
+      v = clamp(v, -1.6, 1.6);
+
+      // Crisp wave slope normal stored in B, A (scaled so live ripples refract dramatically!)
+      float nx = (hL - hR) * 4.2;
+      float nz = (hD - hU) * 4.2;
+      gl_FragColor = vec4(h, v, nx, nz);
+    }
+  `
+});
+const simQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), waveStepMat);
+simScene.add(simQuad);
+
+// ---------- 2) Real Snell-Refracted Projected RGB Caustics FBO (512x512 High-Contrast Optical Jacobian!) ----------
+const CAUSTIC_RES = 512;
+const causticRT = new THREE.WebGLRenderTarget(CAUSTIC_RES, CAUSTIC_RES, {
+  type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false
+});
+const causticScene = new THREE.Scene();
+const causticCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const causticGeo = new THREE.PlaneGeometry(2, 2, 180, 180);
+const causticMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tWater: { value: null },
+    uSunDir: { value: curMood.sunDir.clone() },
+    uTime: { value: 0 },
+  },
+  vertexShader: `
+    uniform sampler2D tWater;
+    uniform vec3 uSunDir;
+    uniform float uTime;
+    varying vec3 vOldPos, vNewPos;
+    void main(){
+      vec2 wUv = position.xy * 0.5 + 0.5;
+      vec4 w = texture2D(tWater, wUv);
+      // Living multi-scale capillary sunlight wavelets + strong live GPGPU ripple slopes!
+      float mx = sin(wUv.x * 34.0 + uTime * 1.35) * cos(wUv.y * 28.0 - uTime * 1.05) * 0.11
+               + cos((wUv.x + wUv.y) * 44.0 - uTime * 1.75) * 0.085
+               + sin((wUv.x * 1.3 - wUv.y) * 56.0 + uTime * 2.05) * 0.045;
+      float mz = cos(wUv.x * 30.0 - uTime * 1.15) * sin(wUv.y * 36.0 + uTime * 1.45) * 0.11
+               - sin((wUv.x - wUv.y) * 42.0 + uTime * 1.65) * 0.085
+               + cos((wUv.x + wUv.y * 1.2) * 52.0 - uTime * 1.85) * 0.045;
+      vec3 N = normalize(vec3(w.b * 0.92 + mx, 1.0, w.a * 0.92 + mz));
+      vec3 L = normalize(uSunDir);
+      vec3 refracted = refract(-L, N, 0.75);
+      vec3 baseRefr = refract(-L, vec3(0.0, 1.0, 0.0), 0.75);
+
+      float depth = 0.28;
+      vec3 surf = vec3(position.x, 0.0, position.y);
+      vec3 oldP = surf + baseRefr * (-depth / min(baseRefr.y, -0.18));
+      vec3 newP = surf + refracted * (-depth / min(refracted.y, -0.18));
+      vOldPos = oldP;
+      vNewPos = newP;
+      gl_Position = vec4(newP.x, newP.z, 0.0, 1.0);
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    varying vec3 vOldPos, vNewPos;
+    void main(){
+      // True optical Jacobian area ratio: light rays converging on focal caustics spike bright, diverging troughs stay dark!
+      float oldArea = length(dFdx(vOldPos)) * length(dFdy(vOldPos));
+      float newArea = length(dFdx(vNewPos)) * length(dFdy(vNewPos));
+      float flux = clamp(oldArea / max(newArea, 1e-6), 0.0, 9.0);
+      // High-contrast crisp sunlit caustic web filaments (zero flat grey floor!)
+      float web = pow(max(flux - 0.86, 0.0), 1.65) * 0.95;
+      gl_FragColor = vec4(web, web, web, 1.0);
+    }
+  `,
+  side: THREE.DoubleSide,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  depthTest: false,
+});
+causticScene.add(new THREE.Mesh(causticGeo, causticMat));
+
+// ---------- Scenes & Two-Pass Refractive Render Pipeline ----------
+// underwaterScene -> renders into underwaterRT (riverbed + sunken stepping stones + Koi shadows + Koi fish)
+// mainScene -> renders stone basin rim + refractive water surface (sampling underwaterRT!) + lily pads, lotuses, lanterns, petals
+const underwaterScene = new THREE.Scene();
+const mainScene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.2, 160);
+
+let underwaterRT = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(innerWidth * PR)), Math.max(1, Math.floor(innerHeight * PR)), {
+  type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter
+});
+let composerRT = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(innerWidth * PR)), Math.max(1, Math.floor(innerHeight * PR)), {
+  type: THREE.HalfFloatType
+});
+const composer = new EffectComposer(renderer, composerRT);
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(mainScene, camera));
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.19, 0.0, 1.12);
+bloomPass.bloomFactors = [1.0, 0.48, 0.18, 0.05, 0.01];
+composer.addPass(bloomPass);
+
+const GradeShader = {
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime, uFade;
+    varying vec2 vUv;
+    float hash12(vec2 p){vec3 p3=fract(vec3(p.xyx)*0.1031);p3+=dot(p3,p3.yzx+33.33);return fract((p3.x+p3.y)*p3.z);}
+    void main(){
+      vec3 c = max(texture2D(tDiffuse, vUv).rgb, vec3(0.0));
+      float m = max(max(c.r, c.g), c.b);
+      float tm = (1.18 * m) / (1.0 + 0.65 * m);
+      c = m > 1e-5 ? c * (tm / m) : c;
+      float whiteMix = smoothstep(1.45, 4.0, m) * 0.36;
+      c = mix(c, vec3(tm), whiteMix);
+      c = clamp(c, 0.0, 1.0);
+      vec3 sc = c * c * (3.0 - 2.0 * c);
+      c = mix(c, sc, 0.14);
+      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c = mix(vec3(lum), c, 1.12);
+      vec2 d = vUv - 0.5;
+      c *= clamp(1.0 - dot(d, d) * 0.36, 0.58, 1.0);
+      float g = (hash12(gl_FragCoord.xy + fract(uTime) * 141.7) - 0.5) * (0.002 + 0.014 * sqrt(max(lum, 0.0)));
+      c = clamp(c + g, 0.0, 1.0) * uFade;
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `
+};
+const gradePass = new ShaderPass(GradeShader);
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- Shared Lantern Positions (4 glowing floating Zen paper lanterns!) ----------
+const LANTERN_N = 4;
+const lanternPosUniform = [];
+for (let i = 0; i < LANTERN_N; i++) lanternPosUniform.push(new V3());
+
+// ---------- Koi & Floating Lily-Pad Shadow Uniform Arrays ----------
+const KOI_N = 11;
+const koiShadowUniforms = []; // xyz = world pos, w = heading yaw
+for (let i = 0; i < KOI_N; i++) koiShadowUniforms.push(new THREE.Vector4(0, -1, 0, 0));
+const PAD_N = 12;
+const padShadowUniforms = []; // xy = xz pos, z = radius
+for (let i = 0; i < PAD_N; i++) padShadowUniforms.push(new V3(99, 99, 0.8));
+
+// ---------- 3) Underwater Riverbed (Procedural Smooth River Pebbles + RGB Caustics + Koi Drop Shadows!) ----------
+function bedHeight(x, z) {
+  const rx = Math.abs(x) / POND_HALF, rz = Math.abs(z) / POND_HALF;
+  const edge = Math.pow(Math.max(rx, rz), 3.2);
+  const bump = Math.sin(x * 0.55) * Math.cos(z * 0.48) * 0.12 + Math.cos((x + z) * 0.8) * 0.06;
+  return BED_DEPTH * (1.0 - 0.68 * clamp(edge, 0, 1)) + bump;
+}
+
+const bedGeo = new THREE.PlaneGeometry(POND_SIZE + 0.4, POND_SIZE + 0.4, 72, 72);
+bedGeo.rotateX(-Math.PI / 2);
+{
+  const p = bedGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setY(i, bedHeight(p.getX(i), p.getZ(i)));
+  bedGeo.computeVertexNormals();
+}
+const bedMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tCaustic: { value: causticRT.texture },
+    uSunDir: { value: curMood.sunDir },
+    uSunCol: { value: curMood.sunCol },
+    uAmbient: { value: curMood.ambient },
+    uCausticGain: { value: curMood.causticGain },
+    uWaterTint: { value: curMood.waterTint },
+    uLanterns: { value: lanternPosUniform },
+    uLanternGlow: { value: curMood.lanternGlow },
+    uKoiShad: { value: koiShadowUniforms },
+    uPadShad: { value: padShadowUniforms },
+  },
+  vertexShader: `
+    varying vec3 vWorld, vNorm;
+    void main(){
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorld = wp.xyz;
+      vNorm = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tCaustic;
+    uniform vec3 uSunDir, uSunCol, uWaterTint;
+    uniform float uAmbient, uCausticGain, uLanternGlow;
+    uniform vec3 uLanterns[${LANTERN_N}];
+    uniform vec4 uKoiShad[${KOI_N}];
+    uniform vec3 uPadShad[${PAD_N}];
+    varying vec3 vWorld, vNorm;
+
+    vec2 hash2(vec2 p){
+      p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+      return fract(sin(p) * 43758.5453);
+    }
+
+    // Procedural smooth rounded Voronoi river pebbles + fine sand mortar!
+    void samplePebbles(vec2 p, out vec3 col, out vec3 pNorm) {
+      vec2 i = floor(p), f = fract(p);
+      float md = 8.0, md2 = 8.0;
+      vec2 bestId = vec2(0.0), bestOff = vec2(0.0);
+      for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+          vec2 nb = vec2(float(x), float(y));
+          vec2 rnd = hash2(i + nb);
+          vec2 pt = nb + 0.16 + 0.68 * rnd - f;
+          float d = dot(pt, pt);
+          if (d < md) { md2 = md; md = d; bestId = i + nb; bestOff = pt; }
+          else if (d < md2) { md2 = d; }
+        }
+      }
+      float d1 = sqrt(md), d2 = sqrt(md2);
+      float edge = smoothstep(0.02, 0.16, d2 - d1);
+      vec2 r = hash2(bestId + 19.3);
+      // Rich wet Kyoto river stone palette: deep basalt slate, warm river ochre, jade granite, quartz
+      vec3 c1 = vec3(0.20, 0.23, 0.23);
+      vec3 c2 = vec3(0.35, 0.29, 0.22);
+      vec3 c3 = vec3(0.15, 0.20, 0.22);
+      vec3 c4 = vec3(0.42, 0.39, 0.33);
+      vec3 stone = r.x < 0.34 ? c1 : (r.x < 0.64 ? c2 : (r.x < 0.85 ? c3 : c4));
+      stone *= 0.78 + 0.38 * r.y;
+      vec3 sand = vec3(0.09, 0.10, 0.09);
+      col = mix(sand, stone, edge);
+      vec2 tilt = -bestOff * edge * 1.55;
+      pNorm = normalize(vec3(tilt.x, 1.0, tilt.y));
+    }
+
+    void main(){
+      vec3 pCol1, pN1, pCol2, pN2;
+      samplePebbles(vWorld.xz * 1.65, pCol1, pN1);
+      samplePebbles(vWorld.xz * 3.4 + 4.7, pCol2, pN2);
+      vec3 albedo = mix(pCol1, pCol2, 0.34);
+      vec3 N = normalize(vNorm + (pN1 * 0.65 + pN2 * 0.35 - vec3(0.0, 1.0, 0.0)) * 0.45);
+
+      // Subtle mossy emerald stone edge near basin walls
+      float bankM = smoothstep(5.2, 7.8, max(abs(vWorld.x), abs(vWorld.z)));
+      albedo = mix(albedo, vec3(0.09, 0.20, 0.12), bankM * 0.58);
+
+      // Crisp 3-lobe Koi shadows + soft floating Lily-Pad shadows projected onto the sunlit riverbed!
+      float shad = 1.0;
+      vec3 L = normalize(uSunDir);
+      for (int i = 0; i < ${KOI_N}; i++) {
+        vec4 ks = uKoiShad[i];
+        float dy = max(ks.y - vWorld.y, 0.08);
+        vec2 proj = ks.xz - L.xz * (dy / max(L.y, 0.25));
+        vec2 d = vWorld.xz - proj;
+        float ca = cos(ks.w), sa = sin(ks.w);
+        vec2 loc = vec2(d.x * ca + d.y * sa, -d.x * sa + d.y * ca);
+        float headD = length(vec2((loc.x + 0.18) * 1.3, loc.y * 3.2));
+        float tailD = length(vec2((loc.x + 0.85) * 1.0, loc.y * 4.4));
+        float ell = min(headD, tailD);
+        shad *= mix(0.24, 1.0, smoothstep(0.28, 0.82, ell));
+      }
+      for (int i = 0; i < ${PAD_N}; i++) {
+        vec3 ps = uPadShad[i];
+        float dy = max(-vWorld.y, 0.15);
+        vec2 proj = ps.xy - L.xz * (dy / max(L.y, 0.30));
+        float d = length(vWorld.xz - proj) / max(ps.z, 0.2);
+        shad *= mix(0.32, 1.0, smoothstep(0.72, 1.24, d));
+      }
+
+      // Sample REAL Snell-refracted RGB Chromatic Caustics from 512x512 causticRT (delicate crystal-glass dispersion!)
+      vec2 cUv = (vWorld.xz + ${POND_HALF.toFixed(1)}) / ${POND_SIZE.toFixed(1)};
+      vec2 disp = L.xz * 0.0036;
+      float cR = texture2D(tCaustic, cUv + disp).r;
+      float cG = texture2D(tCaustic, cUv).r;
+      float cB = texture2D(tCaustic, cUv - disp).r;
+      vec3 rawCaust = vec3(cR * 1.06, cG * 1.00, cB * 1.09);
+      rawCaust = rawCaust / (1.0 + rawCaust * 0.32); // soft photographic highlight roll-off!
+      vec3 caustics = rawCaust * uSunCol * uCausticGain * shad;
+
+      float ndl = max(dot(N, L), 0.0);
+      vec3 lit = albedo * (uAmbient * vec3(0.65, 0.88, 0.94) + uSunCol * ndl * 0.56 * shad)
+               + (albedo * 0.72 + vec3(0.08, 0.15, 0.16)) * caustics * (0.45 + 0.55 * ndl) * 1.55;
+
+      // Warm underwater candlelight glow from floating paper lanterns at dusk/moonlight!
+      if (uLanternGlow > 0.01) {
+        for (int i = 0; i < ${LANTERN_N}; i++) {
+          float ld = length(vWorld - uLanterns[i]);
+          lit += albedo * vec3(1.0, 0.56, 0.18) * (uLanternGlow * 1.65) / (0.65 + ld * ld * 0.36);
+        }
+      }
+
+      // Physical Beer-Lambert crystal emerald-teal water depth absorption
+      float depth = max(-vWorld.y, 0.0);
+      vec3 trans = exp(-depth * vec3(0.42, 0.16, 0.12));
+      vec3 col = mix(uWaterTint, lit, trans);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+underwaterScene.add(new THREE.Mesh(bedGeo, bedMat));
+
+// Smooth water-worn indexed SphereGeometry river boulders (ZERO flat-shaded triangle facets!)
+const boulderGeo = new THREE.SphereGeometry(1.0, 26, 18);
+{
+  const p = boulderGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const n = 1.0 + 0.11 * Math.sin(x * 2.8 + y * 2.1) * Math.cos(z * 2.5) + 0.06 * Math.cos(x * 4.5 - z * 3.8);
+    p.setXYZ(i, x * n * 1.24, y * n * 0.56, z * n * 1.04);
+  }
+  boulderGeo.computeVertexNormals();
+}
+// Dedicated smooth mossy wet submerged river-rock material receiving live RGB caustics!
+const subRockMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tCaustic: { value: causticRT.texture },
+    uSunDir: { value: curMood.sunDir }, uSunCol: { value: curMood.sunCol },
+    uAmbient: { value: curMood.ambient }, uCausticGain: { value: curMood.causticGain },
+    uWaterTint: { value: curMood.waterTint }, uLanterns: { value: lanternPosUniform }, uLanternGlow: { value: curMood.lanternGlow }
+  },
+  vertexShader: `varying vec3 vWorld, vNorm;void main(){vec4 wp=modelMatrix*vec4(position,1.);vWorld=wp.xyz;vNorm=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*wp;}`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tCaustic; uniform vec3 uSunDir, uSunCol, uWaterTint;
+    uniform float uAmbient, uCausticGain, uLanternGlow; uniform vec3 uLanterns[${LANTERN_N}];
+    varying vec3 vWorld, vNorm;
+    float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+    void main(){
+      vec3 N = normalize(vNorm); vec3 L = normalize(uSunDir);
+      float g = noise(vWorld.xz * 3.8 + vWorld.y * 2.0) * 0.6 + noise(vWorld.xz * 9.5) * 0.4;
+      float moss = smoothstep(0.42, 0.78, noise(vWorld.xz * 1.9 + 3.1)) * smoothstep(0.35, 0.85, N.y);
+      vec3 albedo = mix(vec3(0.14, 0.17, 0.18), vec3(0.28, 0.27, 0.25), g);
+      albedo = mix(albedo, vec3(0.12, 0.26, 0.14), moss * 0.68);
+      vec2 cUv = (vWorld.xz + ${POND_HALF.toFixed(1)}) / ${POND_SIZE.toFixed(1)};
+      vec2 disp = L.xz * 0.0036;
+      vec3 rawC = vec3(texture2D(tCaustic, cUv + disp).r * 1.06, texture2D(tCaustic, cUv).r, texture2D(tCaustic, cUv - disp).r * 1.09);
+      rawC = rawC / (1.0 + rawC * 0.32);
+      vec3 caust = rawC * uSunCol * uCausticGain;
+      float ndl = max(dot(N, L), 0.0);
+      vec3 lit = albedo * (uAmbient * vec3(0.65, 0.88, 0.94) + uSunCol * ndl * 0.56) + (albedo * 0.8 + vec3(0.08, 0.14, 0.15)) * caust * (0.35 + 0.65 * ndl) * 1.5;
+      if (uLanternGlow > 0.01) {
+        for (int i = 0; i < ${LANTERN_N}; i++) {
+          float ld = length(vWorld - uLanterns[i]);
+          lit += albedo * vec3(1.0, 0.56, 0.18) * (uLanternGlow * 1.65) / (0.65 + ld * ld * 0.36);
+        }
+      }
+      float depth = max(-vWorld.y, 0.0);
+      vec3 col = mix(uWaterTint, lit, exp(-depth * vec3(0.42, 0.16, 0.12)));
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const sunkenRockPositions = [
+  [-4.4, -3.6, 1.15], [4.6, 3.4, 1.28], [-5.2, 4.1, 0.92], [5.1, -4.2, 1.05], [0.6, -5.2, 0.85]
+];
+for (const [rx, rz, sc] of sunkenRockPositions) {
+  const m = new THREE.Mesh(boulderGeo, subRockMat);
+  m.position.set(rx, bedHeight(rx, rz) + sc * 0.18, rz);
+  m.scale.setScalar(sc);
+  m.rotation.y = rand() * Math.PI * 2;
+  underwaterScene.add(m);
+}
+
+// ---------- 4) Procedural Sculpted Spine-Kinematic Nishikigoi Koi Fish! ----------
+// Builds a graceful fusiform Koi body + translucent pectoral fins + high dorsal fin + sweeping forked tail fin!
+function buildKoiGeo() {
+  const pos = [], norm = [], uvs = [], part = [], idx = [];
+  let vOff = 0;
+
+  // A) Sculpted Plump Koi Torpedo Body (u in [0..0.76], nose=0, tail-base=0.76)
+  const segU = 22, segV = 16;
+  for (let iu = 0; iu <= segU; iu++) {
+    const f = iu / segU;
+    const u = f * 0.76;
+    // Closed snout -> plump shoulder at f=0.28 -> slender caudal peduncle
+    const envW = f < 0.01 ? 0.002 : Math.sin(Math.pow(f, 0.62) * Math.PI * 0.96) * (1.0 - 0.38 * f) * 0.21;
+    const envH = f < 0.01 ? 0.002 : Math.sin(Math.pow(f, 0.58) * Math.PI * 0.96) * (1.0 - 0.22 * f) * 0.25;
+    for (let iv = 0; iv <= segV; iv++) {
+      const a = (iv / segV) * Math.PI * 2;
+      const cx = Math.cos(a), cy = Math.sin(a);
+      pos.push(cx * envW, cy * envH, u);
+      const nl = Math.hypot(cx / Math.max(envW, 0.02), cy / Math.max(envH, 0.02), 0.2) || 1;
+      norm.push((cx / Math.max(envW, 0.02)) / nl, (cy / Math.max(envH, 0.02)) / nl, -0.2 / nl);
+      uvs.push(u, a / (Math.PI * 2));
+      part.push(0.0); // body
+    }
+  }
+  const st = segV + 1;
+  for (let iu = 0; iu < segU; iu++) {
+    for (let iv = 0; iv < segV; iv++) {
+      const a = vOff + iu * st + iv, b = a + 1, c = a + st, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  vOff += (segU + 1) * (segV + 1);
+
+  // B) Sweeping Forked Caudal Tail Fin (u in [0.72..1.0])
+  const tU = 8, tV = 8;
+  for (let iu = 0; iu <= tU; iu++) {
+    const f = iu / tU;
+    const u = 0.72 + f * 0.28;
+    const hSpan = 0.06 + Math.pow(f, 0.78) * 0.28;
+    for (let iv = 0; iv <= tV; iv++) {
+      const vf = (iv / tV) * 2 - 1; // -1..1
+      // Graceful forked V-notch at trailing tail edge!
+      const notch = (1.0 - Math.abs(vf)) * f * f * 0.095;
+      const x = Math.sin(f * Math.PI) * 0.012 * vf;
+      const y = vf * hSpan;
+      pos.push(x, y, u - notch);
+      norm.push(1, 0, 0);
+      uvs.push(u, vf * 0.5 + 0.5);
+      part.push(1.0); // translucent silky fin
+    }
+  }
+  for (let iu = 0; iu < tU; iu++) {
+    for (let iv = 0; iv < tV; iv++) {
+      const a = vOff + iu * (tV + 1) + iv, b = a + 1, c = a + (tV + 1), d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  vOff += (tU + 1) * (tV + 1);
+
+  // C) Pair of Broad Fan-Shaped Pectoral Fins (u in [0.20..0.44])
+  for (const side of [-1, 1]) {
+    const pU = 6, pV = 5;
+    for (let iu = 0; iu <= pU; iu++) {
+      const f = iu / pU;
+      for (let iv = 0; iv <= pV; iv++) {
+        const g = iv / pV; // 0=body attach, 1=outer silky fan tip
+        const span = 0.09 + g * 0.34 * Math.sin(Math.pow(f, 0.75) * Math.PI * 0.92 + 0.12);
+        const u = 0.20 + f * 0.18 + g * 0.11;
+        const x = side * span;
+        const y = -0.07 - g * 0.05 + Math.sin(f * Math.PI) * 0.02;
+        pos.push(x, y, u);
+        norm.push(0, 1, 0);
+        uvs.push(u, g);
+        part.push(2.0); // pectoral fan fin
+      }
+    }
+    for (let iu = 0; iu < pU; iu++) {
+      for (let iv = 0; iv < pV; iv++) {
+        const a = vOff + iu * (pV + 1) + iv, b = a + 1, c = a + (pV + 1), d = c + 1;
+        if (side > 0) idx.push(a, c, b, b, c, d);
+        else idx.push(a, b, c, b, d, c);
+      }
+    }
+    vOff += (pU + 1) * (pV + 1);
+  }
+
+  // D) Flowing Dorsal Fin Crest (u in [0.30..0.64])
+  const dU = 8;
+  for (let iu = 0; iu <= dU; iu++) {
+    const f = iu / dU;
+    const u = 0.30 + f * 0.34;
+    const baseH = 0.15 * Math.sin(Math.pow(u / 0.76, 0.58) * Math.PI);
+    const finH = Math.sin(Math.pow(f, 0.7) * Math.PI) * 0.14;
+    pos.push(0, baseH, u, 0, baseH + finH, u + 0.04);
+    norm.push(1, 0, 0, 1, 0, 0);
+    uvs.push(u, 0, u, 1);
+    part.push(1.0, 1.0);
+  }
+  for (let iu = 0; iu < dU; iu++) {
+    const a = vOff + iu * 2, b = a + 1, c = a + 2, d = a + 3;
+    idx.push(a, c, b, b, c, d);
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setAttribute('aPart', new THREE.Float32BufferAttribute(part, 1));
+  g.setIndex(idx);
+  return g;
+}
+
+const KOI_GEO = buildKoiGeo();
+const KOI_SPINE_N = 9;
+
+const KOI_VERT = `
+  attribute float aPart;
+  uniform vec4 uSpine[${KOI_SPINE_N}]; // xyz = world spine node, w = bank roll
+  uniform float uScale, uSwimPhase;
+  varying vec3 vWorld, vNorm, vLocal;
+  varying vec2 vUv;
+  varying float vPart;
+
+  void sampleSpine(float t, out vec3 p, out vec3 tang, out float roll) {
+    float ft = clamp(t, 0.0, 0.999) * float(${KOI_SPINE_N - 1});
+    int i0 = int(floor(ft));
+    int i1 = min(i0 + 1, ${KOI_SPINE_N - 1});
+    int i2 = min(i1 + 1, ${KOI_SPINE_N - 1});
+    int im = max(i0 - 1, 0);
+    float f = fract(ft);
+    p = mix(uSpine[i0].xyz, uSpine[i1].xyz, f);
+    roll = mix(uSpine[i0].w, uSpine[i1].w, f);
+    vec3 t0 = uSpine[i1].xyz - uSpine[im].xyz;
+    vec3 t1 = uSpine[i2].xyz - uSpine[i0].xyz;
+    tang = normalize(mix(t0, t1, f) + vec3(0.0, 0.0, 1e-4));
+  }
+
+  void main(){
+    vUv = uv;
+    vPart = aPart;
+    vLocal = position;
+    float u = clamp(position.z, 0.0, 1.0);
+    vec3 sp, tang; float roll;
+    sampleSpine(u, sp, tang, roll);
+
+    vec3 upRef = vec3(0.0, 1.0, 0.0);
+    vec3 side = normalize(cross(upRef, tang));
+    vec3 up = normalize(cross(tang, side));
+    float cr = cos(roll), sr = sin(roll);
+    vec3 rSide = side * cr + up * sr;
+    vec3 rUp = -side * sr + up * cr;
+
+    vec3 loc = vec3(position.x * uScale, position.y * uScale, 0.0);
+    // Graceful travelling caudal tail wave + sculling pectoral fin flutter!
+    if (aPart > 1.5) {
+      float flap = sin(uSwimPhase * 0.85 - uv.y * 2.2) * 0.065 * uv.y * uScale;
+      loc.y += flap;
+    } else if (aPart > 0.5) {
+      float flutter = sin(uSwimPhase * 1.4 - u * 11.0) * 0.09 * smoothstep(0.65, 1.0, u) * uScale;
+      loc.x += flutter;
+    }
+
+    vec3 wp = sp + rSide * loc.x + rUp * loc.y;
+    vWorld = wp;
+    vNorm = normalize(rSide * normal.x + rUp * normal.y + tang * normal.z);
+    gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+  }
+`;
+
+const KOI_FRAG = `
+  precision highp float;
+  uniform sampler2D tCaustic;
+  uniform vec3 uBaseCol, uPatchCol, uInkCol, uSunDir, uSunCol, uWaterTint;
+  uniform float uSeed, uVariety, uAmbient, uCausticGain, uLanternGlow;
+  uniform vec3 uLanterns[${LANTERN_N}];
+  varying vec3 vWorld, vNorm, vLocal;
+  varying vec2 vUv;
+  varying float vPart;
+
+  float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+  float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+  float fbm(vec2 p){return noise(p)*0.58 + noise(p*2.15 + 3.1)*0.29 + noise(p*4.3 - 1.7)*0.13;}
+
+  void main(){
+    vec3 N = normalize(vNorm);
+    if (!gl_FrontFacing) N = -N;
+    vec3 V = normalize(cameraPosition - vWorld);
+    vec3 L = normalize(uSunDir);
+
+    // Authentic procedural Japanese Nishikigoi calico patterns!
+    vec2 pCoord = vec2(vLocal.z * 5.2 + uSeed * 11.3, vLocal.x * 4.5 + uSeed * 5.7);
+    float n1 = fbm(pCoord);
+    float n2 = fbm(pCoord * 1.65 + vec2(4.2, -3.1));
+
+    vec3 col = uBaseCol;
+    if (uVariety < 0.5) {
+      // Kohaku: crisp vermilion-red organic calico saddles over porcelain ivory!
+      float redMask = smoothstep(0.46, 0.52, n1) * smoothstep(-0.08, 0.08, vLocal.y);
+      col = mix(uBaseCol, uPatchCol, redMask);
+    } else if (uVariety < 1.5) {
+      // Showa / Sanke: tricolor ivory + crimson + bold sumi charcoal ink spots!
+      float redMask = smoothstep(0.48, 0.54, n1);
+      float inkMask = smoothstep(0.58, 0.64, n2);
+      col = mix(uBaseCol, uPatchCol, redMask);
+      col = mix(col, uInkCol, inkMask);
+    } else if (uVariety < 2.5) {
+      // Yamabuki Ogon: luminous metallic golden silk koi with subtle scale shimmer
+      float sheen = 0.85 + 0.25 * sin(vLocal.z * 48.0) * cos(vLocal.x * 36.0);
+      col = uBaseCol * sheen;
+    } else {
+      // Asagi: netted sapphire-indigo dorsal scales + warm vermilion flanks & fins!
+      float dorsal = smoothstep(0.02, 0.14, vLocal.y);
+      col = mix(uPatchCol, uBaseCol, dorsal);
+    }
+
+    // Fine overlapping organic Koi scale micro-texture on torso
+    if (vPart < 0.5) {
+      float sc = sin(vLocal.z * 92.0) * cos(vLocal.y * 54.0 + sin(vLocal.z * 46.0));
+      col *= 0.91 + 0.11 * smoothstep(0.2, 0.9, sc);
+      // Natural rounded ventral under-shading so Koi bodies read plump & 3D!
+      col *= 0.72 + 0.28 * smoothstep(-0.18, 0.16, vLocal.y);
+      // Dark glossy eyes near snout!
+      float eye = exp(-pow((vLocal.z - 0.105) * 42.0, 2.0) - pow((abs(vLocal.x) - 0.115) * 28.0, 2.0) - pow((vLocal.y - 0.045) * 28.0, 2.0));
+      col = mix(col, vec3(0.03, 0.03, 0.04), clamp(eye * 1.4, 0.0, 1.0));
+    } else {
+      // Delicate silky translucent fin rays (capped softly so white fins NEVER blow out into bloom!)
+      float rays = 0.74 + 0.22 * sin(vUv.x * 58.0 + vUv.y * 34.0);
+      col = mix(col * 0.78, vec3(0.76, 0.75, 0.72), 0.35) * rays;
+    }
+
+    // Live projected sunlight caustics shimmering right across the Koi's back!
+    vec2 cUv = (vWorld.xz + ${POND_HALF.toFixed(1)}) / ${POND_SIZE.toFixed(1)};
+    float caust = clamp(texture2D(tCaustic, cUv).r * uCausticGain, 0.0, 1.35);
+    float ndl = max(dot(N, L), 0.0);
+    vec3 H = normalize(L + V);
+    float spec = pow(max(dot(N, H), 0.0), 48.0) * (uVariety > 1.5 && uVariety < 2.5 ? 0.52 : 0.22);
+
+    vec3 lit = col * (uAmbient * 1.15 + uSunCol * (ndl * 0.68 + caust * 0.42 * max(N.y, 0.15)))
+             + uSunCol * spec * 0.72;
+
+    // Warm floating lantern glow illuminating Koi swimming near lanterns
+    if (uLanternGlow > 0.01) {
+      for (int i = 0; i < ${LANTERN_N}; i++) {
+        float ld = length(vWorld - uLanterns[i]);
+        lit += col * vec3(1.0, 0.58, 0.22) * (uLanternGlow * 1.15) / (0.85 + ld * ld * 0.38);
+      }
+    }
+    // Keep organic fish scales richly saturated below bloom clip
+    lit = min(lit, vec3(0.96));
+
+    // Beer-Lambert underwater depth tint
+    float depth = max(-vWorld.y, 0.0);
+    vec3 trans = exp(-depth * vec3(0.32, 0.12, 0.09));
+    lit = mix(uWaterTint, lit, trans);
+
+    float alpha = vPart > 0.5 ? 0.62 : 1.0;
+    gl_FragColor = vec4(lit, alpha);
+  }
+`;
+
+// Spawn 11 diverse prized Nishikigoi!
+const KOI_PALETTES = [
+  { v: 0, base: 0xfaf6ee, patch: 0xe6361c, ink: 0x151518 }, // Kohaku Red/White
+  { v: 1, base: 0xf7f2e6, patch: 0xde2e18, ink: 0x14151a }, // Sanke Tricolor
+  { v: 2, base: 0xf6c33e, patch: 0xffe485, ink: 0x8a5210 }, // Yamabuki Gold
+  { v: 0, base: 0xffffff, patch: 0xf0481e, ink: 0x161618 }, // Bright Kohaku
+  { v: 3, base: 0x3b658a, patch: 0xe84824, ink: 0x182534 }, // Asagi Indigo/Red
+  { v: 1, base: 0xf4eee4, patch: 0xd93818, ink: 0x101218 }, // Showa
+  { v: 2, base: 0xf5d98a, patch: 0xfff0be, ink: 0x805a1e }, // Platinum Gold
+];
+const kois = [];
+
+function initKoi() {
+  for (const k of kois) { underwaterScene.remove(k.mesh); k.mat.dispose(); }
+  kois.length = 0;
+
+  for (let i = 0; i < KOI_N; i++) {
+    const pal = KOI_PALETTES[i % KOI_PALETTES.length];
+    const ang = (i / KOI_N) * Math.PI * 2 + rand() * 0.4;
+    const rad = 1.4 + rand() * 4.4;
+    const scale = 1.08 + rand() * 0.42;
+    const depth = -0.34 - rand() * 0.62;
+    const pos = new V3(Math.cos(ang) * rad, depth, Math.sin(ang) * rad);
+    const yaw = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.6;
+    const fwd = new V3(Math.cos(yaw), 0, Math.sin(yaw));
+    const segLen = 0.23 * scale;
+    const spine = [];
+    for (let s = 0; s < KOI_SPINE_N; s++) {
+      spine.push(new THREE.Vector4(pos.x - fwd.x * segLen * s, pos.y, pos.z - fwd.z * segLen * s, 0));
+    }
+
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: KOI_VERT,
+      fragmentShader: KOI_FRAG,
+      transparent: true,
+      side: THREE.DoubleSide,
+      uniforms: {
+        tCaustic: { value: causticRT.texture },
+        uSpine: { value: spine },
+        uScale: { value: scale },
+        uSwimPhase: { value: rand() * 6.283 },
+        uBaseCol: { value: new THREE.Color(pal.base) },
+        uPatchCol: { value: new THREE.Color(pal.patch) },
+        uInkCol: { value: new THREE.Color(pal.ink) },
+        uSeed: { value: rand() * 10 },
+        uVariety: { value: pal.v },
+        uSunDir: { value: curMood.sunDir },
+        uSunCol: { value: curMood.sunCol },
+        uWaterTint: { value: curMood.waterTint },
+        uAmbient: { value: curMood.ambient },
+        uCausticGain: { value: curMood.causticGain },
+        uLanterns: { value: lanternPosUniform },
+        uLanternGlow: { value: curMood.lanternGlow },
+      }
+    });
+    const mesh = new THREE.Mesh(KOI_GEO, mat);
+    mesh.frustumCulled = false;
+    underwaterScene.add(mesh);
+
+    kois.push({
+      mesh, mat, spine, segLen, scale,
+      pos, fwd, yaw, roll: 0,
+      speed: 1.25 + rand() * 0.55,
+      baseDepth: depth,
+      swimPhase: rand() * 6.283,
+      wanderAng: rand() * 6.283,
+      wakeTimer: rand() * 0.25,
+    });
+  }
+}
+
+// ---------- 5) Main Scene: Carved Zen Stone Basin Rim, Refractive Optical Water, Lily Pads, Lotuses, Lanterns, Petals & Pellets ----------
+
+// A) Sky / Garden Backdrop Dome
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  uniforms: { uZenith: { value: curMood.skyZenith }, uHorizon: { value: curMood.skyHorizon } },
+  vertexShader: `varying vec3 vDir;void main(){vDir=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    uniform vec3 uZenith, uHorizon; varying vec3 vDir;
+    void main(){
+      vec3 c = mix(uHorizon, uZenith, smoothstep(-0.08, 0.65, vDir.y));
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `
+});
+mainScene.add(new THREE.Mesh(new THREE.SphereGeometry(90, 24, 16), skyMat));
+
+// B) Carved Kyoto Stone Basin Wall & Warm Cypress Deck Perimeter
+const stoneMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSunDir: { value: curMood.sunDir },
+    uSunCol: { value: curMood.sunCol },
+    uTint: { value: curMood.stoneTint },
+    uAmbient: { value: curMood.ambient },
+    uLanterns: { value: lanternPosUniform },
+    uLanternGlow: { value: curMood.lanternGlow },
+  },
+  vertexShader: `
+    varying vec3 vWorld, vNorm;
+    void main(){
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorld = wp.xyz; vNorm = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform vec3 uSunDir, uSunCol, uTint;
+    uniform float uAmbient, uLanternGlow;
+    uniform vec3 uLanterns[${LANTERN_N}];
+    varying vec3 vWorld, vNorm;
+    float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+    void main(){
+      vec3 N = normalize(vNorm);
+      float g = noise(vWorld.xz * 2.2) * 0.6 + noise(vWorld.xz * 7.5) * 0.4;
+      float wet = smoothstep(0.26, -0.05, vWorld.y);
+      float moss = smoothstep(0.54, 0.78, noise(vWorld.xz * 0.85 + 2.1)) * smoothstep(0.10, 0.35, vWorld.y) * smoothstep(0.5, 0.9, N.y);
+      // Subtle Karesansui Zen raked gravel grooves on outer garden floor (y < -0.20)
+      float isDeck = step(vWorld.y, -0.22);
+      float rake = sin((vWorld.x + sin(vWorld.z * 0.35) * 0.8) * 14.0) * 0.055 * isDeck;
+      vec3 granite = mix(vec3(0.24, 0.26, 0.27), vec3(0.42, 0.40, 0.36), g) * uTint + rake * uTint;
+      granite = mix(granite, vec3(0.14, 0.28, 0.13) * (0.35 + 0.65 * uTint), moss * 0.80);
+      granite *= mix(1.0, 0.48, wet);
+      float ndl = max(dot(N, normalize(uSunDir)), 0.0);
+      vec3 col = granite * (uAmbient * 0.95 + uSunCol * ndl * 0.65);
+      if (uLanternGlow > 0.01) {
+        for (int i = 0; i < ${LANTERN_N}; i++) {
+          float d = length(vWorld - uLanterns[i]);
+          col += granite * vec3(1.0, 0.54, 0.18) * uLanternGlow / (0.8 + d * d * 0.32);
+        }
+      }
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+
+// Construct sculpted granite coping rim & mossy garden surround
+{
+  const rimGroup = new THREE.Group();
+  const s = POND_HALF + 0.55;
+  const barLen = POND_SIZE + 2.1;
+  const barGeoX = new THREE.BoxGeometry(barLen, 0.85, 1.25, 24, 2, 4);
+  const barGeoZ = new THREE.BoxGeometry(1.25, 0.85, barLen, 4, 2, 24);
+  // Subtle organic hand-hewn bevel irregularity
+  for (const bg of [barGeoX, barGeoZ]) {
+    const p = bg.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const n = Math.sin(x * 1.4 + z * 1.2) * 0.035;
+      p.setXYZ(i, x, y + n, z);
+    }
+    bg.computeVertexNormals();
+  }
+  const bN = new THREE.Mesh(barGeoX, stoneMat); bN.position.set(0, 0.08, -s);
+  const bS = new THREE.Mesh(barGeoX, stoneMat); bS.position.set(0, 0.08, s);
+  const bW = new THREE.Mesh(barGeoZ, stoneMat); bW.position.set(-s, 0.08, 0);
+  const bE = new THREE.Mesh(barGeoZ, stoneMat); bE.position.set(s, 0.08, 0);
+  rimGroup.add(bN, bS, bW, bE);
+
+  // Outer zen gravel & moss deck skirt around basin
+  const deckGeo = new THREE.RingGeometry(POND_HALF * 1.32, 34, 48);
+  deckGeo.rotateX(-Math.PI / 2);
+  const deck = new THREE.Mesh(new THREE.PlaneGeometry(54, 54), stoneMat);
+  deck.rotation.x = -Math.PI / 2;
+  deck.position.y = -0.34;
+  rimGroup.add(deck);
+
+  // Sculpted Zen garden corner stones resting on the stone coping
+  const cornerStones = [
+    [-7.8, -7.6, 1.35], [7.9, -7.4, 1.15], [-8.0, 7.5, 1.1], [7.8, 7.8, 1.45],
+    [-8.4, -1.2, 0.92], [8.3, 2.4, 1.05], [1.6, -8.3, 0.88]
+  ];
+  for (const [cx, cz, sc] of cornerStones) {
+    const rm = new THREE.Mesh(boulderGeo, stoneMat);
+    rm.position.set(cx, 0.42 + sc * 0.16, cz);
+    rm.scale.set(sc * 1.1, sc * 0.95, sc * 0.95);
+    rm.rotation.set(0.08, rand() * 6.28, -0.06);
+    rimGroup.add(rm);
+  }
+  mainScene.add(rimGroup);
+}
+
+// C) Crystal-Clear Two-Pass Refractive Optical Water Surface!
+const waterSurfGeo = new THREE.PlaneGeometry(POND_SIZE, POND_SIZE, 140, 140);
+waterSurfGeo.rotateX(-Math.PI / 2);
+const waterSurfMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tWater: { value: null },
+    tUnderwater: { value: underwaterRT.texture },
+    uRes: { value: new THREE.Vector2(innerWidth * PR, innerHeight * PR) },
+    uTime: { value: 0 },
+    uSunDir: { value: curMood.sunDir },
+    uSunCol: { value: curMood.sunCol },
+    uSkyZenith: { value: curMood.skyZenith },
+    uSkyHorizon: { value: curMood.skyHorizon },
+    uLanterns: { value: lanternPosUniform },
+    uLanternGlow: { value: curMood.lanternGlow },
+  },
+  vertexShader: `
+    uniform sampler2D tWater;
+    uniform float uTime;
+    varying vec3 vWorld;
+    varying vec2 vPondUv;
+    void main(){
+      vPondUv = (position.xz + ${POND_HALF.toFixed(1)}) / ${POND_SIZE.toFixed(1)};
+      vec4 w = texture2D(tWater, vPondUv);
+      vec3 p = position;
+      p.y += w.r * 0.18 + sin(p.x * 1.4 + uTime * 1.1) * cos(p.z * 1.3 - uTime * 0.9) * 0.012;
+      vec4 wp = modelMatrix * vec4(p, 1.0);
+      vWorld = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tWater, tUnderwater;
+    uniform vec2 uRes;
+    uniform float uTime, uLanternGlow;
+    uniform vec3 uSunDir, uSunCol, uSkyZenith, uSkyHorizon;
+    uniform vec3 uLanterns[${LANTERN_N}];
+    varying vec3 vWorld;
+    varying vec2 vPondUv;
+
+    void main(){
+      vec4 w = texture2D(tWater, vPondUv);
+      // Combine strong live GPGPU ripple slope + delicate breeze capillary wavelets!
+      float mx = sin(vWorld.x * 3.1 + uTime * 1.25) * cos(vWorld.z * 2.8 - uTime * 0.95) * 0.032
+               + cos((vWorld.x + vWorld.z) * 4.4 - uTime * 1.65) * 0.022;
+      float mz = cos(vWorld.x * 2.9 - uTime * 1.05) * sin(vWorld.z * 3.3 + uTime * 1.35) * 0.032
+               - sin((vWorld.x - vWorld.z) * 4.1 + uTime * 1.50) * 0.022;
+      vec3 N = normalize(vec3(w.b * 0.95 + mx, 1.0, w.a * 0.95 + mz));
+      vec3 V = normalize(cameraPosition - vWorld);
+      vec3 L = normalize(uSunDir);
+
+      // True Snell-refracted screen-space sampling of underwater riverbed + Koi + RGB caustics!
+      vec2 screenUv = gl_FragCoord.xy / uRes;
+      vec2 refrOff = N.xz * 0.072;
+      float rU = texture2D(tUnderwater, clamp(screenUv + refrOff * 1.05, 0.002, 0.998)).r;
+      float gU = texture2D(tUnderwater, clamp(screenUv + refrOff,        0.002, 0.998)).g;
+      float bU = texture2D(tUnderwater, clamp(screenUv + refrOff * 0.95, 0.002, 0.998)).b;
+      vec3 underwater = vec3(rU, gU, bU);
+
+      // Physical Schlick Fresnel sky mirror reflection + visible silver ripple-crest highlights!
+      float ndv = clamp(dot(N, V), 0.0, 1.0);
+      float slopeMag = length(w.ba);
+      float fres = 0.035 + 0.965 * pow(1.0 - ndv, 4.2) + clamp(slopeMag * 0.24, 0.0, 0.34);
+      vec3 R = reflect(-V, N);
+      vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, smoothstep(0.0, 0.68, max(R.y, 0.0)));
+      float canopy = smoothstep(0.20, 0.02, R.y) * (0.5 + 0.5 * sin(atan(R.z, R.x) * 6.0));
+      skyRefl = mix(skyRefl, uSkyHorizon * vec3(0.35, 0.52, 0.42), canopy * 0.35);
+
+      // Crisp pinpoint sun/moon glints on sloped wave crests (strictly bounded so no huge white blobs!)
+      vec3 H = normalize(L + V);
+      float glint = min(pow(max(dot(N, H), 0.0), 340.0) * 1.25 + pow(max(dot(N, H), 0.0), 44.0) * 0.14 * clamp(slopeMag * 2.5 + 0.3, 0.0, 1.5), 1.45);
+      vec3 spec = uSunCol * glint;
+
+      // Delicate shimmering floating lantern reflections dancing across rippled dark water!
+      vec3 lanternRefl = vec3(0.0);
+      if (uLanternGlow > 0.01) {
+        for (int i = 0; i < ${LANTERN_N}; i++) {
+          vec3 lp = uLanterns[i] + vec3(0.0, 0.34, 0.0);
+          vec3 toL = normalize(lp - vWorld);
+          float ld = length(lp - vWorld);
+          vec3 hl = normalize(toL + V);
+          float lSpec = min(pow(max(dot(N, hl), 0.0), 58.0) * 0.95 + pow(max(dot(N, hl), 0.0), 10.0) * 0.18, 0.92);
+          lanternRefl += vec3(1.0, 0.58, 0.20) * lSpec * uLanternGlow / (0.75 + ld * ld * 0.38);
+        }
+      }
+
+      vec3 col = mix(underwater, skyRefl, clamp(fres * 0.72, 0.04, 0.78)) + spec + lanternRefl;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+mainScene.add(new THREE.Mesh(waterSurfGeo, waterSurfMat));
+
+// D) Sculpted Floating Water-Lily Pads & Blooming Pink/Ivory Lotus Flowers!
+function buildLilyPadGeo() {
+  const segs = 32;
+  const pos = [0, 0.02, 0], norm = [0, 1, 0], uvs = [0.5, 0.5], idx = [];
+  for (let i = 0; i <= segs; i++) {
+    // Classic V-notch slice (~26 degrees open)
+    const a = 0.24 + (i / segs) * (Math.PI * 2 - 0.48);
+    const r = 1.0 + 0.03 * Math.sin(a * 7.0);
+    pos.push(Math.cos(a) * r, 0.032 + 0.015 * Math.cos(a * 5.0), Math.sin(a) * r);
+    norm.push(0, 1, 0);
+    uvs.push(0.5 + 0.5 * Math.cos(a), 0.5 + 0.5 * Math.sin(a));
+  }
+  for (let i = 1; i <= segs; i++) idx.push(0, i + 1, i);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  return g;
+}
+const padMat = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide,
+  uniforms: {
+    uSunDir: { value: curMood.sunDir }, uSunCol: { value: curMood.sunCol },
+    uAmbient: { value: curMood.ambient }, uLanterns: { value: lanternPosUniform }, uLanternGlow: { value: curMood.lanternGlow }
+  },
+  vertexShader: `varying vec2 vUv; varying vec3 vWorld, vNorm;void main(){vUv=uv;vec4 wp=modelMatrix*vec4(position,1.);vWorld=wp.xyz;vNorm=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*wp;}`,
+  fragmentShader: `
+    precision highp float;
+    uniform vec3 uSunDir, uSunCol; uniform float uAmbient, uLanternGlow;
+    uniform vec3 uLanterns[${LANTERN_N}];
+    varying vec2 vUv; varying vec3 vWorld, vNorm;
+    void main(){
+      vec2 p = vUv * 2.0 - 1.0;
+      float r = length(p), a = atan(p.y, p.x);
+      float veins = pow(0.5 + 0.5 * cos(a * 14.0), 6.0) * smoothstep(0.1, 0.9, r);
+      vec3 base = mix(vec3(0.12, 0.36, 0.16), vec3(0.22, 0.48, 0.20), smoothstep(0.1, 0.95, r));
+      base = mix(base, vec3(0.32, 0.56, 0.22), veins * 0.45);
+      // Warm crimson-bronze pad edge rim
+      base = mix(base, vec3(0.36, 0.20, 0.14), smoothstep(0.84, 1.0, r) * 0.65);
+      float ndl = max(dot(normalize(vNorm), normalize(uSunDir)), 0.0);
+      vec3 col = base * (uAmbient * 0.95 + uSunCol * ndl * 0.78);
+      if (uLanternGlow > 0.01) {
+        for (int i = 0; i < ${LANTERN_N}; i++) {
+          float d = length(vWorld - uLanterns[i]);
+          col += base * vec3(1.0, 0.6, 0.22) * uLanternGlow / (1.0 + d * d * 0.25);
+        }
+      }
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+
+// Multi-petal sculpted glowing Lotus Blossom
+function buildLotusMesh(isPink = true) {
+  const grp = new THREE.Group();
+  const petalGeo = new THREE.SphereGeometry(0.16, 8, 8);
+  petalGeo.scale(0.62, 0.25, 1.85);
+  petalGeo.translate(0, 0.04, 0.18);
+  const pMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTip: { value: new THREE.Color(isPink ? 0xff8ab4 : 0xfff0d8) },
+      uBase: { value: new THREE.Color(0xfffaf2) },
+      uSunCol: { value: curMood.sunCol }, uAmbient: { value: curMood.ambient }, uLanternGlow: { value: curMood.lanternGlow }
+    },
+    vertexShader: `varying vec3 vPos;void main(){vPos=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `
+      uniform vec3 uTip, uBase, uSunCol; uniform float uAmbient, uLanternGlow;
+      varying vec3 vPos;
+      void main(){
+        vec3 c = mix(uBase, uTip, smoothstep(0.08, 0.42, vPos.z));
+        c *= (uAmbient * 0.95 + max(uSunCol.r, 0.45) * 0.68 + uLanternGlow * 0.25);
+        gl_FragColor = vec4(c, 1.0);
+      }
+    `
+  });
+  for (let ring = 0; ring < 2; ring++) {
+    const cnt = ring === 0 ? 8 : 6;
+    for (let i = 0; i < cnt; i++) {
+      const m = new THREE.Mesh(petalGeo, pMat);
+      m.rotation.y = (i / cnt) * Math.PI * 2 + ring * 0.35;
+      m.rotation.x = ring === 0 ? -0.26 : -0.68;
+      m.scale.setScalar(ring === 0 ? 1.0 : 0.72);
+      grp.add(m);
+    }
+  }
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffd24c }));
+  core.position.y = 0.09;
+  grp.add(core);
+  grp.userData.pMat = pMat;
+  return grp;
+}
+
+const padGeo = buildLilyPadGeo();
+const lilyPads = [];
+const lotusMats = [];
+const PAD_LAYOUT = [
+  [-5.2, -4.6, 1.05, true, true], [-4.1, -5.4, 0.78, false, false], [-5.9, -3.4, 0.72, false, false],
+  [5.4, -4.5, 0.96, true, false], [4.4, -5.5, 0.72, false, false],
+  [5.2, 4.7, 1.08, true, true], [4.1, 5.5, 0.76, false, false], [5.9, 3.6, 0.68, false, false],
+  [-5.1, 4.8, 0.95, true, false], [-4.0, 5.5, 0.74, false, false], [-6.1, 0.6, 0.82, false, false], [6.2, -0.4, 0.78, false, false]
+];
+for (let idx = 0; idx < PAD_LAYOUT.length; idx++) {
+  const [px, pz, sc, hasFlower, isPink] = PAD_LAYOUT[idx];
+  const grp = new THREE.Group();
+  const pm = new THREE.Mesh(padGeo, padMat);
+  pm.scale.setScalar(sc);
+  pm.rotation.y = rand() * Math.PI * 2;
+  grp.add(pm);
+  if (hasFlower) {
+    const fl = buildLotusMesh(isPink);
+    fl.position.set(0.06, 0.04, 0.04);
+    fl.scale.setScalar(sc * 0.95);
+    grp.add(fl);
+    lotusMats.push(fl.userData.pMat);
+  }
+  grp.position.set(px, 0.02, pz);
+  mainScene.add(grp);
+  lilyPads.push({ grp, x: px, z: pz, phase: rand() * 6.283 });
+  if (idx < PAD_N) padShadowUniforms[idx].set(px, pz, sc);
+}
+
+// E) 4 Floating Glowing Japanese Rice-Paper Toro Lanterns (rise & glow softly in Dusk & Moonlit Lanterns!)
+const lanterns = [];
+const lanternBoxGeo = new THREE.BoxGeometry(0.46, 0.56, 0.46);
+const lanternBaseGeo = new THREE.BoxGeometry(0.68, 0.09, 0.68);
+const woodMat = new THREE.MeshBasicMaterial({ color: 0x3a2416 });
+const paperMat = new THREE.ShaderMaterial({
+  uniforms: { uGlow: { value: 0.0 }, uTime: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    uniform float uGlow, uTime; varying vec2 vUv;
+    void main(){
+      vec2 f = abs(vUv - 0.5);
+      float frame = step(0.44, max(f.x, f.y));
+      float candle = exp(-length(vUv - vec2(0.5, 0.42)) * 2.8) * (0.90 + 0.10 * sin(uTime * 6.2));
+      vec3 paper = mix(vec3(0.86, 0.80, 0.72), vec3(1.95, 1.25, 0.48) * (0.65 + candle * 0.85), clamp(uGlow, 0.0, 1.2));
+      vec3 col = mix(paper, vec3(0.14, 0.08, 0.04), frame);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const LANTERN_ORBITS = [
+  { r: 3.1, a: 0.4, spd: 0.08 }, { r: 4.0, a: 2.1, spd: -0.07 },
+  { r: 2.8, a: 3.9, spd: 0.09 }, { r: 4.3, a: 5.3, spd: -0.06 }
+];
+for (let i = 0; i < LANTERN_N; i++) {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(lanternBaseGeo, woodMat);
+  base.position.y = 0.04;
+  const shade = new THREE.Mesh(lanternBoxGeo, paperMat);
+  shade.position.y = 0.34;
+  g.add(base, shade);
+  mainScene.add(g);
+  lanterns.push({ grp: g, ...LANTERN_ORBITS[i], phase: rand() * 6.283 });
+}
+
+// F) Drifting Sculpted Heart-Notched Sakura Cherry-Blossom Petals & Twilight Fireflies
+const PETAL_N = 52;
+const petalShape = new THREE.Shape();
+petalShape.moveTo(0, -0.09);
+petalShape.bezierCurveTo(0.09, -0.04, 0.09, 0.06, 0.02, 0.09);
+petalShape.lineTo(0, 0.055);
+petalShape.lineTo(-0.02, 0.09);
+petalShape.bezierCurveTo(-0.09, 0.06, -0.09, -0.04, 0, -0.09);
+const petalGeo = new THREE.ShapeGeometry(petalShape, 6);
+petalGeo.rotateX(-Math.PI / 2);
+const petalMat = new THREE.MeshBasicMaterial({ color: 0xffbfd4, side: THREE.DoubleSide, transparent: true, opacity: 0.90 });
+const petalMesh = new THREE.InstancedMesh(petalGeo, petalMat, PETAL_N);
+const petals = [];
+for (let i = 0; i < PETAL_N; i++) {
+  petals.push({
+    x: (rand() - 0.5) * 14.2, z: (rand() - 0.5) * 14.2,
+    y: rand() < 0.35 ? 0.6 + rand() * 3.8 : 0.03,
+    rot: rand() * 6.283, ph: rand() * 6.283, falling: rand() < 0.35
+  });
+}
+mainScene.add(petalMesh);
+
+// Twilight Fireflies (visible in Dusk & Moonlit Lanterns!)
+const FLY_N = 64;
+const flyPos = new Float32Array(FLY_N * 3), flyInfo = new Float32Array(FLY_N * 2);
+for (let i = 0; i < FLY_N; i++) {
+  flyPos[i * 3] = (rand() - 0.5) * 15; flyPos[i * 3 + 1] = 0.4 + rand() * 2.8; flyPos[i * 3 + 2] = (rand() - 0.5) * 15;
+  flyInfo[i * 2] = rand() * 6.283; flyInfo[i * 2 + 1] = 0.7 + rand() * 1.1;
+}
+const flyGeo = new THREE.BufferGeometry();
+flyGeo.setAttribute('position', new THREE.BufferAttribute(flyPos, 3));
+flyGeo.setAttribute('aInfo', new THREE.BufferAttribute(flyInfo, 2));
+const flyMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uTime: { value: 0 }, uGlow: { value: 0 }, uPr: { value: PR } },
+  vertexShader: `
+    attribute vec2 aInfo; uniform float uTime, uGlow, uPr; varying float vA;
+    void main(){
+      vec3 p = position + vec3(sin(uTime*0.7+aInfo.x)*0.65, sin(uTime*1.1+aInfo.x*1.5)*0.32, cos(uTime*0.65+aInfo.x)*0.65);
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_PointSize = uGlow > 0.02 ? clamp(aInfo.y * 58.0 * uPr / max(-mv.z, 1.0), 2.0, 14.0) : 0.0;
+      vA = (0.35 + 0.65 * pow(0.5 + 0.5 * sin(uTime * 2.6 + aInfo.x * 3.0), 2.0)) * clamp(uGlow, 0.0, 1.0);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    varying float vA;
+    void main(){
+      float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard;
+      float g = exp(-r * r * 5.0);
+      gl_FragColor = vec4(vec3(1.15, 0.92, 0.42) * g * vA * 1.3, g * vA);
+    }
+  `
+});
+mainScene.add(new THREE.Points(flyGeo, flyMat));
+
+// G) Floating Golden Koi Food Pellets
+const MAX_PELLETS = 40;
+const pelletGeo = new THREE.SphereGeometry(0.085, 10, 8);
+const pelletMat = new THREE.MeshBasicMaterial({ color: 0xf7c552 });
+const pellets = [];
+for (let i = 0; i < MAX_PELLETS; i++) {
+  const m = new THREE.Mesh(pelletGeo, pelletMat);
+  m.visible = false;
+  mainScene.add(m);
+  pellets.push({ mesh: m, active: false, x: 0, z: 0, age: 0 });
+}
+
+function dropFoodPellets(cx, cz, count = 6) {
+  let dropped = 0;
+  for (const p of pellets) {
+    if (!p.active && dropped < count) {
+      const a = rand() * Math.PI * 2, r = Math.pow(rand(), 0.6) * 0.95;
+      p.x = clamp(cx + Math.cos(a) * r, -POND_HALF + 1.0, POND_HALF - 1.0);
+      p.z = clamp(cz + Math.sin(a) * r, -POND_HALF + 1.0, POND_HALF - 1.0);
+      p.active = true; p.age = 0;
+      p.mesh.position.set(p.x, 0.03, p.z);
+      p.mesh.visible = true;
+      addRippleWorld(p.x, p.z, 0.030, 0.24);
+      dropped++;
+    }
+  }
+  playZenPluck(0.5 + rand() * 0.4, 0.85);
+}
+
+// ---------- WebAudio Zen Garden Soundscape (Soft Water Ambience + Hirajoshi Koto Plucks) ----------
+let audioCtx = null, masterGain = null, rainGain = null;
+let muted = false, audioStarted = false, rainOn = false, paused = false;
+const KOTO_SCALE = [293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00];
+let lastPluckT = 0;
+
+function initAudio() {
+  if (audioStarted || DEMO) return;
+  audioStarted = true;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = muted ? 0 : 0.36;
+    masterGain.connect(audioCtx.destination);
+
+    // Soft filtered pink-noise brook / rain bed
+    const len = audioCtx.sampleRate * 3;
+    const buf = audioCtx.createBuffer(2, len, audioCtx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + w * 0.029;
+        b1 = 0.985 * b1 + w * 0.032;
+        b2 = 0.950 * b2 + w * 0.048;
+        d[i] = (b0 + b1 + b2 + w * 0.02) * 0.35;
+      }
+    }
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf; src.loop = true;
+    const bp = audioCtx.createBiquadFilter();
+    bp.type = 'bandpass'; bp.frequency.value = 820; bp.Q.value = 0.7;
+    rainGain = audioCtx.createGain();
+    rainGain.gain.value = rainOn ? 0.24 : 0.065;
+    src.connect(bp); bp.connect(rainGain); rainGain.connect(masterGain);
+    src.start();
+  } catch (_) {}
+}
+
+function playZenPluck(norm = 0.5, vol = 0.65) {
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  if (now - lastPluckT < 0.08) return;
+  lastPluckT = now;
+  const f = KOTO_SCALE[Math.floor(clamp(norm, 0, 0.999) * KOTO_SCALE.length)];
+  const o = audioCtx.createOscillator();
+  const o2 = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(f, now);
+  o2.type = 'sine'; o2.frequency.setValueAtTime(f * 2.0, now);
+  g.gain.setValueAtTime(0.001, now);
+  g.gain.linearRampToValueAtTime(0.11 * vol, now + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0006, now + 0.95);
+  o.connect(g); o2.connect(g); g.connect(masterGain);
+  o.start(now); o2.start(now); o.stop(now + 1.0); o2.stop(now + 1.0);
+}
+
+// ---------- Crisp Post-Bloom CanvasTexture HUD ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(hudCanvas), transparent: true, depthTest: false, depthWrite: false })
+);
+hudScene.add(hudMesh);
+let hudW = 1, hudH = 1, hudButtons = [], hintTimer = 0;
+
+function resizeHud() {
+  hudW = Math.max(1, Math.floor(innerWidth * PR));
+  hudH = Math.max(1, Math.floor(innerHeight * PR));
+  hudCanvas.width = hudW; hudCanvas.height = hudH;
+  hudMesh.material.map.dispose();
+  hudMesh.material.map = new THREE.CanvasTexture(hudCanvas);
+  hudMesh.material.map.colorSpace = THREE.SRGBColorSpace;
+  hudMesh.material.map.minFilter = THREE.LinearFilter;
+  hudMesh.material.needsUpdate = true;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawHud(elapsed) {
+  const ctx = hudCtx;
+  const W = hudW, H = hudH, s = PR;
+  const compact = innerWidth < 680;
+  ctx.clearRect(0, 0, W, H);
+  hudButtons = [];
+  const alpha = clamp((elapsed - 0.1) / 0.7, 0, 1);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const padX = (compact ? 16 : 26) * s;
+  const padY = (compact ? 18 : 24) * s;
+  // Full-width top-feather scrim (ZERO rectangular cut line on mobile or desktop!)
+  const scrim = ctx.createLinearGradient(0, 0, 0, (compact ? 105 : 108) * s);
+  scrim.addColorStop(0, 'rgba(6, 16, 18, 0.62)');
+  scrim.addColorStop(0.65, 'rgba(6, 16, 18, 0.22)');
+  scrim.addColorStop(1, 'rgba(6, 16, 18, 0.0)');
+  ctx.fillStyle = scrim;
+  ctx.fillRect(0, 0, W, (compact ? 110 : 112) * s);
+
+  ctx.font = `600 ${(compact ? 15.5 : 21) * s}px "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = 'rgba(246, 250, 245, 0.96)';
+  ctx.shadowColor = 'rgba(0, 10, 12, 0.85)';
+  ctx.shadowBlur = 10 * s;
+  ctx.fillText('K O I   &   C A U S T I C S', padX, padY + 14 * s);
+
+  ctx.font = `500 ${(compact ? 10 : 11.2) * s}px ui-monospace, Consolas, monospace`;
+  ctx.fillStyle = 'rgba(210, 242, 232, 0.88)';
+  ctx.fillText(`${MOODS[moodIdx].name}  ·  ${rainOn ? 'RAIN SHOWER' : 'CALM SPRING'}  ·  ${KOI_N} KOI`, padX, padY + (compact ? 30 : 34) * s);
+
+  const hintFade = DEMO ? clamp(1 - (elapsed - 8.5) / 2.5, 0.35, 0.85) : clamp(1 - (hintTimer - 8.5) / 2.5, 0, 0.86);
+  if (hintFade > 0.02) {
+    ctx.globalAlpha = alpha * hintFade;
+    ctx.font = `400 ${(compact ? 10 : 11.5) * s}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(225, 244, 238, 0.84)';
+    const hint = compact
+      ? 'Drag water to ripple · Tap to feed Koi · Pinch zoom'
+      : 'Drag across water to stir ripples · Click to feed Koi · Right-drag orbit · 1–3 lighting · W rain · M mute';
+    ctx.fillText(hint, padX, padY + (compact ? 46 : 52) * s);
+  }
+  ctx.restore();
+
+  // Top-Right Lighting Mood Selector (Desktop)
+  if (!compact) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `600 ${10.4 * s}px ui-monospace, Consolas, monospace`;
+    const chipH = 26 * s, gap = 7 * s;
+    const widths = MOODS.map(m => ctx.measureText(m.name).width + 22 * s);
+    let rx = W - 26 * s - widths.reduce((a, b) => a + b, 0) - gap * (MOODS.length - 1);
+    const ry = 24 * s;
+    MOODS.forEach((m, i) => {
+      const cw = widths[i], act = i === moodIdx;
+      roundRect(ctx, rx, ry, cw, chipH, 13 * s);
+      ctx.fillStyle = act ? 'rgba(245, 230, 195, 0.28)' : 'rgba(8, 22, 24, 0.72)';
+      ctx.fill();
+      ctx.lineWidth = 1.0 * s;
+      ctx.strokeStyle = act ? 'rgba(255, 238, 195, 0.86)' : 'rgba(175, 218, 212, 0.36)';
+      ctx.stroke();
+      ctx.fillStyle = act ? 'rgba(255, 252, 244, 0.98)' : 'rgba(218, 238, 234, 0.88)';
+      ctx.textAlign = 'center';
+      ctx.fillText(m.name, rx + cw * 0.5, ry + chipH * 0.65);
+      hudButtons.push({ id: 'mood' + i, x: rx / s, y: ry / s, w: cw / s, h: chipH / s });
+      rx += cw + gap;
+    });
+    ctx.restore();
+  }
+
+  // Bottom Hairline Chips
+  const chips = compact
+    ? [
+        { id: 'feed', label: 'FEED KOI' },
+        { id: 'moodNext', label: MOODS[moodIdx].name.split(' ')[0] },
+        { id: 'rain', label: rainOn ? 'RAIN ON' : 'RAIN', active: rainOn },
+        { id: 'reset', label: 'RESET' },
+      ]
+    : [
+        { id: 'feed', label: 'FEED KOI' },
+        { id: 'rain', label: rainOn ? 'RAIN · ON' : 'RAIN', active: rainOn },
+        { id: 'pause', label: paused ? 'RESUME' : 'PAUSE', active: paused },
+        { id: 'mute', label: muted ? 'MUTED' : 'AUDIO', active: !muted && audioStarted },
+        { id: 'reset', label: 'RESET' },
+      ];
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `600 ${(compact ? 10 : 10.6) * s}px ui-monospace, Consolas, monospace`;
+  const gap = (compact ? 6 : 8) * s;
+  const chipH = 28 * s, pad = (compact ? 10 : 13) * s;
+  const widths = chips.map(ch => ctx.measureText(ch.label).width + pad * 2);
+  const totalW = widths.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
+  let cx = compact ? (W - totalW) * 0.5 : 26 * s;
+  const cy = H - chipH - (compact ? 18 : 24) * s;
+
+  chips.forEach((ch, idx) => {
+    const cw = widths[idx];
+    roundRect(ctx, cx, cy, cw, chipH, 14 * s);
+    ctx.fillStyle = ch.active ? 'rgba(65, 178, 165, 0.42)' : 'rgba(8, 22, 24, 0.74)';
+    ctx.fill();
+    ctx.lineWidth = 1.0 * s;
+    ctx.strokeStyle = ch.active ? 'rgba(165, 250, 236, 0.84)' : 'rgba(175, 218, 212, 0.36)';
+    ctx.stroke();
+    ctx.fillStyle = ch.active ? 'rgba(248, 255, 252, 0.98)' : 'rgba(222, 240, 236, 0.90)';
+    ctx.textAlign = 'center';
+    ctx.fillText(ch.label, cx + cw * 0.5, cy + chipH * 0.64);
+    hudButtons.push({ id: ch.id, x: cx / s, y: cy / s, w: cw / s, h: chipH / s });
+    cx += cw + gap;
+  });
+  ctx.restore();
+  hudMesh.material.map.needsUpdate = true;
+}
+
+// ---------- Camera & Tactile Water Interaction (Stir, Feed, Orbit, Touch) ----------
+let camAz = 0.44, camEl = 0.74, camDist = 15.2;
+let targetAz = camAz, targetEl = camEl, targetDist = camDist;
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const waterPlane = new THREE.Plane(new V3(0, 1, 0), 0);
+const hitPt = new V3();
+let lastStirPt = new V3(99, 0, 99), lastStirT = -99;
+
+function rayToWater(clientX, clientY, out) {
+  ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  if (raycaster.ray.intersectPlane(waterPlane, out)) {
+    return Math.abs(out.x) < POND_HALF - 0.3 && Math.abs(out.z) < POND_HALF - 0.3;
+  }
+  return false;
+}
+
+function handleAction(id) {
+  autoDemo = false;
+  initAudio();
+  if (id.startsWith('mood') && id !== 'moodNext') {
+    moodIdx = parseInt(id.slice(4), 10);
+  } else if (id === 'moodNext') {
+    moodIdx = (moodIdx + 1) % MOODS.length;
+  } else if (id === 'feed') {
+    dropFoodPellets((rand() - 0.5) * 4.5, (rand() - 0.5) * 4.5, 7);
+  } else if (id === 'rain') {
+    rainOn = !rainOn;
+    if (rainGain && audioCtx) rainGain.gain.setTargetAtTime(rainOn ? 0.24 : 0.065, audioCtx.currentTime, 0.25);
+  } else if (id === 'pause') {
+    paused = !paused;
+  } else if (id === 'mute') {
+    muted = !muted;
+    if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.36, audioCtx.currentTime, 0.08);
+  } else if (id === 'reset') {
+    moodIdx = 0; rainOn = false; paused = false;
+    targetAz = 0.44; targetEl = 0.74; targetDist = 15.2;
+    for (const p of pellets) { p.active = false; p.mesh.visible = false; }
+    initKoi();
+    addRippleWorld(0, 0, 0.06, 0.35);
+  }
+}
+
+const pointers = new Map();
+let dragging = false, orbiting = false, moved = 0, pinchDist = 0;
+
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  for (const b of hudButtons) {
+    if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) {
+      handleAction(b.id);
+      return;
+    }
+  }
+  autoDemo = false;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  renderer.domElement.setPointerCapture(e.pointerId);
+  if (pointers.size === 1) {
+    dragging = true; moved = 0;
+    const onWater = rayToWater(e.clientX, e.clientY, hitPt);
+    orbiting = e.button === 2 || e.shiftKey || !onWater;
+    if (!orbiting && onWater) {
+      addRippleWorld(hitPt.x, hitPt.z, 0.036, 0.28);
+      lastStirPt.copy(hitPt); lastStirT = performance.now() / 1000;
+    }
+  } else if (pointers.size === 2) {
+    orbiting = true;
+    const pts = [...pointers.values()];
+    pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId);
+  const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  moved += Math.hypot(dx, dy);
+
+  if (pointers.size === 2) {
+    const pts = [...pointers.values()];
+    const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    if (pinchDist > 0) targetDist = clamp(targetDist * (pinchDist / Math.max(d, 1)), 9.0, 22.0);
+    pinchDist = d;
+    targetAz -= dx * 0.0045;
+    return;
+  }
+  if (dragging) {
+    if (orbiting) {
+      targetAz -= dx * 0.0058;
+      targetEl = clamp(targetEl + dy * 0.0050, 0.34, 1.32);
+    } else if (rayToWater(e.clientX, e.clientY, hitPt)) {
+      addRippleWorld(hitPt.x, hitPt.z, 0.030, 0.22);
+      lastStirPt.copy(hitPt); lastStirT = performance.now() / 1000;
+      if (moved > 35 && rand() < 0.08) playZenPluck(rand(), 0.35);
+    }
+  }
+});
+
+const endPointer = e => {
+  const wasTap = dragging && !orbiting && moved < 9 && pointers.size === 1;
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) { dragging = false; orbiting = false; }
+  if (wasTap && rayToWater(e.clientX, e.clientY, hitPt)) {
+    dropFoodPellets(hitPt.x, hitPt.z, 6);
+  }
+};
+renderer.domElement.addEventListener('pointerup', endPointer);
+renderer.domElement.addEventListener('pointercancel', endPointer);
+
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault();
+  autoDemo = false;
+  targetDist = clamp(targetDist * (1 + e.deltaY * 0.001), 9.0, 22.0);
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === '1') handleAction('mood0');
+  else if (k === '2') handleAction('mood1');
+  else if (k === '3') handleAction('mood2');
+  else if (k === 'w') handleAction('rain');
+  else if (k === 'f') handleAction('feed');
+  else if (k === ' ') { e.preventDefault(); handleAction('pause'); }
+  else if (k === 'm') handleAction('mute');
+  else if (k === 'r') handleAction('reset');
+});
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h;
+  camera.fov = w < h ? 52 : 39;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(PR);
+  renderer.setSize(w, h);
+  composer.setPixelRatio(PR);
+  composer.setSize(w, h);
+  bloomPass.resolution.set(w, h);
+  const rw = Math.max(1, Math.floor(w * PR)), rh = Math.max(1, Math.floor(h * PR));
+  underwaterRT.setSize(rw, rh);
+  waterSurfMat.uniforms.uRes.value.set(rw, rh);
+  flyMat.uniforms.uPr.value = PR;
+  resizeHud();
+}
+addEventListener('resize', onResize);
+
+// ---------- Boot & Koi Simulation ----------
+initKoi();
+onResize();
+// Seed gentle starting ripple rings so caustics shimmer immediately from frame 1!
+addRippleWorld(-1.8, 1.2, 0.045, 0.30);
+addRippleWorld(2.2, -1.5, 0.045, 0.28);
+
+let demoStage = 0;
+function updateDemo(t) {
+  if (!autoDemo) return;
+  targetAz = 0.38 + t * 0.22;
+  targetEl = 0.72 + Math.sin(t * 0.45) * 0.14;
+  targetDist = lerp(14.8, 13.4, 0.5 + 0.5 * Math.sin(t * 0.5));
+
+  if (t < 5.4) {
+    moodIdx = 0; rainOn = false;
+    if (demoStage < 1 && t > 1.0) {
+      demoStage = 1;
+      dropFoodPellets(0.4, 0.2, 8);
+    }
+    // Crisp circular ripple stir across sunlit pond right before the 4.8s poster!
+    if (t > 2.6 && t < 4.4) {
+      const a = (t - 2.6) * 3.4;
+      addRippleWorld(Math.cos(a) * 2.5, Math.sin(a) * 2.1, 0.036, 0.34);
+    }
+  } else if (t < 8.6) {
+    moodIdx = 1; rainOn = true;
+    if (demoStage < 2) {
+      demoStage = 2;
+      dropFoodPellets(-1.4, 1.2, 6);
+    }
+  } else {
+    moodIdx = 2; rainOn = false;
+    if (demoStage < 3) {
+      demoStage = 3;
+      addRippleWorld(0, 0, 0.055, 0.42);
+    }
+  }
+}
+
+// ---------- Main Loop ----------
+let lastT = performance.now(), startT = lastT;
+let fpsFrames = 0, fpsAccum = 0, readySet = false, simT = 0;
+const dummyObj = new THREE.Object3D();
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastT) / 1000, 0.001, 0.045);
+  lastT = now;
+  const elapsed = (now - startT) / 1000;
+  hintTimer += dt;
+
+  // Adaptive DPR safeguard
+  fpsFrames++; fpsAccum += dt;
+  if (fpsAccum >= 0.85) {
+    const fps = fpsFrames / fpsAccum;
+    if (elapsed > 3.2) {
+      if (fps < 46 && PR > 0.75) { PR = Math.max(0.75, +(PR * 0.82).toFixed(2)); onResize(); }
+      else if (fps > 57 && PR < PRMAX && ups < 2) { PR = Math.min(PRMAX, +(PR * 1.15).toFixed(2)); ups++; onResize(); }
+    }
+    fpsFrames = 0; fpsAccum = 0;
+  }
+
+  updateDemo(elapsed);
+
+  // Smooth lighting mood transitions
+  const tm = MOODS[moodIdx];
+  const mLerp = clamp(dt * 2.8, 0, 1);
+  curMood.sunDir.lerp(tm.sunDir, mLerp).normalize();
+  curMood.sunCol.lerp(tm.sunCol, mLerp);
+  curMood.skyZenith.lerp(tm.skyZenith, mLerp);
+  curMood.skyHorizon.lerp(tm.skyHorizon, mLerp);
+  curMood.waterTint.lerp(tm.waterTint, mLerp);
+  curMood.stoneTint.lerp(tm.stoneTint, mLerp);
+  curMood.causticGain = lerp(curMood.causticGain, tm.causticGain, mLerp);
+  curMood.ambient = lerp(curMood.ambient, tm.ambient, mLerp);
+  curMood.lanternGlow = lerp(curMood.lanternGlow, tm.lanternGlow, mLerp);
+
+  if (!paused) {
+    simT += dt;
+
+    // Raindrops
+    if (rainOn && rand() < dt * 16.0) {
+      addRippleWorld((rand() - 0.5) * 13.8, (rand() - 0.5) * 13.8, 0.024 + rand() * 0.012, 0.16 + rand() * 0.10);
+    }
+
+    // Update floating lanterns (appear gracefully during Dusk & Moonlit Lanterns!)
+    const showLanterns = curMood.lanternGlow > 0.03;
+    for (let i = 0; i < LANTERN_N; i++) {
+      const l = lanterns[i];
+      l.a += l.spd * dt;
+      const lx = Math.cos(l.a) * l.r, lz = Math.sin(l.a) * l.r;
+      const ly = Math.sin(simT * 1.8 + l.phase) * 0.025 + (showLanterns ? 0.0 : -0.8);
+      l.grp.visible = showLanterns;
+      l.grp.position.set(lx, ly, lz);
+      l.grp.rotation.set(Math.sin(simT * 1.3 + l.phase) * 0.05, l.a, Math.cos(simT * 1.1 + l.phase) * 0.05);
+      l.grp.scale.setScalar(clamp(curMood.lanternGlow * 1.35, 0.01, 1.0));
+      lanternPosUniform[i].set(lx, 0.35, lz);
+    }
+
+    // Update lily pads subtle bobbing
+    for (const lp of lilyPads) {
+      lp.grp.position.y = 0.015 + Math.sin(simT * 1.6 + lp.phase) * 0.012;
+      lp.grp.rotation.x = Math.sin(simT * 1.1 + lp.phase) * 0.03;
+      lp.grp.rotation.z = Math.cos(simT * 1.2 + lp.phase) * 0.03;
+    }
+
+    // Update drifting & falling Sakura petals
+    for (let i = 0; i < PETAL_N; i++) {
+      const pt = petals[i];
+      if (pt.falling) {
+        pt.y -= dt * 0.45;
+        pt.x += Math.sin(simT * 1.2 + pt.ph) * 0.32 * dt;
+        pt.z += Math.cos(simT * 1.0 + pt.ph) * 0.28 * dt;
+        if (pt.y <= 0.028) {
+          pt.y = 0.028; pt.falling = false;
+          addRippleWorld(pt.x, pt.z, 0.020, 0.06);
+        }
+      } else {
+        pt.x += Math.sin(simT * 0.35 + pt.ph) * 0.08 * dt;
+        pt.z += Math.cos(simT * 0.30 + pt.ph) * 0.08 * dt;
+        if (Math.abs(pt.x) > 7.2 || Math.abs(pt.z) > 7.2) {
+          pt.x = (rand() - 0.5) * 12; pt.z = (rand() - 0.5) * 12; pt.y = 3.2 + rand() * 2.0; pt.falling = true;
+        }
+      }
+      dummyObj.position.set(pt.x, pt.y, pt.z);
+      dummyObj.rotation.set(pt.falling ? Math.sin(simT * 3 + pt.ph) * 0.6 : 0, pt.rot + simT * 0.15, 0);
+      dummyObj.scale.setScalar(1);
+      dummyObj.updateMatrix();
+      petalMesh.setMatrixAt(i, dummyObj.matrix);
+    }
+    petalMesh.instanceMatrix.needsUpdate = true;
+
+    // Update active food pellets
+    for (const p of pellets) {
+      if (!p.active) continue;
+      p.age += dt;
+      p.mesh.position.y = 0.025 + Math.sin(simT * 4.0 + p.x * 3.0) * 0.015;
+      if (p.age > 24.0) { p.active = false; p.mesh.visible = false; }
+    }
+
+    // Update 11 Spine-Kinematic Koi Fish (foraging food pellets + curious ripple investigation + live wakes!)
+    const stirFresh = (now / 1000 - lastStirT) < 2.2;
+    for (let i = 0; i < KOI_N; i++) {
+      const k = kois[i];
+      k.wanderAng += (rand() - 0.5) * 1.4 * dt;
+
+      // Look for nearest floating food pellet!
+      let bestP = null, bestD2 = 64.0;
+      for (const p of pellets) {
+        if (!p.active) continue;
+        const dx = p.x - k.pos.x, dz = p.z - k.pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) { bestD2 = d2; bestP = p; }
+      }
+
+      let desiredYaw = k.yaw + Math.sin(k.wanderAng) * 0.55;
+      let targetSpeed = 1.25;
+      let targetY = k.baseDepth;
+
+      if (bestP) {
+        desiredYaw = Math.atan2(bestP.z - k.pos.z, bestP.x - k.pos.x);
+        targetSpeed = 2.45;
+        targetY = -0.18; // rise smoothly to nibble at the crystal surface!
+        if (bestD2 < 0.34) {
+          bestP.active = false; bestP.mesh.visible = false;
+          addRippleWorld(k.pos.x, k.pos.z, 0.042, 0.34);
+          playZenPluck(0.3 + rand() * 0.6, 0.72);
+        }
+      } else if (stirFresh) {
+        const dx = lastStirPt.x - k.pos.x, dz = lastStirPt.z - k.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 1.1 && d < 6.5) {
+          desiredYaw = Math.atan2(dz, dx);
+          targetSpeed = 1.85;
+          targetY = -0.28;
+        }
+      }
+
+      // Gentle stone wall & peer separation avoidance
+      const bound = POND_HALF - 1.55;
+      if (Math.abs(k.pos.x) > bound || Math.abs(k.pos.z) > bound) {
+        desiredYaw = Math.atan2(-k.pos.z, -k.pos.x);
+      }
+      for (let j = 0; j < KOI_N; j++) {
+        if (i === j) continue;
+        const o = kois[j];
+        const dx = k.pos.x - o.pos.x, dz = k.pos.z - o.pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < 1.35 && d2 > 1e-4) {
+          desiredYaw = Math.atan2(dz, dx);
+        }
+      }
+
+      // Smooth angular turn + graceful banking roll
+      let diff = desiredYaw - k.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      const turn = clamp(diff, -2.4 * dt, 2.4 * dt);
+      k.yaw += turn;
+      k.fwd.set(Math.cos(k.yaw), 0, Math.sin(k.yaw));
+      k.speed = lerp(k.speed, targetSpeed, clamp(dt * 3.0, 0, 1));
+      k.pos.x = clamp(k.pos.x + k.fwd.x * k.speed * dt, -POND_HALF + 0.9, POND_HALF - 0.9);
+      k.pos.z = clamp(k.pos.z + k.fwd.z * k.speed * dt, -POND_HALF + 0.9, POND_HALF - 0.9);
+      k.pos.y = lerp(k.pos.y, targetY, clamp(dt * 2.2, 0, 1));
+      k.roll = lerp(k.roll, clamp(-turn * 6.5, -0.35, 0.35), clamp(dt * 6, 0, 1));
+      k.swimPhase += dt * (3.8 + k.speed * 2.6);
+
+      // Leave subtle physical surface wake ripples whenever swimming near surface!
+      k.wakeTimer -= dt;
+      if (k.wakeTimer <= 0) {
+        k.wakeTimer = 0.24 + rand() * 0.16;
+        if (k.pos.y > -0.45) addRippleWorld(k.pos.x, k.pos.z, 0.022, 0.075 * clamp(k.speed * 0.5, 0.5, 1.4));
+      }
+
+      // 9-segment follow-the-leader swimming spine with graceful S-wave caudal swing!
+      k.spine[0].set(k.pos.x, k.pos.y, k.pos.z, k.roll);
+      const rX = -k.fwd.z, rZ = k.fwd.x;
+      for (let s = 1; s < KOI_SPINE_N; s++) {
+        const prev = k.spine[s - 1], cur = k.spine[s];
+        let dx = cur.x - prev.x, dy = cur.y - prev.y, dz = cur.z - prev.z;
+        if (s <= 2) { dx = lerp(dx, -k.fwd.x * k.segLen, 0.45); dz = lerp(dz, -k.fwd.z * k.segLen, 0.45); }
+        const d = Math.hypot(dx, dy, dz) || 1e-4;
+        const swing = Math.sin(k.swimPhase - s * 0.72) * (0.015 + 0.012 * s) * k.scale * dt * 10.0;
+        cur.set(
+          prev.x + (dx / d) * k.segLen + rX * swing,
+          lerp(prev.y + (dy / d) * k.segLen, k.pos.y, 0.25),
+          prev.z + (dz / d) * k.segLen + rZ * swing,
+          lerp(cur.w, prev.w, clamp(dt * 8, 0, 1))
+        );
+      }
+
+      k.mat.uniforms.uSwimPhase.value = k.swimPhase;
+      k.mat.uniforms.uAmbient.value = curMood.ambient;
+      k.mat.uniforms.uCausticGain.value = curMood.causticGain;
+      k.mat.uniforms.uLanternGlow.value = curMood.lanternGlow;
+      koiShadowUniforms[i].set(k.pos.x, k.pos.y, k.pos.z, k.yaw);
+    }
+
+    // --- PASS 1: Step GPGPU 2D Shallow-Water Wave Solver (2 crisp substeps/frame) ---
+    const dCount = Math.min(pendingDrops.length, MAX_DROPS);
+    for (let i = 0; i < dCount; i++) dropUniforms[i].set(...pendingDrops[i]);
+    waveStepMat.uniforms.uDropCount.value = dCount;
+    waveStepMat.uniforms.uTime.value = simT;
+    waveStepMat.uniforms.tWater.value = waterA.texture;
+    renderer.setRenderTarget(waterB);
+    renderer.render(simScene, simCam);
+    [waterA, waterB] = [waterB, waterA];
+    pendingDrops.length = 0;
+
+    // Second wave propagation substep (no duplicate drops) for smooth brisk wave speed
+    waveStepMat.uniforms.uDropCount.value = 0;
+    waveStepMat.uniforms.tWater.value = waterA.texture;
+    renderer.setRenderTarget(waterB);
+    renderer.render(simScene, simCam);
+    [waterA, waterB] = [waterB, waterA];
+
+    // --- PASS 2: Project Real Snell-Refracted Caustics into causticRT ---
+    causticMat.uniforms.tWater.value = waterA.texture;
+    causticMat.uniforms.uSunDir.value.copy(curMood.sunDir);
+    causticMat.uniforms.uTime.value = simT;
+    renderer.setRenderTarget(causticRT);
+    renderer.setClearColor(0x000000, 1);
+    renderer.clear();
+    renderer.render(causticScene, causticCam);
+    renderer.setRenderTarget(null);
+  }
+
+  // Smooth camera orbit
+  camAz = lerp(camAz, targetAz, clamp(dt * 4.8, 0, 1));
+  camEl = lerp(camEl, targetEl, clamp(dt * 4.8, 0, 1));
+  camDist = lerp(camDist, targetDist, clamp(dt * 4.8, 0, 1));
+  const aspectZoom = camera.aspect < 1 ? 1.24 : 1.0;
+  const dist = camDist * aspectZoom;
+  camera.position.set(
+    Math.cos(camEl) * Math.sin(camAz) * dist,
+    Math.sin(camEl) * dist,
+    Math.cos(camEl) * Math.cos(camAz) * dist
+  );
+  camera.lookAt(0, -0.35, 0);
+
+  // Sync shared mood uniforms
+  bedMat.uniforms.uAmbient.value = curMood.ambient;
+  bedMat.uniforms.uCausticGain.value = curMood.causticGain;
+  bedMat.uniforms.uLanternGlow.value = curMood.lanternGlow;
+  subRockMat.uniforms.uAmbient.value = curMood.ambient;
+  subRockMat.uniforms.uCausticGain.value = curMood.causticGain;
+  subRockMat.uniforms.uLanternGlow.value = curMood.lanternGlow;
+  stoneMat.uniforms.uAmbient.value = curMood.ambient;
+  stoneMat.uniforms.uLanternGlow.value = curMood.lanternGlow;
+  padMat.uniforms.uAmbient.value = curMood.ambient;
+  padMat.uniforms.uLanternGlow.value = curMood.lanternGlow;
+  for (const lm of lotusMats) { lm.uniforms.uAmbient.value = curMood.ambient; lm.uniforms.uLanternGlow.value = curMood.lanternGlow; }
+  paperMat.uniforms.uGlow.value = curMood.lanternGlow;
+  paperMat.uniforms.uTime.value = elapsed;
+  flyMat.uniforms.uTime.value = elapsed;
+  flyMat.uniforms.uGlow.value = curMood.lanternGlow;
+  waterSurfMat.uniforms.tWater.value = waterA.texture;
+  waterSurfMat.uniforms.uTime.value = elapsed;
+  waterSurfMat.uniforms.uLanternGlow.value = curMood.lanternGlow;
+  gradePass.uniforms.uTime.value = elapsed;
+  gradePass.uniforms.uFade.value = clamp(elapsed / (DEMO ? 0.45 : 0.9), 0, 1);
+
+  // --- PASS 3: Render Underwater Riverbed + RGB Caustics + Koi Drop Shadows + Koi into underwaterRT ---
+  renderer.setRenderTarget(underwaterRT);
+  renderer.setClearColor(curMood.waterTint, 1);
+  renderer.clear();
+  renderer.render(underwaterScene, camera);
+  renderer.setRenderTarget(null);
+
+  // --- PASS 4 & 5: Render Main Scene (Stone Rim + Refractive Water + Lily Pads + Lanterns) -> Bloom -> Grade -> HUD ---
+  renderer.clear();
+  composer.render();
+  drawHud(elapsed);
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (!readySet) {
+    readySet = true;
+    window.__ready = true;
+  }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

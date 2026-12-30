@@ -1,0 +1,44 @@
+# Koi & Caustics Sanctuary (`koi-caustics`) — Notes
+
+## Brief (Change / Preserve / Proof)
+- **Change**: New single-file Three.js experience `x/koi-caustics/index.html` (+ this `NOTES.md`).
+  Photorealistic interactive Kyoto Zen Koi pond combining a real **256×256 GPGPU 2D shallow-water wave simulation**, **512×512 true Snell-refracted RGB chromatic caustic projection** (computed via optical Jacobian `dFdx/dFdy` light convergence onto a procedural smooth river-pebble riverbed and mossy submerged boulders), **two-pass refractive crystal water surface** (distorting the underwater world with Beer-Lambert emerald-turquoise depth absorption & Fresnel sky/lantern mirror reflections), and **11 procedurally sculpted spine-kinematic Nishikigoi Koi** (Kohaku, Sanke/Showa, Yamabuki Ogon, Asagi — zero external models or textures) casting 3-lobe depth shadows alongside 12 floating lily-pad shadows onto the sunlit pebbles below and generating live physical wake ripples.
+  Interactive toys: drag water to stir physical caustic ripples, click/tap to drop floating golden food pellets (Koi steer toward pellets and rise to nibble with splash ripples), toggle gentle Rain Shower (`W`), switch 3 lighting moods (`1` Morning Sun, `2` Golden Dusk with rain & lanterns, `3` Moonlit Lanterns with 4 glowing floating Toro lanterns & twilight fireflies), plus WebAudio soft ambient brook/rain & Japanese pentatonic koto plucks (`M` mute, `R` reset, `Space` pause).
+  Owned paths: `x/koi-caustics/index.html`, `x/koi-caustics/NOTES.md`.
+- **Preserve**: Gallery, other experiences (including concurrent WIPs), tools, and contract musts preserved (`three@0.188.0`, `?demo`, `window.__ready = true`, mouse/keyboard/touch, resize-safe, `M` mute, `R` reset, 0 errors/warnings, ≥ 55 fps at 1280×720, ≤ 30 KB gzip).
+- **Proof**:
+  - `node tools/capture.mjs koi-caustics --seconds 12`: `ok: true`, **58.8 fps** at native `1280×720`, `readyMs: 1677` (1.68 s load), `htmlGzip: 24920` (**24.3 KB**), `errors: []`, `warnings: []`.
+  - Live interactive Playwright playtest (without `?demo`) at desktop `1280×720` (`61.2 fps`, 0 errors) and mobile portrait `390×844` (`61.1 fps`, 0 errors).
+  - Visual inspection of `media/koi-caustics.jpg`, all 4 `tmp/review/koi-caustics_*.jpg` frames, and live desktop/mobile screenshots across v1 + 2 polish passes.
+
+## Inspiration & Research Pattern
+- Evan Wallace's iconic *WebGL Water* (real Snell-refracted Jacobian caustics + interactive heightfield).
+- Top-upvoted r/threejs *Advanced Water with Caustics* & *Procedural Spine-Kinematic Creatures* showcases paired with cozy Kyoto Zen diorama lighting & generative audio.
+
+## Review Log
+- **v1** (`58.8 fps`, `23.4 KB gz`, 0 errors; live playtest `60.8` / `61.0 fps`):
+  Koi silhouettes, calico shader patterns, lily pads, lotus flowers, and mood transitions worked cleanly first try, but high-res review caught 5 major visual flaws:
+  1. *(Critical)* Projected caustics were barely visible — weak normal curvature and bright pale riverbed ambient washed out the caustic filaments into flat beige.
+  2. Over-bright lantern reflections and translucent white Koi pectoral fins clipped into broad white bloom flares.
+  3. Non-indexed `IcosahedronGeometry` boulders rendered with flat faceted triangles; submerged boulders reused planar pebble mortar textures; Sakura petals were tiny pink rectangles; mobile top-left radial scrim showed a hard rectangular box edge.
+  4. Koi drop shadows were too faint to convey crystal-water depth.
+  5. Moonlit Lanterns mood kept the riverbed too bright.
+  Scores: Hook 3 · Feel 4 · Clarity 5 · Perf 5 · Craft 3 → **avg 4.0**.
+- **Polish Pass 1** (`59.0 fps`, `24.2 KB gz`, `readyMs: 1714`, 0 errors; live playtest `60.8` / `61.6 fps`):
+  Upgraded `causticRT` to **512×512** with sharper Snell-refraction slope & Jacobian web contrast; deepened pebble & Beer-Lambert emerald-teal water absorption; switched boulders to smooth indexed `SphereGeometry` with a dedicated mossy wet granite caustic shader; added Karesansui Zen raked gravel grooves to the surrounding courtyard; sculpted heart-notched `ShapeGeometry` Sakura petals; added crisp 3-lobe fusiform Koi drop shadows; bounded lantern/fin luminance and raised bloom threshold (`0.96 → 1.12`); replaced the mobile radial scrim with a seamless full-width top fade.
+  Result: dramatic photographic leap! Remaining subtle polish: chromatic dispersion (`0.0075`) made Golden Dusk rain caustics slightly too thick/rainbow-saturated, and floating lily pads lacked underwater shadows.
+- **Polish Pass 2** (`58.8 fps`, `24.3 KB gz`, `readyMs: 1677`, 0 errors; live playtest `61.2` desktop / `61.1` mobile):
+  Tightened prismatic RGB dispersion (`0.0075 → 0.0036`) with photographic caustic highlight roll-off (`c / (1 + 0.32c)`) and balanced Dusk/Night caustic gains; added soft projected underwater shadows beneath all 12 floating lily pads so every pad floats convincingly over the sunlit emerald floor.
+
+## Final Rubric Scores
+Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **5** · Craft **5** → **avg 5.0, shipped**.
+Final capture: `ok: true`, **58.8 fps** at `1280×720`, **24.3 KB gzip**, 1.68 s ready, 0 errors, 0 warnings.
+
+## Interesting Techniques Discovered / Created
+- **512×512 Snell-Refracted Jacobian Caustics with Photographic Roll-Off**: Projecting a 180×180 grid through `refract(-L, N, 0.75)` using `dFdx/dFdy` area compression (`oldArea / newArea`), sampled with subtle `0.0036` RGB chromatic dispersion and soft highlight roll-off `c / (1 + 0.32c)`, yields crystal-clear dancing prismatic webs from every live cursor stir, raindrop, and Koi tail wake without ever blowing out in rainstorms.
+- **Dual Shadow-Layer Depth Illusion (3-Lobe Koi + 12 Lily Pads)**: Projecting soft sun-aligned underwater shadows for both every swimming Koi's curved fusiform silhouette and all 12 floating lily pads onto the caustic riverbed creates instant, effortless 3D water-column depth perception.
+- **Indexed Smooth Granite Displacement**: Replacing non-indexed `IcosahedronGeometry` with indexed `SphereGeometry` prior to organic vertex displacement guarantees smooth Phong normals and eliminates low-poly faceted boulder lighting.
+
+## What to Try Next
+- Optional animated bamboo Shishi-odoshi (deer-scarer water fountain) on the corner coping pouring an intermittent splash stream with authentic hollow bamboo *clack* audio.
+- Subtle underwater swaying Vallisneria pond grass fronds around the sunken boulders.
