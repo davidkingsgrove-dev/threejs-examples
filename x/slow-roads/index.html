@@ -1,0 +1,2340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Slow Roads Lite</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1a2232;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {ShaderPass} from 'three/addons/postprocessing/ShaderPass.js';
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+const initSeed = Number.isFinite(parseInt(qs.get('seed'), 10)) ? parseInt(qs.get('seed'), 10) : 42;
+
+const {PI, sin, cos, abs, min, max, floor, sqrt, hypot, atan2, pow} = Math;
+const TAU = PI * 2;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const isCoarse = matchMedia('(pointer: coarse)').matches;
+const Col = c => new THREE.Color(c);
+
+// Safe area probe for notched mobile devices
+const safeProbe = document.createElement('div');
+safeProbe.style.cssText = 'position:fixed;inset:0 auto auto 0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)';
+document.body.appendChild(safeProbe);
+let safeTop = 0, safeBot = 0;
+const readSafe = () => {
+  const cs = getComputedStyle(safeProbe);
+  safeTop = parseFloat(cs.paddingTop) || 0;
+  safeBot = parseFloat(cs.paddingBottom) || 0;
+};
+readSafe();
+
+// Deterministic world noise (continuous across all recycled chunks)
+function h2(x, z) {
+  let n = Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263) + Math.imul(seedVal | 0, 1442695041);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+function vNoise(x, z) {
+  const ix = floor(x), iz = floor(z);
+  let fx = x - ix, fz = z - iz;
+  fx = fx * fx * (3 - 2 * fx);
+  fz = fz * fz * (3 - 2 * fz);
+  const a = h2(ix, iz), b = h2(ix + 1, iz), c = h2(ix, iz + 1), d = h2(ix + 1, iz + 1);
+  return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
+}
+function fbm2(x, z) {
+  return vNoise(x, z) * 0.54 + vNoise(x * 2.03 + 17.3, z * 2.03 - 9.1) * 0.30 + vNoise(x * 4.17 - 5.4, z * 4.17 + 23.8) * 0.16;
+}
+
+// 3 Rich Scenic Moods (calibrated linear-space colors via THREE.Color)
+const MOODS = [
+  {
+    name: 'GOLDEN ALPINE', short: 'ALPINE', dot: '#f3b35c',
+    sunDir: new THREE.Vector3(0.46, 0.23, -0.855).normalize(),
+    skyZen: '#1a4c92', skyMid: '#5a94c9', skyHor: '#f6c486', sunCol: '#ffebbc',
+    fogCol: '#c4b199', fogSun: '#f7c27d', fogDens: 0.00182,
+    grassA: '#4d7c38', grassB: '#8ca345', cliffA: '#c96b42', cliffB: '#7d4431',
+    sand: '#dab684', road: '#4b505a',
+    waterDeep: '#154b76', waterShal: '#2d868e',
+    cloudTop: '#fff4dd', cloudBot: '#b6a4b0',
+    pineA: '#224c32', pineB: '#46703a', pineC: '#7b8d42',
+    sunInt: 2.05, hemiSky: '#9bc4ea', hemiGnd: '#70523c', hemiInt: 0.78,
+    headlight: 0.25, exposure: 1.0,
+    chords: [[261.63, 329.63, 392.00, 493.88, 587.33], [174.61, 220.00, 261.63, 329.63, 392.00], [196.00, 246.94, 293.66, 392.00, 440.00], [220.00, 261.63, 329.63, 392.00, 493.88]]
+  },
+  {
+    name: 'COASTAL SUNSET', short: 'SUNSET', dot: '#f26a4b',
+    sunDir: new THREE.Vector3(0.42, 0.145, -0.896).normalize(),
+    skyZen: '#1a1e4d', skyMid: '#80406c', skyHor: '#fa8c55', sunCol: '#ffd48e',
+    fogCol: '#8f5b70', fogSun: '#f7884e', fogDens: 0.00202,
+    grassA: '#3f5b3a', grassB: '#7a723d', cliffA: '#b8563c', cliffB: '#663432',
+    sand: '#c98a6a', road: '#3c3f4e',
+    waterDeep: '#182b54', waterShal: '#485578',
+    cloudTop: '#ffca8e', cloudBot: '#7c5076',
+    pineA: '#1b3330', pineB: '#324c3a', pineC: '#615438',
+    sunInt: 1.9, hemiSky: '#cc8292', hemiGnd: '#50322c', hemiInt: 0.68,
+    headlight: 0.95, exposure: 0.98,
+    chords: [[220.00, 277.18, 329.63, 415.30, 493.88], [164.81, 207.65, 246.94, 311.13, 369.99], [146.83, 185.00, 220.00, 277.18, 329.63], [196.00, 246.94, 293.66, 369.99, 440.00]]
+  },
+  {
+    name: 'AUTUMN MIST', short: 'AUTUMN', dot: '#e08e45',
+    sunDir: new THREE.Vector3(0.49, 0.21, -0.845).normalize(),
+    skyZen: '#324f75', skyMid: '#7f94b0', skyHor: '#ecc9ac', sunCol: '#ffe2be',
+    fogCol: '#abb0c0', fogSun: '#e8c09a', fogDens: 0.00232,
+    grassA: '#706b38', grassB: '#b0823e', cliffA: '#a65e40', cliffB: '#664234',
+    sand: '#c9ad8a', road: '#484c56',
+    waterDeep: '#284a64', waterShal: '#587c86',
+    cloudTop: '#f8ebdc', cloudBot: '#949cb2',
+    pineA: '#2a4638', pineB: '#c45b26', pineC: '#dfa036',
+    sunInt: 1.85, hemiSky: '#bcc8dc', hemiGnd: '#684c3a', hemiInt: 0.80,
+    headlight: 0.50, exposure: 0.98,
+    chords: [[196.00, 233.08, 293.66, 349.23, 440.00], [155.56, 196.00, 233.08, 293.66, 349.23], [174.61, 220.00, 261.63, 329.63, 392.00], [130.81, 164.81, 196.00, 246.94, 293.66]]
+  }
+];
+const C_KEYS = ['skyZen', 'skyMid', 'skyHor', 'sunCol', 'fogCol', 'fogSun', 'grassA', 'grassB', 'cliffA', 'cliffB', 'sand', 'road', 'waterDeep', 'waterShal', 'cloudTop', 'cloudBot', 'pineA', 'pineB', 'pineC', 'hemiSky', 'hemiGnd'];
+// Pre-convert mood colors once (zero per-frame THREE.Color allocations!)
+for (const m of MOODS) { m.c = {}; for (const k of C_KEYS) m.c[k] = Col(m[k]); }
+
+// Active interpolated mood uniforms
+const U = {
+  uTime: {value: 0},
+  uSunDir: {value: MOODS[0].sunDir.clone()},
+  uSkyZen: {value: Col(MOODS[0].skyZen)},
+  uSkyMid: {value: Col(MOODS[0].skyMid)},
+  uSkyHor: {value: Col(MOODS[0].skyHor)},
+  uSunCol: {value: Col(MOODS[0].sunCol)},
+  uFogCol: {value: Col(MOODS[0].fogCol)},
+  uFogSun: {value: Col(MOODS[0].fogSun)},
+  uFogDens: {value: MOODS[0].fogDens},
+  uGrassA: {value: Col(MOODS[0].grassA)},
+  uGrassB: {value: Col(MOODS[0].grassB)},
+  uCliffA: {value: Col(MOODS[0].cliffA)},
+  uCliffB: {value: Col(MOODS[0].cliffB)},
+  uSand: {value: Col(MOODS[0].sand)},
+  uRoad: {value: Col(MOODS[0].road)},
+  uWaterDeep: {value: Col(MOODS[0].waterDeep)},
+  uWaterShal: {value: Col(MOODS[0].waterShal)},
+  uCloudTop: {value: Col(MOODS[0].cloudTop)},
+  uCloudBot: {value: Col(MOODS[0].cloudBot)},
+  uPineA: {value: Col(MOODS[0].pineA)},
+  uPineB: {value: Col(MOODS[0].pineB)},
+  uPineC: {value: Col(MOODS[0].pineC)},
+  uCarPos: {value: new THREE.Vector3()},
+  uCarFwd: {value: new THREE.Vector3(0, 0, -1)},
+  uHeadlight: {value: MOODS[0].headlight},
+  uBrake: {value: 0}
+};
+
+// Shared GLSL helpers (no varying sin()*43758 noise!)
+const GLSL_NOISE = `
+float hash12(vec2 p){
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
+             mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p){
+  float s = 0.0, a = 0.5;
+  for(int i = 0; i < 3; i++){
+    s += a * vnoise(p);
+    p = p * 2.07 + vec2(13.1, 7.7);
+    a *= 0.5;
+  }
+  return s;
+}
+vec3 applyAerialFog(vec3 col, vec3 wPos, vec3 camPos, vec3 sunDir, vec3 fogCol, vec3 fogSun, float dens){
+  vec3 d = wPos - camPos;
+  float dist = length(d);
+  vec3 vDir = d / max(dist, 0.0001);
+  float hAtten = exp(-max(0.0, wPos.y - 4.0) * 0.011);
+  float fAmt = 1.0 - exp(-pow(dist * dens * (0.72 + 0.36 * hAtten), 1.48));
+  float sunAmt = pow(max(dot(vDir, sunDir), 0.0), 4.5);
+  vec3 fTint = mix(fogCol, fogSun, sunAmt * 0.72);
+  return mix(col, fTint, clamp(fAmt, 0.0, 0.96));
+}
+`;
+
+// Renderer & Composer (HalfFloatType + MSAA for crisp daylight roads & guardrails)
+const renderer = new THREE.WebGLRenderer({powerPreference: 'high-performance', antialias: false});
+let PR = min(devicePixelRatio || 1, isCoarse ? 1.25 : 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = MOODS[0].exposure;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(innerWidth < innerHeight ? 66 : 54, innerWidth / innerHeight, 0.25, 1600);
+
+const rtType = renderer.capabilities.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
+const msaaSamples = (renderer.capabilities.isWebGL2 && !isCoarse) ? 4 : 0;
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, {type: rtType, samples: msaaSamples, stencilBuffer: false}));
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.20, 1.05);
+composer.addPass(bloomPass);
+const gradePass = new ShaderPass({
+  uniforms: {tDiffuse: {value: null}},
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: `uniform sampler2D tDiffuse;varying vec2 vUv;
+  void main(){
+    vec3 c = texture2D(tDiffuse, vUv).rgb;
+    vec2 d = vUv - 0.5;
+    float vig = 1.0 - smoothstep(0.36, 0.96, length(d)) * 0.28;
+    c *= vig;
+    gl_FragColor = vec4(max(c, 0.0), 1.0);
+  }`
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// Procedural sunlit sky PMREM environment for roadster reflections
+const pmrem = new THREE.PMREMGenerator(renderer);
+function buildSkyEnv() {
+  const envSc = new THREE.Scene();
+  const envSky = new THREE.Mesh(
+    new THREE.SphereGeometry(20, 24, 14),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      vertexShader: 'varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+      fragmentShader: `varying vec3 vP;void main(){
+        float y = vP.y;
+        vec3 up = mix(vec3(0.95, 0.62, 0.32), vec3(0.14, 0.34, 0.72), smoothstep(0.0, 0.65, max(0.0, y)));
+        vec3 dn = mix(vec3(0.22, 0.16, 0.13), vec3(0.08, 0.09, 0.11), smoothstep(0.0, 0.5, max(0.0, -y)));
+        vec3 col = y >= 0.0 ? up : dn;
+        float sun = pow(max(dot(vP, normalize(vec3(0.45, 0.25, -0.85))), 0.0), 24.0);
+        col += vec3(2.4, 1.8, 1.1) * sun;
+        gl_FragColor = vec4(col, 1.0);
+      }`
+    })
+  );
+  envSc.add(envSky);
+  const rt = pmrem.fromScene(envSc, 0.03);
+  envSky.geometry.dispose();
+  envSky.material.dispose();
+  pmrem.dispose();
+  return rt.texture;
+}
+scene.environment = buildSkyEnv();
+scene.environmentIntensity = 0.85;
+
+// Lights for standard PBR car
+const sunLight = new THREE.DirectionalLight(MOODS[0].sunCol, MOODS[0].sunInt);
+const hemiLight = new THREE.HemisphereLight(MOODS[0].hemiSky, MOODS[0].hemiGnd, MOODS[0].hemiInt);
+const fillLight = new THREE.DirectionalLight('#7ea8d8', 0.45);
+scene.add(sunLight, hemiLight, fillLight);
+
+// Road Spine & World Topography
+let seedVal = initSeed;
+let seedOff = 0;
+const WATER_Y = 0;
+const ROAD_HALF_W = 5.4;
+const CHUNK_LEN = 28;
+const N_CHUNKS = 22;
+const SEG_Z = 14;
+
+// Non-uniform lateral sample offsets (tight along road & shoulders, expansive across valley/peaks)
+const LAT_OFFS = [
+  -220, -165, -120, -86, -60, -42, -28, -19, -13, -9.2, -7.0, -5.6, -3.2, 0,
+  3.2, 5.6, 7.0, 9.2, 13, 19, 28, 42, 60, 86, 114, 138, 165, 196, 234, 285
+];
+const SEG_X = LAT_OFFS.length - 1;
+
+function roadX(u) {
+  const p = u + seedOff;
+  return 46 * sin(p * 0.0046 + 2.35)
+       + 26 * sin(p * 0.0094 + 0.85)
+       + 11 * cos(p * 0.0172 + 1.1);
+}
+function roadDX(u) {
+  const p = u + seedOff;
+  return 46 * 0.0046 * cos(p * 0.0046 + 2.35)
+       + 26 * 0.0094 * cos(p * 0.0094 + 0.85)
+       - 11 * 0.0172 * sin(p * 0.0172 + 1.1);
+}
+function roadDDX(u) {
+  const p = u + seedOff;
+  return -46 * 0.0046 * 0.0046 * sin(p * 0.0046 + 2.35)
+         -26 * 0.0094 * 0.0094 * sin(p * 0.0094 + 0.85)
+         -11 * 0.0172 * 0.0172 * cos(p * 0.0172 + 1.1);
+}
+function roadY(u) {
+  const p = u + seedOff;
+  return 18.5
+       + 8.2 * cos(p * 0.0052 + 0.15)
+       + 4.6 * sin(p * 0.0112 + 0.55)
+       + 2.0 * cos(p * 0.0215);
+}
+function roadDY(u) {
+  const p = u + seedOff;
+  return -8.2 * 0.0052 * sin(p * 0.0052 + 0.15)
+        + 4.6 * 0.0112 * cos(p * 0.0112 + 0.55)
+        - 2.0 * 0.0215 * sin(p * 0.0215);
+}
+
+function roadFrame(u, out = {}) {
+  const x = roadX(u), y = roadY(u), z = -u;
+  const dx = roadDX(u), dy = roadDY(u), ddx = roadDDX(u);
+  const hLen = hypot(dx, 1);
+  const fx = dx / hLen, fz = -1 / hLen;
+  const rx = 1 / hLen, rz = dx / hLen;
+  const tLen = hypot(dx, dy, 1);
+  const curv = ddx / (hLen * hLen * hLen);
+  const bank = clamp(curv * 10.5, -0.072, 0.072);
+  out.x = x; out.y = y; out.z = z;
+  out.fx = fx; out.fz = fz;
+  out.tx = dx / tLen; out.ty = dy / tLen; out.tz = -1 / tLen;
+  out.rx = rx; out.rz = rz;
+  out.curv = curv; out.bank = bank;
+  out.slope = dy / hLen;
+  return out;
+}
+
+const _tmpF = {};
+function evalTerrainPoint(u, lat, out) {
+  const f = roadFrame(u, _tmpF);
+  const absL = abs(lat);
+  const blend = smoothstep(14, 72, absL);
+  const dirX = lerp(f.rx, 1.0, blend);
+  const dirZ = lerp(f.rz, 0.0, blend);
+  const wx = f.x + lat * dirX;
+  const wz = f.z + lat * dirZ;
+  const roadSurfY = f.y - clamp(lat, -7.2, 7.2) * f.bank;
+
+  let y;
+  if (absL <= ROAD_HALF_W + 0.25) {
+    y = roadSurfY - 0.16;
+  } else {
+    const nLarge = fbm2(wx * 0.0085, wz * 0.0085);
+    const nMid = fbm2(wx * 0.024 + 41.2, wz * 0.024 - 19.7);
+    const nFine = vNoise(wx * 0.075, wz * 0.075);
+    const p = u + seedOff;
+    const coveWave = 0.5 + 0.5 * sin(p * 0.0056 + 0.3);
+
+    if (lat < 0) {
+      // Left uphill: dramatic stratified terracotta cliffs + sunlit alpine hills
+      const d = -lat - (ROAD_HALF_W + 0.25);
+      const verge = smoothstep(0, 2.8, d);
+      const cutRise = smoothstep(1.2, 26, d) * (12 + 16 * nLarge + 6 * nMid);
+      const ridgeRise = smoothstep(22, 130, d) * (24 + 46 * nLarge * nLarge + 12 * nMid);
+      const backPeaks = smoothstep(95, 220, d) * (22 + 54 * pow(nLarge, 1.5));
+      const rawH = cutRise + ridgeRise + backPeaks + (nFine - 0.5) * 2.2 * verge;
+      const terrace = sin(rawH * 0.29 + nMid * 2.2) * 1.15 * smoothstep(4, 28, d) * (1 - smoothstep(65, 130, d));
+      y = roadSurfY - 0.16 * (1 - verge) + rawH + terrace;
+    } else {
+      // Right valley overlook: cliff drop-off -> shimmering alpine lake -> distant mountain ridge across water
+      const d = lat - (ROAD_HALF_W + 0.25);
+      const dropMask = smoothstep(1.4, 34, d);
+      // Occasional pine headland peninsula jutting out into lake
+      const headland = smoothstep(0.62, 0.96, coveWave * 0.72 + nLarge * 0.45) * smoothstep(8, 30, d) * (1 - smoothstep(42, 78, d)) * 11.5;
+      const slopeY = lerp(roadSurfY - 0.14, -6.5 + (nMid - 0.5) * 4.5, dropMask) + headland;
+      // Wide valley lake basin, then sculpted multi-peak alpine skyline across the water
+      const farShoreStart = 110 + 30 * nLarge + 22 * sin(p * 0.0044 + 1.4);
+      const ridge1 = 1.0 - abs(vNoise(wx * 0.011 + 3.1, wz * 0.011 - 7.4) * 2.0 - 1.0);
+      const ridge2 = 1.0 - abs(vNoise(wx * 0.024 - 11.2, wz * 0.024 + 5.6) * 2.0 - 1.0);
+      const farRise = smoothstep(farShoreStart, farShoreStart + 92, d) * (16 + 52 * ridge1 * ridge1 + 26 * ridge2 + 28 * pow(nLarge, 1.3));
+      const farFoothill = smoothstep(farShoreStart - 16, farShoreStart + 32, d) * (8 + 14 * nMid);
+      const shoreRipple = (nFine - 0.5) * 1.6 * smoothstep(2, 16, d);
+      y = slopeY + farFoothill + farRise + shoreRipple;
+    }
+  }
+  out.x = wx; out.y = y; out.z = wz;
+  return out;
+}
+
+// Sky Dome Shader (Rayleigh/Mie sunlit sky + subtle wispy high cirrus + glowing sun disc)
+const skyMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(1200, 40, 24),
+  new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: U.uTime, uSunDir: U.uSunDir,
+      uSkyZen: U.uSkyZen, uSkyMid: U.uSkyMid, uSkyHor: U.uSkyHor, uSunCol: U.uSunCol
+    },
+    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
+    vertexShader: 'varying vec3 vD;void main(){vD=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader: `
+      varying vec3 vD;
+      uniform float uTime;
+      uniform vec3 uSunDir, uSkyZen, uSkyMid, uSkyHor, uSunCol;
+      ${GLSL_NOISE}
+      void main(){
+        vec3 d = normalize(vD);
+        float y = clamp(d.y, -0.25, 1.0);
+        vec3 col = mix(uSkyHor, uSkyMid, smoothstep(0.0, 0.28, max(0.0, y)));
+        col = mix(col, uSkyZen, smoothstep(0.22, 0.85, max(0.0, y)));
+        // Below horizon blends softly into warm mist
+        col = mix(col, uSkyHor * 0.78, smoothstep(0.0, -0.18, y));
+        // Sun Mie scattering & horizon warmth
+        float sDot = max(dot(d, uSunDir), 0.0);
+        col += uSunCol * pow(sDot, 4.0) * 0.34 * smoothstep(-0.15, 0.22, y);
+        col += uSunCol * pow(sDot, 28.0) * 0.52;
+        // High painted cirrus wisps
+        if (y > 0.03) {
+          vec2 cuv = d.xz / (y + 0.22) * 1.15 + vec2(uTime * 0.004, -uTime * 0.007);
+          float c1 = fbm(cuv * vec2(1.0, 2.2));
+          float c2 = smoothstep(0.54, 0.84, c1) * smoothstep(0.03, 0.22, y) * (1.0 - smoothstep(0.55, 0.92, y));
+          vec3 cTint = mix(uSkyHor * 1.12, uSunCol * 1.25, pow(sDot, 2.5));
+          col = mix(col, cTint, c2 * 0.34);
+        }
+        // Crisp HDR solar disc (just over bloom threshold 0.94)
+        float sunDisc = smoothstep(0.9984, 0.99935, dot(d, uSunDir));
+        col += uSunCol * sunDisc * 2.6;
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+);
+skyMesh.renderOrder = -20;
+skyMesh.frustumCulled = false;
+scene.add(skyMesh);
+
+// Custom Stylized Terrain Shader (alpine meadows, terracotta stratified cliffs, lakeside sand, gravel verge, aerial fog)
+const terrainMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSunDir: U.uSunDir, uSunCol: U.uSunCol, uSkyZen: U.uSkyZen, uSkyHor: U.uSkyHor,
+    uFogCol: U.uFogCol, uFogSun: U.uFogSun, uFogDens: U.uFogDens,
+    uGrassA: U.uGrassA, uGrassB: U.uGrassB, uCliffA: U.uCliffA, uCliffB: U.uCliffB, uSand: U.uSand
+  },
+  vertexShader: `
+    attribute float aLat;
+    varying vec3 vWPos;
+    varying vec3 vWNorm;
+    varying float vLat;
+    void main(){
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWPos = wp.xyz;
+      vWNorm = normalize(mat3(modelMatrix) * normal);
+      vLat = aLat;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vWPos;
+    varying vec3 vWNorm;
+    varying float vLat;
+    uniform vec3 uSunDir, uSunCol, uSkyZen, uSkyHor, uFogCol, uFogSun;
+    uniform vec3 uGrassA, uGrassB, uCliffA, uCliffB, uSand;
+    uniform float uFogDens;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 N = normalize(vWNorm);
+      float slope = 1.0 - clamp(N.y, 0.0, 1.0);
+      float nMacro = fbm(vWPos.xz * 0.015);
+      float nDetail = vnoise(vWPos.xz * 0.16);
+      float nGrain = vnoise(vWPos.xz * 0.72);
+
+      // Sunlit meadow grass with natural hilltop gold variation
+      vec3 grass = mix(uGrassA, uGrassB, clamp(nMacro * 1.15 + smoothstep(14.0, 52.0, vWPos.y) * 0.25 - 0.15, 0.0, 1.0));
+      grass *= 0.90 + 0.18 * nDetail + (nGrain - 0.5) * 0.06;
+
+      // Terracotta stratified canyon/alpine cliffs on steeper faces
+      float strata = 0.5 + 0.5 * sin(vWPos.y * 0.92 + nMacro * 5.2 + vnoise(vWPos.xz * 0.06) * 2.4);
+      float fineStrata = 0.5 + 0.5 * sin(vWPos.y * 2.8 + nDetail * 3.0);
+      vec3 cliff = mix(uCliffB, uCliffA, strata * 0.75 + fineStrata * 0.25);
+      cliff *= 0.88 + 0.22 * nGrain;
+
+      float rockMask = smoothstep(0.24, 0.48, slope + (nDetail - 0.5) * 0.12);
+      vec3 albedo = mix(grass, cliff, rockMask);
+
+      // Sun-bleached high alpine limestone/snow-dusted peaks on distant mountain crests
+      float peakMask = smoothstep(56.0, 92.0, vWPos.y + nMacro * 14.0) * smoothstep(0.15, 0.55, N.y);
+      albedo = mix(albedo, mix(uSand, vec3(0.86, 0.85, 0.82), 0.65), peakMask * 0.72);
+
+      // Warm pebble/sand lakeside shoreline band
+      float shoreMask = (1.0 - smoothstep(0.3, 3.2, vWPos.y)) * smoothstep(-2.5, 0.1, vWPos.y);
+      albedo = mix(albedo, uSand * (0.9 + 0.18 * nGrain), shoreMask * (1.0 - rockMask * 0.45));
+
+      // Gravel road verge smoothly framing the asphalt shoulders
+      float vergeMask = (1.0 - smoothstep(5.5, 8.6, abs(vLat))) * smoothstep(4.9, 5.6, abs(vLat));
+      vec3 gravel = mix(uSand, uCliffB, 0.35) * (0.78 + 0.26 * nGrain);
+      albedo = mix(albedo, gravel, vergeMask * 0.88);
+
+      // Stylized golden-hour directional + hemisphere lighting with warm valley bounce
+      float ndl = max(dot(N, uSunDir), 0.0);
+      float wrap = max(0.0, (dot(N, uSunDir) + 0.35) / 1.35);
+      vec3 sunTerm = uSunCol * (ndl * 0.92 + wrap * 0.26);
+      vec3 skyFill = mix(uCliffB * 0.48, mix(uSkyZen, uSkyHor, 0.54) * 0.62, N.y * 0.5 + 0.5);
+      float valleyAO = mix(0.80, 1.0, smoothstep(-3.0, 26.0, vWPos.y));
+      vec3 col = albedo * (sunTerm + skyFill) * valleyAO;
+
+      // Subtle warm grazing rim on sunny ridges
+      vec3 V = normalize(cameraPosition - vWPos);
+      float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * pow(max(dot(-V, uSunDir), 0.0), 2.5);
+      col += uSunCol * rim * 0.12 * smoothstep(6.0, 35.0, vWPos.y);
+
+      col = applyAerialFog(col, vWPos, cameraPosition, uSunDir, uFogCol, uFogSun, uFogDens);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+
+// Custom Highway Asphalt Ribbon Shader (grain, tire tracks, cream shoulder lines, dashed amber center, subtle headlight/taillight spill)
+const roadMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSunDir: U.uSunDir, uSunCol: U.uSunCol, uSkyZen: U.uSkyZen, uSkyHor: U.uSkyHor,
+    uFogCol: U.uFogCol, uFogSun: U.uFogSun, uFogDens: U.uFogDens,
+    uRoad: U.uRoad, uCarPos: U.uCarPos, uCarFwd: U.uCarFwd, uHeadlight: U.uHeadlight, uBrake: U.uBrake
+  },
+  polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  vertexShader: `
+    varying vec3 vWPos;
+    varying vec3 vWNorm;
+    varying vec2 vRoadUv;
+    void main(){
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWPos = wp.xyz;
+      vWNorm = normalize(mat3(modelMatrix) * normal);
+      vRoadUv = uv; // x = lateral meters (-5.4..+5.4), y = distance u
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vWPos;
+    varying vec3 vWNorm;
+    varying vec2 vRoadUv;
+    uniform vec3 uSunDir, uSunCol, uSkyZen, uSkyHor, uFogCol, uFogSun, uRoad, uCarPos, uCarFwd;
+    uniform float uFogDens, uHeadlight, uBrake;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 N = normalize(vWNorm);
+      float x = vRoadUv.x, u = vRoadUv.y, ax = abs(x);
+      float grain = vnoise(vec2(x * 7.5, u * 3.8)) * 0.6 + vnoise(vec2(x * 23.0, u * 11.5)) * 0.4;
+      float wear = exp(-pow(abs(ax - 2.35), 2.0) * 1.45) * 0.14;
+      vec3 albedo = uRoad * (0.88 + 0.24 * grain - wear);
+
+      // Subtle weathered asphalt shoulder edge
+      float edgeDust = smoothstep(4.65, 5.4, ax);
+      albedo = mix(albedo, uRoad * 1.28 + vec3(0.05, 0.035, 0.02), edgeDust * 0.55);
+
+      // Crisp warm-cream outer shoulder lines
+      float outerLine = smoothstep(0.11, 0.03, abs(ax - 4.45));
+      albedo = mix(albedo, vec3(0.80, 0.77, 0.70), outerLine * 0.88);
+
+      // Dashed golden-amber center divider
+      float dash = smoothstep(0.04, 0.12, fract(u * 0.082)) * smoothstep(0.54, 0.46, fract(u * 0.082));
+      float centerLine = smoothstep(0.11, 0.03, ax) * dash;
+      albedo = mix(albedo, vec3(0.88, 0.58, 0.16), centerLine * 0.92);
+
+      // Lighting + warm grazing asphalt specular sheen
+      vec3 V = normalize(cameraPosition - vWPos);
+      vec3 H = normalize(uSunDir + V);
+      float ndl = max(dot(N, uSunDir), 0.0);
+      float spec = pow(max(dot(N, H), 0.0), 34.0) * (0.18 + 0.14 * wear) * (1.0 - edgeDust);
+      vec3 skyFill = mix(uSkyZen, uSkyHor, 0.58) * 0.62;
+      vec3 col = albedo * (uSunCol * (ndl * 0.88 + 0.28) + skyFill) + uSunCol * spec;
+
+      // Smooth feathered roadster headlight beams & twin ruby taillight reflection on asphalt (zero hard edges!)
+      vec3 toP = vWPos - uCarPos;
+      float fwdD = dot(toP, uCarFwd);
+      float sideD = length(toP - uCarFwd * fwdD);
+      float headMask = smoothstep(0.6, 3.4, fwdD) * smoothstep(34.0, 3.0, fwdD);
+      float cone = exp(-pow(sideD / (1.05 + max(0.0, fwdD) * 0.19), 2.0) * 1.45) * headMask;
+      col += vec3(1.0, 0.86, 0.62) * cone * (0.28 * uHeadlight);
+      float tailMask = smoothstep(-0.4, -2.3, fwdD) * smoothstep(-8.2, -1.6, fwdD);
+      float tailSpread = exp(-sideD * sideD * 0.72) * tailMask;
+      col += vec3(0.95, 0.08, 0.04) * tailSpread * (0.14 + 0.30 * uBrake);
+
+      col = applyAerialFog(col, vWPos, cameraPosition, uSunDir, uFogCol, uFogSun, uFogDens);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+
+// Shimmering Valley Lake Shader (animated wind ripples, Fresnel sky reflection, golden sun glitter path)
+const waterMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(1400, 1400, 1, 1).rotateX(-PI / 2),
+  new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: U.uTime, uSunDir: U.uSunDir, uSunCol: U.uSunCol,
+      uSkyZen: U.uSkyZen, uSkyMid: U.uSkyMid, uSkyHor: U.uSkyHor,
+      uFogCol: U.uFogCol, uFogSun: U.uFogSun, uFogDens: U.uFogDens,
+      uWaterDeep: U.uWaterDeep, uWaterShal: U.uWaterShal
+    },
+    vertexShader: `
+      varying vec3 vWPos;
+      void main(){
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: `
+      varying vec3 vWPos;
+      uniform float uTime, uFogDens;
+      uniform vec3 uSunDir, uSunCol, uSkyZen, uSkyMid, uSkyHor, uFogCol, uFogSun, uWaterDeep, uWaterShal;
+      ${GLSL_NOISE}
+      void main(){
+        vec2 p = vWPos.xz;
+        // Layered wind wave normal perturbation
+        float w1 = sin(p.x * 0.21 + p.y * 0.14 + uTime * 1.15) * 0.5 + cos(p.x * 0.13 - p.y * 0.27 + uTime * 0.85) * 0.5;
+        float w2 = vnoise(p * 0.34 + vec2(uTime * 0.42, -uTime * 0.28)) - 0.5;
+        float w3 = vnoise(p * 0.88 + vec2(-uTime * 0.6, uTime * 0.5)) - 0.5;
+        vec3 N = normalize(vec3((w1 * 0.032 + w2 * 0.065 + w3 * 0.04), 1.0, (w1 * 0.028 - w2 * 0.055 + w3 * 0.035)));
+        vec3 V = normalize(cameraPosition - vWPos);
+        float ndv = max(dot(N, V), 0.02);
+        float fresnel = clamp(0.05 + 0.92 * pow(1.0 - ndv, 4.0), 0.0, 1.0);
+
+        vec3 R = reflect(-V, N);
+        vec3 skyRefl = mix(uSkyHor, mix(uSkyMid, uSkyZen, smoothstep(0.12, 0.55, max(0.0, R.y))), smoothstep(0.0, 0.35, max(0.0, R.y)));
+        vec3 waterBody = mix(uWaterDeep, uWaterShal, clamp(vnoise(p * 0.018) * 0.65 + (1.0 - ndv) * 0.25, 0.0, 1.0));
+        vec3 col = mix(waterBody, skyRefl, fresnel * 0.82);
+
+        // Sparkling sunlit glitter path across the valley lake
+        vec3 H = normalize(uSunDir + V);
+        float ndh = max(dot(N, H), 0.0);
+        float glitterBroad = pow(ndh, 38.0) * 0.55;
+        float glitterSpark = pow(ndh, 240.0) * 2.15;
+        col += uSunCol * (glitterBroad + glitterSpark);
+
+        col = applyAerialFog(col, vWPos, cameraPosition, uSunDir, uFogCol, uFogSun, uFogDens);
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+);
+waterMesh.position.y = WATER_Y;
+waterMesh.frustumCulled = false;
+scene.add(waterMesh);
+
+// Sculpted 3-Tier Alpine Pine Geometry (single InstancedMesh with wind-sway & mood-adaptive foliage!)
+function buildPineGeo() {
+  const parts = [];
+  function tag(g, partVal, shadeFn) {
+    const pos = g.attributes.position;
+    const aPart = new Float32Array(pos.count);
+    const aShade = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      aPart[i] = partVal;
+      aShade[i] = shadeFn(pos.getX(i), pos.getY(i), pos.getZ(i));
+    }
+    g.setAttribute('aPart', new THREE.BufferAttribute(aPart, 1));
+    g.setAttribute('aShade', new THREE.BufferAttribute(aShade, 1));
+    parts.push(g);
+  }
+  const trunk = new THREE.CylinderGeometry(0.10, 0.24, 2.2, 6, 1).translate(0, 1.1, 0);
+  tag(trunk, 0.0, (_, y) => 0.42 + 0.4 * (y / 2.2));
+
+  const tiers = [
+    {r: 1.62, h: 1.95, y: 2.35, seg: 8},
+    {r: 1.38, h: 1.85, y: 3.45, seg: 8},
+    {r: 1.10, h: 1.75, y: 4.48, seg: 7},
+    {r: 0.80, h: 1.62, y: 5.42, seg: 7},
+    {r: 0.48, h: 1.45, y: 6.26, seg: 6}
+  ];
+  tiers.forEach((t, idx) => {
+    const c = new THREE.ConeGeometry(t.r, t.h, t.seg, 1).toNonIndexed();
+    c.rotateY(idx * 0.62);
+    const p = c.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
+      const ang = atan2(vz, vx);
+      const fl = 1.0 + 0.16 * sin(ang * 3.0 + idx * 1.9) + 0.08 * cos(ang * 5.0 - idx);
+      const droop = vy < 0 ? -0.14 * hypot(vx, vz) : 0;
+      p.setXYZ(i, vx * fl, vy + t.y + droop, vz * fl);
+    }
+    c.computeVertexNormals();
+    tag(c, 1.0, (_, y) => clamp((y - 1.3) / 5.6, 0.24, 1.0));
+  });
+  const merged = mergeGeometries(parts.map(g => g.index ? g.toNonIndexed() : g), false);
+  parts.forEach(g => g.dispose());
+  return merged;
+}
+
+const MAX_PINES_PER_CHUNK = 34;
+const MAX_PINES = N_CHUNKS * MAX_PINES_PER_CHUNK;
+const pineGeo = buildPineGeo();
+const pineTintAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PINES), 1);
+pineGeo.setAttribute('aTint', pineTintAttr);
+
+const pineMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: U.uTime, uSunDir: U.uSunDir, uSunCol: U.uSunCol, uSkyZen: U.uSkyZen, uSkyHor: U.uSkyHor,
+    uFogCol: U.uFogCol, uFogSun: U.uFogSun, uFogDens: U.uFogDens,
+    uPineA: U.uPineA, uPineB: U.uPineB, uPineC: U.uPineC
+  },
+  vertexShader: `
+    attribute float aPart, aShade, aTint;
+    varying vec3 vWPos, vWNorm;
+    varying float vPart, vShade, vTint;
+    uniform float uTime;
+    void main(){
+      vec3 pos = position;
+      vec4 wOrigin = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+      // Organic mountain breeze sway scaled by height^1.5
+      float swayW = pow(max(0.0, pos.y - 0.8) * 0.16, 1.5);
+      float ph = uTime * 1.55 + wOrigin.x * 0.09 + wOrigin.z * 0.07;
+      pos.x += (sin(ph) * 0.26 + sin(ph * 2.3 + 1.1) * 0.09) * swayW;
+      pos.z += cos(ph * 0.82) * 0.16 * swayW;
+      vec4 wp = modelMatrix * instanceMatrix * vec4(pos, 1.0);
+      vWPos = wp.xyz;
+      vWNorm = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+      vPart = aPart; vShade = aShade; vTint = aTint;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vWPos, vWNorm;
+    varying float vPart, vShade, vTint;
+    uniform vec3 uSunDir, uSunCol, uSkyZen, uSkyHor, uFogCol, uFogSun, uPineA, uPineB, uPineC;
+    uniform float uFogDens;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 N = normalize(vWNorm);
+      vec3 bark = vec3(0.16, 0.095, 0.06);
+      vec3 fol = vTint < 0.5 ? mix(uPineA, uPineB, vTint * 2.0) : mix(uPineB, uPineC, (vTint - 0.5) * 2.0);
+      vec3 albedo = mix(bark, fol, step(0.5, vPart));
+      albedo *= mix(0.52, 1.12, vShade);
+
+      float ndl = max(dot(N, uSunDir), 0.0);
+      float wrap = max(0.0, (dot(N, uSunDir) + 0.42) / 1.42);
+      vec3 V = normalize(cameraPosition - vWPos);
+      // Warm sunlit translucent rim through pine boughs
+      float backlit = pow(max(dot(-V, uSunDir), 0.0), 3.0) * vPart * (0.4 + 0.6 * vShade);
+      vec3 skyFill = mix(uSkyZen, uSkyHor, 0.48) * 0.46;
+      vec3 col = albedo * (uSunCol * (ndl * 0.85 + wrap * 0.34) + skyFill) + uSunCol * fol * backlit * 0.42;
+
+      col = applyAerialFog(col, vWPos, cameraPosition, uSunDir, uFogCol, uFogSun, uFogDens);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+const pineMesh = new THREE.InstancedMesh(pineGeo, pineMat, MAX_PINES);
+pineMesh.frustumCulled = false;
+scene.add(pineMesh);
+
+// Roadside Terracotta / Canyon Boulders (InstancedMesh)
+function buildRockGeo() {
+  const g = new THREE.IcosahedronGeometry(1.0, 1);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const s = 0.82 + 0.24 * sin(x * 3.1 + z * 2.7) * cos(y * 2.4);
+    p.setXYZ(i, x * s * 1.25, y * s * 0.72, z * s * 1.05);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+const MAX_ROCKS_PER_CHUNK = 10;
+const MAX_ROCKS = N_CHUNKS * MAX_ROCKS_PER_CHUNK;
+const rockMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSunDir: U.uSunDir, uSunCol: U.uSunCol, uSkyZen: U.uSkyZen, uSkyHor: U.uSkyHor,
+    uFogCol: U.uFogCol, uFogSun: U.uFogSun, uFogDens: U.uFogDens,
+    uCliffA: U.uCliffA, uCliffB: U.uCliffB
+  },
+  vertexShader: `
+    varying vec3 vWPos, vWNorm;
+    void main(){
+      vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+      vWPos = wp.xyz;
+      vWNorm = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vWPos, vWNorm;
+    uniform vec3 uSunDir, uSunCol, uSkyZen, uSkyHor, uFogCol, uFogSun, uCliffA, uCliffB;
+    uniform float uFogDens;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 N = normalize(vWNorm);
+      vec3 alb = mix(uCliffB, uCliffA, smoothstep(-0.2, 0.85, N.y) * 0.72 + 0.22 * vnoise(vWPos.xz * 0.5));
+      float ndl = max(dot(N, uSunDir), 0.0);
+      vec3 col = alb * (uSunCol * (ndl * 0.95 + 0.16) + mix(uSkyZen, uSkyHor, 0.5) * 0.44);
+      col = applyAerialFog(col, vWPos, cameraPosition, uSunDir, uFogCol, uFogSun, uFogDens);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+const rockMesh = new THREE.InstancedMesh(buildRockGeo(), rockMat, MAX_ROCKS);
+rockMesh.frustumCulled = false;
+scene.add(rockMesh);
+
+// Wooden Scenic Guardrails (posts with warm reflector tops + continuous timber rails)
+function buildPostGeo() {
+  const post = new THREE.BoxGeometry(0.18, 1.05, 0.18).translate(0, 0.48, 0).toNonIndexed();
+  const cap = new THREE.BoxGeometry(0.20, 0.13, 0.20).translate(0, 0.95, 0).toNonIndexed();
+  const tag = (g, isCap) => {
+    const a = new Float32Array(g.attributes.position.count).fill(isCap);
+    g.setAttribute('aCap', new THREE.BufferAttribute(a, 1));
+    return g;
+  };
+  const m = mergeGeometries([tag(post, 0), tag(cap, 1)], false);
+  post.dispose(); cap.dispose();
+  return m;
+}
+function buildRailGeo() {
+  const g = new THREE.BoxGeometry(0.11, 0.20, 4.18).translate(0, 0.68, 0).toNonIndexed();
+  const a = new Float32Array(g.attributes.position.count).fill(0);
+  g.setAttribute('aCap', new THREE.BufferAttribute(a, 1));
+  return g;
+}
+const woodMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSunDir: U.uSunDir, uSunCol: U.uSunCol, uSkyZen: U.uSkyZen, uSkyHor: U.uSkyHor,
+    uFogCol: U.uFogCol, uFogSun: U.uFogSun, uFogDens: U.uFogDens
+  },
+  vertexShader: `
+    attribute float aCap;
+    varying vec3 vWPos, vWNorm;
+    varying float vCap;
+    void main(){
+      vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+      vWPos = wp.xyz;
+      vWNorm = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+      vCap = aCap;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vWPos, vWNorm;
+    varying float vCap;
+    uniform vec3 uSunDir, uSunCol, uSkyZen, uSkyHor, uFogCol, uFogSun;
+    uniform float uFogDens;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 N = normalize(vWNorm);
+      vec3 wood = vec3(0.30, 0.19, 0.11) * (0.85 + 0.25 * vnoise(vWPos.xz * 2.2));
+      float ndl = max(dot(N, uSunDir), 0.0);
+      vec3 col = wood * (uSunCol * (ndl * 0.92 + 0.22) + mix(uSkyZen, uSkyHor, 0.5) * 0.45);
+      // Warm reflective marker band on guardrail post top
+      col = mix(col, vec3(1.05, 0.72, 0.34), step(0.5, vCap));
+      col = applyAerialFog(col, vWPos, cameraPosition, uSunDir, uFogCol, uFogSun, uFogDens);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+const POSTS_PER_CHUNK = 7;
+const MAX_GUARD = N_CHUNKS * POSTS_PER_CHUNK * 2;
+const postMesh = new THREE.InstancedMesh(buildPostGeo(), woodMat, MAX_GUARD);
+const railMesh = new THREE.InstancedMesh(buildRailGeo(), woodMat, MAX_GUARD);
+postMesh.frustumCulled = false;
+railMesh.frustumCulled = false;
+scene.add(postMesh, railMesh);
+
+// Drifting Backlit Golden Cumulus Cloud Banks (soft billowy domes with edge feathering)
+function buildCloudGeo() {
+  const puffs = [
+    [0, 1.2, 0, 6.2, 3.2, 4.4],
+    [-5.4, 0.25, 0.6, 4.8, 2.3, 3.6],
+    [5.6, 0.20, -0.5, 5.1, 2.4, 3.8],
+    [-2.5, 2.2, -0.7, 4.1, 2.6, 3.3],
+    [2.7, 1.95, 0.8, 3.9, 2.5, 3.1],
+    [-8.8, -0.35, 0.2, 3.4, 1.6, 2.7],
+    [9.1, -0.30, -0.2, 3.6, 1.7, 2.8]
+  ];
+  const gs = puffs.map(([x, y, z, sx, sy, sz]) => {
+    const s = new THREE.IcosahedronGeometry(1, 2);
+    const p = s.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const vy = p.getY(i);
+      p.setY(i, vy < 0 ? vy * 0.68 : vy);
+    }
+    s.scale(sx, sy, sz).translate(x, y, z);
+    s.computeVertexNormals();
+    return s;
+  });
+  const m = mergeGeometries(gs, false);
+  gs.forEach(g => g.dispose());
+  return m;
+}
+const CLOUD_N = 26;
+const cloudMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSunDir: U.uSunDir, uSunCol: U.uSunCol, uCloudTop: U.uCloudTop, uCloudBot: U.uCloudBot,
+    uFogCol: U.uFogCol, uFogSun: U.uFogSun
+  },
+  transparent: true, depthWrite: false,
+  vertexShader: `
+    varying vec3 vWPos, vWNorm;
+    void main(){
+      vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+      vWPos = wp.xyz;
+      vWNorm = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vWPos, vWNorm;
+    uniform vec3 uSunDir, uSunCol, uCloudTop, uCloudBot, uFogCol, uFogSun;
+    void main(){
+      vec3 N = normalize(vWNorm);
+      vec3 V = normalize(cameraPosition - vWPos);
+      float up = smoothstep(-0.68, 0.62, N.y);
+      float sunL = max(dot(N, uSunDir), 0.0);
+      float fwd = pow(max(dot(-V, uSunDir), 0.0), 3.2);
+      vec3 col = mix(uCloudBot, uCloudTop, clamp(up * 0.72 + sunL * 0.42 + fwd * 0.18, 0.0, 1.0));
+      col += uSunCol * fwd * 0.28;
+      float dist = length(vWPos - cameraPosition);
+      // Soft volumetric edge feathering eliminates hard polygonal cloud rims
+      float softEdge = smoothstep(0.06, 0.58, abs(dot(N, V)));
+      float fade = smoothstep(150.0, 290.0, dist) * (1.0 - smoothstep(540.0, 980.0, dist));
+      vec3 horTint = mix(uFogCol, uFogSun, fwd * 0.72);
+      col = mix(col, horTint, smoothstep(380.0, 860.0, dist) * 0.65);
+      gl_FragColor = vec4(col, fade * softEdge * 0.82);
+    }`
+});
+const cloudMesh = new THREE.InstancedMesh(buildCloudGeo(), cloudMat, CLOUD_N);
+cloudMesh.frustumCulled = false;
+scene.add(cloudMesh);
+const clouds = Array.from({length: CLOUD_N}, (_, i) => ({
+  lat: -140 + (i % 6) * 102 + (h2(i, 11) - 0.5) * 60,
+  uOff: 150 + (i / CLOUD_N) * 820,
+  y: 94 + h2(i, 23) * 52,
+  sx: 2.3 + h2(i, 37) * 2.2,
+  sy: 1.55 + h2(i, 41) * 1.15,
+  sz: 1.9 + h2(i, 53) * 2.0,
+  ry: (h2(i, 67) - 0.5) * 0.6,
+  spd: 1.5 + h2(i, 79) * 2.0
+}));
+
+// Slender Roadside Alpine Grass & Wildflower Tufts (InstancedMesh)
+function buildTuftGeo() {
+  const blades = [];
+  for (let i = 0; i < 4; i++) {
+    const g = new THREE.ConeGeometry(0.065, 0.62, 3, 1).translate(0, 0.28, 0).toNonIndexed();
+    g.rotateZ((i - 1.5) * 0.24);
+    g.rotateY(i * 1.57 + 0.3);
+    blades.push(g);
+  }
+  const m = mergeGeometries(blades, false);
+  blades.forEach(g => g.dispose());
+  return m;
+}
+const MAX_TUFTS_PER_CHUNK = 26;
+const MAX_TUFTS = N_CHUNKS * MAX_TUFTS_PER_CHUNK;
+const tuftGeo = buildTuftGeo();
+const tuftToneAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_TUFTS), 1);
+tuftGeo.setAttribute('aTone', tuftToneAttr);
+const tuftMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: U.uTime, uSunDir: U.uSunDir, uSunCol: U.uSunCol, uFogCol: U.uFogCol, uFogSun: U.uFogSun, uFogDens: U.uFogDens,
+    uGrassA: U.uGrassA, uGrassB: U.uGrassB
+  },
+  vertexShader: `
+    attribute float aTone;
+    varying vec3 vWPos;
+    varying float vTone, vH;
+    uniform float uTime;
+    void main(){
+      vec3 p = position;
+      vec4 wO = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+      p.x += sin(uTime * 2.4 + wO.x * 0.25 + wO.z * 0.2) * 0.14 * p.y;
+      vec4 wp = modelMatrix * instanceMatrix * vec4(p, 1.0);
+      vWPos = wp.xyz; vTone = aTone; vH = clamp(position.y / 0.72, 0.0, 1.0);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vWPos;
+    varying float vTone, vH;
+    uniform vec3 uSunDir, uSunCol, uFogCol, uFogSun, uGrassA, uGrassB;
+    uniform float uFogDens;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 base = mix(uGrassA, uGrassB * 1.15, vTone);
+      vec3 tip = vTone > 0.78 ? vec3(0.95, 0.76, 0.28) : (vTone > 0.68 ? vec3(0.92, 0.48, 0.34) : base * 1.28);
+      vec3 col = mix(base * 0.62, tip, smoothstep(0.25, 0.95, vH)) * (uSunCol * 0.85 + vec3(0.24, 0.28, 0.34));
+      col = applyAerialFog(col, vWPos, cameraPosition, uSunDir, uFogCol, uFogSun, uFogDens);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+const tuftMesh = new THREE.InstancedMesh(tuftGeo, tuftMat, MAX_TUFTS);
+tuftMesh.frustumCulled = false;
+scene.add(tuftMesh);
+
+// Charming Distant Sailboats on the Valley Lake (InstancedMesh)
+function buildBoatGeo() {
+  const hull = new THREE.BoxGeometry(1.1, 0.42, 3.0).translate(0, 0.14, 0).toNonIndexed();
+  hull.deleteAttribute('uv');
+  const sail = new THREE.BufferGeometry();
+  sail.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+    0, 0.45, -0.95, 0, 0.45, 0.85, 0, 4.1, 0.25,
+    0, 0.45, 0.85, 0, 0.45, -0.95, 0, 4.1, 0.25
+  ]), 3));
+  sail.computeVertexNormals();
+  const tag = (g, s) => { g.setAttribute('aSail', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(s), 1)); return g; };
+  const m = mergeGeometries([tag(hull, 0), tag(sail, 1)], false);
+  hull.dispose(); sail.dispose();
+  return m;
+}
+const BOAT_N = 9;
+const boatMat = new THREE.ShaderMaterial({
+  uniforms: {uSunDir: U.uSunDir, uSunCol: U.uSunCol, uFogCol: U.uFogCol, uFogSun: U.uFogSun, uFogDens: U.uFogDens},
+  vertexShader: `
+    attribute float aSail;
+    varying vec3 vWPos, vWNorm;
+    varying float vSail;
+    void main(){
+      vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+      vWPos = wp.xyz;
+      vWNorm = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+      vSail = aSail;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vWPos, vWNorm;
+    varying float vSail;
+    uniform vec3 uSunDir, uSunCol, uFogCol, uFogSun;
+    uniform float uFogDens;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 alb = mix(vec3(0.32, 0.16, 0.10), vec3(0.92, 0.88, 0.82), step(0.5, vSail));
+      vec3 col = alb * (uSunCol * 0.85 + vec3(0.28, 0.34, 0.44));
+      col = applyAerialFog(col, vWPos, cameraPosition, uSunDir, uFogCol, uFogSun, uFogDens);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+const boatMesh = new THREE.InstancedMesh(buildBoatGeo(), boatMat, BOAT_N);
+boatMesh.frustumCulled = false;
+scene.add(boatMesh);
+const boats = Array.from({length: BOAT_N}, (_, i) => ({
+  uOff: 40 + i * 68,
+  lat: 56 + h2(i, 91) * 58,
+  phase: h2(i, 103) * TAU,
+  dir: i % 2 ? 1 : -1
+}));
+
+// Sunlit Drifting Golden Motes (custom circular soft-core ShaderMaterial — NEVER square PointsMaterial)
+const MOTE_N = 220;
+const motePos = new Float32Array(MOTE_N * 3);
+const motePh = new Float32Array(MOTE_N);
+const moteSz = new Float32Array(MOTE_N);
+for (let i = 0; i < MOTE_N; i++) {
+  motePos[i * 3] = (h2(i, 111) - 0.5) * 44;
+  motePos[i * 3 + 1] = 0.8 + h2(i, 117) * 14;
+  motePos[i * 3 + 2] = (h2(i, 123) - 0.5) * 64;
+  motePh[i] = h2(i, 131) * TAU;
+  moteSz[i] = 1.6 + h2(i, 137) * 2.4;
+}
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+moteGeo.setAttribute('aPh', new THREE.BufferAttribute(motePh, 1));
+moteGeo.setAttribute('aSz', new THREE.BufferAttribute(moteSz, 1));
+const moteU = {uTime: U.uTime, uSunCol: U.uSunCol, uScale: {value: 400}};
+const motePoints = new THREE.Points(moteGeo, new THREE.ShaderMaterial({
+  uniforms: moteU,
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute float aPh, aSz;
+    varying float vAlpha;
+    uniform float uTime, uScale;
+    void main(){
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      float dist = max(1.0, -mv.z);
+      gl_PointSize = clamp(aSz * uScale / dist * 0.048, 2.5, 16.0);
+      vAlpha = (0.45 + 0.55 * sin(uTime * 2.2 + aPh)) * smoothstep(38.0, 9.0, dist) * smoothstep(1.5, 4.5, dist);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    varying float vAlpha;
+    uniform vec3 uSunCol;
+    void main(){
+      vec2 d = gl_PointCoord - 0.5;
+      float r = length(d);
+      if (r > 0.5) discard;
+      float core = exp(-r * r * 14.0);
+      gl_FragColor = vec4(uSunCol * 1.15, core * vAlpha * 0.72);
+    }`
+}));
+motePoints.frustumCulled = false;
+scene.add(motePoints);
+
+// Chunk Ring Buffer (zero-allocation recycling of terrain, road ribbon, pines, rocks & guardrails)
+const chunks = [];
+const dummy = new THREE.Object3D();
+
+function createChunk(slot) {
+  // Terrain mesh
+  const tVerts = (SEG_X + 1) * (SEG_Z + 1);
+  const tPos = new Float32Array(tVerts * 3);
+  const tNorm = new Float32Array(tVerts * 3);
+  const tLat = new Float32Array(tVerts);
+  const tIdx = [];
+  for (let iz = 0; iz < SEG_Z; iz++) {
+    for (let ix = 0; ix < SEG_X; ix++) {
+      const a = iz * (SEG_X + 1) + ix;
+      const b = a + 1;
+      const c = a + (SEG_X + 1);
+      const d = c + 1;
+      tIdx.push(a, b, c, b, d, c);
+    }
+  }
+  const tGeo = new THREE.BufferGeometry();
+  tGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
+  tGeo.setAttribute('normal', new THREE.BufferAttribute(tNorm, 3));
+  tGeo.setAttribute('aLat', new THREE.BufferAttribute(tLat, 1));
+  tGeo.setIndex(tIdx);
+  const tMesh = new THREE.Mesh(tGeo, terrainMat);
+  tMesh.frustumCulled = false;
+  scene.add(tMesh);
+
+  // Highway ribbon mesh (8 lateral segments for smooth crown)
+  const R_SEG_X = 6;
+  const rVerts = (R_SEG_X + 1) * (SEG_Z + 1);
+  const rPos = new Float32Array(rVerts * 3);
+  const rNorm = new Float32Array(rVerts * 3);
+  const rUv = new Float32Array(rVerts * 2);
+  const rIdx = [];
+  for (let iz = 0; iz < SEG_Z; iz++) {
+    for (let ix = 0; ix < R_SEG_X; ix++) {
+      const a = iz * (R_SEG_X + 1) + ix;
+      const b = a + 1;
+      const c = a + (R_SEG_X + 1);
+      const d = c + 1;
+      rIdx.push(a, b, c, b, d, c);
+    }
+  }
+  const rGeo = new THREE.BufferGeometry();
+  rGeo.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
+  rGeo.setAttribute('normal', new THREE.BufferAttribute(rNorm, 3));
+  rGeo.setAttribute('uv', new THREE.BufferAttribute(rUv, 2));
+  rGeo.setIndex(rIdx);
+  const rMesh = new THREE.Mesh(rGeo, roadMat);
+  rMesh.frustumCulled = false;
+  scene.add(rMesh);
+
+  return {slot, chunkIdx: -99999, tGeo, tMesh, rGeo, rMesh, rSegX: R_SEG_X};
+}
+
+const _pC = {}, _pL = {}, _pR = {}, _pB = {}, _pF = {};
+function populateChunk(ch, chunkIdx) {
+  ch.chunkIdx = chunkIdx;
+  const uStart = chunkIdx * CHUNK_LEN;
+  const fAnchor = roadFrame(uStart, _tmpF);
+  const ancX = fAnchor.x, ancZ = fAnchor.z;
+  ch.tMesh.position.set(ancX, 0, ancZ);
+  ch.rMesh.position.set(ancX, 0, ancZ);
+
+  // Fill terrain grid positions first, then compute true upward (+Y) U x V normals seamlessly
+  const tPos = ch.tGeo.attributes.position.array;
+  const tNorm = ch.tGeo.attributes.normal.array;
+  const tLat = ch.tGeo.attributes.aLat.array;
+  const stride = SEG_X + 1;
+  for (let iz = 0; iz <= SEG_Z; iz++) {
+    const u = uStart + (iz / SEG_Z) * CHUNK_LEN;
+    for (let ix = 0; ix <= SEG_X; ix++) {
+      const lat = LAT_OFFS[ix];
+      const vi = iz * stride + ix;
+      evalTerrainPoint(u, lat, _pC);
+      tPos[vi * 3] = _pC.x - ancX;
+      tPos[vi * 3 + 1] = _pC.y;
+      tPos[vi * 3 + 2] = _pC.z - ancZ;
+      tLat[vi] = lat;
+    }
+  }
+  for (let iz = 0; iz <= SEG_Z; iz++) {
+    const u = uStart + (iz / SEG_Z) * CHUNK_LEN;
+    const isEdgeZ = iz === 0 || iz === SEG_Z;
+    for (let ix = 0; ix <= SEG_X; ix++) {
+      const vi = iz * stride + ix;
+      const lat = LAT_OFFS[ix];
+      let ux, uy, uz, vx, vy, vz;
+      if (ix > 0 && ix < SEG_X) {
+        const iL = (vi - 1) * 3, iR = (vi + 1) * 3;
+        ux = tPos[iR] - tPos[iL]; uy = tPos[iR + 1] - tPos[iL + 1]; uz = tPos[iR + 2] - tPos[iL + 2];
+      } else {
+        const dLat = max(0.8, abs(lat) * 0.04);
+        evalTerrainPoint(u, lat - dLat, _pL);
+        evalTerrainPoint(u, lat + dLat, _pR);
+        ux = _pR.x - _pL.x; uy = _pR.y - _pL.y; uz = _pR.z - _pL.z;
+      }
+      if (!isEdgeZ) {
+        const iB = (vi - stride) * 3, iF = (vi + stride) * 3;
+        vx = tPos[iF] - tPos[iB]; vy = tPos[iF + 1] - tPos[iB + 1]; vz = tPos[iF + 2] - tPos[iB + 2];
+      } else {
+        evalTerrainPoint(u - 1.0, lat, _pB);
+        evalTerrainPoint(u + 1.0, lat, _pF);
+        vx = _pF.x - _pB.x; vy = _pF.y - _pB.y; vz = _pF.z - _pB.z;
+      }
+      // U (+Right) x V (+Forward/-Z) = +Y Upward normal!
+      let nx = uy * vz - uz * vy;
+      let ny = uz * vx - ux * vz;
+      let nz = ux * vy - uy * vx;
+      const nLen = hypot(nx, ny, nz) || 1;
+      tNorm[vi * 3] = nx / nLen;
+      tNorm[vi * 3 + 1] = ny / nLen;
+      tNorm[vi * 3 + 2] = nz / nLen;
+    }
+  }
+  ch.tGeo.attributes.position.needsUpdate = true;
+  ch.tGeo.attributes.normal.needsUpdate = true;
+  ch.tGeo.attributes.aLat.needsUpdate = true;
+
+  // Fill road ribbon mesh
+  const rPos = ch.rGeo.attributes.position.array;
+  const rNorm = ch.rGeo.attributes.normal.array;
+  const rUv = ch.rGeo.attributes.uv.array;
+  const rSegX = ch.rSegX;
+  for (let iz = 0; iz <= SEG_Z; iz++) {
+    const u = uStart + (iz / SEG_Z) * CHUNK_LEN;
+    const f = roadFrame(u, _tmpF);
+    for (let ix = 0; ix <= rSegX; ix++) {
+      const frac = ix / rSegX;
+      const lat = lerp(-ROAD_HALF_W, ROAD_HALF_W, frac);
+      const crown = (1 - (lat / ROAD_HALF_W) ** 2) * 0.085;
+      const vi = iz * (rSegX + 1) + ix;
+      rPos[vi * 3] = f.x + f.rx * lat - ancX;
+      rPos[vi * 3 + 1] = f.y - lat * f.bank + crown + 0.05;
+      rPos[vi * 3 + 2] = f.z + f.rz * lat - ancZ;
+      // Road surface normal (tilted by bank & longitudinal slope)
+      let nx = f.rx * f.bank - f.fx * f.slope;
+      let ny = 1.0;
+      let nz = f.rz * f.bank - f.fz * f.slope;
+      const nl = hypot(nx, ny, nz);
+      rNorm[vi * 3] = nx / nl; rNorm[vi * 3 + 1] = ny / nl; rNorm[vi * 3 + 2] = nz / nl;
+      rUv[vi * 2] = lat;
+      rUv[vi * 2 + 1] = u;
+    }
+  }
+  ch.rGeo.attributes.position.needsUpdate = true;
+  ch.rGeo.attributes.normal.needsUpdate = true;
+  ch.rGeo.attributes.uv.needsUpdate = true;
+
+  // Populate instanced pines for this chunk slot
+  const pineBase = ch.slot * MAX_PINES_PER_CHUNK;
+  let pi = 0;
+  for (let k = 0; k < MAX_PINES_PER_CHUNK; k++) {
+    const r0 = h2(chunkIdx * 37 + k, 13);
+    const r1 = h2(chunkIdx * 37 + k, 29);
+    const r2 = h2(chunkIdx * 37 + k, 43);
+    const r3 = h2(chunkIdx * 37 + k, 61);
+    const u = uStart + r0 * CHUNK_LEN;
+    // Place lush pine clusters on uphill left slopes + lower lakeside ledges (never blocking the guardrail vista!)
+    const rightSide = r1 > 0.72;
+    const lat = rightSide ? (15.5 + pow(r2, 1.2) * 52) : -(9.8 + pow(r2, 1.35) * 115);
+    const ry = roadY(u);
+    evalTerrainPoint(u, lat, _pC);
+    evalTerrainPoint(u, lat + 1.5, _pR);
+    const steep = abs(_pR.y - _pC.y) / 1.5;
+    const clearVista = !rightSide || (_pC.y < ry - 3.2);
+    const valid = _pC.y > WATER_Y + 1.4 && steep < 0.74 && clearVista && (r3 > 0.14);
+    const idx = pineBase + pi++;
+    if (valid) {
+      const sc = (rightSide ? 0.65 : 0.74) + h2(chunkIdx * 37 + k, 73) * (rightSide ? 0.72 : 1.15);
+      dummy.position.set(_pC.x, _pC.y - 0.35, _pC.z);
+      dummy.rotation.set((r1 - 0.5) * 0.08, r3 * TAU, (r2 - 0.5) * 0.08);
+      dummy.scale.set(sc * (0.85 + r1 * 0.3), sc, sc * (0.85 + r1 * 0.3));
+      dummy.updateMatrix();
+      pineMesh.setMatrixAt(idx, dummy.matrix);
+      pineTintAttr.setX(idx, h2(chunkIdx * 37 + k, 89));
+    } else {
+      dummy.position.set(0, -500, 0);
+      dummy.scale.setScalar(0.0001);
+      dummy.updateMatrix();
+      pineMesh.setMatrixAt(idx, dummy.matrix);
+    }
+  }
+  pineMesh.instanceMatrix.needsUpdate = true;
+  pineTintAttr.needsUpdate = true;
+
+  // Populate sunlit roadside grass & wildflower tufts
+  const tuftBase = ch.slot * MAX_TUFTS_PER_CHUNK;
+  for (let k = 0; k < MAX_TUFTS_PER_CHUNK; k++) {
+    const r0 = h2(chunkIdx * 53 + k, 211);
+    const r1 = h2(chunkIdx * 53 + k, 223);
+    const r2 = h2(chunkIdx * 53 + k, 227);
+    const u = uStart + r0 * CHUNK_LEN;
+    const lat = r1 > 0.25 ? -(6.8 + pow(r2, 1.5) * 18) : (6.9 + r2 * 6.5);
+    evalTerrainPoint(u, lat, _pC);
+    const idx = tuftBase + k;
+    if (_pC.y > WATER_Y + 1.2) {
+      const sc = 0.65 + h2(chunkIdx * 53 + k, 233) * 0.85;
+      dummy.position.set(_pC.x, _pC.y - 0.08, _pC.z);
+      dummy.rotation.set(0, r1 * TAU, 0);
+      dummy.scale.set(sc, sc * (0.8 + r2 * 0.5), sc);
+      dummy.updateMatrix();
+      tuftMesh.setMatrixAt(idx, dummy.matrix);
+      tuftToneAttr.setX(idx, h2(chunkIdx * 53 + k, 241));
+    } else {
+      dummy.position.set(0, -500, 0);
+      dummy.scale.setScalar(0.0001);
+      dummy.updateMatrix();
+      tuftMesh.setMatrixAt(idx, dummy.matrix);
+    }
+  }
+  tuftMesh.instanceMatrix.needsUpdate = true;
+  tuftToneAttr.needsUpdate = true;
+
+  // Populate roadside rocks / terracotta boulders (kept cleanly clear of guardrails)
+  const rockBase = ch.slot * MAX_ROCKS_PER_CHUNK;
+  for (let k = 0; k < MAX_ROCKS_PER_CHUNK; k++) {
+    const r0 = h2(chunkIdx * 19 + k, 151);
+    const r1 = h2(chunkIdx * 19 + k, 163);
+    const r2 = h2(chunkIdx * 19 + k, 179);
+    const u = uStart + r0 * CHUNK_LEN;
+    const rightSide = r1 > 0.62;
+    const lat = rightSide ? (10.5 + r2 * 24) : -(8.6 + r2 * 36);
+    evalTerrainPoint(u, lat, _pC);
+    const idx = rockBase + k;
+    if (_pC.y > WATER_Y - 0.4 && r1 > 0.22) {
+      const sc = 0.55 + h2(chunkIdx * 19 + k, 191) * 1.65;
+      dummy.position.set(_pC.x, _pC.y - 0.15 * sc, _pC.z);
+      dummy.rotation.set(r0 * 2, r1 * TAU, r2 * 2);
+      dummy.scale.set(sc, sc * (0.65 + r0 * 0.5), sc * (0.8 + r2 * 0.4));
+      dummy.updateMatrix();
+      rockMesh.setMatrixAt(idx, dummy.matrix);
+    } else {
+      dummy.position.set(0, -500, 0);
+      dummy.scale.setScalar(0.0001);
+      dummy.updateMatrix();
+      rockMesh.setMatrixAt(idx, dummy.matrix);
+    }
+  }
+  rockMesh.instanceMatrix.needsUpdate = true;
+
+  // Populate wooden scenic guardrails on drop-offs (right valley overlook & steep bends)
+  const gBase = ch.slot * POSTS_PER_CHUNK * 2;
+  const step = CHUNK_LEN / POSTS_PER_CHUNK;
+  for (let side = 0; side < 2; side++) {
+    const sgn = side === 0 ? 1 : -1;
+    const gLat = sgn * (ROAD_HALF_W + 0.55);
+    for (let k = 0; k < POSTS_PER_CHUNK; k++) {
+      const idx = gBase + side * POSTS_PER_CHUNK + k;
+      const u = uStart + (k + 0.5) * step;
+      const f = roadFrame(u, _tmpF);
+      evalTerrainPoint(u, sgn * (ROAD_HALF_W + 7.0), _pC);
+      // Show guardrail on lakeside valley drop-off (always on right when valley drops!) or sharp outside bends
+      const isDrop = _pC.y < f.y - 1.5;
+      if (isDrop) {
+        const px = f.x + f.rx * gLat;
+        const py = f.y - gLat * f.bank;
+        const pz = f.z + f.rz * gLat;
+        const yaw = atan2(f.fx, f.fz);
+        const pitch = -atan2(f.ty, hypot(f.tx, f.tz));
+        dummy.position.set(px, py, pz);
+        dummy.rotation.order = 'YXZ';
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        postMesh.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(px, py, pz);
+        dummy.rotation.set(pitch, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        railMesh.setMatrixAt(idx, dummy.matrix);
+      } else {
+        dummy.position.set(0, -500, 0);
+        dummy.scale.setScalar(0.0001);
+        dummy.updateMatrix();
+        postMesh.setMatrixAt(idx, dummy.matrix);
+        railMesh.setMatrixAt(idx, dummy.matrix);
+      }
+    }
+  }
+  postMesh.instanceMatrix.needsUpdate = true;
+  railMesh.instanceMatrix.needsUpdate = true;
+}
+
+for (let i = 0; i < N_CHUNKS; i++) chunks.push(createChunk(i));
+
+// Sculpted Hero Vehicle: Sleek Minimalist Grand-Touring Roadster Coupe
+const carRoot = new THREE.Group();
+const carBody = new THREE.Group();
+carRoot.add(carBody);
+scene.add(carRoot);
+
+const carWheels = [];
+const frontSteerPivots = [];
+let tailLightMat, headLightMat, brakeGlowMesh;
+
+function buildRoadster() {
+  const paintMat = new THREE.MeshStandardMaterial({color: '#f1e7d5', roughness: 0.30, metalness: 0.14, envMapIntensity: 1.05});
+  const stripeMat = new THREE.MeshStandardMaterial({color: '#c9452c', roughness: 0.32, metalness: 0.10});
+  const chromeMat = new THREE.MeshStandardMaterial({color: '#e4e8f0', roughness: 0.22, metalness: 0.88});
+  const darkTrimMat = new THREE.MeshStandardMaterial({color: '#191b22', roughness: 0.62, metalness: 0.24});
+  const glassMat = new THREE.MeshStandardMaterial({color: '#152233', roughness: 0.10, metalness: 0.72, envMapIntensity: 1.45});
+  const leatherMat = new THREE.MeshStandardMaterial({color: '#8f4c2b', roughness: 0.78, metalness: 0.02});
+  const tireMat = new THREE.MeshStandardMaterial({color: '#1a1b1f', roughness: 0.88, metalness: 0.05});
+  const alloyMat = new THREE.MeshStandardMaterial({color: '#cfd5de', roughness: 0.26, metalness: 0.84});
+
+  // Sculpted beveled side-profile main GT roadster body (sleek lower tail & tapered deck)
+  const s = new THREE.Shape();
+  s.moveTo(-1.98, 0.28);
+  s.quadraticCurveTo(-2.06, 0.54, -1.78, 0.66); // sleek curved nose
+  s.quadraticCurveTo(-1.24, 0.78, -0.56, 0.81); // long classic hood
+  s.lineTo(-0.34, 0.82);                        // cowl
+  s.lineTo(0.86, 0.84);                         // open beltline
+  s.quadraticCurveTo(1.48, 0.88, 1.90, 0.77);   // sculpted rear haunch & gentle ducktail
+  s.quadraticCurveTo(2.04, 0.58, 1.94, 0.30);   // tucked sporty rear valence
+  s.lineTo(1.58, 0.24);
+  s.lineTo(-1.60, 0.24);
+  s.closePath();
+
+  const bodyGeo = new THREE.ExtrudeGeometry(s, {
+    depth: 1.44, bevelEnabled: true, bevelThickness: 0.18, bevelSize: 0.12, bevelSegments: 5, curveSegments: 16
+  });
+  bodyGeo.translate(0, 0, -0.72);
+  bodyGeo.rotateY(-PI / 2); // now -Z is forward, +Z is tail!
+  const bodyMesh = new THREE.Mesh(bodyGeo, paintMat);
+  carBody.add(bodyMesh);
+
+  // Sculpted rounded pontoon fender bolsters for iconic curvaceous GT roadster silhouette
+  const haunchGeo = new THREE.CylinderGeometry(0.14, 0.17, 1.12, 12).rotateX(PI / 2);
+  [-0.74, 0.74].forEach(hx => {
+    const hR = new THREE.Mesh(haunchGeo, paintMat);
+    hR.scale.set(1.0, 0.72, 1.0);
+    hR.position.set(hx, 0.80, 1.24);
+    carBody.add(hR);
+    const hF = new THREE.Mesh(haunchGeo, paintMat);
+    hF.scale.set(0.95, 0.65, 1.05);
+    hF.position.set(hx, 0.73, -1.22);
+    carBody.add(hF);
+  });
+
+  // Sculpted center hood & decklid heritage racing stripe (cleanly visible in both Chase & Hood cam!)
+  const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.03, 1.44), stripeMat);
+  hoodStripe.position.set(0, 0.905, -1.16);
+  hoodStripe.rotation.x = 0.085;
+  carBody.add(hoodStripe);
+  const deckStripe = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.03, 0.92), stripeMat);
+  deckStripe.position.set(0, 0.955, 1.34);
+  deckStripe.rotation.x = -0.07;
+  carBody.add(deckStripe);
+
+  // Flared sporty fender arches over the 4 wheel wells
+  const archGeo = new THREE.TorusGeometry(0.42, 0.075, 8, 16, PI);
+  archGeo.rotateY(PI / 2);
+  [[-0.86, 0.36, -1.24], [0.86, 0.36, -1.24], [-0.90, 0.37, 1.18], [0.90, 0.37, 1.18]].forEach(([x, y, z]) => {
+    const a = new THREE.Mesh(archGeo, paintMat);
+    a.position.set(x, y, z);
+    carBody.add(a);
+  });
+
+  // Recessed cockpit tub + cognac leather bucket seats + dashboard + steering wheel
+  const tub = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.34, 1.18), darkTrimMat);
+  tub.position.set(0, 0.78, 0.16);
+  carBody.add(tub);
+
+  [-0.34, 0.34].forEach(sx => {
+    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.44, 0.13), leatherMat);
+    seatBack.position.set(sx, 0.97, 0.56);
+    seatBack.rotation.x = -0.22;
+    carBody.add(seatBack);
+    const headrest = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.115, 0.17, 10), leatherMat);
+    headrest.position.set(sx, 1.21, 0.62);
+    carBody.add(headrest);
+    const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.175, 0.030, 8, 16, PI), chromeMat);
+    hoop.position.set(sx, 1.14, 0.72);
+    carBody.add(hoop);
+  });
+
+  const sw = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.022, 8, 16), leatherMat);
+  sw.position.set(-0.34, 0.99, -0.20);
+  sw.rotation.x = 0.42;
+  carBody.add(sw);
+
+  // Sleek wrap-around panoramic roadster windshield + chrome frame + rear-view mirror
+  const wsGrp = new THREE.Group();
+  wsGrp.position.set(0, 1.05, -0.34);
+  wsGrp.rotation.x = 0.58;
+  const wsGlass = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.42, 0.035), glassMat);
+  const wsTop = new THREE.Mesh(new THREE.BoxGeometry(1.50, 0.042, 0.055), chromeMat);
+  wsTop.position.y = 0.22;
+  const wsL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.46, 0.055), chromeMat);
+  wsL.position.x = -0.73;
+  const wsR = wsL.clone(); wsR.position.x = 0.73;
+  const rvMir = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.055, 0.03), darkTrimMat);
+  rvMir.position.set(0, 0.14, 0.06);
+  wsGrp.add(wsGlass, wsTop, wsL, wsR, rvMir);
+  carBody.add(wsGrp);
+
+  [-0.86, 0.86].forEach(mx => {
+    const mir = new THREE.Mesh(new THREE.SphereGeometry(0.062, 10, 8), chromeMat);
+    mir.scale.set(1.3, 0.75, 0.9);
+    mir.position.set(mx, 0.92, -0.48);
+    carBody.add(mir);
+  });
+
+  // Classic GT rear tail fascia cleanly clear of extruded bevel (+2.14), vintage plate & twin exhausts
+  const rearFascia = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.24, 0.08), darkTrimMat);
+  rearFascia.position.set(0, 0.63, 2.11);
+  carBody.add(rearFascia);
+  const fasciaChrome = new THREE.Mesh(new THREE.BoxGeometry(1.54, 0.022, 0.09), chromeMat);
+  fasciaChrome.position.set(0, 0.755, 2.11);
+  carBody.add(fasciaChrome);
+  for (let i = 0; i < 4; i++) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.02, 0.065), darkTrimMat);
+    slat.position.set(0, 0.96 - i * 0.015, 1.00 + i * 0.14);
+    carBody.add(slat);
+  }
+  const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.16, 0.16), darkTrimMat);
+  diffuser.position.set(0, 0.29, 2.05);
+  carBody.add(diffuser);
+
+  const pCvs = document.createElement('canvas'); pCvs.width = 128; pCvs.height = 40;
+  const pg = pCvs.getContext('2d');
+  pg.fillStyle = '#f5eedc'; pg.fillRect(0, 0, 128, 40);
+  pg.strokeStyle = '#3a4252'; pg.lineWidth = 4; pg.strokeRect(3, 3, 122, 34);
+  pg.fillStyle = '#1f2633'; pg.font = '800 20px "Segoe UI",system-ui,sans-serif';
+  pg.textAlign = 'center'; pg.textBaseline = 'middle'; pg.fillText('SLW · 01', 64, 21);
+  const pTex = new THREE.CanvasTexture(pCvs); pTex.colorSpace = THREE.SRGBColorSpace;
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.145, 0.03), new THREE.MeshStandardMaterial({map: pTex, roughness: 0.45}));
+  plate.position.set(0, 0.43, 2.13);
+  carBody.add(plate);
+
+  [-0.44, 0.44].forEach(ex => {
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.26, 10).rotateX(PI / 2), chromeMat);
+    pipe.position.set(ex, 0.27, 2.11);
+    carBody.add(pipe);
+  });
+
+  // Front grille & subtle chrome bumperettes
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.22, 0.12), darkTrimMat);
+  grille.position.set(0, 0.42, -2.06);
+  carBody.add(grille);
+  [-0.58, 0.58].forEach(bx => {
+    const bf = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.055, 0.10), chromeMat);
+    bf.position.set(bx, 0.30, -2.10);
+    const br = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.055, 0.10), chromeMat);
+    br.position.set(bx, 0.39, 2.14);
+    carBody.add(bf, br);
+  });
+
+  // Warm glowing twin headlights
+  headLightMat = new THREE.MeshBasicMaterial({color: new THREE.Color(1.4, 1.25, 0.92)});
+  [-0.62, 0.62].forEach(hx => {
+    const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.155, 0.10, 14).rotateX(PI / 2), chromeMat);
+    bezel.position.set(hx, 0.65, -2.02);
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.11, 14).rotateX(PI / 2), headLightMat);
+    lens.position.set(hx, 0.65, -2.04);
+    carBody.add(bezel, lens);
+  });
+
+  // Deep saturated jewel-ruby dual taillights mounted cleanly on the charcoal GT fascia
+  tailLightMat = new THREE.MeshBasicMaterial({color: new THREE.Color(1.55, 0.012, 0.016)});
+  const amberMat = new THREE.MeshBasicMaterial({color: new THREE.Color(1.15, 0.34, 0.015)});
+  [-0.50, 0.50].forEach(tx => {
+    const sgn = tx > 0 ? 1 : -1;
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.11, 0.05, 16).rotateX(PI / 2), chromeMat);
+    ring.position.set(tx, 0.63, 2.145);
+    const glow = new THREE.Mesh(new THREE.CylinderGeometry(0.084, 0.084, 0.06, 16).rotateX(PI / 2), tailLightMat);
+    glow.position.set(tx, 0.63, 2.155);
+    const outer = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.055, 14).rotateX(PI / 2), amberMat);
+    outer.position.set(tx + sgn * 0.165, 0.63, 2.15);
+    carBody.add(ring, glow, outer);
+  });
+
+  brakeGlowMesh = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.032, 0.045), new THREE.MeshBasicMaterial({color: new THREE.Color(2.2, 0.015, 0.018)}));
+  brakeGlowMesh.position.set(0, 0.84, 2.02);
+  carBody.add(brakeGlowMesh);
+
+  // 4 Spinning Multi-Spoke Alloy Wheels (athletic wider rear tires!)
+  const wheelCoords = [
+    [-0.87, 0.34, -1.24, true, 0.24],
+    [0.87, 0.34, -1.24, true, 0.24],
+    [-0.90, 0.34, 1.18, false, 0.30],
+    [0.90, 0.34, 1.18, false, 0.30]
+  ];
+  const tireGeoF = new THREE.CylinderGeometry(0.34, 0.34, 0.24, 20).rotateZ(PI / 2);
+  const tireGeoR = new THREE.CylinderGeometry(0.34, 0.34, 0.30, 20).rotateZ(PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.26, 16).rotateZ(PI / 2);
+  const spokeGeo = new THREE.BoxGeometry(0.275, 0.39, 0.045);
+
+  wheelCoords.forEach(([wx, wy, wz, isFront, wid]) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(wx, wy, wz);
+    const spin = new THREE.Group();
+    spin.add(new THREE.Mesh(isFront ? tireGeoF : tireGeoR, tireMat));
+    const rm = new THREE.Mesh(rimGeo, alloyMat);
+    if (!isFront) rm.scale.x = wid / 0.24;
+    spin.add(rm);
+    for (let k = 0; k < 5; k++) {
+      const sp = new THREE.Mesh(spokeGeo, darkTrimMat);
+      sp.rotation.x = (k / 5) * PI;
+      if (!isFront) sp.scale.x = wid / 0.24;
+      spin.add(sp);
+    }
+    pivot.add(spin);
+    carRoot.add(pivot);
+    carWheels.push(spin);
+    if (isFront) frontSteerPivots.push(pivot);
+  });
+
+  // Soft grounded contact shadow right beneath the roadster
+  const shMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.65, 5.15).rotateX(-PI / 2),
+    new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2,
+      vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+      fragmentShader: `varying vec2 vUv;void main(){
+        vec2 d = (vUv - 0.5) * vec2(2.05, 1.92);
+        float a = exp(-dot(d, d) * 2.7) * 0.62;
+        gl_FragColor = vec4(0.03, 0.02, 0.02, a);
+      }`
+    })
+  );
+  shMesh.position.y = 0.04;
+  carRoot.add(shMesh);
+}
+buildRoadster();
+
+// WebAudio Cozy Soundscape (Tire hum + mountain breeze + lush major-9th ambient chord pad; unlocked ONLY on gesture)
+let AC = null, masterGain = null, tireGain = null, tireFilt = null, windGain = null, windFilt = null;
+let padVoices = [], padFilt = null, padStep = 0, padTimer = 0;
+let audioMuted = false, audioReady = false;
+
+function initAudio() {
+  if (audioReady || DEMO) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    AC = new AudioCtx();
+    masterGain = AC.createGain();
+    masterGain.gain.value = audioMuted ? 0 : 0.42;
+    masterGain.connect(AC.destination);
+
+    // Filtered pink-ish noise buffer for warm road tire hum & mountain breeze
+    const len = AC.sampleRate * 3;
+    const buf = AC.createBuffer(1, len, AC.sampleRate);
+    const d = buf.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + w * 0.029;
+      b1 = 0.985 * b1 + w * 0.032;
+      b2 = 0.950 * b2 + w * 0.048;
+      d[i] = (b0 + b1 + b2 + w * 0.04) * 1.4;
+    }
+
+    const tireSrc = AC.createBufferSource();
+    tireSrc.buffer = buf; tireSrc.loop = true;
+    tireFilt = AC.createBiquadFilter();
+    tireFilt.type = 'lowpass'; tireFilt.frequency.value = 160; tireFilt.Q.value = 1.2;
+    tireGain = AC.createGain(); tireGain.gain.value = 0.12;
+    tireSrc.connect(tireFilt); tireFilt.connect(tireGain); tireGain.connect(masterGain);
+    tireSrc.start();
+
+    const windSrc = AC.createBufferSource();
+    windSrc.buffer = buf; windSrc.loop = true;
+    windFilt = AC.createBiquadFilter();
+    windFilt.type = 'bandpass'; windFilt.frequency.value = 420; windFilt.Q.value = 2.4;
+    windGain = AC.createGain(); windGain.gain.value = 0.06;
+    windSrc.connect(windFilt); windFilt.connect(windGain); windGain.connect(masterGain);
+    windSrc.start();
+
+    // Lush warm ambient chord pad (5 soft detuned sine/triangle voices through gentle lowpass + echo)
+    padFilt = AC.createBiquadFilter();
+    padFilt.type = 'lowpass'; padFilt.frequency.value = 680; padFilt.Q.value = 0.7;
+    const padGain = AC.createGain(); padGain.gain.value = 0.11;
+    const delay = AC.createDelay(1.0); delay.delayTime.value = 0.42;
+    const fb = AC.createGain(); fb.gain.value = 0.32;
+    padFilt.connect(padGain); padGain.connect(masterGain);
+    padGain.connect(delay); delay.connect(fb); fb.connect(delay); delay.connect(masterGain);
+
+    const chord = MOODS[moodIdx].chords[0];
+    padVoices = chord.map((freq, idx) => {
+      const osc = AC.createOscillator();
+      osc.type = idx === 0 ? 'sine' : 'triangle';
+      osc.frequency.value = freq;
+      osc.detune.value = (idx - 2) * 4.5;
+      const vg = AC.createGain();
+      vg.gain.value = idx === 0 ? 0.32 : 0.17;
+      osc.connect(vg); vg.connect(padFilt);
+      osc.start();
+      return {osc, vg};
+    });
+
+    audioReady = true;
+  } catch (e) {}
+}
+
+function uiChime(freq = 520) {
+  if (!audioReady || audioMuted || !AC) return;
+  const now = AC.currentTime;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(freq, now);
+  o.frequency.exponentialRampToValueAtTime(freq * 1.18, now + 0.09);
+  g.gain.setValueAtTime(0.06, now);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+  o.connect(g); g.connect(masterGain);
+  o.start(now); o.stop(now + 0.2);
+}
+
+// Driving & Mood State
+let moodIdx = 0;
+let moodCur = {
+  sunDir: MOODS[0].sunDir.clone(),
+  skyZen: Col(MOODS[0].skyZen), skyMid: Col(MOODS[0].skyMid), skyHor: Col(MOODS[0].skyHor), sunCol: Col(MOODS[0].sunCol),
+  fogCol: Col(MOODS[0].fogCol), fogSun: Col(MOODS[0].fogSun), fogDens: MOODS[0].fogDens,
+  grassA: Col(MOODS[0].grassA), grassB: Col(MOODS[0].grassB), cliffA: Col(MOODS[0].cliffA), cliffB: Col(MOODS[0].cliffB),
+  sand: Col(MOODS[0].sand), road: Col(MOODS[0].road), waterDeep: Col(MOODS[0].waterDeep), waterShal: Col(MOODS[0].waterShal),
+  cloudTop: Col(MOODS[0].cloudTop), cloudBot: Col(MOODS[0].cloudBot),
+  pineA: Col(MOODS[0].pineA), pineB: Col(MOODS[0].pineB), pineC: Col(MOODS[0].pineC),
+  sunInt: MOODS[0].sunInt, hemiSky: Col(MOODS[0].hemiSky), hemiGnd: Col(MOODS[0].hemiGnd), hemiInt: MOODS[0].hemiInt,
+  headlight: MOODS[0].headlight, exposure: MOODS[0].exposure
+};
+
+let T = 0;
+let carU = 16;          // start on breathtaking sunlit sweeping ridge overlooking glowing lake!
+let carLat = 2.25;      // scenic right lane near lakeside guardrail
+let carYawOff = 0;      // heading relative to road tangent
+let carSpeed = 23.5;    // m/s (~85 km/h)
+let distanceM = 0;
+let autoCruise = true;
+let camMode = 0;        // 0 = Chase Cam, 1 = Hood Cam
+let demoScriptActive = DEMO;
+let steerSmooth = 0, rollSmooth = 0, pitchSmooth = 0, wheelSpin = 0, brakeSmooth = 0;
+let lookYaw = 0, lookPitch = 0, dragPtr = null, dragLastX = 0, dragLastY = 0;
+let lastChunkStart = -99999;
+
+const keys = {};
+const touchHold = {left: false, right: false, gas: false, brake: false};
+
+function rebuildAllChunks() {
+  const baseIdx = floor(carU / CHUNK_LEN) - 2;
+  lastChunkStart = baseIdx;
+  for (let i = 0; i < N_CHUNKS; i++) {
+    const chunkIdx = baseIdx + i;
+    const slot = ((chunkIdx % N_CHUNKS) + N_CHUNKS) % N_CHUNKS;
+    populateChunk(chunks[slot], chunkIdx);
+  }
+}
+
+function setMood(idx, silent = false) {
+  moodIdx = ((idx % MOODS.length) + MOODS.length) % MOODS.length;
+  if (!silent) uiChime(440 + moodIdx * 95);
+}
+
+function restartRun() {
+  seedVal = (seedVal + 13) % 9999;
+  seedOff += 380;
+  carU = 16;
+  carLat = 2.25;
+  carYawOff = 0;
+  carSpeed = 23.5;
+  distanceM = 0;
+  autoCruise = true;
+  lookYaw = 0; lookPitch = 0;
+  rebuildAllChunks();
+  uiChime(587);
+}
+
+function toggleMute() {
+  initAudio();
+  audioMuted = !audioMuted;
+  if (masterGain && AC) {
+    masterGain.gain.setTargetAtTime(audioMuted ? 0 : 0.42, AC.currentTime, 0.05);
+  }
+}
+
+function toggleCam() {
+  camMode = (camMode + 1) % 2;
+  lookYaw = 0; lookPitch = 0;
+  uiChime(camMode === 0 ? 490 : 620);
+}
+
+function toggleAuto() {
+  autoCruise = !autoCruise;
+  demoScriptActive = false;
+  uiChime(autoCruise ? 540 : 390);
+}
+
+// Crisp CanvasTexture HUD overlay rendered AFTER post-processing (visible in canvas-only capture!)
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudCvs = document.createElement('canvas');
+const hudCtx = hudCvs.getContext('2d');
+let hudTex = null;
+const hudMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({transparent: true, depthTest: false, depthWrite: false})
+);
+hudScene.add(hudMesh);
+
+let hudPR = 1, uiButtons = [];
+function resizeHUD() {
+  readSafe();
+  hudPR = min(devicePixelRatio || 1, 2);
+  hudCvs.width = max(1, Math.round(innerWidth * hudPR));
+  hudCvs.height = max(1, Math.round(innerHeight * hudPR));
+  if (hudTex) hudTex.dispose();
+  hudTex = new THREE.CanvasTexture(hudCvs);
+  hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = THREE.LinearFilter;
+  hudTex.magFilter = THREE.LinearFilter;
+  hudMesh.material.map = hudTex;
+  hudMesh.material.needsUpdate = true;
+}
+
+function rrect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.roundRect(x, y, w, h, r);
+}
+
+let hudTimer = 0;
+function drawHUD() {
+  const g = hudCtx, W = hudCvs.width, H = hudCvs.height, s = hudPR;
+  const mob = innerWidth < 680;
+  g.clearRect(0, 0, W, H);
+  uiButtons = [];
+
+  const pad = (mob ? 12 : 18) * s;
+  const topY = safeTop * s + pad;
+  const m = MOODS[moodIdx];
+
+  // Top-left minimalist smoked-glass telemetry pill (Title + Mood + Speed + Distance)
+  const lw = (mob ? 168 : 236) * s, lh = (mob ? 52 : 56) * s;
+  g.save();
+  rrect(g, pad, topY, lw, lh, 14 * s);
+  g.fillStyle = 'rgba(13, 18, 28, 0.66)';
+  g.fill();
+  g.strokeStyle = 'rgba(255, 246, 230, 0.24)';
+  g.lineWidth = 1.2 * s;
+  g.stroke();
+
+  g.fillStyle = m.dot;
+  g.beginPath();
+  g.arc(pad + 14 * s, topY + 18 * s, 4 * s, 0, TAU);
+  g.fill();
+
+  g.font = `700 ${Math.round((mob ? 11.5 : 13) * s)}px "Segoe UI", system-ui, sans-serif`;
+  g.fillStyle = 'rgba(255, 251, 244, 0.98)';
+  g.textBaseline = 'middle';
+  g.fillText('SLOW ROADS LITE', pad + 24 * s, topY + 18 * s);
+
+  const kmh = Math.round(carSpeed * 3.6);
+  const km = (distanceM / 1000).toFixed(2);
+  g.font = `600 ${Math.round((mob ? 10.5 : 11.5) * s)}px "Segoe UI", system-ui, sans-serif`;
+  g.fillStyle = 'rgba(235, 229, 218, 0.88)';
+  g.fillText(`${kmh} KM/H · ${km} KM${mob ? '' : ' · ' + m.short}`, pad + 12 * s, topY + 38 * s);
+  g.restore();
+
+  // Top-right crisp smoked-glass interactive control pills (Mood 1-3, CAM, AUTO, SFX, Reset)
+  const btnH = (mob ? 38 : 34) * s;
+  const gap = (mob ? 6 : 7) * s;
+  const pills = [
+    {id: 'm0', label: '1', w: (mob ? 34 : 32) * s, active: moodIdx === 0, dot: MOODS[0].dot},
+    {id: 'm1', label: '2', w: (mob ? 34 : 32) * s, active: moodIdx === 1, dot: MOODS[1].dot},
+    {id: 'm2', label: '3', w: (mob ? 34 : 32) * s, active: moodIdx === 2, dot: MOODS[2].dot},
+    {id: 'cam', label: camMode === 0 ? 'CHASE' : 'HOOD', w: (mob ? 54 : 58) * s, active: camMode === 1},
+    {id: 'auto', label: 'AUTO', w: (mob ? 48 : 52) * s, active: autoCruise},
+    {id: 'mute', label: audioMuted ? 'MUTE' : 'SFX', w: (mob ? 44 : 44) * s, active: !audioMuted && audioReady},
+    {id: 'reset', label: '↺', w: (mob ? 34 : 32) * s, active: false}
+  ];
+
+  // On narrow portrait mobile, place mood pills on row 1 right and action pills neatly below
+  let rx = W - pad, ry = topY;
+  const drawPill = (p, x, y, w, h) => {
+    uiButtons.push({id: p.id, x: x / s, y: y / s, w: w / s, h: h / s});
+    g.save();
+    rrect(g, x, y, w, h, 10 * s);
+    g.fillStyle = p.active ? 'rgba(22, 27, 40, 0.84)' : 'rgba(13, 18, 28, 0.62)';
+    g.fill();
+    g.strokeStyle = p.active ? (p.dot || '#f6c576') : 'rgba(255, 246, 230, 0.24)';
+    g.lineWidth = (p.active ? 2.0 : 1.1) * s;
+    g.stroke();
+    g.font = `700 ${Math.round((mob ? 10.5 : 11) * s)}px "Segoe UI", system-ui, sans-serif`;
+    g.fillStyle = p.active ? (p.dot || '#ffd88a') : 'rgba(244, 240, 232, 0.90)';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(p.label, x + w * 0.5, y + h * 0.5 + 0.5 * s);
+    g.restore();
+  };
+
+  if (mob) {
+    // Row 1 (right of title): 1 2 3
+    for (let i = 2; i >= 0; i--) {
+      const p = pills[i]; rx -= p.w; drawPill(p, rx, ry, p.w, btnH); rx -= gap;
+    }
+    // Row 2 (right aligned below): CHASE AUTO SFX ↺
+    rx = W - pad; ry = topY + lh + 8 * s;
+    for (let i = pills.length - 1; i >= 3; i--) {
+      const p = pills[i]; rx -= p.w; drawPill(p, rx, ry, p.w, btnH); rx -= gap;
+    }
+  } else {
+    for (let i = pills.length - 1; i >= 0; i--) {
+      const p = pills[i]; rx -= p.w; drawPill(p, rx, ry, p.w, btnH); rx -= gap;
+    }
+  }
+
+  // Opening title & concise controls hint (crisp in first 2.6s, fully clear before 4.8s poster!)
+  const titleA = clamp(1 - (T - 2.6) / 1.25, 0, 1);
+  if (titleA > 0.01) {
+    g.save();
+    g.globalAlpha = titleA;
+    const ty = mob ? topY + 132 * s : H * 0.21;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.shadowColor = 'rgba(12, 16, 26, 0.72)';
+    g.shadowBlur = 16 * s;
+    g.font = `300 ${Math.round((mob ? 28 : 42) * s)}px "Segoe UI", system-ui, sans-serif`;
+    g.fillStyle = '#fff9ee';
+    g.fillText('SLOW ROADS LITE', W * 0.5, ty);
+    // Warm sunlit divider
+    const lw2 = (mob ? 86 : 138) * s;
+    const lg = g.createLinearGradient(W * 0.5 - lw2, 0, W * 0.5 + lw2, 0);
+    lg.addColorStop(0, 'transparent');
+    lg.addColorStop(0.5, m.dot);
+    lg.addColorStop(1, 'transparent');
+    g.fillStyle = lg;
+    g.fillRect(W * 0.5 - lw2, ty + 20 * s, lw2 * 2, 2 * s);
+    g.font = `500 ${Math.round((mob ? 11 : 13) * s)}px "Segoe UI", system-ui, sans-serif`;
+    g.fillStyle = 'rgba(255, 248, 236, 0.94)';
+    const hint = mob
+      ? 'TAP PILLS TO STEER & DRIVE · DRAG TO LOOK'
+      : 'W/S THROTTLE · A/D STEER · SPACE AUTOPILOT · C CAM · 1-3 MOOD · DRAG LOOK · R RESET · M MUTE';
+    g.fillText(hint, W * 0.5, ty + 38 * s);
+    g.restore();
+  }
+
+  // Touch / Mobile Portrait steering & pedal pills (>= 48px hit targets!)
+  if (mob || isCoarse) {
+    const botY = H - safeBot * s - 22 * s;
+    const pw = 56 * s, ph = 52 * s, pg = 10 * s;
+    const tPills = [
+      {id: 'left', label: '◀', x: pad, y: botY - ph, w: pw, h: ph, active: touchHold.left},
+      {id: 'right', label: '▶', x: pad + pw + pg, y: botY - ph, w: pw, h: ph, active: touchHold.right},
+      {id: 'brake', label: 'BRAKE', x: W - pad - pw * 2.15 - pg, y: botY - ph, w: pw * 1.05, h: ph, active: touchHold.brake},
+      {id: 'gas', label: 'GAS', x: W - pad - pw * 1.1, y: botY - ph, w: pw * 1.1, h: ph, active: touchHold.gas}
+    ];
+    tPills.forEach(p => {
+      uiButtons.push({id: p.id, x: p.x / s, y: p.y / s, w: p.w / s, h: p.h / s, hold: true});
+      g.save();
+      rrect(g, p.x, p.y, p.w, p.h, 16 * s);
+      g.fillStyle = p.active ? 'rgba(246, 206, 146, 0.38)' : 'rgba(14, 18, 28, 0.52)';
+      g.fill();
+      g.strokeStyle = p.active ? '#ffd699' : 'rgba(255, 246, 230, 0.28)';
+      g.lineWidth = 1.5 * s;
+      g.stroke();
+      g.font = `700 ${Math.round(13 * s)}px "Segoe UI", system-ui, sans-serif`;
+      g.fillStyle = '#fff9ee';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(p.label, p.x + p.w * 0.5, p.y + p.h * 0.5);
+      g.restore();
+    });
+  }
+
+  hudTex.needsUpdate = true;
+}
+
+// Input Handling (Keyboard + Mouse + Multi-Touch)
+addEventListener('keydown', e => {
+  initAudio();
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  if (['KeyW', 'KeyS', 'KeyA', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+    demoScriptActive = false;
+    if (['KeyA', 'KeyD', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyS', 'ArrowUp', 'ArrowDown'].includes(e.code)) autoCruise = false;
+  }
+  if (e.code === 'Space' && !e.repeat) toggleAuto();
+  else if (e.code === 'KeyC' && !e.repeat) { demoScriptActive = false; toggleCam(); }
+  else if (e.code === 'Digit1') { demoScriptActive = false; setMood(0); }
+  else if (e.code === 'Digit2') { demoScriptActive = false; setMood(1); }
+  else if (e.code === 'Digit3') { demoScriptActive = false; setMood(2); }
+  else if (e.code === 'KeyM' && !e.repeat) toggleMute();
+  else if (e.code === 'KeyR' && !e.repeat) { demoScriptActive = false; restartRun(); }
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+const activeHolds = new Map();
+function hitButton(cx, cy) {
+  for (let i = uiButtons.length - 1; i >= 0; i--) {
+    const b = uiButtons[i];
+    if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) return b;
+  }
+  return null;
+}
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  const b = hitButton(e.clientX, e.clientY);
+  if (b) {
+    demoScriptActive = false;
+    if (b.hold) {
+      autoCruise = false;
+      touchHold[b.id] = true;
+      activeHolds.set(e.pointerId, b.id);
+    } else {
+      if (b.id === 'm0') setMood(0);
+      else if (b.id === 'm1') setMood(1);
+      else if (b.id === 'm2') setMood(2);
+      else if (b.id === 'cam') toggleCam();
+      else if (b.id === 'auto') toggleAuto();
+      else if (b.id === 'mute') toggleMute();
+      else if (b.id === 'reset') restartRun();
+    }
+    return;
+  }
+  demoScriptActive = false;
+  dragPtr = e.pointerId;
+  dragLastX = e.clientX;
+  dragLastY = e.clientY;
+});
+
+addEventListener('pointermove', e => {
+  if (e.pointerId === dragPtr) {
+    const dx = e.clientX - dragLastX;
+    const dy = e.clientY - dragLastY;
+    dragLastX = e.clientX; dragLastY = e.clientY;
+    lookYaw = clamp(lookYaw - dx * 0.005, -1.25, 1.25);
+    lookPitch = clamp(lookPitch + dy * 0.003, -0.22, 0.42);
+  }
+});
+
+function releasePtr(e) {
+  if (activeHolds.has(e.pointerId)) {
+    touchHold[activeHolds.get(e.pointerId)] = false;
+    activeHolds.delete(e.pointerId);
+  }
+  if (e.pointerId === dragPtr) dragPtr = null;
+}
+addEventListener('pointerup', releasePtr);
+addEventListener('pointercancel', releasePtr);
+
+function resize() {
+  const w = max(1, innerWidth), h = max(1, innerHeight);
+  PR = min(devicePixelRatio || 1, isCoarse ? 1.25 : 2);
+  renderer.setPixelRatio(PR);
+  renderer.setSize(w, h);
+  composer.setPixelRatio(PR);
+  composer.setSize(w, h);
+  bloomPass.resolution.set(w, h);
+  camera.aspect = w / h;
+  camera.fov = w < h ? 66 : 54;
+  camera.updateProjectionMatrix();
+  moteU.uScale.value = h * PR * 0.5 / Math.tan(camera.fov * PI / 360);
+  resizeHUD();
+}
+addEventListener('resize', resize);
+
+// Boot chunks & pre-compile all shaders once so frame 1 has zero stutter
+rebuildAllChunks();
+resize();
+
+// Update & Animation Loop
+const camPosSmooth = new THREE.Vector3();
+const camLookSmooth = new THREE.Vector3();
+const _desPos = new THREE.Vector3();
+const _desLook = new THREE.Vector3();
+let camInit = false;
+
+function updateMoodBlend(dt) {
+  const t = MOODS[moodIdx];
+  const k = min(1, dt * 1.9);
+  moodCur.sunDir.lerp(t.sunDir, k).normalize();
+  for (const ck of C_KEYS) moodCur[ck].lerp(t.c[ck], k);
+  moodCur.fogDens = lerp(moodCur.fogDens, t.fogDens, k);
+  moodCur.sunInt = lerp(moodCur.sunInt, t.sunInt, k);
+  moodCur.hemiInt = lerp(moodCur.hemiInt, t.hemiInt, k);
+  moodCur.headlight = lerp(moodCur.headlight, t.headlight, k);
+  moodCur.exposure = lerp(moodCur.exposure, t.exposure, k);
+
+  U.uSunDir.value.copy(moodCur.sunDir);
+  U.uSkyZen.value.copy(moodCur.skyZen);
+  U.uSkyMid.value.copy(moodCur.skyMid);
+  U.uSkyHor.value.copy(moodCur.skyHor);
+  U.uSunCol.value.copy(moodCur.sunCol);
+  U.uFogCol.value.copy(moodCur.fogCol);
+  U.uFogSun.value.copy(moodCur.fogSun);
+  U.uFogDens.value = moodCur.fogDens;
+  U.uGrassA.value.copy(moodCur.grassA);
+  U.uGrassB.value.copy(moodCur.grassB);
+  U.uCliffA.value.copy(moodCur.cliffA);
+  U.uCliffB.value.copy(moodCur.cliffB);
+  U.uSand.value.copy(moodCur.sand);
+  U.uRoad.value.copy(moodCur.road);
+  U.uWaterDeep.value.copy(moodCur.waterDeep);
+  U.uWaterShal.value.copy(moodCur.waterShal);
+  U.uCloudTop.value.copy(moodCur.cloudTop);
+  U.uCloudBot.value.copy(moodCur.cloudBot);
+  U.uPineA.value.copy(moodCur.pineA);
+  U.uPineB.value.copy(moodCur.pineB);
+  U.uPineC.value.copy(moodCur.pineC);
+  U.uHeadlight.value = moodCur.headlight;
+
+  sunLight.color.copy(moodCur.sunCol);
+  sunLight.intensity = moodCur.sunInt;
+  hemiLight.color.copy(moodCur.hemiSky);
+  hemiLight.groundColor.copy(moodCur.hemiGnd);
+  hemiLight.intensity = moodCur.hemiInt;
+  renderer.toneMappingExposure = moodCur.exposure;
+}
+
+const _carF = {}, _aheadF = {};
+function step(dt) {
+  T += dt;
+  U.uTime.value = T;
+
+  // Demo choreography: Golden Alpine ridge (incl. 4.8s poster!) -> Coastal Sunset + Hood Cam -> Autumn Mist Chase
+  if (demoScriptActive) {
+    if (T > 5.3 && T < 9.3 && moodIdx !== 1) setMood(1, true);
+    else if (T >= 9.3 && moodIdx !== 2) setMood(2, true);
+    camMode = (T > 6.8 && T < 8.7) ? 1 : 0;
+  }
+
+  updateMoodBlend(dt);
+
+  // Driving controls & smooth meditative physics
+  const f = roadFrame(carU, _carF);
+  const fAhead = roadFrame(carU + 16, _aheadF);
+  let throttle = 0, brake = 0, steerIn = 0;
+
+  if (autoCruise) {
+    const targetLat = 2.15 + sin(T * 0.25) * 0.35;
+    const latErr = targetLat - carLat;
+    steerIn = clamp(latErr * 0.42 - carYawOff * 1.45, -0.75, 0.75);
+    const targetSpd = clamp(26.5 - abs(fAhead.curv) * 1450, 20.5, 27.5);
+    if (carSpeed < targetSpd) throttle = clamp((targetSpd - carSpeed) * 0.25, 0, 0.8);
+    else brake = clamp((carSpeed - targetSpd) * 0.25, 0, 0.45);
+  } else {
+    throttle = (keys.KeyW || keys.ArrowUp || touchHold.gas) ? 1 : 0;
+    brake = (keys.KeyS || keys.ArrowDown || touchHold.brake) ? 1 : 0;
+    steerIn = ((keys.KeyD || keys.ArrowRight || touchHold.right) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft || touchHold.left) ? 1 : 0);
+  }
+
+  // Smooth acceleration, gentle touring cruise coasting, and silky braking
+  const accel = throttle * 11.5 - brake * 18.5 - f.slope * 5.2 - (carSpeed - 12) * 0.08 * (1 - throttle);
+  carSpeed = clamp(carSpeed + accel * dt, 0, 34.5);
+  const speedRatio = clamp(carSpeed / 26, 0, 1.25);
+
+  steerSmooth = lerp(steerSmooth, steerIn, min(1, dt * 7.5));
+  const yawRate = steerSmooth * 1.38 * clamp(carSpeed / 10, 0.15, 1.0);
+  carYawOff = clamp(carYawOff + (yawRate - carYawOff * 2.2) * dt, -0.58, 0.58);
+
+  const ds = carSpeed * dt;
+  const hFactor = hypot(roadDX(carU), 1);
+  carU += (ds * cos(carYawOff)) / hFactor;
+  carLat += ds * sin(carYawOff);
+
+  // Soft forgiving guardrail containment so driving stays meditative & crash-free
+  const maxLat = ROAD_HALF_W - 1.15;
+  if (abs(carLat) > maxLat) {
+    carLat = clamp(carLat, -maxLat, maxLat);
+    carYawOff *= 0.65;
+  }
+  distanceM += ds;
+
+  // Recycle infinite chunks seamlessly ahead of the car
+  const desiredBase = floor(carU / CHUNK_LEN) - 2;
+  if (desiredBase !== lastChunkStart) {
+    const diff = desiredBase - lastChunkStart;
+    if (abs(diff) >= N_CHUNKS) {
+      rebuildAllChunks();
+    } else if (diff > 0) {
+      for (let stepI = 0; stepI < diff; stepI++) {
+        const oldIdx = lastChunkStart + stepI;
+        const newIdx = oldIdx + N_CHUNKS;
+        const slot = ((oldIdx % N_CHUNKS) + N_CHUNKS) % N_CHUNKS;
+        populateChunk(chunks[slot], newIdx);
+      }
+      lastChunkStart = desiredBase;
+    } else {
+      for (let stepI = 0; stepI < -diff; stepI++) {
+        const newIdx = lastChunkStart - 1 - stepI;
+        const slot = ((newIdx % N_CHUNKS) + N_CHUNKS) % N_CHUNKS;
+        populateChunk(chunks[slot], newIdx);
+      }
+      lastChunkStart = desiredBase;
+    }
+  }
+
+  // Position roadster on curved banked highway ribbon + suspension body-roll & pitch
+  const fc = roadFrame(carU, _carF);
+  const cx = fc.x + fc.rx * carLat;
+  const cy = fc.y - carLat * fc.bank + 0.09;
+  const cz = fc.z + fc.rz * carLat;
+  const roadYaw = atan2(-fc.fx, -fc.fz);
+  const roadPitch = atan2(fc.ty, hypot(fc.tx, fc.tz));
+
+  carRoot.position.set(cx, cy, cz);
+  carRoot.rotation.order = 'YXZ';
+  carRoot.rotation.set(roadPitch, roadYaw - carYawOff, fc.bank);
+
+  // Suspension body-roll into turns + acceleration squat / brake dive + subtle road undulation
+  const latAccel = (steerSmooth * 0.9 + fc.curv * 115) * speedRatio;
+  rollSmooth = lerp(rollSmooth, clamp(latAccel * 0.055, -0.075, 0.075), min(1, dt * 8));
+  pitchSmooth = lerp(pitchSmooth, (throttle * 0.024 - brake * 0.036), min(1, dt * 8));
+  brakeSmooth = lerp(brakeSmooth, brake, min(1, dt * 10));
+  const roadBump = sin(carU * 0.55) * 0.012 * speedRatio;
+
+  carBody.position.y = roadBump;
+  carBody.rotation.set(pitchSmooth, 0, rollSmooth);
+
+  // Spinning wheels & front steering angle
+  wheelSpin += ds / 0.34;
+  for (const w of carWheels) w.rotation.x = -wheelSpin;
+  for (const p of frontSteerPivots) p.rotation.y = -steerSmooth * 0.34;
+
+  // Dynamic ruby brake light flare & headlight brightness
+  U.uBrake.value = brakeSmooth;
+  tailLightMat.color.setRGB(1.55 + brakeSmooth * 1.45, 0.012 + brakeSmooth * 0.02, 0.016);
+  brakeGlowMesh.visible = brakeSmooth > 0.12;
+  const hl = 0.85 + moodCur.headlight * 1.35;
+  headLightMat.color.setRGB(1.1 * hl, 0.98 * hl, 0.72 * hl);
+
+  // Update car forward/pos uniforms for road light spill
+  const totalYaw = roadYaw - carYawOff;
+  U.uCarPos.value.set(cx, cy + 0.5, cz);
+  U.uCarFwd.value.set(-sin(totalYaw), 0, -cos(totalYaw));
+
+  // Sun directional light follows car
+  sunLight.position.set(cx + moodCur.sunDir.x * 100, cy + moodCur.sunDir.y * 100, cz + moodCur.sunDir.z * 100);
+  fillLight.position.set(cx - moodCur.sunDir.x * 60, cy + 45, cz - moodCur.sunDir.z * 60);
+
+  // Keep water plane & sky dome centered smoothly around car
+  waterMesh.position.set(cx, WATER_Y, cz - 140);
+
+  // Update drifting cumulus clouds wrapping ahead of car
+  for (let i = 0; i < CLOUD_N; i++) {
+    const cl = clouds[i];
+    cl.lat += cl.spd * dt * 0.35;
+    if (cl.lat > 380) cl.lat -= 760;
+    let cu = cl.uOff;
+    while (cu < carU - 140) cu += 780;
+    while (cu > carU + 640) cu -= 780;
+    cl.uOff = cu;
+    const cf = roadFrame(cu, _aheadF);
+    dummy.position.set(cf.x + cl.lat, cl.y, cf.z);
+    dummy.rotation.set(0, cl.ry, 0);
+    dummy.scale.set(cl.sx, cl.sy, cl.sz);
+    dummy.updateMatrix();
+    cloudMesh.setMatrixAt(i, dummy.matrix);
+  }
+  cloudMesh.instanceMatrix.needsUpdate = true;
+
+  // Update charming lakeside sailboats
+  for (let i = 0; i < BOAT_N; i++) {
+    const b = boats[i];
+    b.uOff += b.dir * 1.15 * dt;
+    while (b.uOff < carU - 80) b.uOff += 612;
+    while (b.uOff > carU + 532) b.uOff -= 612;
+    const bf = roadFrame(b.uOff, _aheadF);
+    const bx = bf.x + b.lat + sin(T * 0.2 + b.phase) * 4;
+    const bz = bf.z;
+    dummy.position.set(bx, WATER_Y + sin(T * 1.6 + b.phase) * 0.08, bz);
+    dummy.rotation.set(sin(T * 1.2 + b.phase) * 0.04, b.dir > 0 ? 0.2 : PI - 0.2, cos(T * 1.4 + b.phase) * 0.06);
+    dummy.scale.setScalar(1.15);
+    dummy.updateMatrix();
+    boatMesh.setMatrixAt(i, dummy.matrix);
+  }
+  boatMesh.instanceMatrix.needsUpdate = true;
+
+  // Update floating golden sunlit motes wrapping around car
+  const mp = moteGeo.attributes.position.array;
+  for (let i = 0; i < MOTE_N; i++) {
+    const i3 = i * 3;
+    mp[i3] += sin(T * 0.7 + motePh[i]) * 0.35 * dt;
+    mp[i3 + 1] += cos(T * 0.55 + motePh[i]) * 0.16 * dt;
+    let dx = mp[i3] - cx, dy = mp[i3 + 1] - (cy + 4), dz = mp[i3 + 2] - (cz - 14);
+    if (dx > 22) mp[i3] -= 44; else if (dx < -22) mp[i3] += 44;
+    if (dy > 8) mp[i3 + 1] -= 16; else if (dy < -7) mp[i3 + 1] += 16;
+    if (dz > 28) mp[i3 + 2] -= 56; else if (dz < -28) mp[i3 + 2] += 56;
+  }
+  moteGeo.attributes.position.needsUpdate = true;
+
+  // Ease mouse/touch look-around back gently when released
+  if (dragPtr === null) {
+    lookYaw *= Math.exp(-dt * 2.2);
+    lookPitch *= Math.exp(-dt * 2.2);
+  }
+
+  // Camera: Smooth Cinematic Chase Cam <-> Hood Cam (with subtle curve look-ahead & scenic valley framing)
+  const pt = camera.aspect < 1;
+  const fwdX = -sin(totalYaw), fwdZ = -cos(totalYaw);
+  const rightX = cos(totalYaw), rightZ = -sin(totalYaw);
+
+  if (camMode === 0) {
+    carRoot.visible = true;
+    const demoOrbit = demoScriptActive ? sin(T * 0.36) * 0.22 - 0.14 : 0;
+    const camAngle = totalYaw + lookYaw + demoOrbit;
+    const backDist = pt ? 7.9 : 6.45;
+    const camH = (pt ? 2.85 : 2.38) + lookPitch * 3.2;
+    const cbx = sin(camAngle), cbz = cos(camAngle);
+    _desPos.set(cx + cbx * backDist - rightX * 0.35, cy + camH, cz + cbz * backDist - rightZ * 0.35);
+    const fLook = roadFrame(carU + 34, _aheadF);
+    _desLook.set(
+      lerp(cx + fwdX * 26, fLook.x + fLook.rx * (carLat * 0.55 + 1.8), 0.55) + sin(lookYaw) * 14,
+      lerp(cy + 1.25, fLook.y + 1.6, 0.45) - lookPitch * 6,
+      lerp(cz + fwdZ * 26, fLook.z + fLook.rz * (carLat * 0.55 + 1.8), 0.55)
+    );
+    if (!camInit) { camPosSmooth.copy(_desPos); camLookSmooth.copy(_desLook); camInit = true; }
+    else {
+      camPosSmooth.lerp(_desPos, min(1, dt * 6.5));
+      camLookSmooth.lerp(_desLook, min(1, dt * 7.5));
+    }
+    camera.position.copy(camPosSmooth);
+    camera.lookAt(camLookSmooth);
+  } else {
+    carRoot.visible = true;
+    _desPos.set(cx + fwdX * 0.22 - rightX * 0.02, cy + 1.25, cz + fwdZ * 0.22 - rightZ * 0.02);
+    const fLook = roadFrame(carU + 38, _aheadF);
+    _desLook.set(
+      lerp(cx + fwdX * 32, fLook.x + fLook.rx * carLat * 0.7, 0.5) + rightX * sin(lookYaw) * 18,
+      lerp(cy + 1.15, fLook.y + 1.35, 0.5) - lookPitch * 8,
+      lerp(cz + fwdZ * 32, fLook.z + fLook.rz * carLat * 0.7, 0.5) + rightZ * sin(lookYaw) * 18
+    );
+    camPosSmooth.copy(_desPos);
+    camLookSmooth.lerp(_desLook, min(1, dt * 12));
+    camera.position.copy(_desPos);
+    camera.lookAt(camLookSmooth);
+  }
+  skyMesh.position.copy(camera.position);
+
+  // Update WebAudio tire hum, mountain breeze & ambient chord progression
+  if (audioReady && AC) {
+    const now = AC.currentTime;
+    const sp = clamp(carSpeed / 30, 0, 1.1);
+    tireGain.gain.setTargetAtTime(0.03 + sp * 0.16, now, 0.08);
+    tireFilt.frequency.setTargetAtTime(95 + sp * 220 + (abs(carLat) > 4.1 ? 140 : 0), now, 0.08);
+    windGain.gain.setTargetAtTime(0.025 + sp * 0.095 + sin(T * 0.45) * 0.015, now, 0.12);
+    windFilt.frequency.setTargetAtTime(280 + sp * 460 + sin(T * 0.35) * 80, now, 0.15);
+    padFilt.frequency.setTargetAtTime(520 + sin(T * 0.28) * 180 + sp * 160, now, 0.2);
+
+    padTimer += dt;
+    if (padTimer > 6.5) {
+      padTimer = 0;
+      padStep = (padStep + 1) % 4;
+      const chord = MOODS[moodIdx].chords[padStep];
+      padVoices.forEach((v, idx) => {
+        v.osc.frequency.setTargetAtTime(chord[idx], now, 0.9);
+      });
+    }
+  }
+}
+
+// Pre-compile scene shaders before first frame to avoid mid-run compile hiccups
+step(0.016);
+renderer.compile(scene, camera);
+
+let lastT = performance.now(), firstFrame = true, fAcc = 0, fCnt = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const raw = (now - lastT) / 1000;
+  lastT = now;
+  const dt = min(raw, 0.05);
+
+  step(dt);
+  hudTimer += dt;
+  if (firstFrame || hudTimer >= 0.08) { hudTimer = 0; drawHUD(); }
+
+  renderer.clear();
+  composer.render();
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (firstFrame) {
+    firstFrame = false;
+    window.__ready = true;
+  }
+
+  // Adaptive quality safety net for slower laptops
+  if (++fCnt >= 120) {
+    if (fAcc / fCnt > 1 / 46 && PR > 1) { PR = max(1, PR - 0.25); resize(); }
+    fAcc = fCnt = 0;
+  } else {
+    fAcc += raw;
+  }
+});
+</script>
+</body>
+</html>

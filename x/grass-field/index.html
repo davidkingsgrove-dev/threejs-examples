@@ -1,0 +1,1763 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Grass Field</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#111c14;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+#sab{position:fixed;bottom:0;left:0;height:env(safe-area-inset-bottom,0px);pointer-events:none;visibility:hidden}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="sab"></div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+let autoDemo = DEMO;
+const PI = Math.PI, TAU = PI * 2;
+const IS_COARSE = matchMedia('(pointer: coarse)').matches;
+const MAX_PR = IS_COARSE ? 1.25 : 2;
+const sabEl = document.getElementById('sab');
+const getSafeBottom = () => sabEl ? (sabEl.getBoundingClientRect().height || 0) : 0;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+const seedParam = +(new URLSearchParams(location.search).get('seed') || 7341);
+let _rng = (seedParam >>> 0) || 1;
+const rand = () => {
+  _rng = (_rng + 0x6D2B79F5) | 0;
+  let t = Math.imul(_rng ^ (_rng >>> 15), 1 | _rng);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+// ---------------- Analytical Sculpted Prairie Hills ----------------
+const FIELD_HALF = 44.0, GRASS_RADIUS = 41.0;
+
+function terrainH(x, z) {
+  const h1 = Math.sin(x * 0.056 + 0.35) * Math.cos(z * 0.052 - 0.28) * 2.45;
+  const h2 = Math.sin(x * 0.112 - z * 0.088 + 1.15) * 0.86;
+  const h3 = Math.cos(x * 0.034 + z * 0.045 - 0.65) * 1.85;
+  const r2 = (x * x + z * z) / (47.0 * 47.0);
+  const bowl = Math.min(r2, 2.2) * 1.45;
+  const knollL = 3.55 * Math.exp(-((x + 15.5) ** 2 + (z + 18.0) ** 2) / 225.0);
+  const knollR = 2.45 * Math.exp(-((x - 19.5) ** 2 + (z + 14.5) ** 2) / 185.0);
+  const foreRidge = 0.95 * Math.exp(-((x - 2.0) ** 2 + (z - 16.0) ** 2) / 135.0);
+  return h1 + h2 + h3 + bowl + knollL + knollR + foreRidge - 1.55;
+}
+
+function patchField(x, z) {
+  const a = Math.sin(x * 0.11 + z * 0.085 + 0.5) * Math.cos(x * 0.068 - z * 0.135 - 0.3);
+  const b = Math.sin(x * 0.22 - z * 0.18 + 1.8) * 0.5;
+  return clamp(0.5 + a * 0.45 + b * 0.24, 0, 1);
+}
+
+// ---------------- Renderer & Post-Processing ----------------
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = Math.min(devicePixelRatio || 1, MAX_PR);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.98;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+const HAS_HALF_FBO = renderer.capabilities.isWebGL2 && !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+
+function makeTarget(w, h, depth = true) {
+  return new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), {
+    type: HAS_HALF_FBO ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    depthBuffer: depth, stencilBuffer: false,
+    wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
+  });
+}
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.2, 520);
+
+const composer = new EffectComposer(renderer, makeTarget(innerWidth * PR, innerHeight * PR, true));
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.20, 0.18, 0.95);
+composer.addPass(bloomPass);
+
+const gradePass = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null }, uVig: { value: 0.28 },
+    uTint: { value: new THREE.Vector3(1.02, 1.00, 0.96) }, uPulse: { value: 0.0 },
+  },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uVig, uPulse; uniform vec3 uTint; varying vec2 vUv;
+    void main(){
+      vec2 d = vUv - 0.5;
+      vec2 ca = d * (uPulse * 0.0014);
+      vec3 col = vec3(texture2D(tDiffuse, vUv + ca).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - ca).b);
+      col *= uTint;
+      col *= 1.0 - smoothstep(0.20, 0.98, dot(d, d) * 1.32) * uVig;
+      gl_FragColor = vec4(max(col, 0.0), 1.0);
+    }
+  `,
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------------- 3 Painterly Moods (Calibrated Linear HDR for ACESFilmic) ----------------
+const C = h => new THREE.Color(h);
+const MOODS = [
+  {
+    name: 'GOLDEN PRAIRIE', short: 'GOLDEN',
+    skyTop: C('#0d3478'), skyMid: C('#2364b4'), skyLow: C('#d4824c'), skyHor: C('#ffcb7e'),
+    sunCol: C('#ffd27a'), sunDir: new THREE.Vector3(-0.44, 0.145, -0.885).normalize(),
+    fogCol: C('#8ba2ba'), fogSun: C('#f2bc6e'), fogDensity: 0.0052,
+    grassBase: C('#061c09'), grassMid: C('#185d18'), grassTip: C('#88c834'),
+    wheatBase: C('#523407'), wheatTip: C('#ffb828'),
+    sssCol: C('#ffe34a'), skyFill: C('#4684cc'),
+    groundBase: C('#0f220b'), groundHill: C('#26561e'),
+    wispCore: C('#ffde82'), wispLight: C('#ffa636'), wispStr: 1.85,
+    dew: 0.08, firefly: 0.0, stars: 0.0, moon: 0.0, cloudBright: 1.05,
+    exposure: 0.96, bloom: 0.21, vig: 0.25, tint: new THREE.Vector3(1.02, 1.00, 0.96), accent: '#ffca58',
+  },
+  {
+    name: 'CRISP MORNING DEW', short: 'DEW',
+    skyTop: C('#0e4ca0'), skyMid: C('#3c92da'), skyLow: C('#9ed8e8'), skyHor: C('#e8f4ea'),
+    sunCol: C('#fff6e0'), sunDir: new THREE.Vector3(0.44, 0.22, -0.87).normalize(),
+    fogCol: C('#9cc8d8'), fogSun: C('#f6f2dc'), fogDensity: 0.0062,
+    grassBase: C('#072214'), grassMid: C('#1a6f30'), grassTip: C('#88dc4f'),
+    wheatBase: C('#424a18'), wheatTip: C('#e8d25c'),
+    sssCol: C('#b8ff68'), skyFill: C('#6ec4f2'),
+    groundBase: C('#0f2a16'), groundHill: C('#2d723a'),
+    wispCore: C('#ffeaa4'), wispLight: C('#ffba4e'), wispStr: 1.35,
+    dew: 0.96, firefly: 0.0, stars: 0.0, moon: 0.0, cloudBright: 1.12,
+    exposure: 0.95, bloom: 0.18, vig: 0.20, tint: new THREE.Vector3(0.97, 1.01, 1.03), accent: '#6ce8b2',
+  },
+  {
+    name: 'FIREFLY TWILIGHT', short: 'TWILIGHT',
+    skyTop: C('#040718'), skyMid: C('#0e173b'), skyLow: C('#28204c'), skyHor: C('#5c395e'),
+    sunCol: C('#a8caff'), sunDir: new THREE.Vector3(-0.30, 0.158, -0.94).normalize(),
+    fogCol: C('#111834'), fogSun: C('#48365e'), fogDensity: 0.0082,
+    grassBase: C('#030910'), grassMid: C('#0b2430'), grassTip: C('#245664'),
+    wheatBase: C('#0d1a24'), wheatTip: C('#466a78'),
+    sssCol: C('#4e8eb8'), skyFill: C('#1e3262'),
+    groundBase: C('#050c14'), groundHill: C('#0e2030'),
+    wispCore: C('#ffde82'), wispLight: C('#ff9a2e'), wispStr: 3.85,
+    dew: 0.18, firefly: 1.0, stars: 1.0, moon: 1.0, cloudBright: 0.26,
+    exposure: 1.04, bloom: 0.28, vig: 0.34, tint: new THREE.Vector3(0.96, 0.99, 1.06), accent: '#d6ff5c',
+  },
+];
+
+let moodIdx = 0;
+const cur = {};
+for (const k of Object.keys(MOODS[0])) cur[k] = MOODS[0][k]?.clone ? MOODS[0][k].clone() : MOODS[0][k];
+
+function setMood(idx) {
+  moodIdx = ((idx % MOODS.length) + MOODS.length) % MOODS.length;
+  hudDirty = true;
+  if (audioReady && !muted) playChime(moodIdx === 2 ? 0.82 : 1.04);
+}
+
+function updateMood(dt) {
+  const m = MOODS[moodIdx], k = Math.min(1, dt * 2.6);
+  for (const key of ['skyTop','skyMid','skyLow','skyHor','sunCol','sunDir','fogCol','fogSun','grassBase','grassMid','grassTip','wheatBase','wheatTip','sssCol','skyFill','groundBase','groundHill','wispCore','wispLight','tint']) {
+    cur[key].lerp(m[key], k);
+  }
+  cur.sunDir.normalize();
+  for (const key of ['fogDensity','wispStr','dew','firefly','stars','moon','cloudBright','exposure','bloom','vig']) {
+    cur[key] = lerp(cur[key], m[key], k);
+  }
+  renderer.toneMappingExposure = cur.exposure;
+  bloomPass.strength = cur.bloom;
+  gradePass.uniforms.uVig.value = cur.vig;
+  gradePass.uniforms.uTint.value.copy(cur.tint);
+}
+
+// ---------------- Shared GLSL Library (Noise, Wind Waves, Trail, Fog) ----------------
+const SHARED_GLSL = `
+float h21(vec2 p){
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm2(vec2 p){
+  float s = 0.0, a = 0.5;
+  mat2 r = mat2(0.8, -0.6, 0.6, 0.8);
+  for(int i = 0; i < 4; i++){ s += a * vnoise(p); p = r * p * 2.02 + vec2(13.7, 27.3); a *= 0.5; }
+  return s;
+}
+float evalWindWave(vec2 wp, vec2 wDir, float t){
+  vec2 wPerp = vec2(-wDir.y, wDir.x);
+  float along = dot(wp, wDir), across = dot(wp, wPerp);
+  float warp = sin(across * 0.12 + along * 0.042 - t * 0.36) * 4.6 + cos(across * 0.24 - t * 0.24) * 1.9;
+  float ph1 = (along + warp) * 0.22 - t * 2.25;
+  float g1 = pow(sin(ph1) * 0.5 + 0.5, 1.65);
+  float ph2 = dot(wp, normalize(wDir + wPerp * 0.42)) * 0.36 - t * 3.2 + sin(along * 0.15) * 1.6;
+  float g2 = sin(ph2) * 0.5 + 0.5;
+  return clamp((g1 * 0.88 + g2 * 0.28) * (0.85 + 0.22 * sin(t * 0.52 + across * 0.05)), 0.0, 1.32);
+}
+float evalCloudShadow(vec2 wp, vec2 wDir, float t){
+  vec2 p = wp * 0.019 - wDir * (t * 0.044);
+  float c = vnoise(p) * 0.66 + vnoise(p * 2.1 + 4.3) * 0.34;
+  return smoothstep(0.45, 0.78, c);
+}
+vec2 sampleTrail(sampler2D tex, vec2 wp, float halfS, float enc){
+  vec2 uv = wp / (2.0 * halfS) + 0.5;
+  if (uv.x <= 0.005 || uv.x >= 0.995 || uv.y <= 0.005 || uv.y >= 0.995) return vec2(0.0);
+  vec2 d = texture2D(tex, uv).xy;
+  return enc > 0.5 ? (d - 0.5) * 4.0 : d;
+}
+vec3 applyAtmoFog(vec3 col, vec3 wPos, vec3 V, vec3 L, vec3 fCol, vec3 fSun, float dens){
+  float dist = length(cameraPosition - wPos);
+  float sunAlign = pow(max(dot(-V, L), 0.0), 3.6);
+  vec3 haze = mix(fCol, fSun, sunAlign * 0.72);
+  float amt = 1.0 - exp(-pow(max(dist - 8.0, 0.0) * dens, 1.42));
+  return mix(col, haze, clamp(amt, 0.0, 0.90));
+}
+`;
+
+// ---------------- GPGPU Elastic Spring-Damped Trail FBO (256x256) ----------------
+const SIM_RES = 256;
+const simRT = [makeTarget(SIM_RES, SIM_RES, false), makeTarget(SIM_RES, SIM_RES, false)];
+let simPing = 0;
+
+const simUniforms = {
+  uPrev: { value: simRT[0].texture }, uDt: { value: 0.016 }, uHalf: { value: FIELD_HALF },
+  uWispPrev: { value: new THREE.Vector2() }, uWispCurr: { value: new THREE.Vector2() },
+  uWispRad: { value: 4.1 }, uWispStr: { value: 1.65 },
+  uCurPrev: { value: new THREE.Vector2(999, 999) }, uCurCurr: { value: new THREE.Vector2(999, 999) },
+  uCurActive: { value: 0.0 },
+  uPulseOrigin: { value: new THREE.Vector2() }, uPulseR: { value: -10.0 }, uPulseAmt: { value: 0.0 },
+  uEncoded: { value: HAS_HALF_FBO ? 0.0 : 1.0 },
+};
+
+const simScene = new THREE.Scene();
+const simCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+simScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.ShaderMaterial({
+    depthTest: false, depthWrite: false, uniforms: simUniforms,
+    vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.0,1.0);}`,
+    fragmentShader: `
+      uniform sampler2D uPrev;
+      uniform float uDt, uHalf, uWispRad, uWispStr, uCurActive, uPulseR, uPulseAmt, uEncoded;
+      uniform vec2 uWispPrev, uWispCurr, uCurPrev, uCurCurr, uPulseOrigin;
+      varying vec2 vUv;
+      void applyStroke(vec2 wp, vec2 a, vec2 b, float rad, float strength, inout vec2 disp, inout vec2 vel){
+        vec2 ab = b - a;
+        float ab2 = dot(ab, ab);
+        float h = ab2 > 1e-5 ? clamp(dot(wp - a, ab) / ab2, 0.0, 1.0) : 0.0;
+        vec2 d = wp - (a + ab * h);
+        float dist = length(d);
+        if (dist < rad) {
+          float fall = smoothstep(rad, 0.14 * rad, dist);
+          vec2 outDir = dist > 1e-4 ? d / dist : (ab2 > 1e-5 ? normalize(vec2(-ab.y, ab.x)) : vec2(1.0, 0.0));
+          vec2 fwd = ab2 > 1e-4 ? normalize(ab) : vec2(0.0);
+          vec2 pushDir = normalize(outDir + fwd * 0.24 + vec2(1e-5, 0.0));
+          disp = mix(disp, pushDir * (strength * fall), clamp(fall * 0.78, 0.0, 0.90));
+          vel += pushDir * (strength * fall * 3.4);
+        }
+      }
+      void main(){
+        vec4 st = texture2D(uPrev, vUv);
+        vec2 disp = uEncoded > 0.5 ? (st.xy - 0.5) * 4.0 : st.xy;
+        vec2 vel  = uEncoded > 0.5 ? (st.zw - 0.5) * 8.0 : st.zw;
+        vec2 tx = vec2(1.0 / ${SIM_RES}.0);
+        vec2 avgD = (texture2D(uPrev, vUv - vec2(tx.x, 0.0)).xy + texture2D(uPrev, vUv + vec2(tx.x, 0.0)).xy
+                   + texture2D(uPrev, vUv - vec2(0.0, tx.y)).xy + texture2D(uPrev, vUv + vec2(0.0, tx.y)).xy) * 0.25;
+        if (uEncoded > 0.5) avgD = (avgD - 0.5) * 4.0;
+        disp = mix(disp, avgD, 0.038);
+
+        // Underdamped elastic harmonic spring recovery (~3.5s dramatic parted trail + silky whip-back!)
+        float subDt = min(uDt, 0.033) * 0.5;
+        for (int i = 0; i < 2; i++) {
+          vec2 acc = -6.8 * disp - 1.55 * vel;
+          vel += acc * subDt;
+          disp += vel * subDt;
+        }
+        vec2 wp = (vUv - 0.5) * 2.0 * uHalf;
+        applyStroke(wp, uWispPrev, uWispCurr, uWispRad, uWispStr, disp, vel);
+        if (uCurActive > 0.01) applyStroke(wp, uCurPrev, uCurCurr, 2.7, 1.35 * uCurActive, disp, vel);
+        if (uPulseAmt > 0.01 && uPulseR > 0.0) {
+          vec2 dp = wp - uPulseOrigin;
+          float r = length(dp);
+          float band = exp(-pow((r - uPulseR) / 1.9, 2.0));
+          if (band > 0.01 && r > 0.1) {
+            vec2 dir = dp / r;
+            vel += dir * (band * uPulseAmt * 13.5 * uDt);
+            disp += dir * (band * uPulseAmt * 0.52);
+          }
+        }
+        float edgeMask = smoothstep(0.5, 0.44, max(abs(vUv.x - 0.5), abs(vUv.y - 0.5)));
+        disp = clamp(disp * edgeMask, vec2(-1.9), vec2(1.9));
+        vel  = clamp(vel  * edgeMask, vec2(-5.5), vec2(5.5));
+        gl_FragColor = uEncoded > 0.5 ? vec4(disp * 0.25 + 0.5, vel * 0.125 + 0.5) : vec4(disp, vel);
+      }
+    `,
+  })
+));
+
+function clearTrailFBO() {
+  const prev = renderer.getRenderTarget(), pc = renderer.getClearColor(new THREE.Color()), pa = renderer.getClearAlpha();
+  for (let i = 0; i < 2; i++) {
+    renderer.setRenderTarget(simRT[i]);
+    renderer.setClearColor(HAS_HALF_FBO ? 0x000000 : 0x808080, HAS_HALF_FBO ? 0 : 0.5);
+    renderer.clear(true, false, false);
+  }
+  renderer.setClearColor(pc, pa); renderer.setRenderTarget(prev);
+}
+clearTrailFBO();
+
+// ---------------- Painterly Golden-Hour / Morning / Twilight Sky Dome ----------------
+const skyUniforms = {
+  uTime: { value: 0 },
+  uTop: { value: cur.skyTop }, uMid: { value: cur.skyMid }, uLow: { value: cur.skyLow }, uHor: { value: cur.skyHor },
+  uSunCol: { value: cur.sunCol }, uSunDir: { value: cur.sunDir },
+  uStars: { value: 0 }, uMoon: { value: 0 }, uCloudBright: { value: 1.04 },
+};
+const skyMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(420, 48, 28),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: skyUniforms,
+    vertexShader: `varying vec3 vDir;void main(){vDir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+    fragmentShader: `
+      varying vec3 vDir;
+      uniform float uTime, uStars, uMoon, uCloudBright;
+      uniform vec3 uTop, uMid, uLow, uHor, uSunCol, uSunDir;
+      ${SHARED_GLSL}
+      void main(){
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y, 0.0, 1.0);
+        // Sculpted viewport-aware golden-hour gradient so cerulean blue & warm horizon BOTH shine in frame!
+        vec3 col = mix(uHor, uLow, smoothstep(0.00, 0.075, h));
+        col = mix(col, uMid, smoothstep(0.058, 0.175, h));
+        col = mix(col, uTop, smoothstep(0.155, 0.40, h));
+
+        vec3 sd = normalize(uSunDir);
+        float sunDot = max(dot(d, sd), 0.0);
+        float hBand = exp(-abs(d.y) * 9.5);
+        col += mix(uHor, uSunCol, 0.58) * pow(sunDot, 4.5) * 0.34 * (0.38 + 0.62 * hBand) * (1.0 - uMoon * 0.6);
+        col += uSunCol * pow(sunDot, 36.0) * 0.32 * (1.0 - uMoon * 0.55);
+        col += uSunCol * pow(sunDot, 240.0) * 0.62 * (1.0 - uMoon * 0.65);
+
+        // Luminous Sun vs Crisp Crescent Moon in upper sky
+        float disc = smoothstep(0.9985, 0.9993, sunDot);
+        if (uMoon > 0.02) {
+          vec3 mOff = normalize(sd + vec3(0.015, 0.009, 0.0));
+          float sh = smoothstep(0.9984, 0.9992, max(dot(d, mOff), 0.0));
+          float mask = mix(disc, clamp(disc - sh * 0.97, 0.0, 1.0), uMoon);
+          col = mix(col, max(col, uSunCol * 1.46), mask * smoothstep(-0.01, 0.02, d.y));
+        } else {
+          col = mix(col, max(col, uSunCol * 1.48), disc * smoothstep(-0.01, 0.02, d.y));
+        }
+
+        // Painterly Ghibli billowing cumulus banks with lavender-blue shadows & warm sunlit gold rims
+        if (d.y > 0.015) {
+          vec2 cuv = d.xz / (d.y + 0.14);
+          float c1 = fbm2(cuv * 0.62 + vec2(uTime * 0.009, -uTime * 0.004));
+          float c2 = fbm2(cuv * 1.65 + vec2(-uTime * 0.012, 3.1 + uTime * 0.005));
+          float c3 = vnoise(cuv * 3.8 + vec2(uTime * 0.018, 1.7));
+          float puff = smoothstep(0.46, 0.74, c1 * 0.68 + c2 * 0.28 + c3 * 0.12);
+          float fade = smoothstep(0.02, 0.09, d.y) * smoothstep(0.58, 0.22, d.y);
+          vec3 cShadow = mix(uMid * 0.56 + vec3(0.05, 0.03, 0.08), uLow * 0.68, 0.35);
+          vec3 cTop = mix(vec3(1.05, 0.96, 0.86), uSunCol * 1.24, 0.35 + 0.55 * pow(sunDot, 2.2));
+          float litFactor = smoothstep(0.35, 0.72, c2 * 0.75 + d.y * 0.85) * 0.72 + pow(sunDot, 2.5) * 0.45;
+          vec3 cCol = mix(cShadow, cTop, clamp(litFactor, 0.0, 1.0)) * uCloudBright;
+          col = mix(col, cCol, puff * fade * 0.82);
+        }
+
+        // Crisp twinkling twilight stars
+        if (uStars > 0.01 && d.y > 0.03) {
+          vec2 sg = d.xz / (d.y + 0.30) * 150.0;
+          float sr = h21(floor(sg));
+          if (sr > 0.985) {
+            float star = smoothstep(0.24, 0.02, length(fract(sg) - 0.5));
+            float tw = 0.60 + 0.40 * sin(uTime * (2.2 + sr * 4.5) + sr * 52.0);
+            col += vec3(0.86, 0.93, 1.0) * star * tw * uStars * smoothstep(0.03, 0.20, d.y) * 0.98;
+          }
+        }
+        col = mix(uHor * 0.42, col, smoothstep(-0.08, 0.01, d.y));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  })
+);
+skyMesh.renderOrder = -10;
+skyMesh.frustumCulled = false;
+scene.add(skyMesh);
+
+// ---------------- Sculpted Prairie Terrain + Painterly Distant Rolling Hills ----------------
+const windDir = new THREE.Vector2(0.86, 0.51).normalize();
+const wispPos = new THREE.Vector3(0, 2, 0), wispPrev = new THREE.Vector3(0, 2, 0), wispVel = new THREE.Vector3();
+const cursorWorld = new THREE.Vector3(999, 0, 999), cursorPrev = new THREE.Vector3(999, 0, 999);
+
+const commonUniforms = {
+  uTime: { value: 0 }, uWindDir: { value: windDir },
+  uSunDir: { value: cur.sunDir }, uSunCol: { value: cur.sunCol }, uSkyFill: { value: cur.skyFill },
+  uFogCol: { value: cur.fogCol }, uFogSun: { value: cur.fogSun }, uFogDensity: { value: cur.fogDensity },
+  uWispPos: { value: wispPos }, uWispCol: { value: cur.wispLight }, uWispStr: { value: cur.wispStr },
+  uCursorPos: { value: cursorWorld }, uCursorActive: { value: 0 },
+  uTrailTex: { value: simRT[0].texture }, uHalf: { value: FIELD_HALF },
+  uEncoded: { value: HAS_HALF_FBO ? 0.0 : 1.0 }, uDew: { value: cur.dew }, uFirefly: { value: cur.firefly },
+};
+
+const terrainGeo = new THREE.PlaneGeometry(340, 340, 148, 148);
+terrainGeo.rotateX(-PI / 2);
+{
+  const pos = terrainGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i), dist = Math.hypot(x, z);
+    let y = terrainH(x, z);
+    if (dist > 44) {
+      const f = smooth(44, 138, dist);
+      const farHills = (Math.sin(x * 0.026 + 0.5) * Math.cos(z * 0.024 - 0.5) * 10.5
+                      + Math.sin(x * 0.052 - z * 0.044) * 4.8 + 2.8) * f;
+      y = lerp(y, farHills, f * 0.90);
+    }
+    pos.setY(i, y);
+  }
+  terrainGeo.computeVertexNormals();
+}
+
+const terrainMat = new THREE.ShaderMaterial({
+  uniforms: { ...commonUniforms, uGroundBase: { value: cur.groundBase }, uGroundHill: { value: cur.groundHill }, uGrassTip: { value: cur.grassTip } },
+  vertexShader: `varying vec3 vWPos, vWNorm; void main(){ vec4 wp=modelMatrix*vec4(position,1.0); vWPos=wp.xyz; vWNorm=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `
+    uniform float uTime, uFogDensity, uWispStr, uHalf, uEncoded;
+    uniform vec2 uWindDir;
+    uniform vec3 uSunDir, uSunCol, uSkyFill, uFogCol, uFogSun, uWispPos, uWispCol, uGroundBase, uGroundHill, uGrassTip;
+    uniform sampler2D uTrailTex;
+    varying vec3 vWPos, vWNorm;
+    ${SHARED_GLSL}
+    void main(){
+      vec3 N = normalize(vWNorm), L = normalize(uSunDir), V = normalize(cameraPosition - vWPos);
+      float rCenter = length(vWPos.xz);
+      float farMeadow = smoothstep(32.0, 46.0, rCenter);
+      float farRidge = smoothstep(64.0, 128.0, rCenter);
+      float patchN = fbm2(vWPos.xz * 0.055 + vec2(2.3, 5.1));
+      float wave = evalWindWave(vWPos.xz, uWindDir, uTime);
+      float cloud = evalCloudShadow(vWPos.xz, uWindDir, uTime);
+
+      vec3 nearSoil = mix(uGroundBase * 0.72, uGroundBase * 1.18, patchN);
+      float brush = fbm2(vWPos.xz * vec2(0.14, 0.24) + vec2(1.7, 8.3));
+      vec3 midHills = mix(uGroundHill * 0.78, mix(uGroundHill * 1.18, uGrassTip * 0.80, patchN * 0.58 + brush * 0.28), 0.42 + wave * 0.42);
+      // Distant hills take on rich painterly cool-emerald / blue-violet depth & sunlit ridge bands
+      vec3 ridgeCol = mix(midHills, uSkyFill * 0.34 + uGroundHill * 0.32, farRidge * 0.62);
+      vec3 albedo = mix(nearSoil, ridgeCol, farMeadow);
+
+      float parted = clamp(length(sampleTrail(uTrailTex, vWPos.xz, uHalf, uEncoded)), 0.0, 1.5);
+      albedo *= mix(1.0, 0.52, clamp(parted * 0.75, 0.0, 0.72) * (1.0 - farMeadow));
+
+      float ndl = max(dot(N, L), 0.0), wrap = max(dot(N, L) * 0.60 + 0.40, 0.0);
+      float waveShade = mix(0.68, 1.32, smoothstep(0.12, 0.94, wave)) * mix(1.0, 0.58, cloud * 0.85);
+      vec3 col = albedo * (uSkyFill * (0.38 + 0.24 * N.y) + uSunCol * (wrap * 0.88 + ndl * 0.38) * waveShade);
+
+      vec3 toW = uWispPos - vWPos;
+      float wDist = length(toW);
+      col += albedo * uWispCol * (exp(-wDist * 0.15) / (1.0 + wDist * wDist * 0.04)) * uWispStr * 2.4;
+      col = applyAtmoFog(col, vWPos, V, L, uFogCol, uFogSun, uFogDensity);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+scene.add(new THREE.Mesh(terrainGeo, terrainMat));
+
+// ---------------- Sculpted Wind-Swept Hilltop Prairie Oak ----------------
+const treeGroup = new THREE.Group();
+const TREE_X = -21.5, TREE_Z = -28.5;
+treeGroup.position.set(TREE_X, terrainH(TREE_X, TREE_Z) - 0.15, TREE_Z);
+scene.add(treeGroup);
+
+const treeUniforms = {
+  ...commonUniforms, uTrunkCol: { value: C('#2c1c12') }, uLeafLit: { value: C('#7cb82e') }, uLeafShd: { value: C('#122d16') },
+};
+{
+  const trunkMat = new THREE.ShaderMaterial({
+    uniforms: treeUniforms,
+    vertexShader: `varying vec3 vWPos, vN; void main(){ vec4 wp=modelMatrix*vec4(position,1.); vWPos=wp.xyz; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*wp; }`,
+    fragmentShader: `
+      uniform vec3 uSunDir, uSunCol, uSkyFill, uFogCol, uFogSun, uTrunkCol; uniform float uFogDensity;
+      varying vec3 vWPos, vN;
+      ${SHARED_GLSL}
+      void main(){
+        vec3 N=normalize(vN), L=normalize(uSunDir), V=normalize(cameraPosition-vWPos);
+        vec3 col = uTrunkCol * (uSkyFill * 0.35 + uSunCol * max(dot(N,L)*0.6+0.4,0.0) * 0.82);
+        gl_FragColor = vec4(applyAtmoFog(col, vWPos, V, L, uFogCol, uFogSun, uFogDensity), 1.0);
+      }
+    `,
+  });
+  const mkLimb = (pts, r0, r1) => {
+    const curve = new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(...p)));
+    const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, r0, 7, false), trunkMat);
+    const tp = mesh.geometry.attributes.position;
+    for (let i = 0; i < tp.count; i++) {
+      const f = clamp(Math.floor(i / 8) / 12, 0, 1);
+      const c = curve.getPoint(f), sc = lerp(1.0, r1 / r0, f);
+      tp.setXYZ(i, c.x + (tp.getX(i) - c.x) * sc, c.y + (tp.getY(i) - c.y) * sc, c.z + (tp.getZ(i) - c.z) * sc);
+    }
+    mesh.geometry.computeVertexNormals();
+    treeGroup.add(mesh);
+  };
+  mkLimb([[0,0,0],[0.35,1.6,0.1],[0.95,3.2,0.35],[1.8,4.8,0.65],[2.6,5.4,0.9]], 0.44, 0.12);
+  mkLimb([[0.8,2.6,0.28],[-0.45,3.7,-0.25],[-1.85,4.45,-0.65]], 0.20, 0.06);
+  mkLimb([[1.2,3.5,0.42],[2.7,4.25,1.15],[3.9,4.55,1.55]], 0.18, 0.05);
+
+  const canopyMat = new THREE.ShaderMaterial({
+    uniforms: treeUniforms,
+    vertexShader: `
+      uniform float uTime; uniform vec2 uWindDir;
+      varying vec3 vWPos, vN, vTreeY;
+      void main(){
+        vec3 p = position;
+        float sw = sin(uTime * 2.0 + p.x * 1.6 + p.y * 1.1) * 0.16;
+        p.x += uWindDir.x * sw; p.z += uWindDir.y * sw;
+        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vTreeY = wp.xyz;
+        vWPos = wp.xyz; vN = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uSunDir, uSunCol, uSkyFill, uFogCol, uFogSun, uLeafLit, uLeafShd; uniform float uFogDensity;
+      varying vec3 vWPos, vN, vTreeY;
+      ${SHARED_GLSL}
+      void main(){
+        vec3 N = normalize(vN), L = normalize(uSunDir), V = normalize(cameraPosition - vWPos);
+        float leafA = fbm2(vWPos.xz * 2.2 + vec2(vWPos.y * 1.7, -vWPos.y * 1.2));
+        float leafB = vnoise(vWPos.xy * 5.2 + vWPos.z * 4.4);
+        float crownAO = smoothstep(3.8, 6.4, vWPos.y - (${terrainH(TREE_X, TREE_Z).toFixed(2)}));
+        float ndl = clamp(dot(N, L) * 0.62 + 0.38 + (leafA - 0.5) * 0.55 + (leafB - 0.5) * 0.25, 0.0, 1.0);
+        float rim = pow(clamp(dot(V, normalize(-L + N * 0.32)), 0.0, 1.0), 2.0) * (0.45 + 0.55 * crownAO);
+        vec3 deepShd = uLeafShd * 0.55;
+        vec3 midLeaf = mix(deepShd, uLeafLit * 0.85, smoothstep(0.18, 0.68, ndl * (0.55 + 0.45 * crownAO)));
+        vec3 sunLeaf = mix(midLeaf, uLeafLit * vec3(1.24, 1.08, 0.68), smoothstep(0.62, 0.92, ndl) * crownAO);
+        vec3 col = sunLeaf * (uSkyFill * 0.26 + uSunCol * (0.24 + ndl * 0.98)) + uLeafLit * uSunCol * rim * 0.88;
+        gl_FragColor = vec4(applyAtmoFog(col, vWPos, V, L, uFogCol, uFogSun, uFogDensity), 1.0);
+      }
+    `,
+  });
+  // Asymmetrical wind-swept painterly oak foliage tiers
+  const ico = new THREE.IcosahedronGeometry(1, 2);
+  const ip = ico.attributes.position;
+  for (let i = 0; i < ip.count; i++) {
+    const x = ip.getX(i), y = ip.getY(i), z = ip.getZ(i);
+    const bump = 1.0 + 0.14 * Math.sin(x * 5.2 + y * 4.3) * Math.cos(z * 5.1);
+    ip.setXYZ(i, x * bump, y * bump, z * bump);
+  }
+  ico.computeVertexNormals();
+  const puffs = [
+    [1.8, 5.5, 0.65, 2.2, 1.15, 1.8], [3.7, 4.9, 1.35, 1.75, 0.95, 1.45],
+    [0.2, 5.1, -0.1, 1.85, 1.05, 1.65], [-1.75, 4.65, -0.6, 1.65, 0.92, 1.35],
+    [2.5, 6.25, 0.9, 1.55, 0.85, 1.35], [0.85, 4.35, 1.25, 1.4, 0.82, 1.25],
+    [4.6, 4.5, 1.75, 1.15, 0.65, 1.0], [-0.8, 5.6, -0.35, 1.3, 0.78, 1.15],
+  ];
+  for (const [px, py, pz, sx, sy, sz] of puffs) {
+    const m = new THREE.Mesh(ico, canopyMat);
+    m.position.set(px, py, pz); m.scale.set(sx, sy, sz);
+    treeGroup.add(m);
+  }
+}
+
+// ---------------- 108,000+ Prairie Grass Blades + 14,000 Golden Wheat Stalks ----------------
+const GRASS_COUNT = IS_COARSE ? 54000 : 108000;
+const WHEAT_COUNT = IS_COARSE ? 7000 : 14000;
+const TOTAL_BLADES = GRASS_COUNT + WHEAT_COUNT;
+
+function createGrassBladeGeo() {
+  const segs = 4, positions = [], uvs = [], indices = [];
+  for (let i = 0; i < segs; i++) {
+    const t = i / segs, w = 0.5 * (1.0 - Math.pow(t, 1.32)), cz = 0.018 * (1.0 - t);
+    positions.push(-w, t, cz, w, t, cz);
+    uvs.push(-1, t, 1, t);
+  }
+  positions.push(0, 1.0, 0); uvs.push(0, 1.0);
+  for (let i = 0; i < segs - 1; i++) { const a = i * 2; indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  const l = (segs - 1) * 2; indices.push(l, l + 1, l + 2);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(indices);
+  return g;
+}
+
+function createWheatStalkGeo() {
+  const prof = [[0,0.23],[0.24,0.20],[0.48,0.17],[0.63,0.19],[0.69,0.66],[0.77,0.82],[0.85,0.74],[0.92,0.50],[0.98,0.22]];
+  const positions = [], uvs = [], indices = [];
+  for (const [t, w] of prof) {
+    const r = t > 0.65 ? 0.034 : 0.012;
+    positions.push(-w * 0.5, t, r, w * 0.5, t, r);
+    uvs.push(-1, t, 1, t);
+  }
+  positions.push(0, 1.07, 0); uvs.push(0, 1.07);
+  for (let i = 0; i < prof.length - 1; i++) { const a = i * 2; indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  const l = (prof.length - 1) * 2; indices.push(l, l + 1, l + 2);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(indices);
+  return g;
+}
+
+function makeInstancedGrassMesh(baseGeo, count, isWheat) {
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.index = baseGeo.index;
+  geo.attributes.position = baseGeo.attributes.position;
+  geo.attributes.uv = baseGeo.attributes.uv;
+  const aPosYaw = new Float32Array(count * 4), aProps = new Float32Array(count * 4);
+  let placed = 0, tries = 0;
+  while (placed < count && tries < count * 5) {
+    tries++;
+    const r = GRASS_RADIUS * Math.pow(rand(), isWheat ? 0.58 : 0.63);
+    const ang = rand() * TAU, x = Math.cos(ang) * r, z = Math.sin(ang) * r;
+    const pf = patchField(x, z);
+    if (isWheat && pf < 0.42 && rand() > 0.14) continue;
+    const y = terrainH(x, z) - 0.04, dBoost = smooth(20.0, GRASS_RADIUS, r);
+    const hBase = isWheat ? lerp(1.18, 1.84, rand() * 0.72 + pf * 0.28) : lerp(0.60, 1.38, Math.pow(rand(), 0.85) * 0.78 + pf * 0.22);
+    const wBase = (isWheat ? lerp(0.088, 0.142, rand()) : lerp(0.068, 0.125, rand())) * (1.0 + dBoost * 1.15);
+    const k = placed * 4;
+    aPosYaw[k] = x; aPosYaw[k + 1] = y; aPosYaw[k + 2] = z; aPosYaw[k + 3] = rand() * TAU;
+    aProps[k] = hBase; aProps[k + 1] = wBase; aProps[k + 2] = lerp(0.18, 0.54, rand()) * (isWheat ? 1.15 : 1.0); aProps[k + 3] = rand();
+    placed++;
+  }
+  geo.instanceCount = placed;
+  geo.setAttribute('aPosYaw', new THREE.InstancedBufferAttribute(aPosYaw, 4));
+  geo.setAttribute('aProps', new THREE.InstancedBufferAttribute(aProps, 4));
+
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: {
+      ...commonUniforms,
+      uBaseCol: { value: isWheat ? cur.wheatBase : cur.grassBase },
+      uMidCol: { value: isWheat ? cur.wheatTip : cur.grassMid },
+      uTipCol: { value: isWheat ? cur.wheatTip : cur.grassTip },
+      uSssCol: { value: cur.sssCol },
+      uIsWheat: { value: isWheat ? 1.0 : 0.0 },
+    },
+    vertexShader: `
+      attribute vec4 aPosYaw, aProps;
+      uniform float uTime, uHalf, uEncoded, uCursorActive, uIsWheat;
+      uniform vec2 uWindDir; uniform vec3 uWispPos, uCursorPos; uniform sampler2D uTrailTex;
+      varying float vH, vSide, vWind, vSeed, vPatch, vParted, vCloud;
+      varying vec3 vWPos, vNorm;
+      ${SHARED_GLSL}
+      void main(){
+        vec3 basePos = aPosYaw.xyz; float yaw = aPosYaw.w;
+        float bh = aProps.x, bw = aProps.y, lean = aProps.z, seed = aProps.w;
+        float h = clamp(uv.y, 0.0, 1.07), h01 = clamp(h, 0.0, 1.0);
+        vH = h01; vSide = uv.x; vSeed = seed;
+        vPatch = vnoise(basePos.xz * 0.095 + vec2(3.1, 7.4));
+        float windWave = evalWindWave(basePos.xz, uWindDir, uTime);
+        vWind = windWave;
+        vCloud = evalCloudShadow(basePos.xz, uWindDir, uTime);
+
+        float flutter = sin(uTime * (3.9 + seed * 3.1) + seed * 37.7 + dot(basePos.xz, uWindDir) * 0.52) * 0.14;
+        float cFlut = cos(uTime * (2.8 + seed * 2.0) + seed * 19.3) * 0.09;
+        vec2 wPerp = vec2(-uWindDir.y, uWindDir.x);
+        vec2 windBend = vec2(sin(yaw), cos(yaw)) * (lean * 0.40)
+                      + uWindDir * (0.12 + windWave * (0.98 + uIsWheat * 0.24) + flutter)
+                      + wPerp * (cFlut * (0.45 + windWave * 0.65));
+
+        vec2 trailD = sampleTrail(uTrailTex, basePos.xz, uHalf, uEncoded);
+        vec2 toW = basePos.xz - uWispPos.xz;
+        float dW = length(toW);
+        vec2 anW = (dW > 0.001 ? toW / dW : vec2(1.0, 0.0)) * smoothstep(3.6, 0.25, dW) * smoothstep(4.5, 0.4, abs(uWispPos.y - basePos.y)) * 1.55;
+        vec2 anC = vec2(0.0);
+        if (uCursorActive > 0.01) {
+          vec2 toC = basePos.xz - uCursorPos.xz;
+          float dC = length(toC);
+          anC = (dC > 0.001 ? toC / dC : vec2(1.0, 0.0)) * smoothstep(2.6, 0.2, dC) * uCursorActive * 1.3;
+        }
+        vec2 interBend = trailD * 1.18 + anW + anC;
+        float partedAmt = length(interBend);
+        vParted = clamp(partedAmt, 0.0, 1.8);
+
+        vec2 totalBend = mix(windBend, interBend * 1.24 + windBend * 0.22, clamp(partedAmt * 0.78, 0.0, 0.94));
+        float bMag = length(totalBend);
+        vec2 bDir = bMag > 1e-4 ? totalBend / bMag : uWindDir;
+
+        float maxAng = min(bMag * (0.76 + seed * 0.16), 1.52);
+        float ang = maxAng * pow(h01, 1.32);
+        float arcR = bh * h;
+        float horiz = arcR * sin(ang) * 0.80;
+        float vert = arcR * cos(ang * 0.90);
+
+        float cy = cos(yaw), sy = sin(yaw);
+        vec3 right = vec3(cy, 0.0, -sy), fwd3 = vec3(sy, 0.0, cy);
+        vec3 toCam = normalize(cameraPosition - (basePos + vec3(0.0, bh * 0.5, 0.0)));
+        float edgeOn = 1.0 - abs(dot(fwd3, normalize(vec3(toCam.x, 0.0, toCam.z) + vec3(1e-5))));
+        vec3 viewRight = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));
+        vec3 bladeRight = normalize(mix(right, viewRight * sign(dot(right, viewRight) + 1e-4), edgeOn * 0.55));
+
+        vec3 wPos = basePos + vec3(bDir.x * horiz, vert, bDir.y * horiz)
+                  + bladeRight * (position.x * bw * (1.0 + edgeOn * 0.35)) + fwd3 * (position.z * bw);
+        vec3 tUp = normalize(vec3(bDir.x * sin(ang * 1.18), cos(ang * 1.18), bDir.y * sin(ang * 1.18)));
+        vec3 fN = normalize(cross(bladeRight, tUp));
+        if (dot(fN, toCam) < 0.0) fN = -fN;
+        vNorm = normalize(fN + bladeRight * (uv.x * 0.36) + vec3(0.0, 0.36, 0.0));
+        vWPos = wPos;
+        gl_Position = projectionMatrix * viewMatrix * vec4(wPos, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime, uFogDensity, uWispStr, uDew, uFirefly, uIsWheat;
+      uniform vec3 uSunDir, uSunCol, uSkyFill, uFogCol, uFogSun, uWispPos, uWispCol, uBaseCol, uMidCol, uTipCol, uSssCol;
+      varying float vH, vSide, vWind, vSeed, vPatch, vParted, vCloud;
+      varying vec3 vWPos, vNorm;
+      ${SHARED_GLSL}
+      void main(){
+        vec3 N = normalize(vNorm), L = normalize(uSunDir), V = normalize(cameraPosition - vWPos);
+
+        // Lush emerald grass contrasted with golden sunlit tips & warm amber wheat drifts!
+        vec3 midCol = mix(uMidCol * 0.86, uMidCol * vec3(1.16, 1.08, 0.72), vPatch * 0.65 + vSeed * 0.25);
+        vec3 tipCol = mix(uTipCol * 0.92, uTipCol * vec3(1.22, 1.02, 0.60), vPatch * 0.72);
+        vec3 colBase = mix(uBaseCol, midCol, smoothstep(0.06, 0.56, vH));
+        colBase = mix(colBase, tipCol, smoothstep(0.46, 0.98, vH));
+        if (uIsWheat > 0.5) {
+          float ear = smoothstep(0.62, 0.72, vH);
+          float chev = 0.76 + 0.24 * sin(vH * 74.0 - abs(vSide) * 3.4);
+          colBase = mix(colBase, uTipCol * vec3(1.18, 1.02, 0.74) * chev, ear);
+        }
+
+        // Deep root AO + high-contrast sweeping wind-wave brightening/darkening across the hillside!
+        float ao = mix(0.16, 1.0, pow(vH, 0.78));
+        float waveLit = mix(0.50, 1.56, smoothstep(0.14, 0.95, vWind));
+        float cloudLit = mix(1.0, 0.54, vCloud * 0.88);
+
+        float wrap = max(dot(N, L) * 0.64 + 0.36, 0.0);
+        vec3 direct = uSunCol * wrap * 1.08 * waveLit * cloudLit;
+        vec3 skyBounce = uSkyFill * (0.28 + 0.28 * vH) * mix(1.0, 0.72, smoothstep(0.15, 0.85, vWind));
+
+        // Translucent sunlit subsurface backlighting glowing on wind crests
+        float sss = pow(clamp(dot(V, normalize(-L + N * 0.30)), 0.0, 1.0), 2.3) * pow(vH, 1.2) * (0.45 + 0.82 * vWind) * cloudLit;
+        vec3 sssGlow = uSssCol * sss * (0.85 + uIsWheat * 0.42);
+
+        // Blade spine sheen + Crisp Morning Dew diamond glints
+        float spec = pow(max(dot(N, normalize(L + V)), 0.0), mix(28.0, 62.0, uDew));
+        float dewGlint = uDew * smoothstep(0.91, 0.995, sin(vSeed * 89.0 + vH * 21.0 + uTime * 0.9) * 0.5 + 0.5) * smoothstep(0.42, 0.96, vH);
+        vec3 specular = uSunCol * (spec * (0.28 + uDew * 0.58) * (1.0 - abs(vSide) * 0.55) * waveLit + dewGlint * 1.15) * cloudLit;
+
+        // Dramatic parted furrow visual contrast: deep dark trough + sunlit golden folded rim walls!
+        float furrowEdge = smoothstep(0.28, 0.95, vParted) * smoothstep(0.40, 0.96, vH);
+        float furrowDark = smoothstep(0.75, 1.45, vParted) * (1.0 - vH * 0.75);
+        vec3 col = colBase * (skyBounce + direct) * ao * mix(1.0, 0.62, furrowDark)
+                 + sssGlow * ao + specular * ao
+                 + (uSunCol * 0.24 + uWispCol * 0.32) * furrowEdge * (0.75 + 0.35 * uFirefly);
+
+        // Warm golden lantern illumination from the floating Bronze Wind-Wisp
+        vec3 toW = uWispPos - vWPos;
+        float wDist = length(toW), wAtt = exp(-wDist * 0.14) / (1.0 + wDist * wDist * 0.032);
+        vec3 wDir = toW / max(wDist, 0.001);
+        float wWrap = max(dot(N, wDir) * 0.55 + 0.45, 0.0);
+        float wBack = pow(clamp(dot(V, -wDir), 0.0, 1.0), 2.0) * vH;
+        col += colBase * uWispCol * (wWrap * 1.55 + wBack * 1.35) * wAtt * uWispStr;
+
+        col = applyAtmoFog(col, vWPos, V, L, uFogCol, uFogSun, uFogDensity);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  return { mesh, mat };
+}
+
+makeInstancedGrassMesh(createGrassBladeGeo(), GRASS_COUNT, false);
+makeInstancedGrassMesh(createWheatStalkGeo(), WHEAT_COUNT, true);
+
+// ---------------- Delicate Wild Poppies & Gossamer Dandelion Tufts ----------------
+function buildPoppyGeo() {
+  const pos = [], norm = [], part = [], idx = [];
+  const stemH = 0.88;
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * TAU, ca = Math.cos(a), sa = Math.sin(a);
+    pos.push(ca * 0.012, 0, sa * 0.012, ca * 0.007, stemH, sa * 0.007);
+    norm.push(ca, 0.1, sa, ca, 0.1, sa); part.push(0, 0);
+  }
+  for (let i = 0; i < 4; i++) { const a = i * 2, b = ((i + 1) % 4) * 2; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+  let vOff = 8;
+  // Sculpted cupped crimson poppy petals (more delicate scale + deep cup curvature)
+  for (let p = 0; p < 4; p++) {
+    const ba = p * (PI * 0.5) + 0.28, ca = Math.cos(ba), sa = Math.sin(ba), pa = -sa, pb = ca, lift = (p % 2) * 0.010;
+    const pts = [
+      [0, stemH + lift, 0],
+      [ca * 0.062 + pa * 0.056, stemH + 0.042 + lift, sa * 0.062 + pb * 0.056],
+      [ca * 0.112 + pa * 0.068, stemH + 0.088 + lift, sa * 0.112 + pb * 0.068],
+      [ca * 0.128, stemH + 0.106 + lift, sa * 0.128],
+      [ca * 0.112 - pa * 0.068, stemH + 0.088 + lift, sa * 0.112 - pb * 0.068],
+      [ca * 0.062 - pa * 0.056, stemH + 0.042 + lift, sa * 0.062 - pb * 0.056],
+    ];
+    for (let j = 0; j < pts.length; j++) {
+      pos.push(pts[j][0], pts[j][1], pts[j][2]);
+      norm.push(ca * 0.42, 0.90, sa * 0.42);
+      part.push(j === 0 ? 1.8 : 1.0); // dark velvety petal cup center -> vivid crimson edge
+    }
+    idx.push(vOff, vOff + 1, vOff + 2, vOff, vOff + 2, vOff + 3, vOff, vOff + 3, vOff + 4, vOff, vOff + 4, vOff + 5);
+    vOff += 6;
+  }
+  const cTop = vOff++;
+  pos.push(0, stemH + 0.064, 0); norm.push(0, 1, 0); part.push(2.0);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU;
+    pos.push(Math.cos(a) * 0.032, stemH + 0.034, Math.sin(a) * 0.032);
+    norm.push(Math.cos(a) * 0.4, 0.9, Math.sin(a) * 0.4); part.push(2.0);
+  }
+  for (let i = 0; i < 6; i++) idx.push(cTop, vOff + i, vOff + ((i + 1) % 6));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('aPart', new THREE.Float32BufferAttribute(part, 1));
+  g.setIndex(idx);
+  return g;
+}
+
+function buildDandelionGeo() {
+  const pos = [], norm = [], part = [], idx = [];
+  const stemH = 0.92;
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * TAU, ca = Math.cos(a), sa = Math.sin(a);
+    pos.push(ca * 0.010, 0, sa * 0.010, ca * 0.006, stemH, sa * 0.006);
+    norm.push(ca, 0.1, sa, ca, 0.1, sa); part.push(0, 0);
+  }
+  for (let i = 0; i < 4; i++) { const a = i * 2, b = ((i + 1) % 4) * 2; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+  let vOff = 8;
+  // Delicate airy radial dandelion seed filaments (slender gossamer starburst — never clunky solid blobs!)
+  const cy = stemH + 0.075, r = 0.095;
+  for (let k = 0; k < 14; k++) {
+    const phi = Math.acos(1 - 2 * (k + 0.5) / 14);
+    const th = PI * (1 + Math.sqrt(5)) * k;
+    const dx = Math.sin(phi) * Math.cos(th), dy = Math.cos(phi), dz = Math.sin(phi) * Math.sin(th);
+    const px = -dz, pz = dx, pl = Math.hypot(px, pz) || 1;
+    const sx = (px / pl) * 0.014, sz = (pz / pl) * 0.014;
+    const b0 = vOff;
+    pos.push(0, cy, 0, dx * r * 0.85 + sx, cy + dy * r * 0.85, dz * r * 0.85 + sz,
+             dx * r * 1.05, cy + dy * r * 1.05, dz * r * 1.05, dx * r * 0.85 - sx, cy + dy * r * 0.85, dz * r * 0.85 - sz);
+    for (let j = 0; j < 4; j++) norm.push(dx, dy + 0.35, dz);
+    part.push(1.1, 2.0, 2.0, 2.0);
+    idx.push(b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3);
+    vOff += 4;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('aPart', new THREE.Float32BufferAttribute(part, 1));
+  g.setIndex(idx);
+  return g;
+}
+
+const dandelionSites = [];
+function makeFlowerLayer(baseGeo, count, isDandelion) {
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.index = baseGeo.index; geo.attributes.position = baseGeo.attributes.position;
+  geo.attributes.normal = baseGeo.attributes.normal; geo.attributes.aPart = baseGeo.attributes.aPart;
+  const aPosYaw = new Float32Array(count * 4), aProps = new Float32Array(count * 4);
+  let placed = 0, tries = 0;
+  while (placed < count && tries < count * 10) {
+    tries++;
+    const r = 34.0 * Math.pow(rand(), 0.68);
+    const ang = rand() * TAU, x = Math.cos(ang) * r, z = Math.sin(ang) * r;
+    // Keep organic wildflower drifts tucked naturally in mid-hill pockets (less crowding right on top of lens)
+    const cl = Math.sin(x * 0.21 + (isDandelion ? 2.4 : 0.2)) * Math.cos(z * 0.19 - (isDandelion ? 1.5 : 0.4));
+    if (cl < (isDandelion ? 0.18 : 0.26) && rand() > 0.08) continue;
+    const y = terrainH(x, z) - 0.03;
+    const sc = isDandelion ? lerp(0.84, 1.24, rand()) : lerp(0.66, 1.02, rand());
+    const k = placed * 4;
+    aPosYaw[k] = x; aPosYaw[k + 1] = y; aPosYaw[k + 2] = z; aPosYaw[k + 3] = rand() * TAU;
+    aProps[k] = sc; aProps[k + 1] = rand(); aProps[k + 2] = isDandelion ? (rand() < 0.28 ? 1.0 : 0.0) : rand(); aProps[k + 3] = 1.0;
+    if (isDandelion && r < 25 && dandelionSites.length < 180) dandelionSites.push({ x, y: y + sc * 0.94, z, cd: 0 });
+    placed++;
+  }
+  geo.instanceCount = placed;
+  geo.setAttribute('aPosYaw', new THREE.InstancedBufferAttribute(aPosYaw, 4));
+  geo.setAttribute('aProps', new THREE.InstancedBufferAttribute(aProps, 4));
+
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: { ...commonUniforms, uIsDand: { value: isDandelion ? 1.0 : 0.0 } },
+    vertexShader: `
+      attribute float aPart; attribute vec4 aPosYaw, aProps;
+      uniform float uTime, uHalf, uEncoded, uCursorActive;
+      uniform vec2 uWindDir; uniform vec3 uWispPos, uCursorPos; uniform sampler2D uTrailTex;
+      varying float vPart, vKind, vSeed, vH, vCloud; varying vec3 vWPos, vNorm;
+      ${SHARED_GLSL}
+      void main(){
+        vec3 base = aPosYaw.xyz; float yaw = aPosYaw.w, sc = aProps.x;
+        vSeed = aProps.y; vKind = aProps.z; vPart = aPart;
+        float h01 = clamp(position.y / 1.05, 0.0, 1.0); vH = h01;
+        float wave = evalWindWave(base.xz, uWindDir, uTime);
+        vCloud = evalCloudShadow(base.xz, uWindDir, uTime);
+        vec2 windB = uWindDir * (0.12 + wave * 0.92 + sin(uTime * (3.2 + vSeed * 2.4) + vSeed * 29.0) * 0.14);
+        vec2 trailD = sampleTrail(uTrailTex, base.xz, uHalf, uEncoded);
+        vec2 toW = base.xz - uWispPos.xz; float dW = length(toW);
+        vec2 anW = (dW > 0.001 ? toW / dW : vec2(1.0, 0.0)) * smoothstep(3.5, 0.25, dW) * 1.5;
+        vec2 anC = vec2(0.0);
+        if (uCursorActive > 0.01) {
+          vec2 toC = base.xz - uCursorPos.xz; float dC = length(toC);
+          anC = (dC > 0.001 ? toC / dC : vec2(1.0, 0.0)) * smoothstep(2.6, 0.2, dC) * uCursorActive * 1.25;
+        }
+        vec2 inter = trailD * 1.15 + anW + anC;
+        vec2 total = mix(windB, inter * 1.2 + windB * 0.2, clamp(length(inter) * 0.78, 0.0, 0.94));
+        float mag = min(length(total) * 0.68, 1.42);
+        vec2 bDir = length(total) > 1e-4 ? normalize(total) : uWindDir;
+
+        float cy = cos(yaw), sy = sin(yaw);
+        vec3 lp = vec3(position.x * cy - position.z * sy, position.y, position.x * sy + position.z * cy) * sc;
+        vec3 ln = vec3(normal.x * cy - normal.z * sy, normal.y, normal.x * sy + normal.z * cy);
+        float ang = mag * pow(h01, 1.25), cA = cos(ang), sA = sin(ang);
+        float along = dot(lp.xz, bDir); vec2 perp = lp.xz - bDir * along;
+        vec3 wPos = base + vec3(perp.x + bDir.x * (along * cA + lp.y * sA), lp.y * cA - along * sA, perp.y + bDir.y * (along * cA + lp.y * sA));
+        float nA = dot(ln.xz, bDir); vec2 nP = ln.xz - bDir * nA;
+        vNorm = normalize(vec3(nP.x + bDir.x * (nA * cA + ln.y * sA), ln.y * cA - nA * sA, nP.y + bDir.y * (nA * cA + ln.y * sA)));
+        vWPos = wPos;
+        gl_Position = projectionMatrix * viewMatrix * vec4(wPos, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uFogDensity, uWispStr, uIsDand, uFirefly;
+      uniform vec3 uSunDir, uSunCol, uSkyFill, uFogCol, uFogSun, uWispPos, uWispCol;
+      varying float vPart, vKind, vSeed, vH, vCloud; varying vec3 vWPos, vNorm;
+      ${SHARED_GLSL}
+      void main(){
+        vec3 N = normalize(vNorm), L = normalize(uSunDir), V = normalize(cameraPosition - vWPos);
+        float wrap = max(dot(N, L) * 0.56 + 0.44, 0.0), cloud = mix(1.0, 0.58, vCloud * 0.85);
+        float sss = pow(clamp(dot(V, -L + N * 0.25), 0.0, 1.0), 2.3) * cloud;
+        vec3 albedo;
+        if (vPart < 0.5) {
+          albedo = mix(vec3(0.04, 0.14, 0.03), vec3(0.14, 0.34, 0.08), vH);
+        } else if (uIsDand > 0.5) {
+          vec3 fluff = mix(vec3(0.45, 0.44, 0.36), vec3(0.94, 0.92, 0.84), smoothstep(1.1, 2.0, vPart));
+          vec3 bloom = mix(vec3(0.68, 0.44, 0.03), vec3(1.02, 0.78, 0.08), smoothstep(1.1, 2.0, vPart));
+          albedo = mix(fluff, bloom, vKind);
+        } else {
+          vec3 ruby = mix(vec3(0.64, 0.045, 0.025), vec3(0.92, 0.13, 0.04), vSeed);
+          albedo = mix(ruby, vec3(0.03, 0.02, 0.02), smoothstep(1.3, 1.95, vPart));
+        }
+        // Dim daytime ambient petals naturally in Twilight so Bronze Wisp lantern creates dramatic pools of color!
+        float duskDim = mix(1.0, 0.28, uFirefly);
+        vec3 col = albedo * (uSkyFill * 0.34 + uSunCol * wrap * 0.98 * cloud) * duskDim;
+        if (vPart > 0.5) col += albedo * uSunCol * (sss * 0.65 + pow(1.0 - abs(dot(N, V)), 2.2) * (uIsDand > 0.5 ? 0.55 : 0.26)) * duskDim;
+
+        vec3 toW = uWispPos - vWPos; float wDist = length(toW);
+        col += albedo * uWispCol * (exp(-wDist * 0.15) / (1.0 + wDist * wDist * 0.036)) * uWispStr * 2.1;
+        gl_FragColor = vec4(applyAtmoFog(col, vWPos, V, L, uFogCol, uFogSun, uFogDensity), 1.0);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+}
+
+makeFlowerLayer(buildPoppyGeo(), IS_COARSE ? 380 : 760, false);
+makeFlowerLayer(buildDandelionGeo(), IS_COARSE ? 300 : 620, true);
+
+// ---------------- Hero Centerpiece: Sculpted Burnished Bronze Wind-Wisp Astrolabe Orb ----------------
+const wispGroup = new THREE.Group();
+scene.add(wispGroup);
+
+const wispCoreMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uCoreCol: { value: cur.wispCore }, uBoost: { value: 0 } },
+  vertexShader: `varying vec3 vN, vP; void main(){ vN=normalize(normalMatrix*normal); vP=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform float uTime, uBoost; uniform vec3 uCoreCol; varying vec3 vN, vP;
+    void main(){
+      vec3 N = normalize(vN);
+      float fres = pow(1.0 - abs(N.z), 1.8);
+      float swirl = 0.5 + 0.5 * sin(vP.x * 13.0 + uTime * 4.2 + sin(vP.y * 10.0 - uTime * 2.9));
+      // Controlled warm solar-amber core so engraved bronze filigree rings stay razor-sharp!
+      vec3 inner = uCoreCol * (0.98 + 0.34 * swirl + uBoost * 0.52);
+      vec3 rim = vec3(1.48, 0.76, 0.22) * (0.35 + fres * 0.95);
+      gl_FragColor = vec4(inner + rim * 0.42, 1.0);
+    }
+  `,
+});
+wispGroup.add(new THREE.Mesh(new THREE.SphereGeometry(0.32, 28, 20), wispCoreMat));
+
+const bronzeMat = new THREE.ShaderMaterial({
+  uniforms: { uSunDir: { value: cur.sunDir }, uSunCol: { value: cur.sunCol }, uSkyFill: { value: cur.skyFill }, uWispCol: { value: cur.wispCore } },
+  vertexShader: `varying vec3 vWPos, vN, vLocal; void main(){ vLocal=position; vec4 wp=modelMatrix*vec4(position,1.); vWPos=wp.xyz; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `
+    uniform vec3 uSunDir, uSunCol, uSkyFill, uWispCol; varying vec3 vWPos, vN, vLocal;
+    void main(){
+      vec3 N = normalize(vN), L = normalize(uSunDir), V = normalize(cameraPosition - vWPos);
+      float ndl = max(dot(N, L), 0.0);
+      float spec = pow(max(dot(N, normalize(L + V)), 0.0), 48.0);
+      float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+      float engrave = 0.80 + 0.20 * sin(atan(vLocal.y, vLocal.x) * 20.0);
+      // Rich dark burnished antique bronze with copper specular & subtle verdigris patina
+      vec3 bronze = vec3(0.34, 0.19, 0.075) * engrave;
+      vec3 patina = vec3(0.11, 0.24, 0.20);
+      vec3 base = mix(bronze, patina, smoothstep(0.42, 0.92, 1.0 - ndl) * 0.26);
+      float innerBounce = smoothstep(0.20, -0.55, dot(N, normalize(vLocal + vec3(1e-5))));
+      vec3 col = base * (uSkyFill * 0.34 + uSunCol * (0.26 + ndl * 0.92))
+               + vec3(1.18, 0.72, 0.30) * (spec * 1.25 + fres * 0.42)
+               + uWispCol * innerBounce * 0.58;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+
+const ringOuter = new THREE.Group(), ringInner = new THREE.Group(), ringFin = new THREE.Group();
+wispGroup.add(ringOuter, ringInner, ringFin);
+ringOuter.add(new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.052, 12, 48), bronzeMat));
+const studGeo = new THREE.OctahedronGeometry(0.095, 0);
+for (let i = 0; i < 4; i++) {
+  const a = (i / 4) * TAU, s = new THREE.Mesh(studGeo, bronzeMat);
+  s.position.set(Math.cos(a) * 0.72, Math.sin(a) * 0.72, 0);
+  s.scale.set(1.45, 0.65, 0.65); s.rotation.z = a;
+  ringOuter.add(s);
+}
+const tInner = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.038, 10, 44), bronzeMat);
+tInner.rotation.x = PI * 0.5; ringInner.add(tInner);
+const tEquat = new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.024, 8, 48), bronzeMat);
+tEquat.rotation.x = PI * 0.5; ringFin.add(tEquat);
+
+const auraMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uCol: { value: cur.wispLight }, uAlpha: { value: 0.24 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform vec3 uCol; uniform float uAlpha; varying vec2 vUv;
+    void main(){
+      float r = length(vUv - 0.5) * 2.0;
+      float g = exp(-r * r * 5.2) * (1.0 - smoothstep(0.70, 1.0, r));
+      gl_FragColor = vec4(uCol * g * 0.95, g * uAlpha);
+    }
+  `,
+});
+const auraMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 3.2), auraMat);
+wispGroup.add(auraMesh);
+
+// Trailing golden airstream ribbon
+const RIBBON_N = 40;
+const ribbonPts = Array.from({ length: RIBBON_N }, () => new THREE.Vector3());
+const ribbonPos = new Float32Array(RIBBON_N * 6), ribbonUv = new Float32Array(RIBBON_N * 4), ribbonIdx = [];
+for (let i = 0; i < RIBBON_N; i++) {
+  const f = i / (RIBBON_N - 1);
+  ribbonUv[i * 4] = f; ribbonUv[i * 4 + 1] = 0; ribbonUv[i * 4 + 2] = f; ribbonUv[i * 4 + 3] = 1;
+  if (i < RIBBON_N - 1) { const a = i * 2; ribbonIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+}
+const ribbonGeo = new THREE.BufferGeometry();
+ribbonGeo.setAttribute('position', new THREE.BufferAttribute(ribbonPos, 3));
+ribbonGeo.setAttribute('uv', new THREE.BufferAttribute(ribbonUv, 2));
+ribbonGeo.setIndex(ribbonIdx);
+const ribbonMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  uniforms: { uCol: { value: cur.wispCore }, uTime: { value: 0 }, uGain: { value: 0.42 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform vec3 uCol; uniform float uTime, uGain; varying vec2 vUv;
+    void main(){
+      float core = pow(max(1.0 - abs(vUv.y - 0.5) * 2.0, 0.0), 1.8);
+      float fade = pow(1.0 - vUv.x, 1.7) * smoothstep(0.0, 0.05, vUv.x);
+      float shimmer = 0.78 + 0.22 * sin(vUv.x * 26.0 - uTime * 9.0);
+      gl_FragColor = vec4(uCol * 1.15 * shimmer, core * fade * uGain);
+    }
+  `,
+});
+const ribbonMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
+ribbonMesh.frustumCulled = false; scene.add(ribbonMesh);
+
+// Terrain-conforming Expanding Wind Gust Shock-Ring
+const RING_SEGS = 64;
+const shockPos = new Float32Array((RING_SEGS + 1) * 6), shockUv = new Float32Array((RING_SEGS + 1) * 4), shockIdx = [];
+for (let i = 0; i <= RING_SEGS; i++) {
+  const f = i / RING_SEGS;
+  shockUv[i * 4] = f; shockUv[i * 4 + 1] = 0; shockUv[i * 4 + 2] = f; shockUv[i * 4 + 3] = 1;
+  if (i < RING_SEGS) { const a = i * 2; shockIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+}
+const shockGeo = new THREE.BufferGeometry();
+shockGeo.setAttribute('position', new THREE.BufferAttribute(shockPos, 3));
+shockGeo.setAttribute('uv', new THREE.BufferAttribute(shockUv, 2));
+shockGeo.setIndex(shockIdx);
+const shockMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  uniforms: { uCol: { value: cur.wispCore }, uAlpha: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform vec3 uCol; uniform float uAlpha; varying vec2 vUv;
+    void main(){
+      gl_FragColor = vec4(uCol * 1.22, pow(sin(vUv.y * 3.14159), 1.5) * (0.72 + 0.28 * sin(vUv.x * 37.7)) * uAlpha);
+    }
+  `,
+});
+const shockMesh = new THREE.Mesh(shockGeo, shockMat);
+shockMesh.frustumCulled = false; scene.add(shockMesh);
+
+const curRingMesh = new THREE.Mesh(
+  new THREE.RingGeometry(0.45, 0.72, 32),
+  new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+    uniforms: { uCol: { value: cur.wispCore }, uAlpha: { value: 0 } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `
+      uniform vec3 uCol; uniform float uAlpha; varying vec2 vUv;
+      void main(){ float d = length(vUv - 0.5) * 2.0; gl_FragColor = vec4(uCol * 1.1, smoothstep(0.62, 0.80, d) * smoothstep(1.0, 0.84, d) * uAlpha); }
+    `,
+  })
+);
+curRingMesh.rotation.x = -PI / 2; scene.add(curRingMesh);
+
+// ---------------- Drifting Airborne Dandelion Seeds & Fireflies (Soft-Core ShaderMaterial) ----------------
+const PART_COUNT = IS_COARSE ? 680 : 1250;
+const partPos = new Float32Array(PART_COUNT * 3), partVel = new Float32Array(PART_COUNT * 3), partMeta = new Float32Array(PART_COUNT * 3);
+
+function resetParticle(i, ox, oy, oz, burst = false) {
+  const k = i * 3;
+  if (burst) {
+    const a = rand() * TAU, sp = 1.4 + rand() * 3.2;
+    partPos[k] = ox + (rand() - 0.5) * 2.0; partPos[k + 1] = oy + rand() * 0.5; partPos[k + 2] = oz + (rand() - 0.5) * 2.0;
+    partVel[k] = Math.cos(a) * sp + windDir.x * 1.6; partVel[k + 1] = 1.3 + rand() * 2.2; partVel[k + 2] = Math.sin(a) * sp + windDir.y * 1.6;
+  } else {
+    const r = 34.0 * Math.sqrt(rand()), a = rand() * TAU, x = Math.cos(a) * r, z = Math.sin(a) * r;
+    partPos[k] = x; partPos[k + 1] = terrainH(x, z) + 0.45 + rand() * 5.2; partPos[k + 2] = z;
+    partVel[k] = windDir.x * (0.9 + rand() * 1.2); partVel[k + 1] = (rand() - 0.45) * 0.28; partVel[k + 2] = windDir.y * (0.9 + rand() * 1.2);
+  }
+  partMeta[k] = lerp(0.55, 1.35, rand()); partMeta[k + 1] = rand() * TAU; partMeta[k + 2] = rand();
+}
+for (let i = 0; i < PART_COUNT; i++) resetParticle(i, 0, 0, 0, false);
+
+const partGeo = new THREE.BufferGeometry();
+partGeo.setAttribute('position', new THREE.BufferAttribute(partPos, 3));
+partGeo.setAttribute('aMeta', new THREE.BufferAttribute(partMeta, 3));
+const partMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uTime: { value: 0 }, uPR: { value: PR }, uSunCol: { value: cur.sunCol }, uFirefly: { value: cur.firefly }, uDemoBoost: { value: DEMO ? 1.24 : 1.0 } },
+    vertexShader: `
+    attribute vec3 aMeta; uniform float uTime, uPR, uFirefly, uDemoBoost;
+    varying float vPhase, vKind, vPulse, vDistFade;
+    void main(){
+      vPhase = aMeta.y; vKind = aMeta.z;
+      float ffPulse = 0.24 + 0.76 * pow(0.5 + 0.5 * sin(uTime * (2.0 + aMeta.z * 2.5) + aMeta.y * 5.0), 2.0);
+      vPulse = mix(0.68 + 0.32 * sin(uTime * 1.6 + aMeta.y), ffPulse, uFirefly);
+      vec3 p = position;
+      // In Firefly Twilight, lower fireflies gently down over the swaying meadow crests for magical bokeh density!
+      p.y -= uFirefly * aMeta.z * 1.85;
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      vDistFade = smoothstep(42.0, 14.0, -mv.z);
+      float sz = aMeta.x * mix(14.0, 32.0, uFirefly) * uDemoBoost * uPR;
+      gl_PointSize = clamp(sz / max(-mv.z, 1.4), 2.0, 44.0);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uSunCol; uniform float uFirefly; varying float vPhase, vKind, vPulse, vDistFade;
+    void main(){
+      vec2 p = gl_PointCoord - 0.5; float r = length(p) * 2.0; if (r > 1.0) discard;
+      float core = exp(-r * r * 14.0);
+      float halo = exp(-r * r * 3.0) * (1.0 - smoothstep(0.62, 1.0, r));
+      float fluff = (0.72 + 0.28 * cos(atan(p.y, p.x) * 7.0 + vPhase)) * smoothstep(1.0, 0.18, r) * 0.40;
+      vec3 dayCol = mix(vec3(1.04, 0.97, 0.80), uSunCol * 1.12, vKind * 0.55);
+      vec3 ffCol = mix(vec3(0.76, 1.62, 0.18), vec3(1.68, 1.08, 0.18), vKind);
+      vec3 col = mix(dayCol, ffCol * 1.45, uFirefly);
+      float alpha = mix(core * 0.65 + fluff * 0.40 + halo * 0.18, core * 1.25 + halo * 0.78, uFirefly) * vPulse * vDistFade;
+      gl_FragColor = vec4(col * (0.9 + core * 0.55), clamp(alpha, 0.0, 1.0));
+    }
+  `,
+});
+const partPoints = new THREE.Points(partGeo, partMat);
+partPoints.frustumCulled = false; scene.add(partPoints);
+
+let burstCursor = 0;
+function spawnSeedBurst(ox, oy, oz, n = 26) {
+  for (let i = 0; i < n; i++) { resetParticle(burstCursor, ox, oy, oz, true); burstCursor = (burstCursor + 1) % PART_COUNT; }
+}
+
+// ---------------- WebAudio Prairie Wind Swells + Soft Rustling ----------------
+let AC = null, audioReady = false, muted = false;
+let windGain1, windFilt1, windGain2, windFilt2, rustleGain, rustleFilt, masterGain;
+
+function initAudio() {
+  if (audioReady || DEMO) return;
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = AC.createGain(); masterGain.gain.value = muted ? 0 : 0.72; masterGain.connect(AC.destination);
+    const len = AC.sampleRate * 4, buf = AC.createBuffer(2, len, AC.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch); let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + w * 0.029; b1 = 0.985 * b1 + w * 0.032; b2 = 0.950 * b2 + w * 0.048;
+        d[i] = clamp((b0 + b1 + b2 + w * 0.08) * 1.4, -1, 1);
+      }
+    }
+    const mk = (freq, q) => {
+      const s = AC.createBufferSource(); s.buffer = buf; s.loop = true;
+      const f = AC.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+      const g = AC.createGain(); g.gain.value = 0.001;
+      s.connect(f); f.connect(g); g.connect(masterGain); s.start();
+      return [f, g];
+    };
+    [windFilt1, windGain1] = mk(250, 1.4); [windFilt2, windGain2] = mk(620, 2.2); [rustleFilt, rustleGain] = mk(2800, 1.1);
+    audioReady = true; hudDirty = true;
+  } catch (_) {}
+}
+
+function playChime(pitchMul = 1.0) {
+  if (!audioReady || muted || !AC) return;
+  const now = AC.currentTime;
+  [293.66, 440.0, 554.37, 659.25].forEach((hz, idx) => {
+    const osc = AC.createOscillator(), g = AC.createGain(), t0 = now + idx * 0.045;
+    osc.type = idx < 2 ? 'sine' : 'triangle'; osc.frequency.setValueAtTime(hz * pitchMul, t0);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.036 / (idx * 0.4 + 1), t0 + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.45);
+    osc.connect(g); g.connect(masterGain); osc.start(t0); osc.stop(t0 + 1.55);
+  });
+}
+
+function updateAudio(t, wispSpd, curSpd) {
+  if (!audioReady || !AC) return;
+  const now = AC.currentTime, gust = 0.5 + 0.5 * Math.sin(t * 0.72) * Math.cos(t * 0.31 + 0.8);
+  masterGain.gain.setTargetAtTime(muted ? 0.0 : 0.72, now, 0.08);
+  windFilt1.frequency.setTargetAtTime(175 + gust * 250, now, 0.12);
+  windGain1.gain.setTargetAtTime(0.11 + gust * 0.13, now, 0.15);
+  windFilt2.frequency.setTargetAtTime(460 + gust * 480, now, 0.14);
+  windGain2.gain.setTargetAtTime(0.035 + gust * 0.065, now, 0.15);
+  const brush = clamp(wispSpd * 0.085 + curSpd * 0.055, 0, 1);
+  rustleFilt.frequency.setTargetAtTime(2100 + brush * 1900, now, 0.06);
+  rustleGain.gain.setTargetAtTime(0.014 + brush * 0.145, now, 0.06);
+}
+
+// ---------------- High-Contrast CanvasTexture HUD Overlay (Post-Bloom) ----------------
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace; hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })));
+
+let hudDirty = true, lastHudW = 0, lastHudH = 0, hudButtons = [], hintFadeStart = performance.now();
+let interMode = 'steer', camMode = 0;
+const CAM_NAMES = ['VISTA', 'CHASE', 'LOW'];
+
+function drawSpeakerIcon(ctx, cx, cy, col, on, isMuted) {
+  ctx.save(); ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(cx - 5, cy - 2.5); ctx.lineTo(cx - 2, cy - 2.5); ctx.lineTo(cx + 1.5, cy - 5.5);
+  ctx.lineTo(cx + 1.5, cy + 5.5); ctx.lineTo(cx - 2, cy + 2.5); ctx.lineTo(cx - 5, cy + 2.5); ctx.closePath(); ctx.fill();
+  if (isMuted) {
+    ctx.beginPath(); ctx.moveTo(cx + 4, cy - 3); ctx.lineTo(cx + 8.5, cy + 3);
+    ctx.moveTo(cx + 8.5, cy - 3); ctx.lineTo(cx + 4, cy + 3); ctx.stroke();
+  } else if (on) {
+    ctx.beginPath(); ctx.arc(cx + 2, cy, 4.2, -0.7, 0.7); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx + 2, cy, 7.0, -0.7, 0.7); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawHUD(now, force) {
+  const elapsed = (now - hintFadeStart) * 0.001;
+  const hintAlpha = autoDemo ? clamp(1.0 - smooth(6.5, 9.5, elapsed) * 0.30, 0.70, 1.0) : clamp(1.0 - smooth(6.0, 9.5, elapsed), 0.0, 1.0);
+  const fading = (!autoDemo && elapsed >= 5.9 && elapsed <= 9.8) || (autoDemo && elapsed >= 6.4 && elapsed <= 9.8);
+  if (!hudDirty && !force && !fading) return;
+  hudDirty = false;
+
+  const cw = innerWidth, ch = innerHeight, mob = cw < 680;
+  const sc = clamp(Math.min(cw / 1280, ch / 720), 0.82, 1.15);
+  const nw = Math.round(cw * PR), nh = Math.round(ch * PR);
+  if (nw !== lastHudW || nh !== lastHudH || hudCanvas.width !== nw || hudCanvas.height !== nh) {
+    hudCanvas.width = nw; hudCanvas.height = nh; lastHudW = nw; lastHudH = nh; hudTex.dispose();
+  }
+  const ctx = hudCtx; ctx.setTransform(PR, 0, 0, PR, 0, 0); ctx.clearRect(0, 0, cw, ch);
+  const m = MOODS[moodIdx], sb = getSafeBottom(), soundOn = audioReady && !muted;
+  const padX = mob ? 14 : Math.round(26 * sc), padY = mob ? 14 : Math.round(22 * sc);
+
+  // Crisp readable top-left title with seamless unclipped soft gradient backdrop (zero hard edge!)
+  ctx.save(); ctx.textBaseline = 'top';
+  const tSz = mob ? 18 : Math.round(24 * sc);
+  ctx.save();
+  ctx.translate(padX + (mob ? 78 : 115), padY + 20);
+  ctx.scale(2.4, 0.82);
+  const gR = mob ? 68 : 92;
+  const grad = ctx.createRadialGradient(0, 0, 8, 0, 0, gR);
+  grad.addColorStop(0, 'rgba(6,12,18,0.34)');
+  grad.addColorStop(0.55, 'rgba(6,12,18,0.14)');
+  grad.addColorStop(1, 'rgba(6,12,18,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(0, 0, gR, 0, TAU); ctx.fill();
+  ctx.restore();
+
+  ctx.font = `400 ${tSz}px "Segoe UI",system-ui,-apple-system,sans-serif`;
+  ctx.letterSpacing = mob ? '0.18em' : '0.30em';
+  ctx.shadowColor = 'rgba(4,8,12,0.85)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 1;
+  ctx.fillStyle = 'rgba(255,253,248,0.98)';
+  ctx.fillText('GRASS FIELD', padX, padY);
+
+  const sSz = mob ? 10 : Math.max(10, Math.round(10.5 * sc));
+  ctx.shadowBlur = 7; ctx.font = `600 ${sSz}px "Segoe UI",system-ui,sans-serif`; ctx.letterSpacing = mob ? '0.09em' : '0.15em';
+  ctx.fillStyle = m.accent;
+  ctx.beginPath(); ctx.arc(padX + 4, padY + tSz + 11, 3.3, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(255,252,244,0.94)';
+  const subTxt = mob ? `${Math.round(TOTAL_BLADES / 1000)}K BLADES · ${m.short}` : `${TOTAL_BLADES.toLocaleString()} BLADES · ${m.name} · ${CAM_NAMES[camMode]}`;
+  ctx.fillText(subTxt, padX + 13, padY + tSz + 6, cw - padX * 2 - (mob ? 92 : 24));
+  ctx.restore();
+
+  hudButtons = [];
+  ctx.save(); ctx.textBaseline = 'middle';
+  const drawPill = (label, active, bx, by, bw, bh, action, opts = {}) => {
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, Math.min(14, bh * 0.44));
+    ctx.fillStyle = opts.dim ? 'rgba(8,14,16,0.48)' : active ? 'rgba(10,18,22,0.84)' : 'rgba(8,14,18,0.62)';
+    ctx.fill();
+    ctx.strokeStyle = opts.dim ? 'rgba(255,255,255,0.22)' : active ? m.accent : 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = active ? 1.8 : 1.0; ctx.stroke();
+    ctx.fillStyle = opts.dim ? 'rgba(220,226,222,0.66)' : active ? '#ffffff' : 'rgba(248,248,244,0.94)';
+    ctx.textAlign = 'center';
+    if (opts.icon === 'speaker') {
+      drawSpeakerIcon(ctx, bx + 15, by + bh * 0.5, ctx.fillStyle, soundOn, muted);
+      ctx.font = `600 ${mob ? 10 : Math.max(10, Math.round(10 * sc))}px "Segoe UI",system-ui,sans-serif`;
+      ctx.letterSpacing = '0.07em'; ctx.fillText(label, bx + bw * 0.5 + 8, by + bh * 0.5 + 0.5);
+    } else {
+      ctx.font = `600 ${opts.fs || (mob ? 10.5 : Math.max(10, Math.round(10.5 * sc)))}px "Segoe UI",system-ui,sans-serif`;
+      ctx.letterSpacing = opts.ls || (mob ? '0.06em' : '0.10em'); ctx.fillText(label, bx + bw * 0.5 + 0.5, by + bh * 0.5 + 0.5);
+    }
+    if (opts.dot) { ctx.fillStyle = opts.dot; ctx.beginPath(); ctx.arc(bx + bw * 0.5, by + bh - (mob ? 6.5 : 4.8), 2.5, 0, TAU); ctx.fill(); }
+    hudButtons.push({ x: bx, y: by, w: bw, h: bh, action, skipAudio: !!opts.skipAudio });
+  };
+
+  const drawHint = (txt, fs, ls, yTop, alpha) => {
+    if (alpha <= 0.01) return;
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.font = `500 ${fs}px "Segoe UI",system-ui,sans-serif`; ctx.letterSpacing = ls;
+    const pw = Math.min(cw - 20, ctx.measureText(txt).width + 26), ph = mob ? 26 : 28, px0 = (cw - pw) * 0.5;
+    ctx.beginPath(); ctx.roundRect(px0, yTop, pw, ph, ph * 0.5);
+    ctx.fillStyle = 'rgba(8,14,16,0.68)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 0.9; ctx.stroke();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = 'rgba(255,252,246,0.96)';
+    ctx.fillText(txt, cw * 0.5, yTop + ph * 0.5 + 0.5, pw - 16);
+    ctx.restore();
+  };
+
+  const moodPills = [0, 1, 2].map(i => [
+    mob ? MOODS[i].short : `${i + 1} ${MOODS[i].short}`, moodIdx === i,
+    mob ? 84 : (i === 2 ? 92 : i === 0 ? 84 : 64),
+    () => { autoDemo = false; setMood(i); }, { dot: MOODS[i].accent },
+  ]);
+
+  if (mob) {
+    drawPill('R', false, cw - padX - 42, 12, 42, 42, resetAll, { fs: 12 });
+    const hSc = Math.min(1, (cw - 20) / 360), gap = Math.max(5, Math.round(6 * hSc));
+    const drawRow = (defs, rowY, rowH) => {
+      let tw = -gap; for (const d of defs) tw += Math.round(d[2] * hSc) + gap;
+      let bx = (cw - tw) * 0.5;
+      for (const d of defs) { const bw = Math.round(d[2] * hSc); drawPill(d[0], d[1], bx, rowY, bw, rowH, d[3], d[4]); bx += bw + gap; }
+    };
+    const row2Y = ch - sb - 52, row1Y = row2Y - 48;
+    drawRow([
+      ['STEER', interMode === 'steer', 68, () => { autoDemo = false; interMode = 'steer'; hudDirty = true; }],
+      ['ORBIT', interMode === 'orbit', 68, () => { autoDemo = false; interMode = 'orbit'; hudDirty = true; }],
+      ['GUST', pulseAge < 0.7, 68, () => { autoDemo = false; triggerGustPulse(wispPos.x, wispPos.z); }],
+      [CAM_NAMES[camMode], camMode !== 0, 66, () => { autoDemo = false; camMode = (camMode + 1) % 3; hudDirty = true; }],
+      [muted ? 'MUTE' : 'SFX', soundOn, 72, toggleMute, { icon: 'speaker', dim: muted, skipAudio: true }],
+    ], row2Y, 42);
+    drawRow(moodPills, row1Y, 42);
+    drawHint('Drag: Steer Bronze Wisp · Tap: Wind Gust · 2-Finger: Orbit', 10, '0.03em', row1Y - 34, hintAlpha);
+  } else {
+    const pH = Math.round(28 * sc), gap = 6;
+    const defs = [
+      ...moodPills, null,
+      [interMode === 'steer' ? 'STEER' : 'ORBIT', interMode === 'orbit', 58, () => { autoDemo = false; interMode = interMode === 'steer' ? 'orbit' : 'steer'; hudDirty = true; }],
+      ['GUST', pulseAge < 0.7, 52, () => { autoDemo = false; triggerGustPulse(wispPos.x, wispPos.z); }],
+      [CAM_NAMES[camMode], camMode !== 0, 56, () => { autoDemo = false; camMode = (camMode + 1) % 3; hudDirty = true; }],
+      ['R', false, 30, resetAll],
+      [muted ? 'MUTE' : 'SFX', soundOn, 66, toggleMute, { icon: 'speaker', dim: muted, skipAudio: true }],
+    ];
+    let totW = -gap; for (const d of defs) totW += d ? Math.round(d[2] * sc) + gap : 4;
+    const wrap = (padX + 290 + totW + padX) > cw;
+    let bx = wrap ? padX : cw - padX - totW, by = wrap ? padY + tSz + 28 : padY + 2;
+    for (const d of defs) {
+      if (!d) { bx += 4; continue; }
+      const bw = Math.round(d[2] * sc); drawPill(d[0], d[1], bx, by, bw, pH, d[3], d[4]); bx += bw + gap;
+    }
+    drawHint('Move / Drag / WASD: Steer Bronze Wisp · Space: Wind Gust · Right-Drag: Orbit · 1–3 Mood · C Cam · M Audio · R Reset',
+      Math.max(10, Math.round(11 * sc)), '0.04em', ch - sb - 44, hintAlpha);
+  }
+  ctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+// ---------------- Interaction, Wisp Physics, Gust Pulses & Camera ----------------
+const keys = {};
+let camAz = 0.20, targetAz = 0.20, camEl = 0.16, targetEl = 0.16, camDist = 20.5, targetDist = 20.5;
+const camLook = new THREE.Vector3(0, 1.8, -2.5), wispTarget = new THREE.Vector3(0, 2, 0);
+let pointerActive = false, pointerDown = false, orbitDrag = false, pointerDownTime = 0, pointerMoved = 0;
+let lastPtrX = 0, lastPtrY = 0, curActiveBlend = 0, curSpeed = 0, snapCam = true;
+const ndc = new THREE.Vector2(), raycaster = new THREE.Raycaster(), activePointers = new Map();
+let pinchDist0 = 0, pulseOrigin = new THREE.Vector2(), pulseAge = 9.0, pulseBoost = 0;
+
+function triggerGustPulse(x, z) {
+  pulseOrigin.set(x, z); pulseAge = 0.0; pulseBoost = 1.0;
+  spawnSeedBurst(x, terrainH(x, z) + 1.1, z, 52);
+  playChime(moodIdx === 2 ? 0.88 : 1.0); hudDirty = true;
+}
+function toggleMute() {
+  if (!audioReady && !DEMO) { muted = false; initAudio(); }
+  else { muted = !muted; if (AC && AC.state === 'suspended') AC.resume(); }
+  hudDirty = true;
+}
+
+const _rayP = new THREE.Vector3();
+function raycastTerrain(cx, cy, out) {
+  ndc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const o = raycaster.ray.origin, d = raycaster.ray.direction;
+  let prevT = 0.5;
+  for (let i = 1; i <= 48; i++) {
+    const t = 0.5 + i * 1.9, x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
+    if (y - terrainH(x, z) <= 0) {
+      let lo = prevT, hi = t;
+      for (let b = 0; b < 6; b++) {
+        const mid = (lo + hi) * 0.5;
+        if (o.y + d.y * mid - terrainH(o.x + d.x * mid, o.z + d.z * mid) > 0) lo = mid; else hi = mid;
+      }
+      const tm = (lo + hi) * 0.5, rx = clamp(o.x + d.x * tm, -34, 34), rz = clamp(o.z + d.z * tm, -34, 34);
+      out.set(rx, terrainH(rx, rz), rz);
+      return true;
+    }
+    prevT = t;
+  }
+  return false;
+}
+
+function testHudClick(x, y) {
+  for (const b of hudButtons) {
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+      if (!b.skipAudio) initAudio();
+      b.action(); return true;
+    }
+  }
+  return false;
+}
+
+const cvs = renderer.domElement;
+cvs.addEventListener('contextmenu', e => e.preventDefault());
+cvs.addEventListener('pointerdown', e => {
+  if (testHudClick(e.clientX, e.clientY)) return;
+  initAudio(); autoDemo = false; hintFadeStart = Math.min(hintFadeStart, performance.now() - 4500);
+  cvs.setPointerCapture(e.pointerId); activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const pts = [...activePointers.values()];
+    pinchDist0 = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y); orbitDrag = true; return;
+  }
+  pointerDown = true; pointerDownTime = performance.now(); pointerMoved = 0; lastPtrX = e.clientX; lastPtrY = e.clientY;
+  orbitDrag = e.button === 2 || e.shiftKey || interMode === 'orbit';
+  if (!orbitDrag && raycastTerrain(e.clientX, e.clientY, _rayP)) {
+    cursorWorld.copy(_rayP); wispTarget.set(_rayP.x, _rayP.y + 1.05, _rayP.z); pointerActive = true;
+  }
+});
+cvs.addEventListener('pointermove', e => {
+  if (activePointers.has(e.pointerId)) activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const pts = [...activePointers.values()], d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    targetDist = clamp(targetDist - (d - pinchDist0) * 0.055, 8.5, 38.0); pinchDist0 = d; return;
+  }
+  const dx = e.clientX - lastPtrX, dy = e.clientY - lastPtrY; lastPtrX = e.clientX; lastPtrY = e.clientY;
+  if (pointerDown) {
+    pointerMoved += Math.hypot(dx, dy);
+    if (orbitDrag) { targetAz -= dx * 0.0055; targetEl = clamp(targetEl + dy * 0.0042, 0.05, 0.70); return; }
+  }
+  if ((!autoDemo || pointerDown) && raycastTerrain(e.clientX, e.clientY, _rayP)) {
+    if (e.pointerType === 'mouse' && !pointerDown) autoDemo = false;
+    cursorWorld.copy(_rayP); pointerActive = true;
+    if (pointerDown || !anyWasd()) wispTarget.set(_rayP.x, _rayP.y + 1.05, _rayP.z);
+  }
+});
+cvs.addEventListener('pointerup', e => {
+  activePointers.delete(e.pointerId);
+  if (pointerDown && !orbitDrag && pointerMoved < 12 && (performance.now() - pointerDownTime < 340) && raycastTerrain(e.clientX, e.clientY, _rayP)) {
+    wispTarget.set(_rayP.x, _rayP.y + 1.05, _rayP.z); triggerGustPulse(_rayP.x, _rayP.z);
+  }
+  if (activePointers.size === 0) { pointerDown = false; orbitDrag = false; }
+});
+cvs.addEventListener('pointercancel', e => { activePointers.delete(e.pointerId); pointerDown = false; orbitDrag = false; });
+cvs.addEventListener('wheel', e => { e.preventDefault(); autoDemo = false; targetDist = clamp(targetDist + e.deltaY * 0.015, 8.5, 38.0); }, { passive: false });
+
+const anyWasd = () => !!(keys.KeyW || keys.KeyA || keys.KeyS || keys.KeyD);
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space') { e.preventDefault(); initAudio(); autoDemo = false; triggerGustPulse(wispPos.x, wispPos.z); }
+  else if (e.code === 'Digit1') { initAudio(); autoDemo = false; setMood(0); }
+  else if (e.code === 'Digit2') { initAudio(); autoDemo = false; setMood(1); }
+  else if (e.code === 'Digit3') { initAudio(); autoDemo = false; setMood(2); }
+  else if (e.code === 'KeyC') { initAudio(); autoDemo = false; camMode = (camMode + 1) % 3; hudDirty = true; }
+  else if (e.code === 'KeyM') toggleMute();
+  else if (e.code === 'KeyR') resetAll();
+  else if (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD') { initAudio(); autoDemo = false; }
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ---------------- Demo Path, Trail Step & Reset ----------------
+function demoWispXZ(t) {
+  // Dramatic sweeping S-curve right across the sunlit midground hill so the carved furrow & orb dominate the frame!
+  const x = Math.sin(t * 0.68 + 0.55) * 12.2 + Math.cos(t * 0.34) * 2.4;
+  const z = Math.sin(t * 1.36 + 0.90) * 5.8 - 2.6 + Math.cos(t * 0.45) * 2.2;
+  return [x, z];
+}
+
+function stepTrailSim(dt) {
+  const readIdx = simPing, writeIdx = 1 - simPing;
+  simUniforms.uPrev.value = simRT[readIdx].texture; simUniforms.uDt.value = dt;
+  simUniforms.uWispPrev.value.set(wispPrev.x, wispPrev.z); simUniforms.uWispCurr.value.set(wispPos.x, wispPos.z);
+  const spd = wispVel.length();
+  simUniforms.uWispRad.value = 3.8 + clamp(spd * 0.08, 0, 1.2) + (pointerDown && !orbitDrag ? 0.6 : 0);
+  simUniforms.uWispStr.value = 1.65 + (pointerDown && !orbitDrag ? 0.35 : 0);
+  simUniforms.uCurPrev.value.set(cursorPrev.x, cursorPrev.z); simUniforms.uCurCurr.value.set(cursorWorld.x, cursorWorld.z);
+  simUniforms.uCurActive.value = curActiveBlend;
+  simUniforms.uPulseOrigin.value.copy(pulseOrigin);
+  simUniforms.uPulseR.value = pulseAge < 1.35 ? pulseAge * 14.5 : -10.0;
+  simUniforms.uPulseAmt.value = pulseAge < 1.35 ? Math.pow(1.0 - pulseAge / 1.35, 1.25) : 0.0;
+  const prevRT = renderer.getRenderTarget();
+  renderer.setRenderTarget(simRT[writeIdx]); renderer.render(simScene, simCam); renderer.setRenderTarget(prevRT);
+  simPing = writeIdx; commonUniforms.uTrailTex.value = simRT[simPing].texture;
+}
+
+function prewarmWispAndTrail() {
+  clearTrailFBO();
+  const dt0 = 0.025, startT = -2.0, [sx, sz] = demoWispXZ(startT);
+  wispPos.set(sx, terrainH(sx, sz) + 1.05, sz); wispPrev.copy(wispPos);
+  for (let i = 0; i < RIBBON_N; i++) ribbonPts[i].copy(wispPos);
+  for (let k = 1; k <= 80; k++) {
+    const tk = startT + k * dt0; wispPrev.copy(wispPos);
+    const [nx, nz] = demoWispXZ(tk);
+    wispPos.set(nx, terrainH(nx, nz) + 1.08 + Math.sin(tk * 2.8) * 0.14, nz);
+    wispVel.subVectors(wispPos, wispPrev).divideScalar(dt0);
+    for (let i = RIBBON_N - 1; i > 0; i--) ribbonPts[i].lerp(ribbonPts[i - 1], 0.74);
+    ribbonPts[0].copy(wispPos);
+    stepTrailSim(dt0);
+  }
+  wispTarget.copy(wispPos);
+}
+
+let simTime = 0, wallTime = 0, lastNow = performance.now(), firstFrame = true;
+let demoPulse1Done = false, demoPulse2Done = false, fpsAcc = 0, fpsCount = 0;
+
+function resetAll() {
+  simTime = 0; moodIdx = 0;
+  for (const k of Object.keys(MOODS[0])) { if (cur[k]?.copy) cur[k].copy(MOODS[0][k]); else cur[k] = MOODS[0][k]; }
+  interMode = 'steer'; camMode = 0; camAz = targetAz = 0.20; camEl = targetEl = 0.16; camDist = targetDist = 20.5;
+  pointerActive = false; curActiveBlend = 0; pulseAge = 9.0; demoPulse1Done = demoPulse2Done = false;
+  snapCam = true; hintFadeStart = performance.now();
+  for (let i = 0; i < PART_COUNT; i++) resetParticle(i, 0, 0, 0, false);
+  prewarmWispAndTrail(); hudDirty = true;
+}
+prewarmWispAndTrail();
+
+// ---------------- Main Animation & Physics Loop ----------------
+const _fwd = new THREE.Vector3(), _right = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+const _camGoal = new THREE.Vector3(), _lookGoal = new THREE.Vector3(), _rDir = new THREE.Vector3(), _rSide = new THREE.Vector3();
+
+function updateParticles(dt, t) {
+  const pos = partPos, vel = partVel;
+  for (let i = 0; i < PART_COUNT; i++) {
+    const k = i * 3, ph = partMeta[k + 1], kd = partMeta[k + 2];
+    let x = pos[k], y = pos[k + 1], z = pos[k + 2], vx = vel[k], vy = vel[k + 1], vz = vel[k + 2];
+    const gust = 0.55 + 0.45 * Math.sin((x * windDir.x + z * windDir.y) * 0.22 - t * 2.25);
+    const wm = lerp(1.0, 0.26, cur.firefly);
+    vx = lerp(vx, windDir.x * (1.2 + gust * 2.4) * wm + Math.sin(t * 1.1 + ph) * 0.55, dt * 1.6);
+    vz = lerp(vz, windDir.y * (1.2 + gust * 2.4) * wm + Math.cos(t * 0.9 + ph * 1.3) * 0.55, dt * 1.6);
+    vy = lerp(vy, cur.firefly > 0.4 ? Math.sin(t * 1.8 + ph * 2.0) * 0.42 : Math.sin(t * 1.3 + ph) * 0.32 + (gust - 0.55) * 0.4, dt * 1.5);
+    const dx = x - wispPos.x, dy = y - wispPos.y, dz = z - wispPos.z, d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < 26.0 && d2 > 0.04) {
+      const f = (1.0 - Math.sqrt(d2) / 5.1) * dt * 10.0;
+      vx += (-dz * 0.45 + dx * 0.25 + wispVel.x * 0.16) * f;
+      vz += (dx * 0.45 + dz * 0.25 + wispVel.z * 0.16) * f;
+      vy += (1.9 + kd * 1.2) * f;
+    }
+    x += vx * dt; y += vy * dt; z += vz * dt;
+    const gH = terrainH(x, z);
+    if (y < gH + 0.30) { y = gH + 0.30; vy = Math.abs(vy) * 0.4 + 0.35; }
+    if (y > gH + 9.2 || x * x + z * z > 37 * 37) {
+      const a = rand() * TAU, r = 32 * Math.sqrt(rand());
+      x = Math.cos(a) * r - windDir.x * 6.0; z = Math.sin(a) * r - windDir.y * 6.0;
+      y = terrainH(x, z) + 0.5 + rand() * 5.0; vx = windDir.x * 1.4; vy = 0.1; vz = windDir.y * 1.4;
+    }
+    pos[k] = x; pos[k + 1] = y; pos[k + 2] = z; vel[k] = vx; vel[k + 1] = vy; vel[k + 2] = vz;
+  }
+  partGeo.attributes.position.needsUpdate = true;
+}
+
+function updateShockRing() {
+  if (pulseAge >= 1.35) { shockMat.uniforms.uAlpha.value = 0; return; }
+  const f = pulseAge / 1.35, rad = pulseAge * 14.5, hw = 0.65 + f * 1.1;
+  for (let i = 0; i <= RING_SEGS; i++) {
+    const a = (i / RING_SEGS) * TAU, ca = Math.cos(a), sa = Math.sin(a);
+    const r0 = Math.max(0.1, rad - hw), r1 = rad + hw;
+    const x0 = pulseOrigin.x + ca * r0, z0 = pulseOrigin.y + sa * r0, x1 = pulseOrigin.x + ca * r1, z1 = pulseOrigin.y + sa * r1;
+    const k = i * 6;
+    shockPos[k] = x0; shockPos[k + 1] = terrainH(x0, z0) + 0.55; shockPos[k + 2] = z0;
+    shockPos[k + 3] = x1; shockPos[k + 4] = terrainH(x1, z1) + 0.85; shockPos[k + 5] = z1;
+  }
+  shockGeo.attributes.position.needsUpdate = true;
+  shockMat.uniforms.uAlpha.value = Math.sin(f * PI) * (1.0 - f) * 0.62;
+}
+
+function updateWispAndCamera(dt, t) {
+  wispPrev.copy(wispPos); cursorPrev.copy(cursorWorld);
+  if (keys.ArrowLeft || keys.KeyQ) targetAz -= 1.3 * dt;
+  if (keys.ArrowRight || keys.KeyE) targetAz += 1.3 * dt;
+  if (keys.ArrowUp) targetEl = clamp(targetEl + 0.8 * dt, 0.05, 0.70);
+  if (keys.ArrowDown) targetEl = clamp(targetEl - 0.8 * dt, 0.05, 0.70);
+
+  if (autoDemo) {
+    // 0..7.6s Golden Prairie hero arc (poster at 4.8s + 7s GIF), 7.6..12s Firefly Twilight reveal!
+    const cycle = t % 12.6, wantMood = cycle < 7.6 ? 0 : 2;
+    if (moodIdx !== wantMood) { moodIdx = wantMood; hudDirty = true; }
+    if (cycle > 1.8 && cycle < 2.2 && !demoPulse1Done) { demoPulse1Done = true; triggerGustPulse(wispPos.x, wispPos.z); }
+    if (cycle > 8.6 && cycle < 9.0 && !demoPulse2Done) { demoPulse2Done = true; triggerGustPulse(wispPos.x, wispPos.z); }
+    if (cycle < 0.5) demoPulse1Done = demoPulse2Done = false;
+    const [dx, dz] = demoWispXZ(t);
+    wispTarget.set(dx, terrainH(dx, dz) + 1.08 + Math.sin(t * 2.8) * 0.14, dz);
+    targetAz = 0.18 + Math.sin(t * 0.25) * 0.36;
+    targetEl = 0.145 + Math.sin(t * 0.32 + 0.4) * 0.035;
+    targetDist = 18.8 - smooth(0.5, 4.8, cycle) * 3.2 + smooth(6.2, 11.5, cycle) * 2.6;
+  } else if (anyWasd()) {
+    camera.getWorldDirection(_fwd); _fwd.y = 0; if (_fwd.lengthSq() < 1e-4) _fwd.set(0, 0, -1); else _fwd.normalize();
+    _right.crossVectors(_fwd, _up).normalize();
+    const mv = 13.5 * dt;
+    if (keys.KeyW) { wispTarget.x += _fwd.x * mv; wispTarget.z += _fwd.z * mv; }
+    if (keys.KeyS) { wispTarget.x -= _fwd.x * mv; wispTarget.z -= _fwd.z * mv; }
+    if (keys.KeyD) { wispTarget.x += _right.x * mv; wispTarget.z += _right.z * mv; }
+    if (keys.KeyA) { wispTarget.x -= _right.x * mv; wispTarget.z -= _right.z * mv; }
+    wispTarget.x = clamp(wispTarget.x, -32, 32); wispTarget.z = clamp(wispTarget.z, -32, 32);
+    wispTarget.y = terrainH(wispTarget.x, wispTarget.z) + 1.08;
+  } else if (!pointerActive) {
+    const [dx, dz] = demoWispXZ(t * 0.72);
+    wispTarget.set(dx * 0.78, terrainH(dx * 0.78, dz * 0.78) + 1.10 + Math.sin(t * 2.4) * 0.14, dz * 0.78);
+  }
+
+  const steerK = autoDemo ? 6.8 : 9.5;
+  wispVel.x = lerp(wispVel.x, (wispTarget.x - wispPos.x) * steerK, Math.min(1, dt * 7.2));
+  wispVel.z = lerp(wispVel.z, (wispTarget.z - wispPos.z) * steerK, Math.min(1, dt * 7.2));
+  const hSpd = Math.hypot(wispVel.x, wispVel.z), maxSpd = pointerDown ? 22.0 : 17.5;
+  if (hSpd > maxSpd) { wispVel.x *= maxSpd / hSpd; wispVel.z *= maxSpd / hSpd; }
+  wispPos.x = clamp(wispPos.x + wispVel.x * dt, -34, 34); wispPos.z = clamp(wispPos.z + wispVel.z * dt, -34, 34);
+  wispPos.y = lerp(wispPos.y, terrainH(wispPos.x, wispPos.z) + 1.05 + Math.sin(t * 3.1) * 0.12 + clamp(hSpd * 0.018, 0, 0.32), Math.min(1, dt * 11.0));
+
+  for (let i = 0; i < dandelionSites.length; i++) {
+    const ds = dandelionSites[i];
+    if (ds.cd > 0) { ds.cd -= dt; continue; }
+    if ((ds.x - wispPos.x) ** 2 + (ds.z - wispPos.z) ** 2 < 9.5 && hSpd > 1.8) { spawnSeedBurst(ds.x, ds.y, ds.z, 10); ds.cd = 4.0; }
+  }
+
+  wispGroup.position.copy(wispPos);
+  ringOuter.rotation.y += dt * (1.2 + hSpd * 0.18);
+  ringOuter.rotation.x = Math.sin(t * 1.4) * 0.42 + clamp(wispVel.z * 0.04, -0.5, 0.5);
+  ringInner.rotation.z -= dt * (1.8 + hSpd * 0.25); ringInner.rotation.y += dt * 0.9;
+  ringFin.rotation.y -= dt * 0.75; ringFin.rotation.z = clamp(-wispVel.x * 0.045, -0.55, 0.55);
+  auraMesh.lookAt(camera.position);
+  auraMat.uniforms.uAlpha.value = lerp(0.22, 0.50, cur.firefly) + pulseBoost * 0.28;
+  auraMesh.scale.setScalar(1.0 + clamp(hSpd * 0.02, 0, 0.28) + pulseBoost * 0.48);
+  pulseBoost = Math.max(0, pulseBoost - dt * 1.6); wispCoreMat.uniforms.uBoost.value = pulseBoost;
+
+  for (let i = RIBBON_N - 1; i > 0; i--) ribbonPts[i].lerp(ribbonPts[i - 1], 0.74);
+  ribbonPts[0].copy(wispPos);
+  for (let i = 0; i < RIBBON_N; i++) {
+    const f = i / (RIBBON_N - 1), pt = ribbonPts[i];
+    if (i < RIBBON_N - 1) _rDir.subVectors(pt, ribbonPts[i + 1]); else _rDir.subVectors(ribbonPts[i - 1], pt);
+    if (_rDir.lengthSq() < 1e-5) _rDir.set(1, 0, 0); else _rDir.normalize();
+    _rSide.crossVectors(_rDir, _up); if (_rSide.lengthSq() < 1e-4) _rSide.set(0, 0, 1); else _rSide.normalize();
+    const hw = (0.045 + (1 - f) * 0.24) * (1 - f * 0.55), k = i * 6;
+    ribbonPos[k] = pt.x + _rSide.x * hw; ribbonPos[k + 1] = pt.y + _rSide.y * hw; ribbonPos[k + 2] = pt.z + _rSide.z * hw;
+    ribbonPos[k + 3] = pt.x - _rSide.x * hw; ribbonPos[k + 4] = pt.y - _rSide.y * hw; ribbonPos[k + 5] = pt.z - _rSide.z * hw;
+  }
+  ribbonGeo.attributes.position.needsUpdate = true;
+  ribbonMat.uniforms.uGain.value = lerp(0.28, 0.56, clamp(hSpd / 16, 0, 1)) * (1.0 + cur.firefly * 0.35);
+
+  curActiveBlend = lerp(curActiveBlend, (pointerActive && !autoDemo) ? 1.0 : 0.0, Math.min(1, dt * 8.0));
+  curSpeed = cursorWorld.distanceTo(cursorPrev) / Math.max(dt, 0.004);
+  commonUniforms.uCursorActive.value = curActiveBlend;
+  curRingMesh.position.set(cursorWorld.x, cursorWorld.y + 0.14, cursorWorld.z);
+  curRingMesh.scale.setScalar(1.0 + Math.sin(t * 5.0) * 0.08 + clamp(curSpeed * 0.03, 0, 0.4));
+  curRingMesh.material.uniforms.uAlpha.value = curActiveBlend * 0.34;
+
+  const ck = snapCam ? 1.0 : Math.min(1, dt * 4.2);
+  camAz = lerp(camAz, targetAz, ck); camEl = lerp(camEl, targetEl, ck); camDist = lerp(camDist, targetDist, ck);
+  const asp = camera.aspect, portBoost = asp < 0.9 ? 1.24 + (0.9 - asp) * 0.42 : 1.0;
+
+  if (camMode === 1) {
+    const back = 9.0 * portBoost;
+    _rDir.set(wispVel.x, 0, wispVel.z); if (_rDir.lengthSq() < 0.4) _rDir.set(Math.sin(camAz), 0, Math.cos(camAz)); else _rDir.normalize();
+    _camGoal.set(wispPos.x - _rDir.x * back, terrainH(wispPos.x - _rDir.x * back, wispPos.z - _rDir.z * back) + 3.1, wispPos.z - _rDir.z * back);
+    _lookGoal.set(wispPos.x + _rDir.x * 6.5, wispPos.y + 0.45, wispPos.z + _rDir.z * 6.5);
+  } else if (camMode === 2) {
+    const r = 10.2 * portBoost;
+    _lookGoal.set(wispPos.x * 0.65, wispPos.y + 0.35, wispPos.z * 0.65 - 2.0);
+    const gx = _lookGoal.x + Math.sin(camAz) * r, gz = _lookGoal.z + Math.cos(camAz) * r;
+    _camGoal.set(gx, terrainH(gx, gz) + 1.85, gz);
+  } else {
+    _lookGoal.set(wispPos.x * 0.42, terrainH(wispPos.x * 0.42, wispPos.z * 0.42 - 2.5) + 1.95, wispPos.z * 0.42 - 2.5);
+    const r = camDist * portBoost;
+    const gx = _lookGoal.x + Math.sin(camAz) * Math.cos(camEl) * r, gz = _lookGoal.z + Math.cos(camAz) * Math.cos(camEl) * r;
+    _camGoal.set(gx, Math.max(terrainH(gx, gz) + 1.85, _lookGoal.y + Math.sin(camEl) * r * 0.68 + 1.15), gz);
+  }
+  camera.position.lerp(_camGoal, snapCam ? 1.0 : Math.min(1, dt * 4.0));
+  camLook.lerp(_lookGoal, snapCam ? 1.0 : Math.min(1, dt * 3.8));
+  snapCam = false;
+  camera.lookAt(camLook);
+  skyMesh.position.copy(camera.position);
+
+  if (pulseAge < 2.0) pulseAge += dt;
+  gradePass.uniforms.uPulse.value = pulseAge < 0.7 ? Math.sin((pulseAge / 0.7) * PI) * 0.55 : 0.0;
+}
+
+// ---------------- Resize & Render Loop ----------------
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  PR = Math.min(devicePixelRatio || 1, MAX_PR);
+  camera.aspect = w / h; camera.fov = camera.aspect < 0.85 ? 54 : 45; camera.updateProjectionMatrix();
+  renderer.setPixelRatio(PR); renderer.setSize(w, h);
+  composer.setPixelRatio(PR); composer.setSize(w, h);
+  bloomPass.setSize(w, h); partMat.uniforms.uPR.value = PR; hudDirty = true;
+}
+resize();
+addEventListener('resize', resize);
+
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), raw = Math.min((now - lastNow) * 0.001, 0.05); lastNow = now;
+  const dt = Math.max(0.001, raw); wallTime += dt; simTime += dt;
+
+  updateMood(dt);
+  updateWispAndCamera(dt, simTime);
+  stepTrailSim(dt);
+  updateParticles(dt, simTime);
+  updateShockRing();
+
+  commonUniforms.uTime.value = simTime;
+  commonUniforms.uFogDensity.value = cur.fogDensity;
+  commonUniforms.uWispStr.value = cur.wispStr;
+  commonUniforms.uDew.value = cur.dew;
+  commonUniforms.uFirefly.value = cur.firefly;
+  skyUniforms.uTime.value = simTime; skyUniforms.uStars.value = cur.stars; skyUniforms.uMoon.value = cur.moon; skyUniforms.uCloudBright.value = cur.cloudBright;
+  wispCoreMat.uniforms.uTime.value = simTime; ribbonMat.uniforms.uTime.value = simTime;
+  partMat.uniforms.uTime.value = simTime; partMat.uniforms.uFirefly.value = cur.firefly;
+  treeUniforms.uLeafLit.value.copy(cur.grassTip).lerp(cur.grassMid, 0.35);
+  treeUniforms.uLeafShd.value.copy(cur.grassBase);
+
+  updateAudio(wallTime, wispVel.length(), curSpeed);
+  composer.render();
+  drawHUD(now, firstFrame);
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (firstFrame) { firstFrame = false; window.__ready = true; }
+  fpsAcc += raw;
+  if (++fpsCount >= 120) { if (fpsAcc / fpsCount > 1 / 42 && PR > 1.0) { PR = Math.max(1.0, PR - 0.25); resize(); } fpsAcc = fpsCount = 0; }
+});
+</script>
+</body>
+</html>
