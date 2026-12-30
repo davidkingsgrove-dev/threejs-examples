@@ -1,0 +1,1717 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Neural Abyss</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#03070e;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// ---------- Seeded PRNG & Math ----------
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 7741;
+let rngS = seedVal | 0;
+const rand = () => {
+  rngS = (rngS + 0x6D2B79F5) | 0;
+  let t = Math.imul(rngS ^ (rngS >>> 15), 1 | rngS);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const gauss = () => Math.sqrt(-2 * Math.log(Math.max(rand(), 1e-6))) * Math.cos(rand() * Math.PI * 2);
+const PI = Math.PI, TAU = PI * 2;
+const min = Math.min, max = Math.max, sin = Math.sin, cos = Math.cos, abs = Math.abs, sqrt = Math.sqrt, tanh = Math.tanh;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const wrapAng = a => { while (a > PI) a -= TAU; while (a < -PI) a += TAU; return a; };
+
+// ---------- Tank Geometry ----------
+const TW = 9.0, TH = 4.6, TD = 5.2;
+const HW = TW * 0.5, HD = TD * 0.5;
+const WY = 4.18;
+const WAVE_W = 192, WAVE_H = 112;
+
+function sandHeight(x, z) {
+  const nx = x / HW, nz = z / HD;
+  const dune1 = 0.13 * sin(x * 0.72 + z * 0.42 + 0.5);
+  const dune2 = 0.07 * cos(x * 1.35 - z * 1.12);
+  const ripple = 0.022 * sin(x * 4.2 + sin(z * 1.7) * 0.85);
+  const backSlope = 0.34 * smooth(-0.1, 1.0, -nz) * (0.65 + 0.35 * cos(nx * 2.1));
+  const mounds = 0.26 * Math.exp(-((x + 2.8) ** 2 + (z + 1.35) ** 2) * 0.24)
+               + 0.22 * Math.exp(-((x - 2.85) ** 2 + (z + 1.2) ** 2) * 0.26);
+  return 0.24 + dune1 + dune2 + ripple + backSlope + mounds;
+}
+
+// ---------- Renderer & WebGL2 RT Probe ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+let PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+function probeRTType() {
+  for (const tp of [THREE.HalfFloatType, THREE.FloatType]) {
+    if (tp === THREE.FloatType && !gl.getExtension('EXT_color_buffer_float')) continue;
+    if (tp === THREE.HalfFloatType && !gl.getExtension('EXT_color_buffer_half_float') && !gl.getExtension('EXT_color_buffer_float')) continue;
+    const rt = new THREE.WebGLRenderTarget(4, 4, { type: tp, format: THREE.RGBAFormat, depthBuffer: false, stencilBuffer: false });
+    renderer.setRenderTarget(rt);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    renderer.setRenderTarget(null);
+    rt.dispose();
+    if (ok) return tp;
+  }
+  return THREE.UnsignedByteType;
+}
+const WAVE_TYPE = probeRTType();
+
+// ---------- GPU 2D Wave-Equation Ping-Pong FBO ----------
+const waveOpts = {
+  type: WAVE_TYPE, format: THREE.RGBAFormat,
+  minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+  wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
+  depthBuffer: false, stencilBuffer: false
+};
+let waveA = new THREE.WebGLRenderTarget(WAVE_W, WAVE_H, waveOpts);
+let waveB = new THREE.WebGLRenderTarget(WAVE_W, WAVE_H, waveOpts);
+const waveScene = new THREE.Scene();
+const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const MAX_DROPS = 6;
+const dropUniforms = Array.from({ length: MAX_DROPS }, () => new THREE.Vector4());
+let dropQueue = [];
+function addRipple(wx, wz, strength = 0.24, radius = 0.042) {
+  if (dropQueue.length < MAX_DROPS) {
+    dropQueue.push([clamp((wx + HW) / TW, 0.02, 0.98), clamp((wz + HD) / TD, 0.02, 0.98), radius, strength]);
+  }
+}
+
+const waveMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uPrev: { value: null },
+    uTexel: { value: new THREE.Vector2(1 / WAVE_W, 1 / WAVE_H) },
+    uDrops: { value: dropUniforms },
+    uDropCount: { value: 0 },
+    uTime: { value: 0 },
+    uReset: { value: 1 }
+  },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uPrev;
+    uniform vec2 uTexel;
+    uniform vec4 uDrops[${MAX_DROPS}];
+    uniform int uDropCount;
+    uniform float uTime, uReset;
+    void main(){
+      if(uReset>0.5){gl_FragColor=vec4(0.,0.,0.,1.);return;}
+      vec2 s=texture2D(uPrev,vUv).rg;
+      float h=s.r,hp=s.g;
+      float hL=texture2D(uPrev,vec2(max(vUv.x-uTexel.x,0.),vUv.y)).r;
+      float hR=texture2D(uPrev,vec2(min(vUv.x+uTexel.x,1.),vUv.y)).r;
+      float hD=texture2D(uPrev,vec2(vUv.x,max(vUv.y-uTexel.y,0.))).r;
+      float hU=texture2D(uPrev,vec2(vUv.x,min(vUv.y+uTexel.y,1.))).r;
+      float hn=(2.*h-hp+0.215*(hL+hR+hD+hU-4.*h))*0.9885;
+      vec2 fPos=vec2(0.11,0.22);
+      float fd=length((vUv-fPos)*vec2(1.73,1.));
+      hn+=exp(-fd*fd*95.)*sin(uTime*5.2)*0.0052;
+      for(int i=0;i<${MAX_DROPS};i++){
+        if(i>=uDropCount)break;
+        vec4 d=uDrops[i];
+        vec2 dv=(vUv-d.xy)*vec2(1.73,1.);
+        float r2=dot(dv,dv)/(d.z*d.z);
+        if(r2<6.)hn+=d.w*exp(-r2*1.45);
+      }
+      hn=clamp(hn,-1.25,1.25);
+      gl_FragColor=vec4(hn,h,(hR-hL)*0.5,(hU-hD)*0.5);
+    }
+  `
+});
+waveScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), waveMat));
+
+function clearWaves() {
+  waveMat.uniforms.uReset.value = 1;
+  waveMat.uniforms.uPrev.value = waveA.texture;
+  renderer.setRenderTarget(waveB); renderer.render(waveScene, orthoCam);
+  waveMat.uniforms.uPrev.value = waveB.texture;
+  renderer.setRenderTarget(waveA); renderer.render(waveScene, orthoCam);
+  renderer.setRenderTarget(null);
+  waveMat.uniforms.uReset.value = 0;
+}
+function stepWaves(t) {
+  const n = min(dropQueue.length, MAX_DROPS);
+  for (let i = 0; i < n; i++) dropUniforms[i].set(...dropQueue[i]);
+  waveMat.uniforms.uDropCount.value = n;
+  dropQueue.length = 0;
+  waveMat.uniforms.uTime.value = t;
+  waveMat.uniforms.uPrev.value = waveA.texture;
+  renderer.setRenderTarget(waveB); renderer.render(waveScene, orthoCam);
+  renderer.setRenderTarget(null);
+  const tmp = waveA; waveA = waveB; waveB = tmp;
+}
+
+// ---------- Shared Optical Caustics GLSL ----------
+const CAUSTIC_GLSL = `
+  uniform sampler2D uWave;
+  uniform float uTime;
+  float causticPattern(vec2 uv, float depth, float t){
+    vec2 p=uv*vec2(9.0,5.2);
+    float d=max(depth,0.2);
+    vec2 wUv=clamp(uv+vec2(0.014,-0.020)*d,0.01,0.99);
+    vec2 tx=vec2(1./192.,1./112.);
+    float hc=texture2D(uWave,wUv).r;
+    float hL=texture2D(uWave,wUv-vec2(tx.x,0.)).r;
+    float hR=texture2D(uWave,wUv+vec2(tx.x,0.)).r;
+    float hD=texture2D(uWave,wUv-vec2(0.,tx.y)).r;
+    float hU=texture2D(uWave,wUv+vec2(0.,tx.y)).r;
+    float curv=-(hL+hR+hD+hU-4.*hc);
+    float waveFocus=clamp(curv*(11.5+d*4.5),-0.35,2.6);
+    // Razor-crisp multi-harmonic refracted caustic filaments
+    vec2 q=p*1.65+vec2(hR-hL,hU-hD)*8.5;
+    float a=sin(q.x*1.85+t*1.25+sin(q.y*1.65-t*0.95));
+    float b=sin(q.y*2.05-t*1.12+cos(q.x*1.55+t*0.85));
+    float c=sin((q.x+q.y)*1.45+t*0.88+sin((q.x-q.y)*1.32-t*1.08));
+    float n1=pow(clamp(1.-abs(a+b)*0.62,0.,1.),5.5);
+    float n2=pow(clamp(1.-abs(b-c)*0.64,0.,1.),6.0);
+    float web=(n1*0.75+n2*0.62)*(0.58+0.42*smoothstep(0.,3.6,d));
+    vec2 edge=smoothstep(vec2(0.),vec2(0.055),uv)*smoothstep(vec2(1.),vec2(0.945),uv);
+    return max(0.,(web+max(0.,waveFocus)*0.95+max(0.,waveFocus)*web*1.45))*edge.x*edge.y;
+  }
+  vec3 causticRGB(vec3 wp, float t){
+    vec2 uv=vec2((wp.x+4.5)/9.0,(wp.z+2.6)/5.2);
+    float depth=max(0.05,4.18-wp.y);
+    float cR=causticPattern(uv+vec2(0.0052,0.0022),depth,t);
+    float cG=causticPattern(uv,depth,t);
+    float cB=causticPattern(uv-vec2(0.0052,0.0026),depth,t);
+    float spot=exp(-dot(wp.xz*vec2(0.17,0.27),wp.xz*vec2(0.17,0.27)));
+    return vec3(cR*0.68,cG*1.08,cB*1.22)*(0.45+0.88*spot);
+  }
+`;
+
+// ---------- Scene, Camera, Post-Processing ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#040912');
+
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 80);
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.30, 0.14, 1.02);
+composer.addPass(bloomPass);
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uPulse: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    precision highp float; varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uTime, uPulse;
+    void main(){
+      vec3 c=texture2D(tDiffuse,vUv).rgb;
+      vec2 p=vUv*2.-1.;
+      float vig=1.-dot(p*vec2(0.40,0.48),p*vec2(0.40,0.48));
+      c*=clamp(vig+0.18,0.36,1.03);
+      if(uPulse>0.001){
+        float r=length(p*vec2(1.4,1.));
+        float wave=exp(-abs(r-(1.-uPulse)*1.55)*11.)*uPulse;
+        c+=vec3(0.42,0.16,0.78)*wave*0.24;
+      }
+      float n=fract(sin(dot(gl_FragCoord.xy+uTime*19.,vec2(12.9898,78.233)))*43758.5453)-0.5;
+      float l=dot(c,vec3(0.299,0.587,0.114));
+      c+=n*(0.003+0.010*sqrt(max(l,0.)));
+      gl_FragColor=vec4(max(c,0.),1.);
+    }
+  `
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+const keyLight = new THREE.DirectionalLight('#b8eeff', 1.85);
+keyLight.position.set(1.2, 9.0, 2.2);
+scene.add(keyLight);
+const fillLight = new THREE.DirectionalLight('#235478', 0.65);
+fillLight.position.set(-6.0, 3.0, -4.0);
+scene.add(fillLight);
+scene.add(new THREE.AmbientLight('#0c1e30', 0.72));
+
+// ---------- Seamless Midnight Studio Cyclorama, Honed Slate Table & Reef Lamp ----------
+const bgDome = new THREE.Mesh(
+  new THREE.SphereGeometry(42, 24, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    vertexShader: `varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `
+      precision highp float; varying vec3 vP;
+      void main(){
+        float h=clamp(vP.y*0.5+0.5,0.,1.);
+        vec3 base=vec3(0.010,0.019,0.033);
+        vec3 halo=vec3(0.018,0.042,0.068);
+        vec3 top=vec3(0.007,0.013,0.025);
+        vec3 c=mix(base,halo,smoothstep(0.32,0.54,h)*(1.-smoothstep(0.56,0.88,h)));
+        c=mix(c,top,smoothstep(0.65,0.98,h));
+        gl_FragColor=vec4(c,1.);
+      }
+    `
+  })
+);
+scene.add(bgDome);
+
+// Seamless honed slate pedestal floor (fades smoothly into cyclorama — zero horizon seam!)
+const tableMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { uTime: { value: 0 }, uWave: { value: waveA.texture } },
+  vertexShader: `varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `
+    precision highp float; varying vec3 vW; uniform float uTime; uniform sampler2D uWave;
+    void main(){
+      vec2 d=max(abs(vW.xz)-vec2(4.65,2.75),0.);
+      float outD=length(d);
+      float grain=fract(sin(dot(floor(vW.xz*54.),vec2(12.7,31.4)))*43758.5)*0.008;
+      vec3 studio=vec3(0.010,0.019,0.033);
+      vec3 base=vec3(0.014,0.022,0.034)+grain;
+      float spill=exp(-outD*0.58)*smoothstep(0.,0.22,outD+0.08);
+      float sh=0.68+0.32*sin(vW.x*2.2+uTime*1.35)*cos(vW.z*2.5-uTime*1.05);
+      vec3 col=base+vec3(0.025,0.13,0.19)*spill*sh;
+      float under=1.-smoothstep(0.,0.28,outD);
+      col*=mix(1.,0.28,under);
+      float alpha=smoothstep(14.5,3.2,length(vW.xz));
+      gl_FragColor=vec4(mix(studio,col,alpha),alpha);
+    }
+  `
+});
+const tableMesh = new THREE.Mesh(new THREE.PlaneGeometry(34, 34), tableMat);
+tableMesh.rotation.x = -PI / 2;
+tableMesh.position.y = -0.26;
+scene.add(tableMesh);
+
+const plinth = new THREE.Mesh(
+  new THREE.BoxGeometry(TW + 0.24, 0.26, TD + 0.24),
+  new THREE.MeshStandardMaterial({ color: '#0b1018', roughness: 0.42, metalness: 0.5 })
+);
+plinth.position.y = -0.13;
+scene.add(plinth);
+const plinthTrim = new THREE.Mesh(
+  new THREE.BoxGeometry(TW + 0.27, 0.026, TD + 0.27),
+  new THREE.MeshStandardMaterial({ color: '#284056', roughness: 0.28, metalness: 0.85 })
+);
+plinthTrim.position.y = -0.012;
+scene.add(plinthTrim);
+
+// Sleek floating brushed-titanium ADA-style reef LED bar
+const lampGroup = new THREE.Group();
+const lampMat = new THREE.MeshStandardMaterial({ color: '#384c62', roughness: 0.26, metalness: 0.86 });
+const lampBody = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.075, 0.34), lampMat);
+lampBody.position.set(0, 5.18, -0.1);
+lampGroup.add(lampBody);
+const lampEmit = new THREE.Mesh(
+  new THREE.PlaneGeometry(5.95, 0.22),
+  new THREE.MeshBasicMaterial({ color: new THREE.Color(1.08, 1.38, 1.56) })
+);
+lampEmit.rotation.x = PI / 2;
+lampEmit.position.set(0, 5.14, -0.1);
+lampGroup.add(lampEmit);
+const lampStrip = new THREE.Mesh(
+  new THREE.PlaneGeometry(5.9, 0.018),
+  new THREE.MeshBasicMaterial({ color: new THREE.Color(0.32, 0.82, 0.96) })
+);
+lampStrip.position.set(0, 5.18, 0.072);
+lampGroup.add(lampStrip);
+for (const sx of [-1, 1]) {
+  // Subtle L-brackets clamped to side glass rim
+  const armH = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.032, 0.05), lampMat);
+  armH.position.set(sx * 3.82, 5.18, -0.1);
+  lampGroup.add(armH);
+  const armV = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.62, 0.05), lampMat);
+  armV.position.set(sx * (HW + 0.01), 4.88, -0.1);
+  lampGroup.add(armV);
+}
+scene.add(lampGroup);
+
+// ---------- Deep Dark-Quartz Reef Sandbed + Smooth Water-Worn Basalt Stones ----------
+const sandGeo = new THREE.PlaneGeometry(TW - 0.06, TD - 0.06, 96, 58);
+sandGeo.rotateX(-PI / 2);
+{
+  const pos = sandGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) pos.setY(i, sandHeight(pos.getX(i), pos.getZ(i)));
+  sandGeo.computeVertexNormals();
+}
+function buildSandSkirt() {
+  const segX = 48, segZ = 30, hw = HW - 0.03, hd = HD - 0.03;
+  const verts = [], norms = [];
+  const pushQ = (a, b, c, d, n) => {
+    verts.push(...a, ...b, ...c, ...a, ...c, ...d);
+    for (let k = 0; k < 6; k++) norms.push(...n);
+  };
+  for (let i = 0; i < segX; i++) {
+    const x0 = lerp(-hw, hw, i / segX), x1 = lerp(-hw, hw, (i + 1) / segX);
+    pushQ([x0, 0, hd], [x1, 0, hd], [x1, sandHeight(x1, hd), hd], [x0, sandHeight(x0, hd), hd], [0, 0, 1]);
+    pushQ([x1, 0, -hd], [x0, 0, -hd], [x0, sandHeight(x0, -hd), -hd], [x1, sandHeight(x1, -hd), -hd], [0, 0, -1]);
+  }
+  for (let i = 0; i < segZ; i++) {
+    const z0 = lerp(-hd, hd, i / segZ), z1 = lerp(-hd, hd, (i + 1) / segZ);
+    pushQ([hw, 0, z1], [hw, 0, z0], [hw, sandHeight(hw, z0), z0], [hw, sandHeight(hw, z1), z1], [1, 0, 0]);
+    pushQ([-hw, 0, z0], [-hw, 0, z1], [-hw, sandHeight(-hw, z1), z1], [-hw, sandHeight(-hw, z0), z0], [-1, 0, 0]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norms, 3));
+  return g;
+}
+
+const ROCKS = [
+  { x: -2.85, z: -1.25, rx: 0.96, ry: 0.62, rz: 0.72, rot: 0.4 },
+  { x: -1.92, z: -1.58, rx: 0.56, ry: 0.42, rz: 0.48, rot: 1.3 },
+  { x: -3.45, z: -0.45, rx: 0.46, ry: 0.30, rz: 0.40, rot: 2.1 },
+  { x: 2.85, z: -1.18, rx: 1.02, ry: 0.66, rz: 0.74, rot: -0.6 },
+  { x: 1.92, z: -1.52, rx: 0.52, ry: 0.36, rz: 0.46, rot: 0.9 },
+  { x: 3.45, z: -0.32, rx: 0.44, ry: 0.28, rz: 0.38, rot: -1.5 },
+  { x: -0.10, z: -1.78, rx: 0.74, ry: 0.44, rz: 0.52, rot: 0.2 },
+  { x: 1.05, z: 1.15, rx: 0.42, ry: 0.22, rz: 0.34, rot: 1.8 },
+  { x: -1.65, z: 1.12, rx: 0.38, ry: 0.20, rz: 0.32, rot: -0.9 }
+];
+const rockPack = ROCKS.map(r => new THREE.Vector4(r.x, r.z, max(r.rx, r.rz), r.ry));
+
+const sandMat = new THREE.ShaderMaterial({
+  uniforms: { uWave: { value: waveA.texture }, uTime: { value: 0 }, uRocks: { value: rockPack } },
+  vertexShader: `varying vec3 vW,vN;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;vN=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `
+    precision highp float; varying vec3 vW,vN; uniform vec4 uRocks[${ROCKS.length}];
+    ${CAUSTIC_GLSL}
+    float hash2(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    void main(){
+      vec3 N=normalize(vN);
+      vec3 L=normalize(vec3(0.18,1.,0.24));
+      float ndl=max(dot(N,L),0.);
+      float g1=hash2(floor(vW.xz*68.));
+      float g2=sin(vW.x*5.6+sin(vW.z*2.6))*0.5+0.5;
+      // Rich deep volcanic-quartz reef sand so aquamarine/gold caustics & glowing fauna pop!
+      vec3 sandBase=mix(vec3(0.085,0.125,0.165),vec3(0.165,0.225,0.265),g2*0.58+g1*0.24);
+      float ao=1.;
+      for(int i=0;i<${ROCKS.length};i++){
+        vec4 rk=uRocks[i];
+        float d=length(vW.xz-rk.xy)/(rk.z*1.40);
+        ao*=smoothstep(0.42,1.28,d)*0.72+0.28;
+      }
+      float wallAO=smoothstep(4.55,3.75,abs(vW.x))*smoothstep(2.65,1.95,abs(vW.z));
+      ao*=(0.56+0.44*wallAO);
+      vec3 caust=causticRGB(vW,uTime)*smoothstep(0.12,0.85,N.y);
+      vec3 col=sandBase*(0.30+0.78*ndl)*ao;
+      col+=caust*vec3(0.42,0.86,0.92)*ao*0.86;
+      float depth=clamp((4.18-vW.y)/4.5,0.,1.);
+      col=mix(col,col*vec3(0.76,0.96,1.08),depth*0.42);
+      gl_FragColor=vec4(col,1.);
+    }
+  `
+});
+scene.add(new THREE.Mesh(sandGeo, sandMat));
+scene.add(new THREE.Mesh(buildSandSkirt(), new THREE.MeshStandardMaterial({ color: '#0d1822', roughness: 0.95, metalness: 0.04 })));
+
+// Smoothly indexed water-worn basalt river stones with wet specular sheen & live caustics
+const rockMat = new THREE.ShaderMaterial({
+  uniforms: { uWave: { value: waveA.texture }, uTime: { value: 0 } },
+  vertexShader: `varying vec3 vW,vN;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;vN=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `
+    precision highp float; varying vec3 vW,vN;
+    ${CAUSTIC_GLSL}
+    void main(){
+      vec3 N=normalize(vN);
+      vec3 V=normalize(cameraPosition-vW);
+      vec3 L=normalize(vec3(0.20,1.,0.25));
+      float ndl=max(dot(N,L),0.);
+      float spec=pow(max(dot(N,normalize(L+V)),0.),28.)*0.26;
+      float strata=sin(vW.y*16.+sin(vW.x*4.2+vW.z*3.6)*1.3)*0.5+0.5;
+      vec3 base=mix(vec3(0.035,0.055,0.078),vec3(0.088,0.125,0.155),strata);
+      float moss=smoothstep(0.50,0.92,N.y)*smoothstep(0.28,0.92,sin(vW.x*3.4)*cos(vW.z*2.8)*0.5+0.62);
+      base=mix(base,vec3(0.04,0.19,0.16),moss*0.52);
+      vec3 caust=causticRGB(vW,uTime)*smoothstep(0.18,0.9,N.y);
+      vec3 col=base*(0.28+0.88*ndl)+vec3(0.32,0.68,0.78)*spec+caust*vec3(0.30,0.66,0.74)*0.62;
+      gl_FragColor=vec4(col,1.);
+    }
+  `
+});
+for (const r of ROCKS) {
+  // Indexed SphereGeometry gives silky smooth normals (zero low-poly flat facets!)
+  const g = new THREE.SphereGeometry(1, 24, 18);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    let vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
+    const n = 1 + 0.13 * sin(vx * 2.8 + r.rot) * cos(vz * 2.6 - r.rot) + 0.08 * cos(vy * 3.5 + vx * 2.1);
+    if (vy < 0) vy *= 0.62;
+    p.setXYZ(i, vx * r.rx * n, vy * r.ry * n, vz * r.rz * n);
+  }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, rockMat);
+  m.position.set(r.x, sandHeight(r.x, r.z) + r.ry * 0.34, r.z);
+  m.rotation.y = r.rot;
+  scene.add(m);
+}
+
+// Translucent Backlit Sea-Kelp (framed along left/right/back rock clusters leaving central lagoon open!)
+const KELP_COUNT = 32;
+const kelpBaseGeo = new THREE.PlaneGeometry(0.20, 1.0, 2, 16);
+kelpBaseGeo.translate(0, 0.5, 0);
+{
+  const p = kelpBaseGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i), x = p.getX(i);
+    const taper = sin(y * PI * 0.90 + 0.10) * (1 - 0.62 * y * y);
+    const ruffle = 1 + 0.25 * sin(y * 22.0);
+    p.setX(i, x * taper * ruffle);
+  }
+  kelpBaseGeo.computeVertexNormals();
+}
+const kelpMat = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide, transparent: true,
+  uniforms: { uTime: { value: 0 }, uWave: { value: waveA.texture } },
+  vertexShader: `
+    attribute vec4 aInfo; uniform float uTime;
+    varying vec2 vUv; varying float vHue; varying vec3 vW,vN;
+    void main(){
+      vUv=uv; vHue=aInfo.z;
+      vec3 p=position;
+      float h=aInfo.x,ph=aInfo.y,vy=p.y;
+      p.y*=h;
+      float flex=vy*vy;
+      p.x+=sin(uTime*1.35+ph+vy*3.6)*0.24*flex*aInfo.w;
+      p.z+=cos(uTime*1.08+ph*1.3+vy*2.9)*0.18*flex*aInfo.w;
+      vec4 w=modelMatrix*instanceMatrix*vec4(p,1.);
+      vW=w.xyz; vN=normalize(mat3(modelMatrix*instanceMatrix)*normal);
+      gl_Position=projectionMatrix*viewMatrix*w;
+    }
+  `,
+  fragmentShader: `
+    precision highp float; varying vec2 vUv; varying float vHue; varying vec3 vW,vN;
+    ${CAUSTIC_GLSL}
+    void main(){
+      float vy=vUv.y;
+      float midrib=exp(-pow((vUv.x-0.5)*7.5,2.))*0.35;
+      vec3 cBot=mix(vec3(0.015,0.085,0.080),vec3(0.02,0.10,0.13),vHue);
+      vec3 cTop=mix(vec3(0.055,0.38,0.30),vec3(0.075,0.44,0.48),vHue);
+      vec3 col=mix(cBot,cTop,smoothstep(0.,1.,vy));
+      vec3 N=normalize(vN); if(!gl_FrontFacing)N=-N;
+      vec3 V=normalize(cameraPosition-vW);
+      float sss=0.45+0.55*pow(1.-abs(dot(N,V)),1.6);
+      vec3 caust=causticRGB(vW,uTime)*(0.25+0.75*vy);
+      col=col*(0.65+0.55*sss)+col*midrib+caust*vec3(0.14,0.44,0.40)*0.34;
+      col+=vec3(0.04,0.42,0.46)*pow(vy,4.5)*(0.25+0.20*sin(uTime*1.9+vW.x*2.));
+      gl_FragColor=vec4(col,0.92);
+    }
+  `
+});
+const kelpMesh = new THREE.InstancedMesh(kelpBaseGeo, kelpMat, KELP_COUNT);
+const kelpInfo = new Float32Array(KELP_COUNT * 4);
+const dummy = new THREE.Object3D();
+const kelpAnchors = [
+  [-3.6, -1.55], [-3.2, -1.85], [-2.5, -1.85], [-3.8, -0.85], [-3.7, -0.15],
+  [2.5, -1.85], [3.2, -1.80], [3.65, -1.35], [3.8, -0.65], [3.7, 0.10],
+  [-0.55, -2.05], [0.35, -2.05]
+];
+for (let i = 0; i < KELP_COUNT; i++) {
+  const anc = kelpAnchors[i % kelpAnchors.length];
+  const kx = clamp(anc[0] + (rand() - 0.5) * 0.72, -HW + 0.3, HW - 0.3);
+  const kz = clamp(anc[1] + (rand() - 0.5) * 0.58, -HD + 0.3, HD - 0.55);
+  dummy.position.set(kx, sandHeight(kx, kz) - 0.06, kz);
+  dummy.rotation.set(0, rand() * TAU, (rand() - 0.5) * 0.16);
+  const sc = 0.75 + rand() * 0.45;
+  dummy.scale.set(sc, 1, sc);
+  dummy.updateMatrix();
+  kelpMesh.setMatrixAt(i, dummy.matrix);
+  kelpInfo[i * 4 + 0] = 1.25 + rand() * 1.85;
+  kelpInfo[i * 4 + 1] = rand() * TAU;
+  kelpInfo[i * 4 + 2] = rand();
+  kelpInfo[i * 4 + 3] = 0.65 + rand() * 0.65;
+}
+kelpBaseGeo.setAttribute('aInfo', new THREE.InstancedBufferAttribute(kelpInfo, 4));
+scene.add(kelpMesh);
+
+// Bioluminescent Sea-Anemone Coral Polyps on stones
+const CORAL_COUNT = 54;
+const coralGeo = new THREE.CapsuleGeometry(0.026, 0.13, 4, 6);
+coralGeo.translate(0, 0.075, 0);
+const coralMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `
+    attribute vec3 aCol; attribute float aPh; uniform float uTime;
+    varying vec3 vCol; varying float vH;
+    void main(){
+      vec3 p=position; vH=clamp(p.y/0.20,0.,1.);
+      p.x+=sin(uTime*2.1+aPh)*0.032*vH;
+      p.z+=cos(uTime*1.8+aPh)*0.032*vH;
+      vCol=aCol;
+      gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(p,1.);
+    }
+  `,
+  fragmentShader: `precision highp float;varying vec3 vCol;varying float vH;void main(){gl_FragColor=vec4(mix(vCol*0.22,vCol*1.28,pow(vH,1.9)),1.);}`
+});
+const coralMesh = new THREE.InstancedMesh(coralGeo, coralMat, CORAL_COUNT);
+const coralCols = new Float32Array(CORAL_COUNT * 3), coralPhs = new Float32Array(CORAL_COUNT);
+const coralSites = [
+  { x: -2.80, z: -1.12, col: [1.0, 0.28, 0.52] },
+  { x: 2.82, z: -1.05, col: [0.10, 0.90, 0.88] },
+  { x: -0.10, z: -1.68, col: [1.0, 0.62, 0.18] }
+];
+for (let i = 0; i < CORAL_COUNT; i++) {
+  const s = coralSites[i % coralSites.length];
+  const ang = rand() * TAU, rad = rand() * 0.44;
+  const cx = s.x + cos(ang) * rad, cz = s.z + sin(ang) * rad;
+  dummy.position.set(cx, sandHeight(cx, cz) + 0.24 + (1 - rad / 0.48) * 0.32, cz);
+  dummy.rotation.set((rand() - 0.5) * 0.6, rand() * TAU, (rand() - 0.5) * 0.6);
+  dummy.scale.setScalar(0.75 + rand() * 0.78);
+  dummy.updateMatrix();
+  coralMesh.setMatrixAt(i, dummy.matrix);
+  coralCols.set(s.col, i * 3);
+  coralPhs[i] = rand() * TAU;
+}
+coralGeo.setAttribute('aCol', new THREE.InstancedBufferAttribute(coralCols, 3));
+coralGeo.setAttribute('aPh', new THREE.InstancedBufferAttribute(coralPhs, 1));
+scene.add(coralMesh);
+
+// ---------- Interactive GPU Wave Water Surface ----------
+const waterGeo = new THREE.PlaneGeometry(TW - 0.04, TD - 0.04, 124, 72);
+waterGeo.rotateX(-PI / 2);
+const waterMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  uniforms: { uWave: { value: waveA.texture }, uTime: { value: 0 } },
+  vertexShader: `
+    uniform sampler2D uWave; varying vec2 vUv; varying vec3 vW,vN;
+    void main(){
+      vUv=uv; vec2 tx=vec2(1./192.,1./112.);
+      float h=texture2D(uWave,uv).r;
+      float hL=texture2D(uWave,uv-vec2(tx.x,0.)).r,hR=texture2D(uWave,uv+vec2(tx.x,0.)).r;
+      float hD=texture2D(uWave,uv-vec2(0.,tx.y)).r,hU=texture2D(uWave,uv+vec2(0.,tx.y)).r;
+      vec3 p=position; p.y+=h*0.24;
+      vN=normalize(vec3((hL-hR)*4.6,1.,(hD-hU)*4.6));
+      vec4 w=modelMatrix*vec4(p,1.); vW=w.xyz;
+      gl_Position=projectionMatrix*viewMatrix*w;
+    }
+  `,
+  fragmentShader: `
+    precision highp float; varying vec2 vUv; varying vec3 vW,vN; uniform float uTime;
+    void main(){
+      vec3 N=normalize(vN); if(!gl_FrontFacing)N=-N;
+      vec3 V=normalize(cameraPosition-vW);
+      float fres=pow(1.-clamp(abs(dot(N,V)),0.,1.),3.4);
+      vec3 R=reflect(-V,N);
+      float tLamp=(5.14-vW.y)/max(R.y,0.05);
+      vec2 lp=vW.xz+R.xz*clamp(tLamp,0.,24.);
+      float spec=smoothstep(3.15,2.55,abs(lp.x))*exp(-pow((lp.y+0.10)*4.2,2.))*smoothstep(0.05,0.3,R.y)*1.15;
+      float glint=pow(max(dot(N,normalize(normalize(vec3(0.2,1.,0.25))+V)),0.),82.)*1.05;
+      float men=max(smoothstep(0.022,0.,min(vUv.x,1.-vUv.x)),smoothstep(0.032,0.,min(vUv.y,1.-vUv.y)));
+      vec3 col=vec3(0.05,0.28,0.40)+vec3(0.45,0.88,1.)*(fres*0.52+spec*0.80+glint)+vec3(0.36,0.86,0.96)*men*0.62;
+      float alpha=clamp(0.12+fres*0.46+spec*0.44+glint*0.52+men*0.42,0.10,0.84);
+      gl_FragColor=vec4(col,alpha);
+    }
+  `
+});
+const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+waterMesh.position.y = WY; waterMesh.renderOrder = 3;
+scene.add(waterMesh);
+
+// ---------- Volumetric Underwater Tyndall Light Shafts ----------
+const shaftMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    precision highp float; varying vec2 vUv; uniform float uTime;
+    void main(){
+      float beam=(sin(vUv.x*14.+uTime*0.55)*0.5+0.5)*(sin(vUv.x*24.-uTime*0.38)*0.5+0.5);
+      float xf=smoothstep(0.,0.25,vUv.x)*smoothstep(1.,0.75,vUv.x);
+      float yf=smoothstep(0.,0.52,vUv.y)*smoothstep(1.,0.74,vUv.y);
+      float a=beam*xf*yf*0.075;
+      gl_FragColor=vec4(vec3(0.24,0.78,0.94)*a,a);
+    }
+  `
+});
+for (let i = 0; i < 4; i++) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 3.85), shaftMat);
+  m.position.set(-1.45 + i * 1.0, 2.25, -0.75 + (i % 2) * 0.85);
+  m.rotation.set(0, (i - 1.5) * 0.22, -0.13);
+  m.renderOrder = 1;
+  scene.add(m);
+}
+
+// ---------- Rimless Low-Iron Optical Glass Tank ----------
+const glassBoxGeo = new THREE.BoxGeometry(TW, TH, TD);
+const glassMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.FrontSide,
+  vertexShader: `varying vec3 vW,vN,vL;void main(){vL=position;vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;vN=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `
+    precision highp float; varying vec3 vW,vN,vL;
+    void main(){
+      if(abs(vN.y)>0.5)discard;
+      vec3 V=normalize(cameraPosition-vW);
+      float fres=pow(1.-abs(dot(normalize(vN),V)),4.5);
+      float ex=abs(vL.x)/4.5,ey=(vL.y+2.3)/4.6,ez=abs(vL.z)/2.6;
+      float corner=smoothstep(0.974,1.,ex)*smoothstep(0.958,1.,ez);
+      float topRim=smoothstep(0.982,1.,ey),botRim=smoothstep(0.020,0.,ey);
+      float wl=exp(-abs(vW.y-4.18)*36.)*0.40;
+      float rim=max(max(corner,topRim),max(botRim*0.7,wl));
+      vec3 col=vec3(0.24,0.78,0.86)*rim+vec3(0.38,0.76,0.92)*fres*0.42;
+      float alpha=clamp(step(vW.y,4.18)*0.028+fres*0.14+rim*0.40,0.,0.58);
+      gl_FragColor=vec4(col,alpha);
+    }
+  `
+});
+const glassBox = new THREE.Mesh(glassBoxGeo, glassMat);
+glassBox.position.y = TH * 0.5; glassBox.renderOrder = 6;
+scene.add(glassBox);
+const edgeLines = new THREE.LineSegments(
+  new THREE.EdgesGeometry(glassBoxGeo),
+  new THREE.LineBasicMaterial({ color: '#3eb6c8', transparent: true, opacity: 0.34 })
+);
+edgeLines.position.y = TH * 0.5; edgeLines.renderOrder = 7;
+scene.add(edgeLines);
+
+// ---------- Rising Micro-Bubbles ----------
+const BUBBLE_N = 96;
+const bubPos = new Float32Array(BUBBLE_N * 3), bubMeta = new Float32Array(BUBBLE_N * 3), bubSizes = new Float32Array(BUBBLE_N);
+for (let i = 0; i < BUBBLE_N; i++) {
+  const filt = i < 36;
+  bubPos[i * 3 + 0] = filt ? -3.72 + (rand() - 0.5) * 0.6 : (rand() - 0.5) * (TW - 0.8);
+  bubPos[i * 3 + 1] = 0.5 + rand() * (WY - 0.7);
+  bubPos[i * 3 + 2] = filt ? -1.55 + (rand() - 0.5) * 0.6 : (rand() - 0.5) * (TD - 0.8);
+  bubMeta[i * 3 + 0] = filt ? (0.42 + rand() * 0.42) : (0.14 + rand() * 0.24);
+  bubMeta[i * 3 + 1] = rand() * TAU;
+  bubSizes[i] = filt ? (0.024 + rand() * 0.030) : (0.014 + rand() * 0.020);
+}
+const bubGeo = new THREE.BufferGeometry();
+bubGeo.setAttribute('position', new THREE.BufferAttribute(bubPos, 3));
+bubGeo.setAttribute('aSize', new THREE.BufferAttribute(bubSizes, 1));
+const bubMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uPR: { value: PR } },
+  vertexShader: `attribute float aSize;uniform float uPR;void main(){vec4 mv=modelViewMatrix*vec4(position,1.);gl_PointSize=clamp(aSize*uPR*520./-mv.z,2.,13.);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `precision highp float;void main(){vec2 p=gl_PointCoord*2.-1.;float r=length(p);if(r>1.)discard;float ring=smoothstep(0.45,0.88,r)*(1.-smoothstep(0.88,1.,r));float sp=exp(-dot(p-vec2(-0.32),p-vec2(-0.32))*18.);float a=ring*0.52+sp*0.85+(1.-r)*0.08;gl_FragColor=vec4(vec3(0.62,0.95,1.)*a,a*0.7);}`
+});
+const bubblePoints = new THREE.Points(bubGeo, bubMat);
+bubblePoints.renderOrder = 4;
+scene.add(bubblePoints);
+
+// ---------- Golden Bioluminescent Plankton ----------
+const MAX_FOOD = 68;
+const foods = [];
+const foodGeo = new THREE.IcosahedronGeometry(0.048, 1);
+const foodMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `attribute float aPhase;uniform float uTime;varying float vP;varying vec3 vN,vV;void main(){vP=0.75+0.25*sin(uTime*5.2+aPhase);vec4 w=modelMatrix*instanceMatrix*vec4(position*(0.85+0.24*vP),1.);vN=normalize(mat3(modelMatrix*instanceMatrix)*normal);vV=normalize(cameraPosition-w.xyz);gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `precision highp float;varying float vP;varying vec3 vN,vV;void main(){float core=pow(clamp(abs(dot(normalize(vN),normalize(vV))),0.,1.),0.75);vec3 col=mix(vec3(1.15,0.68,0.16),vec3(1.38,1.12,0.52),core)*(0.82+0.34*vP);gl_FragColor=vec4(col,0.35+0.65*core);}`
+});
+const foodMesh = new THREE.InstancedMesh(foodGeo, foodMat, MAX_FOOD);
+const foodPhases = new Float32Array(MAX_FOOD).map(() => rand() * TAU);
+foodGeo.setAttribute('aPhase', new THREE.InstancedBufferAttribute(foodPhases, 1));
+scene.add(foodMesh);
+
+function spawnFood(x, y, z, vy = -0.35) {
+  if (foods.length >= MAX_FOOD) foods.shift();
+  foods.push({
+    x: clamp(x, -HW + 0.4, HW - 0.4), y: clamp(y, 0.65, WY - 0.14), z: clamp(z, -HD + 0.4, HD - 0.4),
+    vx: (rand() - 0.5) * 0.32, vy, vz: (rand() - 0.5) * 0.32, age: 0, phase: rand() * TAU
+  });
+}
+function dropFoodCluster(wx, wz, count = 8) {
+  addRipple(wx, wz, 0.30, 0.044);
+  for (let i = 0; i < count; i++) {
+    const a = rand() * TAU, r = rand() * 0.55;
+    spawnFood(wx + cos(a) * r, WY - 0.16 - rand() * 0.25, wz + sin(a) * r, -0.36 - rand() * 0.28);
+  }
+  playPlink(0.65 + rand() * 0.35, 0.10);
+}
+
+// ---------- Ultra-Thin Delicate Ripple / Birth Ring Pool ----------
+const MAX_RINGS = 14, rings = [], ringPool = [];
+const ringGeo = new THREE.RingGeometry(0.22, 0.242, 36);
+for (let i = 0; i < MAX_RINGS; i++) {
+  const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: '#78f5ff', transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+  m.visible = false; m.renderOrder = 5;
+  scene.add(m); ringPool.push(m);
+}
+function spawnRing(x, y, z, col, maxScale = 1.9) {
+  const mesh = ringPool.find(m => !m.visible);
+  if (!mesh) return;
+  mesh.visible = true; mesh.position.set(x, y, z);
+  mesh.material.color.set(col); mesh.material.opacity = 0.68;
+  mesh.scale.setScalar(0.35);
+  rings.push({ mesh, age: 0, dur: 0.72, maxScale });
+}
+
+// =========================================================================
+// REAL CTRNN ARTIFICIAL LIFE (8 inputs -> 6 recurrent hidden -> 3 outputs)
+// =========================================================================
+const N_IN = 8, N_HID = 6, N_OUT = 3;
+const W_IN_LEN = N_HID * N_IN, W_REC_LEN = N_HID * N_HID, W_OUT_LEN = N_OUT * N_HID;
+const GENOME_W_LEN = W_IN_LEN + W_REC_LEN + W_OUT_LEN + N_HID + N_OUT;
+const IN_LABELS = ['FOOD L', 'FOOD R', 'FOOD D', 'WALL', 'DEPTH', 'THREAT', 'SHOAL', 'RHYTHM'];
+const OUT_LABELS = ['THRUST', 'STEER', 'GLOW'];
+
+// Sculpted Jewel-Like Reef Fish / Betta-Manta Anatomy (forked swallowtail, arched dorsal veil, flowing wings, glossy dark eyes!)
+function buildCreatureGeometry(isHunter = false) {
+  const segs = 14, ringsN = 12;
+  const verts = [], uvs = [], bodyPart = [], indices = [];
+  const L = isHunter ? 1.24 : 0.92;
+  const noseZ = L * 0.44;
+
+  // 1. Sleek hydrodynamic reef-fish body
+  for (let i = 0; i <= segs; i++) {
+    const s = i / segs;
+    const z = noseZ - s * L;
+    // Narrow delicate snout -> plump muscular chest -> ultra-slender tail peduncle
+    const env = Math.pow(sin(s * PI * 0.95 + 0.03), 0.76) * (1 - 0.74 * Math.pow(s, 1.35));
+    const rx = (isHunter ? 0.145 : 0.125) * env;
+    const ry = (isHunter ? 0.155 : 0.142) * env * (1 + 0.18 * sin(s * PI));
+    for (let j = 0; j <= ringsN; j++) {
+      const a = (j / ringsN) * TAU;
+      verts.push(cos(a) * rx, sin(a) * ry, z);
+      uvs.push(s, j / ringsN);
+      bodyPart.push(0.0);
+    }
+  }
+  const stride = ringsN + 1;
+  for (let i = 0; i < segs; i++) {
+    for (let j = 0; j < ringsN; j++) {
+      const a = i * stride + j, b = (i + 1) * stride + j;
+      indices.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+
+  // 2. Sculpted glossy protruding eyes (bodyPart = 2.0) on left & right temples
+  const eyeGeo = new THREE.SphereGeometry(isHunter ? 0.029 : 0.024, 8, 6);
+  const ePos = eyeGeo.attributes.position, eIdx = eyeGeo.index;
+  for (const side of [-1, 1]) {
+    const base = verts.length / 3;
+    const ex = side * (isHunter ? 0.072 : 0.062), ey = 0.032, ez = noseZ - L * 0.16;
+    for (let k = 0; k < ePos.count; k++) {
+      verts.push(ePos.getX(k) + ex, ePos.getY(k) + ey, ePos.getZ(k) + ez);
+      uvs.push(0.15, (ePos.getZ(k) / 0.03) * 0.5 + 0.5);
+      bodyPart.push(2.0);
+    }
+    for (let k = 0; k < eIdx.count; k++) indices.push(base + eIdx.getX(k));
+  }
+  eyeGeo.dispose();
+
+  // 3. Swept translucent pectoral butterfly/koi fins
+  const addPectoral = (side) => {
+    const base = verts.length / 3;
+    const fS = 6, fW = 4, span = isHunter ? 0.42 : 0.36;
+    for (let i = 0; i <= fS; i++) {
+      const u = i / fS, s = lerp(0.18, 0.54, u), zRoot = noseZ - s * L;
+      for (let j = 0; j <= fW; j++) {
+        const v = j / fW;
+        const arch = sin(u * PI) * (0.72 + 0.28 * (1 - u));
+        const x = side * (0.045 + arch * span * v);
+        const z = zRoot - v * (isHunter ? 0.30 : 0.24) - u * 0.06 * v;
+        const y = -0.025 + sin(v * PI) * 0.024 - v * 0.05;
+        verts.push(x, y, z); uvs.push(clamp(s + v * 0.22, 0, 1), v); bodyPart.push(1.0);
+      }
+    }
+    const fw = fW + 1;
+    for (let i = 0; i < fS; i++) {
+      for (let j = 0; j < fW; j++) {
+        const a = base + i * fw + j, b = base + (i + 1) * fw + j;
+        if (side > 0) indices.push(a, a + 1, b, b, a + 1, b + 1);
+        else indices.push(a, b, a + 1, b, b + 1, a + 1);
+      }
+    }
+  };
+  addPectoral(1); addPectoral(-1);
+
+  // 4. Graceful arched dorsal crest fin
+  {
+    const base = verts.length / 3, nS = 7;
+    for (let i = 0; i <= nS; i++) {
+      const u = i / nS, s = lerp(0.20, 0.84, u), z = noseZ - s * L;
+      const rootY = 0.095 * sin(s * PI) * (1 - 0.55 * s);
+      const crestH = (isHunter ? 0.24 : 0.20) * Math.pow(sin(u * PI), 0.72) * (0.7 + 0.45 * u);
+      verts.push(0, rootY, z); uvs.push(s, 0.05); bodyPart.push(1.0);
+      verts.push(0, rootY + crestH, z - 0.08 * u); uvs.push(clamp(s + 0.12, 0, 1), 0.98); bodyPart.push(1.0);
+    }
+    for (let i = 0; i < nS; i++) {
+      const a = base + i * 2;
+      indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  }
+
+  // 5. Lyrical Deeply-Forked Veiltail Ribbon Fin (wispy pointed lobes!)
+  const addTailLobe = (dir) => {
+    const base = verts.length / 3, nS = 8;
+    for (let i = 0; i <= nS; i++) {
+      const u = i / nS;
+      const s = lerp(0.84, 1.38, u);
+      const z = noseZ - s * L;
+      const taper = Math.pow(sin(u * PI * 0.94 + 0.05), 0.72);
+      const midY = dir * (0.015 + (isHunter ? 0.17 : 0.14) * Math.pow(u, 0.85));
+      const halfW = (isHunter ? 0.13 : 0.105) * taper * (1 - 0.18 * u);
+      verts.push(0, max(0.004, abs(midY) - halfW) * dir, z); uvs.push(s, 0.25 + 0.55 * u); bodyPart.push(1.0);
+      verts.push(0, (abs(midY) + halfW) * dir, z - 0.04 * u); uvs.push(s, 0.96); bodyPart.push(1.0);
+    }
+    for (let i = 0; i < nS; i++) {
+      const a = base + i * 2;
+      if (dir > 0) indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      else indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+  };
+  addTailLobe(1); addTailLobe(-1);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aPart', new THREE.Float32BufferAttribute(bodyPart, 1));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+const foragerGeo = buildCreatureGeometry(false);
+const hunterGeo = buildCreatureGeometry(true);
+
+// Jewel-like saturated deep-ocean bioluminescence (deep velvet darks + incandescent cyan/gold/magenta edges — zero chalky blowout!)
+function createCreatureMaterial(isHunter) {
+  return new THREE.ShaderMaterial({
+    transparent: true, side: THREE.DoubleSide, depthWrite: true,
+    uniforms: {
+      uTime: { value: 0 }, uWave: { value: waveA.texture },
+      uSwimPhase: { value: 0 }, uTurnBend: { value: 0 }, uAmp: { value: 0.14 },
+      uHue: { value: 0.52 }, uGlow: { value: 0.6 }, uEnergy: { value: 0.7 },
+      uSelected: { value: 0 }, uIsHunter: { value: isHunter ? 1.0 : 0.0 }
+    },
+    vertexShader: `
+      attribute float aPart;
+      uniform float uSwimPhase, uTurnBend, uAmp;
+      varying vec2 vUv; varying float vPart; varying vec3 vW,vN;
+      void main(){
+        vUv=uv; vPart=aPart;
+        vec3 p=position;
+        float s=clamp(uv.x,0.,1.42);
+        float wave=sin(uSwimPhase-s*4.9)*uAmp*(0.08+s*s*1.05);
+        float bend=uTurnBend*s*s*0.38;
+        p.x+=wave+bend;
+        if(aPart>0.5&&aPart<1.5&&abs(p.x)>0.05){
+          p.y+=sin(uSwimPhase*0.88-abs(p.x)*5.2)*0.068*clamp(abs(p.x)*2.8,0.,1.);
+        }
+        vec4 w=modelMatrix*vec4(p,1.); vW=w.xyz;
+        vN=normalize(mat3(modelMatrix)*normal);
+        gl_Position=projectionMatrix*viewMatrix*w;
+      }
+    `,
+    fragmentShader: `
+      precision highp float;
+      varying vec2 vUv; varying float vPart; varying vec3 vW,vN;
+      uniform float uHue,uGlow,uEnergy,uSelected,uIsHunter;
+      ${CAUSTIC_GLSL}
+      vec3 hsv2rgb(vec3 c){
+        vec4 K=vec4(1.,2./3.,1./3.,3.);
+        vec3 p=abs(fract(c.xxx+K.xyz)*6.-K.www);
+        return c.z*mix(K.xxx,clamp(p-K.xxx,0.,1.),c.y);
+      }
+      void main(){
+        vec3 N=normalize(vN); if(!gl_FrontFacing)N=-N;
+        vec3 V=normalize(cameraPosition-vW);
+        vec3 L=normalize(vec3(0.22,1.,0.30));
+        float ndl=max(dot(N,L),0.);
+        float fres=pow(1.-abs(dot(N,V)),2.2);
+
+        // Crisp glossy obsidian eye with bright specular glint
+        if(vPart>1.5){
+          float eyeGlint=pow(max(dot(N,normalize(L+V)),0.),40.);
+          vec3 eyeCol=vec3(0.015,0.02,0.03)+vec3(0.95,0.98,1.)*eyeGlint*1.2;
+          if(uIsHunter>0.5) eyeCol+=vec3(1.1,0.52,0.12)*fres*0.85;
+          else eyeCol+=hsv2rgb(vec3(uHue,0.85,0.95))*fres*0.45;
+          gl_FragColor=vec4(eyeCol,1.); return;
+        }
+
+        // Rich saturated bioluminescent jewel palette (dark velvet core -> electric luminous edge!)
+        vec3 darkCore=uIsHunter>0.5?vec3(0.24,0.025,0.07):hsv2rgb(vec3(fract(uHue-0.04),0.90,0.22));
+        vec3 midTone=uIsHunter>0.5?vec3(0.86,0.12,0.24):hsv2rgb(vec3(fract(uHue+vUv.x*0.07),0.88,0.68));
+        vec3 electric=uIsHunter>0.5?vec3(1.25,0.56,0.14):hsv2rgb(vec3(fract(uHue+0.12),0.82,1.15));
+
+        float biolum=(0.28+0.68*uGlow)*(0.62+0.42*uEnergy);
+        // Glowing dorsal neural nerve cord + traveling action-potential bead pulses!
+        float spine=exp(-pow((vUv.y-0.25)*11.,2.))*smoothstep(0.08,0.88,vUv.x);
+        float impulse=pow(max(0.,sin(vUv.x*22.-uTime*(4.8+uGlow*3.8))),7.);
+
+        if(vPart>0.5){
+          // Translucent gossamer fins with fine radial rays, electric border & silky tip feather
+          float tip=smoothstep(0.58,1.,vUv.y);
+          float rays=pow(sin(vUv.x*46.+vUv.y*5.)*0.5+0.5,5.)*0.42;
+          float feather=smoothstep(1.40,1.12,vUv.x);
+          vec3 finCol=mix(darkCore*0.8+midTone*0.45,electric*1.08,tip*0.82+fres*0.45)+electric*rays*biolum*0.7;
+          float a=clamp((0.18+tip*0.56+rays*0.32+fres*0.32)*feather,0.06,0.86);
+          gl_FragColor=vec4(finCol,a); return;
+        }
+
+        // Sculpted iridescent reef body with subtle specular & underwater caustic sheen
+        float spec=pow(max(dot(N,normalize(L+V)),0.),32.)*0.34;
+        vec3 body=mix(darkCore,midTone,0.22+0.78*ndl)+electric*fres*(0.52+0.38*biolum);
+        body+=electric*(spine*0.58+impulse*0.48*spine)*biolum+vec3(0.55,0.92,1.)*spec;
+        body+=causticRGB(vW,uTime)*smoothstep(0.1,0.85,N.y)*0.22;
+        body+=vec3(0.55,0.98,1.)*fres*uSelected*0.55;
+        gl_FragColor=vec4(body,0.96);
+      }
+    `
+  });
+}
+
+// Biologically plausible CTRNN founder genome with vivid jewel reef hues
+function createGenome(isHunter = false, parent = null, mutSigma = 0.14) {
+  const w = new Float32Array(GENOME_W_LEN);
+  let hue, finSpan, baseScale;
+  if (parent) {
+    for (let i = 0; i < GENOME_W_LEN; i++) w[i] = clamp(parent.w[i] + gauss() * mutSigma, -3.5, 3.5);
+    hue = (parent.hue + gauss() * 0.032 + 1) % 1;
+    finSpan = clamp(parent.finSpan + gauss() * 0.06, 0.80, 1.32);
+    baseScale = clamp(parent.baseScale + gauss() * 0.04, 0.56, 0.84);
+  } else {
+    for (let i = 0; i < GENOME_W_LEN; i++) w[i] = gauss() * 0.30;
+    const setIn = (h, inp, val) => { w[h * N_IN + inp] = val + gauss() * 0.24; };
+    const setRec = (h, k, val) => { w[W_IN_LEN + h * N_HID + k] = val + gauss() * 0.18; };
+    const setOut = (o, h, val) => { w[W_IN_LEN + W_REC_LEN + o * N_HID + h] = val + gauss() * 0.20; };
+    const bOOff = W_IN_LEN + W_REC_LEN + W_OUT_LEN + N_HID;
+    setIn(0, 0, 2.3); setIn(0, 1, -1.7); setIn(0, 2, 0.7);
+    setIn(1, 1, 2.3); setIn(1, 0, -1.7); setIn(1, 2, 0.7);
+    setIn(2, 3, 2.5); setIn(2, 6, 0.9);
+    setIn(3, 5, isHunter ? 1.8 : -2.4); setIn(3, 2, 0.7);
+    setIn(4, 4, 1.9); setIn(4, 7, 1.1);
+    setIn(5, 2, 1.4); setIn(5, 6, 1.0); setIn(5, 7, 0.8);
+    setRec(0, 1, -0.7); setRec(1, 0, -0.7); setRec(0, 0, 0.42); setRec(1, 1, 0.42);
+    setRec(4, 5, 0.55); setRec(5, 4, -0.5);
+    setOut(0, 0, 0.55); setOut(0, 1, 0.55); setOut(0, 3, 0.95); setOut(0, 5, 0.42);
+    w[bOOff + 0] = 0.52;
+    setOut(1, 0, 1.60); setOut(1, 1, -1.60); setOut(1, 2, 1.45); setOut(1, 3, isHunter ? 0.55 : 1.18);
+    setOut(2, 4, 1.25); setOut(2, 5, 0.95);
+    // Electric sapphire, bioluminescent cyan, reef emerald, amber koi, vivid orchid
+    const palette = [0.53, 0.58, 0.46, 0.09, 0.85, 0.62];
+    hue = isHunter ? 0.96 : (palette[Math.floor(rand() * palette.length)] + (rand() - 0.5) * 0.03 + 1) % 1;
+    finSpan = 0.86 + rand() * 0.30;
+    baseScale = isHunter ? 0.98 : (0.58 + rand() * 0.22);
+  }
+  return { w, hue, finSpan, baseScale };
+}
+
+let nextCreatureId = 1, maxGen = 1, totalBirths = 0, creatures = [], inspected = null;
+function spawnCreature(isHunter = false, parent = null, posOverride = null) {
+  const genome = createGenome(isHunter, parent ? parent.genome : null, 0.15);
+  const mat = createCreatureMaterial(isHunter);
+  const mesh = new THREE.Mesh(isHunter ? hunterGeo : foragerGeo, mat);
+  mesh.renderOrder = 2;
+  scene.add(mesh);
+
+  const gen = parent ? parent.gen + 1 : 1;
+  if (gen > maxGen) maxGen = gen;
+  const x = posOverride ? posOverride.x : (rand() - 0.5) * (TW - 2.0);
+  const z = posOverride ? posOverride.z : (rand() - 0.5) * (TD - 1.6);
+  const sy = sandHeight(x, z);
+  const y = posOverride ? clamp(posOverride.y, sy + 0.55, WY - 0.55) : lerp(sy + 0.72, WY - 0.68, rand());
+
+  const c = {
+    id: nextCreatureId++, isHunter, gen, genome, mesh, mat, x, y, z,
+    yaw: rand() * TAU, pitch: 0, speed: 1.0, turnRate: 0, swimPhase: rand() * TAU,
+    age: 0, energy: parent ? 0.56 : (0.52 + rand() * 0.32), meals: 0, offspring: 0,
+    glow: 0.45, oscPhase: rand() * TAU,
+    inputs: new Float32Array(N_IN), hidden: new Float32Array(N_HID), outputs: new Float32Array(N_OUT),
+    hurtFlash: 0
+  };
+  const sc = genome.baseScale * (parent ? 0.78 : 1.0);
+  mesh.scale.set(sc * genome.finSpan, sc, sc);
+  mesh.position.set(x, y, z);
+  creatures.push(c);
+  return c;
+}
+function removeCreature(c) {
+  scene.remove(c.mesh); c.mat.dispose();
+  const idx = creatures.indexOf(c);
+  if (idx >= 0) creatures.splice(idx, 1);
+  if (inspected === c) inspected = creatures.find(x => !x.isHunter) || creatures[0] || null;
+}
+
+function stepCreature(c, dt) {
+  c.age += dt;
+  c.oscPhase += dt * (2.6 + c.genome.baseScale * 0.7);
+  if (c.hurtFlash > 0) c.hurtFlash = max(0, c.hurtFlash - dt * 2.5);
+
+  const fx = sin(c.yaw), fz = cos(c.yaw), rx = cos(c.yaw), rz = -sin(c.yaw);
+
+  // 1. Sensory perception
+  let foodL = 0, foodR = 0, foodNear = 0, foodDy = 0, nearestFoodIdx = -1, nearestFoodD2 = 99;
+  if (!c.isHunter) {
+    for (let i = 0; i < foods.length; i++) {
+      const f = foods[i], dx = f.x - c.x, dy = f.y - c.y, dz = f.z - c.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < nearestFoodD2) { nearestFoodD2 = d2; nearestFoodIdx = i; }
+      if (d2 < 14.0) {
+        const d = sqrt(d2) + 0.001, wt = 1 / (0.65 + d2 * 0.45);
+        const side = (dx * rx + dz * rz) / d, fwd = (dx * fx + dz * fz) / d;
+        if (side < 0) foodL += wt * (0.45 + 0.55 * max(0, fwd));
+        else foodR += wt * (0.45 + 0.55 * max(0, fwd));
+        foodDy += (dy / d) * wt;
+      }
+    }
+    foodNear = nearestFoodIdx >= 0 ? clamp(1.2 / (0.4 + sqrt(nearestFoodD2)), 0, 1) : 0;
+  } else {
+    let bestD2 = 22;
+    for (const o of creatures) {
+      if (o.isHunter) continue;
+      const dx = o.x - c.x, dy = o.y - c.y, dz = o.z - c.z, d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2; const d = sqrt(d2) + 0.001, side = (dx * rx + dz * rz) / d;
+        foodL = side < 0 ? 1.1 / (0.4 + d) : 0; foodR = side >= 0 ? 1.1 / (0.4 + d) : 0;
+        foodNear = clamp(1.4 / (0.5 + d), 0, 1); foodDy = dy / d;
+      }
+    }
+  }
+
+  let wallSteer = 0;
+  const px = c.x + fx * 1.35, pz = c.z + fz * 1.35;
+  if (abs(px) > HW - 0.85 || abs(pz) > HD - 0.72) {
+    const len = sqrt(c.x * c.x + c.z * c.z) + 0.001;
+    wallSteer += clamp((-c.x * rx - c.z * rz) / len * -1.8, -1.5, 1.5);
+  }
+  for (const r of ROCKS) {
+    const dx = c.x - r.x, dz = c.z - r.z, dist = sqrt(dx * dx + dz * dz), rad = max(r.rx, r.rz) + 0.52;
+    if (dist < rad + 0.85 && c.y < sandHeight(r.x, r.z) + r.ry + 0.72) {
+      const side = (dx * rx + dz * rz) / (dist + 0.01);
+      wallSteer += (side >= 0 ? -1 : 1) * (1 - dist / (rad + 0.85)) * 1.4;
+    }
+  }
+
+  const floorY = sandHeight(c.x, c.z) + 0.52;
+  const prefY = clamp(2.10 + 0.52 * sin(c.oscPhase * 0.24), floorY + 0.2, WY - 0.65);
+  const depthSensor = clamp((prefY - c.y) * 0.72 + foodDy * 0.85, -1, 1);
+
+  let threatS = 0, allyS = 0;
+  for (const o of creatures) {
+    if (o === c) continue;
+    const dx = o.x - c.x, dy = o.y - c.y, dz = o.z - c.z, d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > 9.0) continue;
+    const d = sqrt(d2) + 0.001, side = (dx * rx + dz * rz) / d;
+    if (!c.isHunter && o.isHunter && d < 2.8) threatS += (side >= 0 ? 1 : -1) * (1 - d / 2.8) * 1.8;
+    else if (o.isHunter === c.isHunter && d < 2.3) allyS += (d < 0.85 ? -side * 1.35 : side * 0.35) * (1 - d / 2.3);
+  }
+
+  const inp = c.inputs;
+  inp[0] = tanh(foodL * 1.25); inp[1] = tanh(foodR * 1.25); inp[2] = foodNear;
+  inp[3] = clamp(wallSteer, -1, 1); inp[4] = depthSensor; inp[5] = clamp(threatS, -1, 1);
+  inp[6] = clamp(allyS, -1, 1); inp[7] = sin(c.oscPhase);
+
+  // 2. Real CTRNN leaky-recurrent state integration
+  const w = c.genome.w, h = c.hidden;
+  const bHOff = W_IN_LEN + W_REC_LEN + W_OUT_LEN, bOOff = bHOff + N_HID;
+  const hNext = new Float32Array(N_HID);
+  for (let i = 0; i < N_HID; i++) {
+    let sum = w[bHOff + i];
+    const inOff = i * N_IN, recOff = W_IN_LEN + i * N_HID;
+    for (let j = 0; j < N_IN; j++) sum += w[inOff + j] * inp[j];
+    for (let k = 0; k < N_HID; k++) sum += w[recOff + k] * h[k];
+    hNext[i] = h[i] + (tanh(sum) - h[i]) * min(1, dt * 6.5);
+  }
+  for (let i = 0; i < N_HID; i++) h[i] = hNext[i];
+  for (let o = 0; o < N_OUT; o++) {
+    let sum = w[bOOff + o];
+    const outOff = W_IN_LEN + W_REC_LEN + o * N_HID;
+    for (let i = 0; i < N_HID; i++) sum += w[outOff + i] * h[i];
+    c.outputs[o] = tanh(sum);
+  }
+
+  // 3. Fluid propulsion & smooth personal-space separation (prevents clumping!)
+  const thrust = 0.5 + 0.5 * c.outputs[0], steer = c.outputs[1], glowOut = 0.5 + 0.5 * c.outputs[2];
+  const maxSpd = c.isHunter ? 1.72 : (1.42 + 0.22 * (1.0 - c.genome.baseScale));
+  c.speed = lerp(c.speed, 0.48 + thrust * maxSpd, min(1, dt * 4.2));
+  c.turnRate = lerp(c.turnRate, steer * (c.isHunter ? 2.3 : 3.1), min(1, dt * 6.5));
+  c.yaw = wrapAng(c.yaw + c.turnRate * dt);
+  c.pitch = lerp(c.pitch, clamp(depthSensor * 0.46 + c.outputs[2] * 0.12, -0.48, 0.48), min(1, dt * 4.5));
+
+  const cp = cos(c.pitch);
+  c.x += sin(c.yaw) * cp * c.speed * dt;
+  c.y += sin(c.pitch) * c.speed * dt;
+  c.z += cos(c.yaw) * cp * c.speed * dt;
+
+  // Soft mutual fluid cushion so swimmers glide gracefully around each other
+  for (const o of creatures) {
+    if (o === c) continue;
+    const dx = c.x - o.x, dy = c.y - o.y, dz = c.z - o.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    const minSep = 0.62;
+    if (d2 > 1e-4 && d2 < minSep * minSep) {
+      const d = sqrt(d2), push = (minSep - d) * dt * 2.4 / d;
+      c.x += dx * push; c.y += dy * push * 0.5; c.z += dz * push;
+    }
+  }
+
+  const mX = HW - 0.52, mZ = HD - 0.48;
+  if (abs(c.x) > mX) { c.x = clamp(c.x, -mX, mX); c.yaw = wrapAng(Math.atan2(-c.x * 0.6, cos(c.yaw))); }
+  if (abs(c.z) > mZ) { c.z = clamp(c.z, -mZ, mZ); c.yaw = wrapAng(Math.atan2(sin(c.yaw), -c.z * 0.6)); }
+  const minY = sandHeight(c.x, c.z) + 0.38, maxY = WY - 0.28;
+  if (c.y < minY) { c.y = minY; c.pitch = max(c.pitch, 0.12); }
+  if (c.y > maxY) { c.y = maxY; c.pitch = min(c.pitch, -0.14); if (rand() < dt * 2.5) addRipple(c.x, c.z, 0.10, 0.032); }
+  for (const r of ROCKS) {
+    const dx = c.x - r.x, dz = c.z - r.z, dist = sqrt(dx * dx + dz * dz), rad = max(r.rx, r.rz) + 0.30;
+    if (dist < rad && c.y < sandHeight(r.x, r.z) + r.ry + 0.48) {
+      const push = (rad - dist) / (dist + 0.001);
+      c.x += dx * push; c.z += dz * push;
+    }
+  }
+
+  c.swimPhase += dt * (4.4 + c.speed * 4.5);
+  c.glow = lerp(c.glow, clamp(glowOut * 0.68 + foodNear * 0.48 + c.hurtFlash, 0.16, 1.18), min(1, dt * 6));
+
+  // 4. Metabolism, foraging & evolutionary mitosis
+  c.energy -= dt * (c.isHunter ? 0.011 : 0.014) * (0.65 + 0.55 * thrust);
+  if (!c.isHunter && nearestFoodIdx >= 0 && nearestFoodD2 < 0.22) {
+    const f = foods[nearestFoodIdx]; foods.splice(nearestFoodIdx, 1);
+    c.energy = min(1.22, c.energy + 0.34); c.meals++; c.glow = 1.22;
+    spawnRing(f.x, f.y, f.z, '#ffda66', 1.35);
+    playChime(c.genome.hue, 0.075);
+  } else if (c.isHunter) {
+    for (const o of creatures) {
+      if (o.isHunter) continue;
+      const dx = o.x - c.x, dy = o.y - c.y, dz = o.z - c.z;
+      if (dx * dx + dy * dy + dz * dz < 0.24) {
+        c.energy = min(1.2, c.energy + 0.26); c.meals++;
+        o.energy -= 0.22; o.hurtFlash = 0.9; o.speed = 2.2;
+        spawnRing(o.x, o.y, o.z, '#ff527a', 1.65);
+        break;
+      }
+    }
+  }
+  const foragerCount = creatures.filter(x => !x.isHunter).length;
+  if (!c.isHunter && c.energy >= 1.08 && foragerCount < 20) {
+    c.energy = 0.55; c.offspring++; totalBirths++;
+    const baby = spawnCreature(false, c, { x: c.x - fx * 0.36, y: c.y, z: c.z - fz * 0.36 });
+    spawnRing(c.x, c.y, c.z, new THREE.Color().setHSL(baby.genome.hue, 0.85, 0.62), 2.1);
+    playChime((baby.genome.hue + 0.25) % 1, 0.10);
+  } else if (c.isHunter && c.energy < 0.35) c.energy = 0.55;
+  if (!c.isHunter && c.energy <= 0.04 && foragerCount > 12) { removeCreature(c); return; }
+
+  const growth = clamp(0.80 + c.age * 0.032, 0.80, 1.04) * c.genome.baseScale;
+  c.mesh.scale.set(growth * c.genome.finSpan, growth, growth);
+  c.mesh.position.set(c.x, c.y, c.z);
+  c.mesh.rotation.order = 'YXZ';
+  c.mesh.rotation.set(-c.pitch, c.yaw, -c.turnRate * 0.15);
+  c.mat.uniforms.uSwimPhase.value = c.swimPhase;
+  c.mat.uniforms.uTurnBend.value = clamp(c.turnRate * 0.42, -1.0, 1.0);
+  c.mat.uniforms.uAmp.value = 0.08 + 0.055 * clamp(c.speed / 1.9, 0, 1);
+  c.mat.uniforms.uHue.value = c.genome.hue;
+  c.mat.uniforms.uGlow.value = c.glow;
+  c.mat.uniforms.uEnergy.value = clamp(c.energy, 0, 1);
+  c.mat.uniforms.uSelected.value = inspected === c ? 1.0 : 0.0;
+}
+
+// ---------- Ecosystem Lifecycle ----------
+let simTime = 0, mutatePulse = 0, timeScale = 1, activeTool = 0;
+function initEcosystem(prewarmSteps = 90) {
+  while (creatures.length) removeCreature(creatures[0]);
+  foods.length = 0;
+  nextCreatureId = 1; maxGen = 1; totalBirths = 0; simTime = 0; mutatePulse = 0;
+  clearWaves();
+  // Balanced breathable ADA-gallery shoal: 15 reef swimmers + 1 twilight hunter
+  for (let i = 0; i < 15; i++) spawnCreature(false, null);
+  spawnCreature(true, null);
+  for (let i = 0; i < 28; i++) {
+    spawnFood((rand() - 0.5) * (TW - 1.8), 1.0 + rand() * (WY - 1.6), (rand() - 0.5) * (TD - 1.4), -0.05);
+  }
+  for (let s = 0; s < prewarmSteps; s++) {
+    const dt = 0.04; simTime += dt;
+    if (s % 22 === 0) addRipple((rand() - 0.5) * 6.0, (rand() - 0.5) * 3.0, 0.24, 0.048);
+    stepWaves(simTime);
+    for (let i = creatures.length - 1; i >= 0; i--) stepCreature(creatures[i], dt);
+    updateFoodPhysics(dt);
+  }
+  inspected = creatures.filter(c => !c.isHunter).sort((a, b) => (a.x * a.x + a.z * a.z) - (b.x * b.x + b.z * b.z))[0] || creatures[0];
+}
+function triggerMutatePulse() {
+  mutatePulse = 1.0;
+  addRipple(0, 0, 0.44, 0.075);
+  for (const c of creatures) {
+    if (c.isHunter) continue;
+    for (let i = 0; i < GENOME_W_LEN; i++) c.genome.w[i] = clamp(c.genome.w[i] + gauss() * 0.22, -3.5, 3.5);
+    c.genome.hue = (c.genome.hue + (rand() - 0.5) * 0.22 + 1) % 1;
+    c.genome.finSpan = clamp(c.genome.finSpan + (rand() - 0.5) * 0.16, 0.80, 1.32);
+    c.glow = 1.25; c.gen++;
+    if (c.gen > maxGen) maxGen = c.gen;
+  }
+  spawnRing(0, 2.2, 0, '#c078ff', 4.2);
+  playMutateChord();
+}
+function updateFoodPhysics(dt) {
+  for (let i = foods.length - 1; i >= 0; i--) {
+    const f = foods[i]; f.age += dt;
+    f.vx += sin(simTime * 0.8 + f.phase) * 0.08 * dt;
+    f.vz += cos(simTime * 0.7 + f.phase) * 0.08 * dt;
+    f.vx *= (1 - dt * 1.4); f.vz *= (1 - dt * 1.4);
+    f.vy = lerp(f.vy, -0.06, min(1, dt * 1.8));
+    f.x = clamp(f.x + f.vx * dt, -HW + 0.35, HW - 0.35);
+    f.y += f.vy * dt;
+    f.z = clamp(f.z + f.vz * dt, -HD + 0.35, HD - 0.35);
+    const fl = sandHeight(f.x, f.z) + 0.16;
+    if (f.y < fl) { f.y = fl; f.vy = 0; }
+    if (f.age > 34) foods.splice(i, 1);
+  }
+  if (foods.length < 16 && rand() < dt * 2.0) {
+    spawnFood((rand() - 0.5) * (TW - 1.8), 1.4 + rand() * 2.2, (rand() - 0.5) * (TD - 1.5), 0.03);
+  }
+}
+
+// ---------- Procedural Underwater WebAudio ----------
+let actx = null, masterGain = null, muted = false;
+const PENTA = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99];
+function initAudio() {
+  if (actx || DEMO) return;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = actx.createGain(); masterGain.gain.value = muted ? 0 : 0.38;
+    masterGain.connect(actx.destination);
+    const len = actx.sampleRate * 2, buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.25;
+    const src = actx.createBufferSource(); src.buffer = buf; src.loop = true;
+    const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 175; lp.Q.value = 1.5;
+    const ng = actx.createGain(); ng.gain.value = 0.20;
+    src.connect(lp); lp.connect(ng); ng.connect(masterGain); src.start();
+    for (const f of [65.41, 98.0, 146.83]) {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'sine'; o.frequency.value = f; g.gain.value = 0.04;
+      o.connect(g); g.connect(masterGain); o.start();
+    }
+  } catch (_) {}
+}
+function playChime(hue, vol = 0.08) {
+  if (!actx || muted || actx.state !== 'running') return;
+  const now = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(PENTA[Math.floor(hue * PENTA.length) % PENTA.length] * 1.5, now);
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(vol, now + 0.018); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.72);
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.76);
+}
+function playPlink(pitch = 1, vol = 0.09) {
+  if (!actx || muted || actx.state !== 'running') return;
+  const now = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(320 * pitch, now); o.frequency.exponentialRampToValueAtTime(640 * pitch, now + 0.09);
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(vol, now + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.18);
+}
+function playMutateChord() {
+  if (!actx || muted || actx.state !== 'running') return;
+  [0.1, 0.35, 0.62, 0.85].forEach((h, i) => setTimeout(() => playChime(h, 0.08), i * 55));
+}
+function toggleMute() {
+  muted = !muted;
+  if (masterGain && actx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.38, actx.currentTime, 0.05);
+}
+
+// ---------- Crisp Post-Bloom CanvasTexture HUD ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudScene = new THREE.Scene();
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })));
+
+let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [];
+function resizeHUD() {
+  hudDpr = min(devicePixelRatio || 1, 2); hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = max(1, Math.round(hudW * hudDpr)); hudCanvas.height = max(1, Math.round(hudH * hudDpr));
+  hudTex.needsUpdate = true;
+}
+function rrect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+const projVec = new THREE.Vector3();
+let hintAlpha = 1.0, elapsedReal = 0;
+
+function drawHUD() {
+  const ctx = hudCtx;
+  ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+  ctx.clearRect(0, 0, hudW, hudH);
+  const mobile = hudW < 640, pad = mobile ? 14 : 24;
+
+  // 1. Title & live evolution counters
+  ctx.save();
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = `600 ${mobile ? 17 : 22}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(232,248,255,0.95)';
+  ctx.shadowColor = 'rgba(0,12,24,0.85)'; ctx.shadowBlur = 12;
+  ctx.fillText('N E U R A L   A B Y S S', pad, pad);
+  ctx.shadowBlur = 0;
+  ctx.font = `500 ${mobile ? 10 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(142,212,235,0.80)';
+  ctx.fillText(`CTRNN EVOLVING REEF  ·  GEN ${maxGen}  ·  ${creatures.length} BRAINS  ·  ${foods.length} PLANKTON`, pad, pad + (mobile ? 23 : 29));
+  ctx.restore();
+
+  // 2. Live Holographic Neural Brain X-Ray Card + Architectural 4-Corner Reticle
+  if (inspected && creatures.includes(inspected)) {
+    const bw = mobile ? min(276, hudW - pad * 2) : 272;
+    const bh = mobile ? 152 : 188;
+    const bx = mobile ? (hudW - bw) * 0.5 : hudW - pad - bw;
+    const by = mobile ? pad + 48 : pad;
+
+    projVec.set(inspected.x, inspected.y, inspected.z).project(camera);
+    const sx = (projVec.x * 0.5 + 0.5) * hudW, sy = (-projVec.y * 0.5 + 0.5) * hudH;
+    if (projVec.z < 1 && sx > 0 && sx < hudW && sy > 0 && sy < hudH) {
+      ctx.save();
+      const cr = mobile ? 18 : 22, arm = 6;
+      // Clean dashed optical leader from reticle edge to X-ray panel
+      ctx.strokeStyle = 'rgba(120,240,255,0.34)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(sx + cr * 0.72, sy - cr * 0.72); ctx.lineTo(bx, by + bh * 0.5); ctx.stroke();
+      ctx.setLineDash([]);
+      // Precision 4-corner optical brackets (zero bulky double circles!)
+      ctx.strokeStyle = 'rgba(130,248,255,0.86)'; ctx.lineWidth = 1.4;
+      for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const cx = sx + dx * cr, cy = sy + dy * cr;
+        ctx.beginPath(); ctx.moveTo(cx - dx * arm, cy); ctx.lineTo(cx, cy); ctx.lineTo(cx, cy - dy * arm); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.save();
+    rrect(ctx, bx, by, bw, bh, 12);
+    ctx.fillStyle = 'rgba(4,12,22,0.78)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(92,216,242,0.36)'; ctx.lineWidth = 1; ctx.stroke();
+
+    const hueCss = inspected.isHunter ? 'hsl(350,88%,62%)' : `hsl(${Math.round(inspected.genome.hue * 360)},88%,64%)`;
+    ctx.fillStyle = hueCss;
+    ctx.beginPath(); ctx.arc(bx + 15, by + 16, 4.5, 0, TAU); ctx.fill();
+    ctx.font = `600 ${mobile ? 10 : 11}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.fillStyle = 'rgba(232,248,255,0.95)'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(`BRAIN #${inspected.id} · ${inspected.isHunter ? 'APEX' : 'REEF'} · GEN ${inspected.gen}`, bx + 26, by + 16);
+
+    ctx.font = `500 ${mobile ? 8.8 : 9.8}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.fillStyle = 'rgba(155,208,228,0.80)';
+    ctx.fillText(`MEALS ${inspected.meals} · OFFSPRING ${inspected.offspring}`, bx + 12, by + 33);
+    // Cleanly separated Energy label + bar on right
+    const eBarW = mobile ? 42 : 58, eBarX = bx + bw - 12 - eBarW;
+    ctx.textAlign = 'right';
+    ctx.fillText('NRG', eBarX - 6, by + 33);
+    ctx.fillStyle = 'rgba(255,255,255,0.14)'; rrect(ctx, eBarX, by + 30.5, eBarW, 5, 2.5); ctx.fill();
+    ctx.fillStyle = hueCss; rrect(ctx, eBarX, by + 30.5, eBarW * clamp(inspected.energy, 0, 1), 5, 2.5); ctx.fill();
+
+    // 3-layer CTRNN live firing topology
+    const gx0 = bx + (mobile ? 46 : 58), gx1 = bx + bw * 0.54, gx2 = bx + bw - (mobile ? 44 : 52);
+    const gyTop = by + (mobile ? 49 : 54), gyBot = by + bh - 12;
+    const inPts = [], hidPts = [], outPts = [];
+    for (let i = 0; i < N_IN; i++) inPts.push([gx0, lerp(gyTop, gyBot, i / (N_IN - 1))]);
+    for (let i = 0; i < N_HID; i++) hidPts.push([gx1, lerp(gyTop + 6, gyBot - 6, i / (N_HID - 1))]);
+    for (let i = 0; i < N_OUT; i++) outPts.push([gx2, lerp(gyTop + 18, gyBot - 18, i / (N_OUT - 1))]);
+
+    const w = inspected.genome.w;
+    for (let i = 0; i < N_HID; i++) {
+      for (let j = 0; j < N_IN; j++) {
+        const sig = w[i * N_IN + j] * inspected.inputs[j], mag = abs(sig);
+        if (mag < 0.14) continue;
+        ctx.strokeStyle = sig > 0 ? `rgba(72,240,255,${min(0.85, mag * 0.55)})` : `rgba(255,105,130,${min(0.85, mag * 0.55)})`;
+        ctx.lineWidth = clamp(mag * 1.35, 0.55, 2.1);
+        ctx.beginPath(); ctx.moveTo(inPts[j][0], inPts[j][1]); ctx.lineTo(hidPts[i][0], hidPts[i][1]); ctx.stroke();
+      }
+    }
+    for (let i = 0; i < N_HID; i++) {
+      for (let k = 0; k < N_HID; k++) {
+        const sig = w[W_IN_LEN + i * N_HID + k] * inspected.hidden[k];
+        if (abs(sig) < 0.24) continue;
+        ctx.strokeStyle = sig > 0 ? `rgba(255,212,92,${min(0.58, abs(sig) * 0.45)})` : `rgba(200,110,255,${min(0.58, abs(sig) * 0.45)})`;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath(); ctx.moveTo(hidPts[k][0], hidPts[k][1]);
+        ctx.quadraticCurveTo(gx1 + (i === k ? 15 : 11), (hidPts[i][1] + hidPts[k][1]) * 0.5, hidPts[i][0], hidPts[i][1]);
+        ctx.stroke();
+      }
+    }
+    for (let o = 0; o < N_OUT; o++) {
+      for (let i = 0; i < N_HID; i++) {
+        const sig = w[W_IN_LEN + W_REC_LEN + o * N_HID + i] * inspected.hidden[i], mag = abs(sig);
+        if (mag < 0.12) continue;
+        ctx.strokeStyle = sig > 0 ? `rgba(110,255,205,${min(0.9, mag * 0.65)})` : `rgba(255,115,120,${min(0.9, mag * 0.65)})`;
+        ctx.lineWidth = clamp(mag * 1.55, 0.65, 2.4);
+        ctx.beginPath(); ctx.moveTo(hidPts[i][0], hidPts[i][1]); ctx.lineTo(outPts[o][0], outPts[o][1]); ctx.stroke();
+      }
+    }
+    ctx.font = `500 ${mobile ? 7.5 : 8.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    const drawNode = (x, y, val, r) => {
+      const a = clamp(abs(val), 0, 1);
+      ctx.fillStyle = val >= 0 ? `rgba(${Math.round(lerp(50, 120, a))},${Math.round(lerp(130, 252, a))},255,${0.38 + a * 0.62})`
+                               : `rgba(255,${Math.round(lerp(130, 92, a))},${Math.round(lerp(150, 118, a))},${0.38 + a * 0.62})`;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(220,248,255,0.55)'; ctx.lineWidth = 0.8; ctx.stroke();
+    };
+    ctx.textAlign = 'right';
+    for (let i = 0; i < N_IN; i++) {
+      drawNode(inPts[i][0], inPts[i][1], inspected.inputs[i], mobile ? 2.8 : 3.4);
+      ctx.fillStyle = 'rgba(175,216,232,0.82)'; ctx.fillText(IN_LABELS[i], inPts[i][0] - 6, inPts[i][1]);
+    }
+    for (let i = 0; i < N_HID; i++) drawNode(hidPts[i][0], hidPts[i][1], inspected.hidden[i], mobile ? 3.4 : 4.2);
+    ctx.textAlign = 'left';
+    for (let i = 0; i < N_OUT; i++) {
+      drawNode(outPts[i][0], outPts[i][1], inspected.outputs[i], mobile ? 3.5 : 4.3);
+      ctx.fillStyle = 'rgba(215,248,242,0.92)'; ctx.fillText(OUT_LABELS[i], outPts[i][0] + 7, outPts[i][1]);
+    }
+    ctx.restore();
+  }
+
+  // 3. Bottom Pill Controls Dock
+  const chips = [
+    { id: 'feed', label: mobile ? 'FEED' : '1 FEED', active: activeTool === 0 },
+    { id: 'ripple', label: mobile ? 'RIPPLE' : '2 RIPPLE', active: activeTool === 1 },
+    { id: 'brain', label: mobile ? 'BRAIN' : '3 BRAIN', active: activeTool === 2 },
+    { id: 'mutate', label: mobile ? 'MUTATE' : '4 MUTATE', active: mutatePulse > 0.1 },
+    { id: 'speed', label: timeScale > 1 ? '3× EVOLVE' : '1× SPEED', active: timeScale > 1 },
+    { id: 'mute', label: muted ? 'MUTED' : 'SOUND', active: !muted && !!actx },
+    { id: 'reset', label: 'RESET', active: false }
+  ];
+  ctx.save();
+  ctx.font = `600 ${mobile ? 9.5 : 11}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const chH = mobile ? 26 : 30, gap = mobile ? 5 : 8, pxPad = mobile ? 9 : 13;
+  const widths = chips.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
+  const totalW = widths.reduce((s, w) => s + w, 0) + gap * (chips.length - 1);
+  uiButtons = [];
+  const drawRow = (row, cy) => {
+    const rW = row.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
+    let cx = (hudW - (rW.reduce((s, w) => s + w, 0) + gap * (row.length - 1))) * 0.5;
+    row.forEach((c, i) => {
+      const w = rW[i];
+      rrect(ctx, cx, cy, w, chH, chH * 0.5);
+      ctx.fillStyle = c.active ? 'rgba(42,165,200,0.44)' : 'rgba(5,13,24,0.74)'; ctx.fill();
+      ctx.strokeStyle = c.active ? 'rgba(128,242,255,0.88)' : 'rgba(120,185,212,0.34)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = c.active ? '#eefcff' : 'rgba(196,228,240,0.88)';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(c.label, cx + w * 0.5, cy + chH * 0.5 + 0.5);
+      uiButtons.push({ id: c.id, x: cx, y: cy, w, h: chH });
+      cx += w + gap;
+    });
+  };
+  if (totalW <= hudW - 20) drawRow(chips, hudH - pad - chH);
+  else { drawRow(chips.slice(0, 4), hudH - pad - chH * 2 - 6); drawRow(chips.slice(4), hudH - pad - chH); }
+
+  if (hintAlpha > 0.02) {
+    const hintY = (uiButtons[0] ? uiButtons[0].y : hudH - 54) - 16;
+    ctx.font = `400 ${mobile ? 10 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const msg = mobile ? 'Tap tank to feed · Tap swimmer for Brain X-Ray · Drag to orbit'
+                       : 'Click tank to feed plankton · Click any swimmer for live Brain X-Ray · Drag to orbit · Scroll to zoom';
+    const tw = ctx.measureText(msg).width + 20;
+    rrect(ctx, (hudW - tw) * 0.5, hintY - 10, tw, 20, 10);
+    ctx.fillStyle = `rgba(4,10,18,${0.56 * hintAlpha})`; ctx.fill();
+    ctx.fillStyle = `rgba(196,232,245,${0.86 * hintAlpha})`;
+    ctx.fillText(msg, hudW * 0.5, hintY);
+  }
+  ctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+// ---------- Camera & Controls ----------
+let camAz = 0.28, camEl = 0.27, camDist = 11.2, tgtAz = 0.28, tgtEl = 0.27, tgtDist = 11.2;
+const camTarget = new THREE.Vector3(0, 2.05, 0);
+function fitCameraDistance() {
+  const aspect = innerWidth / max(1, innerHeight);
+  camera.fov = aspect < 0.85 ? 48 : 40;
+  camera.aspect = aspect; camera.updateProjectionMatrix();
+  const halfSpan = aspect < 0.85 ? 6.65 : 5.35;
+  const hFov = 2 * Math.atan(Math.tan((camera.fov * PI / 180) * 0.5) * aspect);
+  return clamp(max(10.8, (halfSpan / Math.tan(hFov * 0.5)) * 1.08), 9.0, 26.5);
+}
+tgtDist = camDist = fitCameraDistance();
+
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -WY), hitPt = new THREE.Vector3();
+
+function handleChip(id) {
+  initAudio();
+  if (id === 'feed') activeTool = 0;
+  else if (id === 'ripple') activeTool = 1;
+  else if (id === 'brain') activeTool = 2;
+  else if (id === 'mutate') triggerMutatePulse();
+  else if (id === 'speed') timeScale = timeScale > 1 ? 1 : 3;
+  else if (id === 'mute') toggleMute();
+  else if (id === 'reset') initEcosystem(85);
+}
+function handleTankTap(clientX, clientY) {
+  for (const b of uiButtons) {
+    if (clientX >= b.x && clientX <= b.x + b.w && clientY >= b.y && clientY <= b.y + b.h) { handleChip(b.id); return true; }
+  }
+  ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  let bestC = null, bestD = activeTool === 2 ? 1.15 : 0.60;
+  for (const c of creatures) {
+    const d = raycaster.ray.distanceToPoint(c.mesh.position);
+    if (d < bestD) { bestD = d; bestC = c; }
+  }
+  if (bestC) {
+    inspected = bestC;
+    spawnRing(bestC.x, bestC.y, bestC.z, '#7ef6ff', 1.65);
+    playChime(bestC.genome.hue, 0.09);
+    return true;
+  }
+  if (raycaster.ray.intersectPlane(waterPlane, hitPt) && abs(hitPt.x) <= HW + 1.2 && abs(hitPt.z) <= HD + 1.2) {
+    const wx = clamp(hitPt.x, -HW + 0.35, HW - 0.35), wz = clamp(hitPt.z, -HD + 0.35, HD - 0.35);
+    if (activeTool === 1) { addRipple(wx, wz, 0.48, 0.055); playPlink(0.8 + rand() * 0.4, 0.12); }
+    else dropFoodCluster(wx, wz, 8);
+    return true;
+  }
+  return false;
+}
+
+let ptrDown = false, ptrMoved = false, downX = 0, downY = 0, lastX = 0, lastY = 0;
+const activePointers = new Map(); let pinchDist0 = 0;
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()];
+    pinchDist0 = Math.hypot(a.x - b.x, a.y - b.y); ptrMoved = true; return;
+  }
+  ptrDown = true; ptrMoved = false; downX = lastX = e.clientX; downY = lastY = e.clientY;
+});
+window.addEventListener('pointermove', e => {
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDist0 > 0) tgtDist = clamp(tgtDist * (pinchDist0 / max(10, d)), 6.2, 24.5);
+    pinchDist0 = d; return;
+  }
+  if (!ptrDown) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
+  if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) ptrMoved = true;
+  if (activeTool === 1 && !e.shiftKey) {
+    ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    if (raycaster.ray.intersectPlane(waterPlane, hitPt) && abs(hitPt.x) < HW && abs(hitPt.z) < HD) {
+      addRipple(hitPt.x, hitPt.z, 0.22, 0.036); return;
+    }
+  }
+  tgtAz -= dx * 0.0065; tgtEl = clamp(tgtEl + dy * 0.0052, 0.06, 1.18);
+});
+window.addEventListener('pointerup', e => {
+  activePointers.delete(e.pointerId);
+  if (ptrDown && !ptrMoved) handleTankTap(e.clientX, e.clientY);
+  if (activePointers.size === 0) ptrDown = false;
+});
+window.addEventListener('pointercancel', e => { activePointers.delete(e.pointerId); ptrDown = false; });
+renderer.domElement.addEventListener('wheel', e => { e.preventDefault(); tgtDist = clamp(tgtDist * (1 + e.deltaY * 0.0009), 6.2, 24.5); }, { passive: false });
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === '1') handleChip('feed');
+  else if (k === '2') handleChip('ripple');
+  else if (k === '3') handleChip('brain');
+  else if (k === '4') handleChip('mutate');
+  else if (k === ' ') { e.preventDefault(); handleChip('speed'); }
+  else if (k === 'm') handleChip('mute');
+  else if (k === 'r') handleChip('reset');
+});
+window.addEventListener('resize', () => {
+  PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight); bloomPass.setSize(innerWidth, innerHeight);
+  bubMat.uniforms.uPR.value = PR; tgtDist = fitCameraDistance(); resizeHUD();
+});
+
+// ---------- Initialize & Main Render Loop ----------
+resizeHUD();
+initEcosystem(95);
+
+let demoDrop1 = false, demoDrop2 = false, demoMut = false, demoSwitch = false;
+let lastNow = performance.now(), frameCount = 0;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const rawDt = clamp((now - lastNow) * 0.001, 0.001, 0.05);
+  lastNow = now; elapsedReal += rawDt;
+  if (elapsedReal > (DEMO ? 4.2 : 7.5)) hintAlpha = max(0, hintAlpha - rawDt * 0.65);
+
+  if (DEMO) {
+    tgtAz = 0.24 + sin(elapsedReal * 0.34) * 0.56;
+    tgtEl = 0.27 + 0.14 * sin(elapsedReal * 0.44 + 0.35);
+    tgtDist = 10.6 - 1.15 * sin(elapsedReal * 0.36);
+    if (!demoDrop1 && elapsedReal > 1.2) { demoDrop1 = true; dropFoodCluster(-1.0, 0.25, 9); }
+    if (!demoDrop2 && elapsedReal > 4.5) { demoDrop2 = true; dropFoodCluster(1.4, -0.15, 9); }
+    if (!demoSwitch && elapsedReal > 6.3) {
+      demoSwitch = true;
+      const alt = creatures.filter(c => !c.isHunter && c !== inspected).sort((a, b) => b.meals - a.meals)[0];
+      if (alt) { inspected = alt; spawnRing(alt.x, alt.y, alt.z, '#7ff6ff', 1.65); }
+    }
+    if (!demoMut && elapsedReal > 9.0) { demoMut = true; triggerMutatePulse(); dropFoodCluster(0.1, 0.2, 9); }
+  }
+
+  camAz = lerp(camAz, tgtAz, min(1, rawDt * 6.5));
+  camEl = lerp(camEl, tgtEl, min(1, rawDt * 6.5));
+  camDist = lerp(camDist, tgtDist, min(1, rawDt * 6.5));
+  camera.position.set(
+    camTarget.x + sin(camAz) * cos(camEl) * camDist,
+    camTarget.y + sin(camEl) * camDist,
+    camTarget.z + cos(camAz) * cos(camEl) * camDist
+  );
+  camera.lookAt(camTarget);
+
+  const steps = timeScale > 1 ? 3 : 1, subDt = min(rawDt, 0.033);
+  for (let s = 0; s < steps; s++) {
+    simTime += subDt;
+    if (s === 0) stepWaves(simTime);
+    updateFoodPhysics(subDt);
+    for (let i = creatures.length - 1; i >= 0; i--) stepCreature(creatures[i], subDt);
+  }
+  if (mutatePulse > 0) mutatePulse = max(0, mutatePulse - rawDt * 0.72);
+
+  for (let i = 0; i < MAX_FOOD; i++) {
+    if (i < foods.length) {
+      const f = foods[i];
+      dummy.position.set(f.x, f.y, f.z); dummy.rotation.set(simTime + f.phase, simTime * 0.7, 0); dummy.scale.setScalar(1);
+    } else { dummy.position.set(0, -50, 0); dummy.scale.setScalar(0.001); }
+    dummy.updateMatrix(); foodMesh.setMatrixAt(i, dummy.matrix);
+  }
+  foodMesh.instanceMatrix.needsUpdate = true;
+
+  for (let i = 0; i < BUBBLE_N; i++) {
+    bubPos[i * 3 + 1] += bubMeta[i * 3 + 0] * rawDt;
+    bubPos[i * 3 + 0] += sin(simTime * 2.1 + bubMeta[i * 3 + 1]) * 0.08 * rawDt;
+    if (bubPos[i * 3 + 1] > WY - 0.06) {
+      const filt = i < 36;
+      bubPos[i * 3 + 0] = filt ? -3.72 + (rand() - 0.5) * 0.6 : (rand() - 0.5) * (TW - 0.8);
+      bubPos[i * 3 + 1] = sandHeight(bubPos[i * 3 + 0], bubPos[i * 3 + 2]) + 0.12;
+      bubPos[i * 3 + 2] = filt ? -1.55 + (rand() - 0.5) * 0.6 : (rand() - 0.5) * (TD - 0.8);
+    }
+  }
+  bubGeo.attributes.position.needsUpdate = true;
+
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i]; r.age += rawDt; const p = r.age / r.dur;
+    if (p >= 1) { r.mesh.visible = false; rings.splice(i, 1); continue; }
+    r.mesh.lookAt(camera.position);
+    r.mesh.scale.setScalar(lerp(0.35, r.maxScale, 1 - (1 - p) * (1 - p)));
+    r.mesh.material.opacity = (1 - p) * 0.48;
+  }
+
+  const wTex = waveA.texture;
+  sandMat.uniforms.uWave.value = wTex; sandMat.uniforms.uTime.value = simTime;
+  rockMat.uniforms.uWave.value = wTex; rockMat.uniforms.uTime.value = simTime;
+  kelpMat.uniforms.uWave.value = wTex; kelpMat.uniforms.uTime.value = simTime;
+  waterMat.uniforms.uWave.value = wTex; waterMat.uniforms.uTime.value = simTime;
+  tableMat.uniforms.uWave.value = wTex; tableMat.uniforms.uTime.value = simTime;
+  coralMat.uniforms.uTime.value = simTime; shaftMat.uniforms.uTime.value = simTime;
+  foodMat.uniforms.uTime.value = simTime; gradePass.uniforms.uTime.value = elapsedReal;
+  gradePass.uniforms.uPulse.value = mutatePulse;
+  for (const c of creatures) { c.mat.uniforms.uWave.value = wTex; c.mat.uniforms.uTime.value = simTime; }
+
+  composer.render();
+  drawHUD();
+  const prevAuto = renderer.autoClear;
+  renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, orthoCam);
+  renderer.autoClear = prevAuto;
+
+  frameCount++;
+  if (frameCount === 2) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
