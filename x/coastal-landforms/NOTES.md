@@ -72,3 +72,10 @@
 - Add toggleable **Wave Orthogonal Energy Rays** (animated glowing cyan rays bending toward the headland and diverging into the bay) for A-Level Wave Refraction diagram overlays.
 - Add a **Discordant vs Concordant Coastline** toggle (switching the chalk/clay strata orientation 90° to form a Dalmatian / Lulworth Cove-style breached cove).
 - Add a **Sea-Level Rise / Climate Change (+1m / +2m)** slider showing coastal squeeze on the Salt Marsh and overtopping of the Curved Sea Wall.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `69,923` B raw / **`27.0 KB` gz** (`27,616` B — down from 28.3 KB!) · **`59.0 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Fixed backwards Wave-Cut Platform (cliff now genuinely retreats landward, exposing Wave-Cut Platform & undercut **Wave-Cut Notch**); **Terminal Groyne Syndrome** downdrift spit recession & reverse-wind erosion + animated **Estuary River Outflow** curving the **Recurved Hook**; Arch Collapse credits **Sub-Aerial Weathering (freeze-thaw, carbonation) + Gravity**; **Constructive vs Destructive Wave** regime toggle; **Soft Engineering (`Beach Nourishment`)** + Cost (`£/m`) & Pros/Cons readout; toggleable **Wave Orthogonals (Energy Rays)** (`O`); added `Discordant Coast`, `Resistant Chalk`, `Less Resistant Clay`, `Wave-Cut Notch`, `Estuary`, `Recurved Hook`.
+- **Graphics**: Fixed `?demo` `camera.lookAt(controls.target)` framing; replaced blocky fissure box with jagged recessed arched cave cavity; roughened Sea Stump top; Swash/Backwash chevrons hug foreshore slope.
+- **UI/UX & Mobile**: Restored Swash/Backwash Compass Rose & 5-Step Erosion Progress Bar compactly on mobile; CSS-pixel `sc` (`>= 11 CSS px` mobile, `hudTex.dispose()`, word-wrapped titles); `resize` recomputes portrait `fitDist`; added **`Pause` (`P`)** & **Desktop Dock Collapse**; fixed mute inversion & `cancelScheduledValues`; disabled `OrbitControls` cleanly in `?demo`; `>= 40 CSS px` mobile buttons & `22px` coarse thumbs; coarse DPR cap `<= 1.5`.

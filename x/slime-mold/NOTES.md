@@ -52,3 +52,10 @@
 - Optional GPU eraser mode (carve channels back open in existing basalt barriers) and user-drawn brush size slider.
 - Optional async PBO downsample for true trail-density feedback driving the WebAudio harmonic shimmer without pipeline stalls.
 - Pre-warming across 2 animation frames behind a fade-in if reducing cold-load `readyMs` on lower-end laptops is desired.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `93,001` B raw / **`26.2 KB` gz** (`26,786` B) · **`59.1 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: Fresnel pulsing translucent nutrient-agar food droplets + additive nuclei; inner brass bezel bioluminescent rim-bounce (`brassRimMat`); volcanic micro-grain, fracture veins & capillary meniscus glow on basalt walls; eliminated polar-mesh center pinch shimmer.
+- **UI/UX & Mobile**: Fixed first-click Audio/Mute inversion, cold-`M` burst & `cancelScheduledValues`; fixed `390px` bottom pill overlap (clean `2×4` `42 CSS px` dock + `44 CSS px` species presets retaining colour dots, safe-area inset, CSS-pixel scaling, `hudTex.dispose()`); fixed portrait pinch snap-crop clamp (`d > 4` guard) + 2-finger orbit; paused `autoOrbit` during painting; added **`PAUSE` (`P`)**, **`ERASE` (`E`)**, **`CLEAR FOOD` (`C`)**; split cold-load warm-up (`42` sync + live finish, `readyMs: 3.9 s`); `DEMO` yields cleanly; coarse DPR cap `<= 1.5`.
+- **Science- & Pop-Culture Homages**: **Preset 5: Tokyo Rail · 2010** (16 Greater Tokyo hubs + carved Tokyo Bay, `10 km` bar); **Preset 6: Nakagaki Maze** (verified 5×4 basalt labyrinth, `1 cm` bar); **Preset 7: Cordyceps** (`?seed=2013` amber mycelium); `100 Mpc` scale bar on Cosmic Web.

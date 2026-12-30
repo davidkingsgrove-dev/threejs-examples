@@ -59,3 +59,10 @@ Final capture: `ok: true`, `59.4 fps` (`worstFrameMs: 19.6`), zero console error
 - Interactive cross-section slice slider (drag front cutaway plane along Z to inspect internal volcano conduit and magma chamber depth).
 - Multi-station seismic triangulation mini-lab (3 surface seismometers on the crust showing live distance-dependent `S–P` arrival delays).
 - Toggleable geological time-lapse scrubber for Collision fold-mountain uplift (ancient Tethys ocean closure → full Himalayan orogeny).
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `78,488` B raw / **`26.9 KB` gz** (`27,513` B) · **`59.2 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Labelled `ASTHENOSPHERE (Solid Plastic Peridotite)` (removed molten-mantle myth) + per-mode melting mechanisms (`Flux/Hydration`, `Decompression`, `Non-Volcanic`); removed horizontal mantle whirlpools beneath Transform; added 3D **Slab Pull**, **Ridge Push**, & Strike-Slip arrows; replaced oscillating Himalayas with monotonic crustal shortening; real hypocentral-distance **dynamic `P → S → L/R` seismograph** (`Mw`); **Wadati–Benioff** shallow→intermediate→deep foci + 15 slab markers; bilateral irregular-width magnetic stripes with `+ / −` polarity cues; labelled `MOHO`, `LITHOSPHERE`, crust densities/thicknesses, vertical `0–200 km` depth scale, and syllabus case studies (*Andes, Mid-Atlantic Ridge, San Andreas, Himalayas*).
+- **Graphics**: Half-sectioned stratovolcano on front cutaway plane with magma conduit feeding straight into crater; glowing `TubeGeometry` convection ribbons; dark billowing **black-smoker** ridge plumes; monotonic slip (no jarring teleport); dirty-flagged plate updates.
+- **UI/UX & Mobile**: Fixed `PR*PR` HUD scale bug (`>= 10 CSS px` mobile, no 900–1100 px title overlap, `hudTex.dispose()`); surfaced **`Erupt & Quake`** & **`Pause`** on collapsed mobile dock; added **Desktop Dock Collapse**; fixed mute inversion; 2-finger midpoint orbit + `d > 4` pinch; `>= 42 CSS px` mobile buttons & `22px` thumbs; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.

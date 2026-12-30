@@ -57,3 +57,10 @@ Final capture: `ok: true`, `59.3 fps`, `worstFrameMs: 20.9`, `htmlGzip: 21298` (
 - Optional GPU transform-feedback / WebGL2 ping-pong boids path to push from 4,200 to 25,000+ birds for ultra-dense sky-filling sheets.
 - A second predator or optional boid density / wind-gust strength drawer.
 - Distant murmuration split-and-merge event when hovering steadily inside a Vortex then releasing.
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `84,923` B raw / **`26.7 KB` gz** (`27,324` B) · **`58.9 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: Eliminated ~2,300 `new THREE.Vector3` GC allocations/sec; Fresnel-weighted water reflections preserving bioluminescent Dusk rims; sculpted **Peregrine Falcon** swept wings + dive stoop; crepuscular sunset light shafts; portrait mobile bird scale (`1.28×`); backlit **Brighton West Pier** silhouette landmark + water reflection.
+- **UI/UX & Mobile**: Replaced false `"Hold Vortex pill"` hint & 3-way cycling pill with separate `>= 40–42 CSS px` pills (**`HAWK`**, **`VORTEX`**, **`ORBIT`**, **`CAM`**, **`MUTE`**, `1–4`, `BOID`, `FOG`, `SPLIT`, `PAUSE`, `R`, CSS-pixel HUD, `hudTex.dispose()`, safe-area inset); 2-finger midpoint orbit + `d > 4` pinch; fixed desktop Vortex-vs-Orbit conflict; added **Flock/Hawk Cams (`C`)** & **Pause (`P`)**; fixed mute inversion & cold-`M` burst; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.
+- **Science- & Pop-Culture Homages**: **Craig Reynolds (1987) 7-Neighbor Vector Vision** (`B` / `BOID`); **Ghibli *Spirited Away* Shikigami** paper-bird mode (`G` / Mood 4); **Hitchcock *The Birds* Monochrome Fog** (`H` / `FOG`); **Double-Ribbon Split & Merge** (`V` / `SPLIT`).

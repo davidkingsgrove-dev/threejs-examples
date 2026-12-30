@@ -50,3 +50,10 @@
 
 ## What to Try Next
 - Optional interactive `(F, k)` 2D Pearson phase-space map pad overlay to paint directly into hybrid Turing regimes across the sculpture (spatial `F, k` gradient maps where coral fades into mitosis across the same sphere!).
+
+
+## UI/UX, Mobile & Graphics Pass (2026-12-30)
+- **Metrics**: `87,198` B raw / **`25.1 KB` gz** (`25,724` B) · **`59.2 fps`** (1280×720, RTX 5080, 0 errors).
+- **Graphics**: Analytical inter-loop cavity AO on Torus & Trefoil Knot (`uTileU`); seamless 3D gyroid micro-bump at sphere poles; live `rtA` caustic sampling on `floorDisc`; **Surface Finish Toggle** (`F`: *Bioluminescent Coral* / *Glazed Porcelain* / *Aged Patina Bronze*).
+- **UI/UX & Mobile**: Added dirty-flag + 15 Hz throttle to `drawHUD()` (eliminating 60 Hz 2K canvas re-upload waste!); fixed zoom-in orbit lockout (R-click/`Shift`-drag, 2-finger midpoint orbit + `d > 4` pinch, **`PAINT`/`ORBIT`**, **`ERASE`**, **`PAUSE`** pills); cleared stuck touch hover reticle on release; fixed first-click SFX mute bug & `cancelScheduledValues`; added `ArrowUp`/`ArrowDown` pitch, `3.5 s` idle cooldown, stamp queue draining, smooth reseed on shape change; CSS-pixel scaling (`>= 10 CSS px`, `40 CSS px` mobile pills, `hudTex.dispose()`, safe-area inset); coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.
+- **Science-Culture Homages**: **A. M. Turing 1952** presets (**Giraffe Polygons**, **Zebra Stripes**); **R. Munafo "U-Skate World"** (`U` / `?seed=1993`); collapsible interactive **Pearson `(F, k)` Phase-Space Pad**.

@@ -70,3 +70,10 @@
 - Add an animated **Oxbow Cutoff event** trigger (or 100× geological timelapse) where the river physically breaches a narrow meander neck live on camera and plugs the abandoned loop with golden silt.
 - Add clickable **Cross-Section Profile Slicer** (drag a glowing laser plane across Upper, Middle, or Lower course to plot live Valley Cross-Profile + Bradshaw Model velocity/depth/width readout alongside the Storm Hydrograph).
 - Add a **Dam & Reservoir / Flood Defences** toggle (levee embankments vs afforestation) for GCSE River Management lessons.
+
+
+## UI/UX, Mobile & Educational Pass (2026-12-30)
+- **Metrics**: `92,811` B raw / **`28.7 KB` gz** (`29,420` B) · **`58.7 fps`** (1280×720, RTX 5080, 0 errors).
+- **GCSE/A-Level Pedagogy**: Replaced fake hardcoded lag time with live 3-stage Nash cascade routing + genuine `Lag = t(Peak Q) - t(Peak Rain)` computation; exam-standard **Storm Hydrograph** (dual Y-axes `m³/s` & `mm/h`, `0–12h` X-axis, dashed `Bankfull`, Lag bracket, `Rising`/`Falling` limbs); **Forest-vs-Urban Ghost Comparison Curve**; aligned cutaway dipping caprock directly to waterfall lip (`y ≈ 1.70`) + dark undercut notch cave & plunge-pool ring; 16 labels incl. `River Cliff (Outer Erosion)`, `Slip-Off Slope (Inner Deposition)`, `Interception (Canopy)`, `Evapotranspiration` (rising forest wisps), `Throughflow`, `Surface Runoff`, `Percolation → Water Table`, Upper/Middle/Lower course cues.
+- **Graphics**: Removed forced `minW` baseflow floor at `0%` rain (visible drought response); added connecting grey impermeable urban road/drain strips.
+- **UI/UX & Mobile**: Added clickable **`0×` Pause (`P`)** & **Desktop Dock Collapse**; full `Reset`; portrait scaling across all 4 camera presets; full-width mobile Hydrograph with non-overlapping footer rows + 2-pass label declutter; fixed double-PR HUD `sc` (`hudTex.dispose()`, `>= 10 CSS px`, `>= 40 CSS px` buttons, `22px` coarse thumbs, safe-area inset); fixed mute inversion; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.
