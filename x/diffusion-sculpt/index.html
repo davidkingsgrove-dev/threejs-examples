@@ -1,0 +1,1903 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>Latent Dreamer — 3D Diffusion Sculpture</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#050812;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;width:100%;height:100%;cursor:crosshair}
+  canvas.grab{cursor:grab}
+  canvas.grabbing{cursor:grabbing}
+  canvas.ptr{cursor:pointer}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const PI = Math.PI, TAU = PI * 2;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// --- Deterministic Seeded PRNG ---
+let seedVal = ((+(params.get('seed') || 2026) >>> 0) || 1337);
+let rngS = seedVal;
+const reseed = s => { rngS = (s >>> 0) || 1; };
+const rand = () => {
+  rngS = (rngS + 0x6D2B79F5) >>> 0;
+  let t = Math.imul(rngS ^ (rngS >>> 15), 1 | rngS);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const gauss = () => {
+  const u1 = Math.max(1e-6, rand()), u2 = rand();
+  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(TAU * u2);
+};
+
+// --- Renderer, Scene, Camera, Post-Processing ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = Math.min(devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.15, 160);
+
+function makeComposerTarget(w, h) {
+  const gl = renderer.getContext();
+  const hasHalf = renderer.capabilities.isWebGL2 && !!(gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'));
+  return new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), {
+    type: hasHalf ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    format: THREE.RGBAFormat,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: true,
+    stencilBuffer: false
+  });
+}
+const composer = new EffectComposer(renderer, makeComposerTarget(innerWidth * PR, innerHeight * PR));
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.30, 0.34, 1.08);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// --- Gallery Backdrop Sky Dome (Obsidian-Indigo + Volumetric Museum Spotlight) ---
+const skyUniforms = {
+  uTime: { value: 0 },
+  uAccent: { value: new THREE.Color('#ff5e3a') },
+  uAccent2: { value: new THREE.Color('#42c8ff') },
+  uNoiseT: { value: 0.7 }
+};
+const skyMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(72, 32, 20),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    uniforms: skyUniforms,
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform float uTime, uNoiseT;
+      uniform vec3 uAccent, uAccent2;
+      varying vec3 vDir;
+      void main(){
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 nadir = vec3(0.006, 0.009, 0.020);
+        vec3 horiz = vec3(0.017, 0.026, 0.058);
+        vec3 zenith = vec3(0.005, 0.008, 0.022);
+        vec3 col = mix(nadir, horiz, smoothstep(0.20, 0.52, h));
+        col = mix(col, zenith, smoothstep(0.50, 0.90, h));
+        // focused gallery spotlight wash behind the sculpture
+        float centerHalo = exp(-pow(d.y - 0.04, 2.0) * 10.5);
+        col += mix(uAccent, uAccent2, 0.55) * centerHalo * (0.035 + uNoiseT * 0.028);
+        float topSpot = pow(max(d.y, 0.0), 7.0);
+        col += vec3(0.035, 0.055, 0.115) * topSpot;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  })
+);
+scene.add(skyMesh);
+
+// --- Reflective Obsidian Gallery Floor + Coordinate Rings + Live Sculpture Glow ---
+const FLOOR_Y = -2.35;
+const floorUniforms = {
+  uTime: { value: 0 },
+  uNoiseT: { value: 0.7 },
+  uCfg: { value: 6.5 },
+  uColA: { value: new THREE.Color('#ff5e3a') },
+  uColB: { value: new THREE.Color('#ffd066') },
+  uBrushGlow: { value: new THREE.Vector4(0, 0, 0, 0) }
+};
+const floorGeo = new THREE.PlaneGeometry(46, 46);
+floorGeo.rotateX(-PI * 0.5);
+const floorMesh = new THREE.Mesh(floorGeo, new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: floorUniforms,
+  vertexShader: `varying vec3 vWP; void main(){ vec4 wp = modelMatrix * vec4(position, 1.0); vWP = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }`,
+  fragmentShader: `
+    uniform float uTime, uNoiseT, uCfg;
+    uniform vec3 uColA, uColB;
+    uniform vec4 uBrushGlow;
+    varying vec3 vWP;
+    void main(){
+      vec2 p = vWP.xz;
+      float r = length(p);
+      float ang = atan(p.y, p.x);
+      float fade = smoothstep(18.0, 2.2, r);
+      // obsidian gallery slab
+      vec3 col = vec3(0.018, 0.024, 0.048);
+      // soft sculpture reflected glow pool on obsidian floor
+      float pool = exp(-r * r * 0.14);
+      float ripple = 0.5 + 0.5 * sin(r * 3.8 - uTime * 1.4);
+      vec3 refl = mix(uColA, uColB, 0.45 + 0.3 * sin(ang * 2.0 + uTime * 0.4));
+      col += refl * pool * (0.16 + (1.0 - uNoiseT) * 0.14 + ripple * uNoiseT * 0.05);
+      // engraved golden/cyan gallery coordinate rings
+      float ring1 = smoothstep(0.024, 0.0, abs(r - 2.35));
+      float ring2 = smoothstep(0.018, 0.0, abs(r - 3.45));
+      float ring3 = smoothstep(0.016, 0.0, abs(r - 4.95));
+      float dash = smoothstep(0.0, 0.15, sin(ang * 36.0 + uTime * 0.15));
+      float ticks = smoothstep(0.015, 0.0, abs(fract(ang / (6.283185 / 24.0) + 0.5) - 0.5) * r) * smoothstep(2.18, 2.22, r) * smoothstep(2.52, 2.48, r);
+      float crossHair = (smoothstep(0.014, 0.0, abs(p.x)) + smoothstep(0.014, 0.0, abs(p.y))) * smoothstep(2.4, 2.55, r) * smoothstep(5.2, 4.7, r);
+      vec3 lineCol = mix(vec3(0.32, 0.62, 0.92), uColB, 0.55);
+      col += lineCol * (ring1 * 0.42 + ring2 * 0.24 * dash + ring3 * 0.12 + ticks * 0.35 + crossHair * 0.12);
+      // subtle radial micro-grid
+      vec2 gp = abs(fract(p * 0.5 - 0.5) - 0.5) / 0.5;
+      float grid = smoothstep(0.96, 1.0, max(gp.x, gp.y)) * exp(-r * r * 0.045);
+      col += vec3(0.14, 0.24, 0.42) * grid * 0.22;
+      // local brush reflection flash on floor
+      if (uBrushGlow.w > 0.01) {
+        float bd = length(p - uBrushGlow.xz);
+        col += vec3(0.95, 0.38, 0.88) * exp(-bd * bd * 0.45) * uBrushGlow.w * 0.38;
+      }
+      // specular highlight ring along plinth edge
+      float alpha = clamp(fade * (0.86 + pool * 0.14), 0.0, 0.95);
+      gl_FragColor = vec4(col, alpha);
+    }
+  `
+}));
+floorMesh.position.y = FLOOR_Y;
+scene.add(floorMesh);
+
+// Subtle floating holographic pedestal compass ring
+const pedRing = new THREE.Mesh(
+  new THREE.RingGeometry(2.33, 2.38, 96),
+  new THREE.MeshBasicMaterial({ color: '#ffd984', transparent: true, opacity: 0.28, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
+);
+pedRing.rotation.x = -PI * 0.5;
+pedRing.position.y = FLOOR_Y + 0.015;
+scene.add(pedRing);
+
+// --- 5 Iconic Procedural Latent Target Manifolds (114,688 Surface Points Each!) ---
+const N_SURF = 114688;
+const N_HALO = 16384;
+
+const TARGETS = [
+  {
+    id: 'torii', name: 'KYOTO TORII', short: 'TORII', subtitle: 'Vermilion Shrine & Lanterns',
+    c0: '#ee381e', c1: '#26324a', c2: '#ffd464', c3: '#ffac34', rim: '#ff8248',
+    chord: [220.0, 277.18, 329.63, 440.0]
+  },
+  {
+    id: 'crane', name: 'ORIGAMI CRANE', short: 'CRANE', subtitle: 'Faceted Porcelain & Gold Foil',
+    c0: '#eef4ff', c1: '#3a78cc', c2: '#ffd868', c3: '#ff6ca8', rim: '#7cd8ff',
+    chord: [261.63, 329.63, 392.00, 493.88]
+  },
+  {
+    id: 'nautilus', name: 'NAUTILUS SHELL', short: 'SHELL', subtitle: 'Fibonacci Pearlescent Chambers',
+    c0: '#f0dfc2', c1: '#c45c26', c2: '#ffd868', c3: '#1eb4c8', rim: '#4ee0ec',
+    chord: [246.94, 293.66, 369.99, 493.88]
+  },
+  {
+    id: 'astrolabe', name: 'ASTROLABE', short: 'ASTRO', subtitle: 'Celestial Rings & Star Core',
+    c0: '#f4c048', c1: '#2868e8', c2: '#fff0c2', c3: '#ff9e32', rim: '#ffda72',
+    chord: [196.00, 246.94, 293.66, 440.00]
+  },
+  {
+    id: 'dna', name: 'DNA CATHEDRAL', short: 'HELIX', subtitle: 'Double Helix & Hydrogen Bonds',
+    c0: '#2ad6f6', c1: '#f4624c', c2: '#ffd45e', c3: '#b068ff', rim: '#62e8ff',
+    chord: [233.08, 293.66, 349.23, 466.16]
+  }
+];
+TARGETS.forEach(t => {
+  t._c0 = new THREE.Color(t.c0); t._c1 = new THREE.Color(t.c1);
+  t._c2 = new THREE.Color(t.c2); t._c3 = new THREE.Color(t.c3); t._rim = new THREE.Color(t.rim);
+});
+
+// Helper: stratified area-weighted primitive collector -> exact Float32Arrays
+function compilePrimitives(prims, count) {
+  const pos = new Float32Array(count * 3);
+  const norm = new Float32Array(count * 3);
+  const mat = new Float32Array(count * 2); // x: zone 0..1, y: crease/edge 0..1
+  let totalW = 0;
+  for (const p of prims) totalW += p.w;
+  const out = { x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, m: 0, cr: 0 };
+  let idx = 0;
+  for (let pi = 0; pi < prims.length; pi++) {
+    const pr = prims[pi];
+    const n = pi === prims.length - 1 ? count - idx : Math.round((pr.w / totalW) * count);
+    for (let k = 0; k < n && idx < count; k++, idx++) {
+      pr.fn(out, k, n);
+      const j = idx * 3, j2 = idx * 2;
+      pos[j] = out.x; pos[j + 1] = out.y; pos[j + 2] = out.z;
+      const il = 1 / (Math.hypot(out.nx, out.ny, out.nz) || 1);
+      norm[j] = out.nx * il; norm[j + 1] = out.ny * il; norm[j + 2] = out.nz * il;
+      mat[j2] = out.m; mat[j2 + 1] = out.cr;
+    }
+  }
+  // Fisher-Yates shuffle indices so latent morphing & staggered arrival scatter organically across whole sculpture!
+  for (let i = count - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const i3 = i * 3, j3 = j * 3, i2 = i * 2, j2 = j * 2;
+    let t;
+    t = pos[i3]; pos[i3] = pos[j3]; pos[j3] = t;
+    t = pos[i3+1]; pos[i3+1] = pos[j3+1]; pos[j3+1] = t;
+    t = pos[i3+2]; pos[i3+2] = pos[j3+2]; pos[j3+2] = t;
+    t = norm[i3]; norm[i3] = norm[j3]; norm[j3] = t;
+    t = norm[i3+1]; norm[i3+1] = norm[j3+1]; norm[j3+1] = t;
+    t = norm[i3+2]; norm[i3+2] = norm[j3+2]; norm[j3+2] = t;
+    t = mat[i2]; mat[i2] = mat[j2]; mat[j2] = t;
+    t = mat[i2+1]; mat[i2+1] = mat[j2+1]; mat[j2+1] = t;
+  }
+  return { pos, norm, mat };
+}
+
+function addBoxPrim(prims, cx, cy, cz, sx, sy, sz, m, extraW = 1.0, rotY = 0) {
+  const area = 2 * (sx * sy + sy * sz + sz * sx) * extraW;
+  const cY = Math.cos(rotY), sY = Math.sin(rotY);
+  const a0 = sx * sy, a1 = sy * sz, a2 = sz * sx, aT = a0 + a1 + a2;
+  prims.push({
+    w: area,
+    fn(o) {
+      const f = rand() * aT, sg = rand() < 0.5 ? -1 : 1;
+      const u = rand() - 0.5, v = rand() - 0.5;
+      let lx, ly, lz, lnx = 0, lny = 0, lnz = 0;
+      if (f < a0) { lx = u * sx; ly = v * sy; lz = sg * sz * 0.5; lnz = sg; }
+      else if (f < a0 + a1) { lx = sg * sx * 0.5; ly = u * sy; lz = v * sz; lnx = sg; }
+      else { lx = u * sx; ly = sg * sy * 0.5; lz = v * sz; lny = sg; }
+      const cr = smooth(0.36, 0.50, Math.max(Math.abs(u), Math.abs(v)));
+      o.x = cx + lx * cY - lz * sY; o.y = cy + ly; o.z = cz + lx * sY + lz * cY;
+      o.nx = lnx * cY - lnz * sY; o.ny = lny; o.nz = lnx * sY + lnz * cY;
+      o.m = m; o.cr = cr;
+    }
+  });
+}
+
+function addCylPrim(prims, cx, cy, cz, rBot, rTop, h, m, leanX = 0, extraW = 1.0) {
+  const area = (TAU * (rBot + rTop) * 0.5 * h + PI * (rBot * rBot + rTop * rTop)) * extraW;
+  prims.push({
+    w: area,
+    fn(o) {
+      const p = rand();
+      const th = rand() * TAU, ct = Math.cos(th), st = Math.sin(th);
+      if (p < 0.88) {
+        const t = rand();
+        const r = lerp(rBot, rTop, t);
+        const y = (t - 0.5) * h;
+        o.x = cx + ct * r + leanX * t; o.y = cy + y; o.z = cz + st * r;
+        o.nx = ct; o.ny = (rBot - rTop) / h; o.nz = st;
+        o.cr = smooth(0.42, 0.50, Math.abs(t - 0.5));
+      } else {
+        const top = rand() < 0.5;
+        const rr = Math.sqrt(rand()) * (top ? rTop : rBot);
+        o.x = cx + ct * rr + (top ? leanX : 0); o.y = cy + (top ? 0.5 : -0.5) * h; o.z = cz + st * rr;
+        o.nx = 0; o.ny = top ? 1 : -1; o.nz = 0; o.cr = smooth(0.75, 1.0, rr / Math.max(0.01, top ? rTop : rBot));
+      }
+      o.m = m;
+    }
+  });
+}
+
+// 1. KYOTO TORII SHRINE
+function buildTorii() {
+  const prims = [];
+  // Twin main vermilion pillars (slight authentic inward cant) + black basalt kamebara pedestals + gold rings
+  for (const s of [-1, 1]) {
+    addCylPrim(prims, s * 1.18, -0.35, 0, 0.20, 0.165, 3.05, 0.0, -s * 0.09, 1.25);
+    addCylPrim(prims, s * 1.20, -1.68, 0, 0.29, 0.23, 0.58, 0.33, 0, 1.2);
+    addCylPrim(prims, s * 1.19, -1.36, 0, 0.235, 0.235, 0.08, 0.66, 0, 1.5);
+    // pillar top collar
+    addCylPrim(prims, s * 1.09, 1.08, 0, 0.22, 0.22, 0.12, 0.33, 0, 1.3);
+    // nuki wedges (kusabi)
+    addBoxPrim(prims, s * 1.12, 0.54, 0, 0.42, 0.14, 0.34, 0.33, 1.3);
+  }
+  // Lower crossbeam (nuki)
+  addBoxPrim(prims, 0, 0.54, 0, 3.72, 0.22, 0.20, 0.0, 1.25);
+  // Decorative gold end-caps on nuki
+  for (const s of [-1, 1]) addBoxPrim(prims, s * 1.88, 0.54, 0, 0.08, 0.25, 0.24, 0.66, 2.0);
+  // Center vertical strut & gilded sacred plaque (gakuzuka)
+  addBoxPrim(prims, 0, 0.90, 0, 0.30, 0.54, 0.18, 0.0, 1.3);
+  addBoxPrim(prims, 0, 0.90, 0.11, 0.40, 0.58, 0.06, 0.66, 2.6);
+  addBoxPrim(prims, 0, 0.90, -0.11, 0.40, 0.58, 0.06, 0.66, 1.8);
+  // Curved sweeping upper lintel (kasagi + shimaki) — parametric upward Kyoto curve!
+  prims.push({
+    w: 16.5,
+    fn(o) {
+      const u = rand() * 2 - 1; // -1..1 along beam x
+      const x = u * 2.28;
+      const curveY = 1.24 + 0.072 * x * x + 0.020 * Math.pow(Math.abs(x), 3.0);
+      const slope = 0.144 * x + 0.060 * x * Math.abs(x);
+      const perpLen = Math.hypot(1, slope);
+      const tnx = -slope / perpLen, tny = 1 / perpLen;
+      const halfZ = lerp(0.24, 0.31, Math.abs(u) * 0.6);
+      const halfH = lerp(0.17, 0.21, Math.abs(u) * 0.5);
+      const face = rand();
+      let ly = 0, lz = 0, nx = 0, ny = 0, nz = 0, m = 0.0, cr = 0;
+      if (face < 0.34) {
+        // dark obsidian curved top roof cap (kasagi)
+        const v = rand() * 2 - 1;
+        lz = v * (halfZ + 0.08); ly = halfH + (1 - Math.abs(v)) * 0.08;
+        nx = tnx; ny = tny; nz = Math.sign(v) * 0.22;
+        m = 0.33; cr = smooth(0.65, 1.0, Math.max(Math.abs(u), Math.abs(v)));
+      } else if (face < 0.56) {
+        // vermilion underside (shimaki)
+        const v = rand() * 2 - 1;
+        lz = v * halfZ; ly = -halfH;
+        nx = -tnx; ny = -tny; nz = 0;
+        m = 0.0; cr = smooth(0.75, 1.0, Math.abs(v));
+      } else if (face < 0.90) {
+        // front & back faces (top strip dark slate, lower vermilion, gold ridge seam!)
+        const sg = rand() < 0.5 ? 1 : -1;
+        const v = rand() * 2 - 1;
+        lz = sg * (v > 0.35 ? halfZ + 0.06 : halfZ);
+        ly = v * halfH;
+        nx = 0; ny = 0; nz = sg;
+        m = v > 0.36 ? 0.33 : (Math.abs(v - 0.34) < 0.08 ? 0.66 : 0.0);
+        cr = smooth(0.72, 1.0, Math.abs(v)) + (Math.abs(v - 0.34) < 0.08 ? 0.8 : 0);
+      } else {
+        // upturned wing end caps with golden trim
+        const sg = rand() < 0.5 ? 1 : -1;
+        const v = rand() * 2 - 1, w = rand() * 2 - 1;
+        const ex = sg * 2.28;
+        const ecy = 1.24 + 0.072 * ex * ex + 0.020 * Math.pow(Math.abs(ex), 3.0);
+        o.x = ex; o.y = ecy + v * 0.21; o.z = w * 0.32;
+        o.nx = sg; o.ny = 0.25; o.nz = 0;
+        o.m = 0.66; o.cr = 0.95; return;
+      }
+      o.x = x; o.y = curveY + ly; o.z = lz;
+      o.nx = nx; o.ny = ny; o.nz = nz; o.m = m; o.cr = clamp(cr, 0, 1);
+    }
+  });
+  // Stepped temple stone plinth & floating approach steps
+  addBoxPrim(prims, 0, -2.02, 0.06, 3.65, 0.16, 1.55, 0.33, 0.95);
+  addBoxPrim(prims, 0, -2.18, 0.24, 4.15, 0.14, 1.95, 0.33, 0.72);
+  addBoxPrim(prims, 0, -1.92, 0.92, 1.65, 0.10, 0.48, 0.66, 0.75);
+  // Twin glowing Japanese stone lanterns (Toro) flanking approach
+  for (const s of [-1, 1]) {
+    const lx = s * 1.82, lz = 0.76;
+    addCylPrim(prims, lx, -1.78, lz, 0.22, 0.16, 0.30, 0.33, 0, 1.1);
+    addCylPrim(prims, lx, -1.36, lz, 0.11, 0.10, 0.58, 0.33, 0, 1.1);
+    // glowing amber fire-box!
+    addBoxPrim(prims, lx, -0.94, lz, 0.24, 0.26, 0.24, 1.0, 2.8, PI * 0.25);
+    // flared lantern pagoda roof cap
+    addCylPrim(prims, lx, -0.70, lz, 0.34, 0.04, 0.24, 0.33, 0, 1.4);
+    addCylPrim(prims, lx, -0.54, lz, 0.06, 0.01, 0.10, 0.66, 0, 1.5);
+  }
+  return compilePrimitives(prims, N_SURF);
+}
+
+// 2. FACETED ORIGAMI CRANE (Exact Triangle Mesh + Crease Highlighting!)
+function buildCrane() {
+  const V = {
+    top:   [0, 0.48, 0.05],
+    bot:   [0, -0.62, 0.05],
+    front: [0, 0.04, 0.88],
+    back:  [0, 0.02, -0.82],
+    // Wing roots & sculpted arched origami wingtips (L / R) — fuller museum chord
+    wRootL: [-0.46, 0.04, 0.04], wRootR: [0.46, 0.04, 0.04],
+    wMidFL: [-1.36, 0.68, 0.62], wMidFR: [1.36, 0.68, 0.62],
+    wMidBL: [-1.30, 0.56, -0.56], wMidBR: [1.30, 0.56, -0.56],
+    wTipL:  [-2.42, 1.38, -0.10], wTipR:  [2.42, 1.38, -0.10],
+    // Neck, head & folded beak
+    nkL:   [-0.14, 0.18, 0.84], nkR:   [0.14, 0.18, 0.84],
+    nkBot: [0, -0.34, 0.56],
+    hdTop: [0, 1.56, 1.34],
+    hdL:   [-0.11, 1.36, 1.24], hdR:   [0.11, 1.36, 1.24],
+    beak:  [0, 1.20, 1.88],
+    // Tail
+    tlL:   [-0.14, 0.16, -0.78], tlR:   [0.14, 0.16, -0.78],
+    tlBot: [0, -0.34, -0.54],
+    tlTip: [0, 1.38, -1.76]
+  };
+  // Each triangle: [a, b, c, matZone, boostWeight]
+  const tris = [
+    // Diamond origami torso (porcelain top, iridescent aqua bottom)
+    [V.top, V.front, V.wRootL, 0.0, 1.2], [V.top, V.wRootR, V.front, 0.0, 1.2],
+    [V.top, V.wRootL, V.back, 0.0, 1.2],  [V.top, V.back, V.wRootR, 0.0, 1.2],
+    [V.bot, V.wRootL, V.front, 0.33, 1.1], [V.bot, V.front, V.wRootR, 0.33, 1.1],
+    [V.bot, V.back, V.wRootL, 0.33, 1.1],  [V.bot, V.wRootR, V.back, 0.33, 1.1],
+    // Left Wing (top porcelain + slight underside thickness for solid double-sided normals!)
+    [V.wRootL, V.front, V.wMidFL, 0.0, 1.25], [V.wRootL, V.wMidFL, V.wMidBL, 0.0, 1.35],
+    [V.wRootL, V.wMidBL, V.back, 0.0, 1.25],  [V.wMidFL, V.wTipL, V.wMidBL, 0.66, 1.45],
+    // Right Wing
+    [V.wRootR, V.wMidFR, V.front, 0.0, 1.25], [V.wRootR, V.wMidBR, V.wMidFR, 0.0, 1.35],
+    [V.wRootR, V.back, V.wMidBR, 0.0, 1.25],  [V.wMidFR, V.wMidBR, V.wTipR, 0.66, 1.45],
+    // Wing undersides (subtle iridescent blue-rose shade offset -0.025 in y so depth buffer stays clean)
+    [[V.wRootL[0], V.wRootL[1]-0.03, V.wRootL[2]], [V.wMidFL[0], V.wMidFL[1]-0.03, V.wMidFL[2]], [V.front[0], V.front[1]-0.03, V.front[2]], 0.33, 0.9],
+    [[V.wRootL[0], V.wRootL[1]-0.03, V.wRootL[2]], [V.wMidBL[0], V.wMidBL[1]-0.03, V.wMidBL[2]], [V.wMidFL[0], V.wMidFL[1]-0.03, V.wMidFL[2]], 0.33, 0.9],
+    [[V.wRootL[0], V.wRootL[1]-0.03, V.wRootL[2]], [V.back[0], V.back[1]-0.03, V.back[2]], [V.wMidBL[0], V.wMidBL[1]-0.03, V.wMidBL[2]], 0.33, 0.9],
+    [[V.wMidFL[0], V.wMidFL[1]-0.03, V.wMidFL[2]], [V.wMidBL[0], V.wMidBL[1]-0.03, V.wMidBL[2]], [V.wTipL[0], V.wTipL[1]-0.03, V.wTipL[2]], 1.0, 0.9],
+    [[V.wRootR[0], V.wRootR[1]-0.03, V.wRootR[2]], [V.front[0], V.front[1]-0.03, V.front[2]], [V.wMidFR[0], V.wMidFR[1]-0.03, V.wMidFR[2]], 0.33, 0.9],
+    [[V.wRootR[0], V.wRootR[1]-0.03, V.wRootR[2]], [V.wMidFR[0], V.wMidFR[1]-0.03, V.wMidFR[2]], [V.wMidBR[0], V.wMidBR[1]-0.03, V.wMidBR[2]], 0.33, 0.9],
+    [[V.wRootR[0], V.wRootR[1]-0.03, V.wRootR[2]], [V.wMidBR[0], V.wMidBR[1]-0.03, V.wMidBR[2]], [V.back[0], V.back[1]-0.03, V.back[2]], 0.33, 0.9],
+    [[V.wMidFR[0], V.wMidFR[1]-0.03, V.wMidFR[2]], [V.wTipR[0], V.wTipR[1]-0.03, V.wTipR[2]], [V.wMidBR[0], V.wMidBR[1]-0.03, V.wMidBR[2]], 1.0, 0.9],
+    // Neck & folded Head/Beak
+    [V.nkL, V.hdL, V.hdTop, 0.0, 1.8], [V.nkR, V.hdTop, V.hdR, 0.0, 1.8],
+    [V.nkL, V.nkBot, V.hdL, 0.33, 1.6], [V.nkR, V.hdR, V.nkBot, 0.33, 1.6],
+    [V.front, V.nkL, V.hdTop, 0.66, 1.5], [V.front, V.hdTop, V.nkR, 0.66, 1.5],
+    [V.hdTop, V.hdL, V.beak, 0.66, 2.2], [V.hdTop, V.beak, V.hdR, 0.66, 2.2],
+    [V.hdL, V.hdR, V.beak, 1.0, 1.6],
+    // Sweeping Origami Tail
+    [V.tlL, V.tlTip, V.back, 0.0, 1.7], [V.tlR, V.back, V.tlTip, 0.0, 1.7],
+    [V.tlL, V.tlBot, V.tlTip, 0.33, 1.7], [V.tlR, V.tlTip, V.tlBot, 0.33, 1.7]
+  ];
+  const prims = [];
+  const yaw = 0.92, cy = Math.cos(yaw), sy = Math.sin(yaw);
+  for (const [A, B, C, m, bw] of tris) {
+    const e1x = B[0]-A[0], e1y = B[1]-A[1], e1z = B[2]-A[2];
+    const e2x = C[0]-A[0], e2y = C[1]-A[1], e2z = C[2]-A[2];
+    const nx = e1y*e2z - e1z*e2y, ny = e1z*e2x - e1x*e2z, nz = e1x*e2y - e1y*e2x;
+    const area = 0.5 * Math.hypot(nx, ny, nz);
+    prims.push({
+      w: Math.max(0.01, area * bw),
+      fn(o) {
+        let u = rand(), v = rand();
+        if (u + v > 1) { u = 1 - u; v = 1 - v; }
+        const w = 1 - u - v;
+        const px = A[0]*w + B[0]*u + C[0]*v;
+        const py = A[1]*w + B[1]*u + C[1]*v - 0.14;
+        const pz = A[2]*w + B[2]*u + C[2]*v;
+        o.x = px * cy + pz * sy; o.y = py; o.z = -px * sy + pz * cy;
+        o.nx = nx * cy + nz * sy; o.ny = ny; o.nz = -nx * sy + nz * cy;
+        const edgeDist = Math.min(u, Math.min(v, w));
+        const isCrease = 1.0 - smooth(0.0, 0.075, edgeDist);
+        o.m = isCrease > 0.62 ? 0.66 : m;
+        o.cr = isCrease;
+      }
+    });
+  }
+  // Delicate folded origami lotus emblem on pedestal plane
+  prims.push({
+    w: 0.55,
+    fn(o) {
+      const th = rand() * TAU;
+      const r = 1.18 + 0.16 * Math.cos(th * 8.0);
+      o.x = Math.cos(th) * r; o.y = -1.98; o.z = Math.sin(th) * r;
+      o.nx = 0; o.ny = 1; o.nz = 0;
+      o.m = 0.66; o.cr = 0.7;
+    }
+  });
+  return compilePrimitives(prims, N_SURF);
+}
+
+// 3. FIBONACCI NAUTILUS SHELL (Ribbed Logarithmic Spiral + Cutaway Golden Chambers!)
+function buildNautilus() {
+  const prims = [];
+  const k = 0.172, thMax = 3.25 * TAU;
+  function shellPt(th, phi) {
+    const expK = Math.exp(k * th);
+    const R = 0.033 * expK;
+    const rib = 1.0 + 0.055 * Math.sin(th * 16.0);
+    const r = 0.0255 * expK * rib;
+    const radial = R + r * Math.cos(phi);
+    const x = radial * Math.cos(th) - 0.12;
+    const y = radial * Math.sin(th) - 0.08;
+    const z = r * Math.sin(phi) * 0.90;
+    return [x, y, z, rib];
+  }
+  // Main outer & cutaway iridescent shell wall (biased by exponential area growth!)
+  prims.push({
+    w: 22.0,
+    fn(o) {
+      const eMin = 1.0, eMax = Math.exp(2 * k * thMax);
+      const u = lerp(eMin, eMax, rand());
+      const th = Math.log(u) / (2 * k);
+      let phi = rand() * TAU;
+      if (th > thMax - TAU * 0.76 && Math.sin(phi) > 0.22) {
+        phi = -phi;
+      }
+      const [x, y, z] = shellPt(th, phi);
+      const eps = 0.015;
+      const [x1, y1, z1] = shellPt(th + eps, phi);
+      const [x2, y2, z2] = shellPt(th, phi + eps);
+      const t1x = x1-x, t1y = y1-y, t1z = z1-z;
+      const t2x = x2-x, t2y = y2-y, t2z = z2-z;
+      o.x = x; o.y = y; o.z = z;
+      o.nx = t1y*t2z - t1z*t2y; o.ny = t1z*t2x - t1x*t2z; o.nz = t1x*t2y - t1y*t2x;
+      const stripe = Math.sin(th * 10.5 + Math.cos(phi) * 1.5);
+      const isCutRim = (th > thMax - TAU * 0.76 && Math.abs(Math.sin(phi) - 0.22) < 0.14) || th > thMax - 0.09;
+      o.m = isCutRim ? 0.66 : (Math.sin(phi) < -0.15 && th > thMax - TAU * 0.76 ? 1.0 : (stripe > 0.28 ? 0.33 : 0.0));
+      o.cr = isCutRim ? 1.0 : smooth(0.45, 1.0, Math.abs(Math.sin(th * 16.0)));
+    }
+  });
+  // Internal curved golden-edged Fibonacci chamber septa walls visible inside the cutaway!
+  prims.push({
+    w: 6.2,
+    fn(o) {
+      const idx = 7 + Math.floor(rand() * 24);
+      const th = thMax - idx * 0.24;
+      const expK = Math.exp(k * th);
+      const R = 0.033 * expK, r = 0.025 * expK;
+      const rr = Math.sqrt(rand()) * r;
+      const phi = rand() * TAU;
+      const bend = -0.28 * (1 - (rr / r) * (rr / r)) * r;
+      const radial = R + rr * Math.cos(phi);
+      const ct = Math.cos(th), st = Math.sin(th);
+      o.x = radial * ct - st * bend - 0.12;
+      o.y = radial * st + ct * bend - 0.08;
+      o.z = rr * Math.sin(phi) * 0.88;
+      o.nx = -st; o.ny = ct; o.nz = 0.35;
+      o.m = rr > r * 0.84 ? 0.66 : 1.0;
+      o.cr = smooth(0.75, 1.0, rr / r);
+    }
+  });
+  return compilePrimitives(prims, N_SURF);
+}
+
+// 4. VITRUVIAN ASTROLABE (Interlocking Gold & Sapphire Celestial Rings + Blazing Star Core)
+function buildAstrolabe() {
+  const prims = [];
+  function addRing(R, wRad, hThick, rx, ry, rz, m, boost = 1.0, ticks = false) {
+    const eul = new THREE.Euler(rx, ry, rz);
+    const q = new THREE.Quaternion().setFromEuler(eul);
+    const v = new THREE.Vector3(), n = new THREE.Vector3();
+    prims.push({
+      w: TAU * R * (wRad + hThick) * 2.0 * boost,
+      fn(o) {
+        const th = rand() * TAU, ct = Math.cos(th), st = Math.sin(th);
+        const side = rand();
+        let rr = R, ly = 0, lnx = 0, lny = 0, lnz = 0, cr = 0;
+        if (side < 0.34) { rr = R + wRad * 0.5; ly = (rand()-0.5) * hThick; lnx = ct; lnz = st; cr = smooth(0.32, 0.5, Math.abs(ly / hThick)); }
+        else if (side < 0.64) { rr = R - wRad * 0.5; ly = (rand()-0.5) * hThick; lnx = -ct; lnz = -st; cr = smooth(0.32, 0.5, Math.abs(ly / hThick)); }
+        else { const sg = rand() < 0.5 ? 1 : -1; rr = R + (rand()-0.5) * wRad; ly = sg * hThick * 0.5; lny = sg; cr = smooth(0.32, 0.5, Math.abs((rr - R) / wRad)); }
+        v.set(rr * ct, ly, rr * st).applyQuaternion(q);
+        n.set(lnx, lny, lnz).applyQuaternion(q);
+        o.x = v.x; o.y = v.y + 0.08; o.z = v.z;
+        o.nx = n.x; o.ny = n.y; o.nz = n.z;
+        const isTick = ticks && Math.abs(Math.sin(th * 24.0)) > 0.94;
+        o.m = isTick ? 0.66 : m;
+        o.cr = isTick ? 1.0 : cr;
+      }
+    });
+  }
+  // 5 interlocking celestial rings
+  addRing(1.92, 0.13, 0.16, PI * 0.5, 0.25, 0, 0.0, 1.4, true);       // Outer Gold Meridian
+  addRing(1.74, 0.11, 0.14, 0.10, 0.0, 0.08, 0.33, 1.35, true);       // Cobalt Equatorial
+  addRing(1.56, 0.10, 0.34, 0.42, 0.35, -0.22, 0.0, 1.75, true);      // Wide Engraved Zodiac Ecliptic Band
+  addRing(1.24, 0.09, 0.11, PI * 0.5, -0.82, 0.24, 0.33, 1.25, false); // Inner Sapphire Colure
+  addRing(0.92, 0.08, 0.10, 0.72, 1.15, 0.45, 0.66, 1.20, false);      // Inner Platinum Gyro
+  // Diagonal celestial polar spear axis + ornate finials
+  {
+    const dir = new THREE.Vector3(0.28, 0.92, -0.26).normalize();
+    const t1 = new THREE.Vector3(1, 0, 0).cross(dir).normalize();
+    const t2 = dir.clone().cross(t1).normalize();
+    prims.push({
+      w: 2.2,
+      fn(o) {
+        const s = (rand() * 2 - 1) * 2.15;
+        const th = rand() * TAU, ct = Math.cos(th), st = Math.sin(th);
+        const r = Math.abs(s) > 1.85 ? (2.15 - Math.abs(s)) * 0.35 + 0.01 : 0.042;
+        o.x = dir.x * s + (t1.x * ct + t2.x * st) * r;
+        o.y = dir.y * s + (t1.y * ct + t2.y * st) * r + 0.08;
+        o.z = dir.z * s + (t1.z * ct + t2.z * st) * r;
+        o.nx = t1.x * ct + t2.x * st; o.ny = t1.y * ct + t2.y * st; o.nz = t1.z * ct + t2.z * st;
+        o.m = Math.abs(s) > 1.75 ? 0.66 : 0.0; o.cr = 0.85;
+      }
+    });
+  }
+  // Blazing faceted solar-gold star core!
+  prims.push({
+    w: 3.6,
+    fn(o) {
+      let x = gauss(), y = gauss(), z = gauss();
+      const l = Math.hypot(x, y, z) || 1;
+      x /= l; y /= l; z /= l;
+      const ax = Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z)));
+      const spikes = 1.0 + 0.42 * Math.pow(ax, 3.6);
+      const r = 0.36 * spikes;
+      o.x = x * r; o.y = y * r + 0.08; o.z = z * r;
+      o.nx = x; o.ny = y; o.nz = z;
+      o.m = spikes > 1.16 ? 0.66 : 1.0; o.cr = clamp((spikes - 1.0) * 2.5, 0, 1);
+    }
+  });
+  // 4 planetary jewel spheres along inner rings
+  const planets = [[1.56, 0.25, 0.05, 0.14], [-1.22, -0.58, 0.72, 0.12], [0.52, 1.38, -0.82, 0.11], [-0.45, -1.25, -0.88, 0.13]];
+  for (const [px, py, pz, pr] of planets) {
+    prims.push({
+      w: 0.7,
+      fn(o) {
+        let x = gauss(), y = gauss(), z = gauss();
+        const l = Math.hypot(x, y, z) || 1; x /= l; y /= l; z /= l;
+        o.x = px + x * pr; o.y = py + y * pr + 0.08; o.z = pz + z * pr;
+        o.nx = x; o.ny = y; o.nz = z; o.m = 1.0; o.cr = 0.6;
+      }
+    });
+  }
+  // Ornate pedestal cradle ring
+  addRing(1.08, 0.18, 0.14, 0, 0, 0, 0.0, 1.1, true);
+  // Shift pedestal ring down to y = -1.96
+  const lastP = prims[prims.length - 1], origFn = lastP.fn;
+  lastP.fn = o => { origFn(o); o.y -= 2.04; };
+  return compilePrimitives(prims, N_SURF);
+}
+
+// 5. DNA CATHEDRAL HELIX (Twin Beveled Ribbons, 18 Illuminated Base Pairs & Cathedral Arcs)
+function buildDNA() {
+  const prims = [];
+  const tilt = 0.24, ctT = Math.cos(tilt), stT = Math.sin(tilt);
+  const rotTilt = (o, x, y, z, nx, ny, nz) => {
+    o.x = x * ctT - y * stT; o.y = x * stT + y * ctT; o.z = z;
+    o.nx = nx * ctT - ny * stT; o.ny = nx * stT + ny * ctT; o.nz = nz;
+  };
+  const H = 3.30, R = 0.88, turns = 2.05;
+  // Twin thick sugar-phosphate beveled strands
+  for (let s = 0; s < 2; s++) {
+    const phase = s * PI, m = s === 0 ? 0.0 : 0.33;
+    prims.push({
+      w: 8.5,
+      fn(o) {
+        const u = rand() * 2 - 1;
+        const th = u * turns * PI + phase;
+        const cy = u * H * 0.5;
+        const phi = rand() * TAU;
+        // ribbon elliptical cross section
+        const radW = 0.15, radH = 0.21;
+        const lr = R + Math.cos(phi) * radW;
+        const lx = Math.cos(th) * lr, lz = Math.sin(th) * lr, ly = cy + Math.sin(phi) * radH;
+        const lnx = Math.cos(th) * Math.cos(phi), lnz = Math.sin(th) * Math.cos(phi), lny = Math.sin(phi);
+        rotTilt(o, lx, ly, lz, lnx, lny, lnz);
+        o.m = m; o.cr = smooth(0.55, 1.0, Math.abs(Math.sin(phi)));
+      }
+    });
+  }
+  // 18 luminous base-pair rungs with glowing central hydrogen-bond nodes!
+  const nRungs = 18;
+  prims.push({
+    w: 7.2,
+    fn(o) {
+      const idx = Math.floor(rand() * nRungs);
+      const u = ((idx + 0.5) / nRungs) * 2 - 1;
+      const th = u * turns * PI;
+      const cy = u * H * 0.5;
+      const s = rand() * 2 - 1; // -1..1 across rung
+      const phi = rand() * TAU;
+      const isCore = Math.abs(s) < 0.16;
+      const rr = isCore ? 0.115 : 0.068;
+      const cth = Math.cos(th), sth = Math.sin(th);
+      const px = -sth, pz = cth;
+      const lx = cth * s * (R - 0.08) + px * Math.cos(phi) * rr;
+      const lz = sth * s * (R - 0.08) + pz * Math.cos(phi) * rr;
+      const ly = cy + Math.sin(phi) * rr;
+      rotTilt(o, lx, ly, lz, px * Math.cos(phi), Math.sin(phi), pz * Math.cos(phi));
+      o.m = isCore ? 1.0 : (s > 0 ? 0.66 : 0.33);
+      o.cr = isCore ? 1.0 : 0.35;
+    }
+  });
+  // Delicate surrounding cathedral meridian halos framing the double helix
+  for (const ang of [0, PI * 0.5]) {
+    prims.push({
+      w: 1.8,
+      fn(o) {
+        const t = (rand() * 2 - 1) * 0.88;
+        const th = t * PI;
+        const rx = 1.48 * Math.cos(th * 0.5), ry = t * 1.76;
+        const sg = rand() < 0.5 ? 1 : -1;
+        const phi = rand() * TAU, rr = 0.032;
+        const lx = (sg * rx + Math.cos(phi) * rr) * Math.cos(ang);
+        const lz = (sg * rx + Math.cos(phi) * rr) * Math.sin(ang);
+        const ly = ry + Math.sin(phi) * rr;
+        rotTilt(o, lx, ly, lz, Math.cos(ang) * sg, Math.sin(phi), Math.sin(ang) * sg);
+        o.m = 0.66; o.cr = 0.9;
+      }
+    });
+  }
+  return compilePrimitives(prims, N_SURF);
+}
+
+reseed(seedVal);
+const targetData = [buildTorii(), buildCrane(), buildNautilus(), buildAstrolabe(), buildDNA()];
+
+// --- Precomputed 3D Gaussian Noise Distribution + Particle Attributes ---
+reseed(seedVal + 999);
+const noiseArr = new Float32Array(N_SURF * 4); // xyz: Gaussian latent point, w: staggered arrival hash
+for (let i = 0; i < N_SURF; i++) {
+  let gx = gauss(), gy = gauss(), gz = gauss();
+  // Softly clamp extreme outliers so the Gaussian cloud fills the gallery frame beautifully
+  const len = Math.hypot(gx, gy, gz);
+  if (len > 3.1) { const s = 3.1 / len; gx *= s; gy *= s; gz *= s; }
+  noiseArr[i * 4] = gx * 1.48;
+  noiseArr[i * 4 + 1] = gy * 1.28 + 0.12;
+  noiseArr[i * 4 + 2] = gz * 1.48;
+  noiseArr[i * 4 + 3] = rand();
+}
+
+const surfGeo = new THREE.BufferGeometry();
+const posA = new Float32Array(targetData[0].pos);
+const normA = new Float32Array(targetData[0].norm);
+const matA = new Float32Array(targetData[0].mat);
+const posB = new Float32Array(targetData[0].pos);
+const normB = new Float32Array(targetData[0].norm);
+const matB = new Float32Array(targetData[0].mat);
+
+surfGeo.setAttribute('position', new THREE.BufferAttribute(posA, 3));
+surfGeo.setAttribute('aNormA', new THREE.BufferAttribute(normA, 3));
+surfGeo.setAttribute('aMatA', new THREE.BufferAttribute(matA, 2));
+surfGeo.setAttribute('aPosB', new THREE.BufferAttribute(posB, 3));
+surfGeo.setAttribute('aNormB', new THREE.BufferAttribute(normB, 3));
+surfGeo.setAttribute('aMatB', new THREE.BufferAttribute(matB, 2));
+surfGeo.setAttribute('aNoise', new THREE.BufferAttribute(noiseArr, 4));
+surfGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 12);
+
+// --- 16-Slot 3D Interactive Re-Noise Brush Uniform Ring Buffer ---
+const MAX_BRUSH = 16;
+const brushSlots = Array.from({ length: MAX_BRUSH }, () => new THREE.Vector4(0, -99, 0, -99));
+let brushPtr = 0;
+
+// --- Surface Crystal Flow-Matching Shader (Depth-Buffered Normal-Lit + Velocity Streaks + CFG!) ---
+const surfUniforms = {
+  uTime: { value: 0 },
+  uNoiseT: { value: DEMO ? 0.72 : 0.78 },
+  uMorph: { value: 0.0 },
+  uCfg: { value: 6.5 },
+  uPR: { value: PR },
+  uRes: { value: new THREE.Vector2(innerWidth * PR, innerHeight * PR) },
+  uC0: { value: new THREE.Color(TARGETS[0].c0) },
+  uC1: { value: new THREE.Color(TARGETS[0].c1) },
+  uC2: { value: new THREE.Color(TARGETS[0].c2) },
+  uC3: { value: new THREE.Color(TARGETS[0].c3) },
+  uRim: { value: new THREE.Color(TARGETS[0].rim) },
+  uBrush: { value: brushSlots }
+};
+
+const FLOW_GLSL = `
+  vec3 curlField(vec3 p, float t){
+    vec3 f1 = vec3(
+      sin(p.y * 1.38 + t * 0.85) + cos(p.z * 1.14 - t * 0.68),
+      sin(p.z * 1.28 + t * 0.74) + cos(p.x * 1.22 + t * 0.56),
+      sin(p.x * 1.48 - t * 0.92) + cos(p.y * 1.08 + t * 0.72)
+    );
+    vec3 q = vec3(p.y - p.z, p.z + p.x, p.x - p.y) * 0.7071;
+    vec3 f2 = vec3(
+      cos(q.y * 2.55 - t * 1.25),
+      sin(q.z * 2.35 + t * 1.15),
+      cos(q.x * 2.70 - t * 1.30)
+    ) * 0.42;
+    return f1 + f2;
+  }
+  vec2 rot2(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(v.x*c - v.y*s, v.x*s + v.y*c); }
+`;
+
+const surfMat = new THREE.ShaderMaterial({
+  uniforms: surfUniforms,
+  transparent: false,
+  depthTest: true,
+  depthWrite: true,
+  vertexShader: `
+    attribute vec3 aNormA, aPosB, aNormB;
+    attribute vec2 aMatA, aMatB;
+    attribute vec4 aNoise;
+    uniform float uTime, uNoiseT, uMorph, uCfg, uPR;
+    uniform vec2 uRes;
+    uniform vec4 uBrush[${MAX_BRUSH}];
+    varying vec3 vNorm, vWP, vNoiseTint;
+    varying vec2 vMat, vVelDir;
+    varying float vLocalNoise, vStretch, vHash, vOverG;
+
+    ${FLOW_GLSL}
+
+    vec3 evalPos(float globalT, float morphT, float time, out vec3 outN, out vec2 outM, out float outNoise) {
+      float h = aNoise.w;
+      // Staggered latent morph interpolation
+      float lm = smoothstep(h * 0.34, h * 0.34 + 0.66, morphT);
+      vec3 p0 = mix(position, aPosB, lm);
+      vec3 n0 = normalize(mix(aNormA, aNormB, lm) + vec3(1e-4));
+      vec2 m0 = mix(aMatA, aMatB, lm);
+
+      // Latent bridge swirl pulse during morphing
+      float morphPulse = sin(morphT * 3.14159265) * 0.50;
+      float baseT = clamp(max(globalT, morphPulse), 0.0, 1.0);
+      // Staggered reverse-diffusion arrival (structure locks first, filigree follows)
+      float te = smoothstep(0.0, 1.0, clamp((baseT * 1.38 - h * 0.34) / 1.04, 0.0, 1.0));
+
+      // Classifier-Free Guidance (CFG 1..12): low = soft dreamy cloud, high = hyper-sharpened ridges!
+      float underG = clamp((5.0 - uCfg) / 4.0, 0.0, 1.0);
+      float overG = clamp((uCfg - 7.5) / 4.5, 0.0, 1.0);
+      vec3 pGuided = p0 + n0 * (overG * (0.025 + m0.y * 0.135)) + aNoise.xyz * (underG * 0.19);
+
+      // Curved Flow-Matching ODE trajectory
+      vec3 eps = aNoise.xyz;
+      eps.xz = rot2(eps.xz, time * 0.18 + h * 1.2);
+      vec3 p = mix(pGuided, eps, pow(te, 1.15));
+      float swirlAmp = sin(te * 3.14159265) * 0.88;
+      p += curlField(p * 0.72 + aNoise.xyz * 0.22, time) * swirlAmp;
+      p.xz = rot2(p.xz, sin(te * 3.14159265) * 0.55);
+
+      // 16-slot interactive 3D local Re-Noise Brush storm + sculpted ribbon heal!
+      float bNoise = 0.0;
+      vec3 bPush = vec3(0.0);
+      for (int i = 0; i < ${MAX_BRUSH}; i++) {
+        float age = time - uBrush[i].w;
+        if (age > 0.0 && age < 3.8) {
+          vec3 d = p0 - uBrush[i].xyz;
+          float dist = length(d);
+          if (dist < 1.08) {
+            float fall = smoothstep(1.08, 0.0, dist);
+            float env = smoothstep(0.0, 0.16, age) * exp(-max(0.0, age - 0.16) * 1.12);
+            float w = fall * env;
+            bNoise = max(bNoise, w);
+            vec3 dir = normalize(d + aNoise.xyz * 0.45 + vec3(0.28, 0.42, 0.18));
+            bPush += (dir * 0.88 + curlField(p0 * 1.45 + vec3(age * 1.5), time * 1.85) * 0.56) * w;
+          }
+        }
+      }
+      p += bPush;
+      outN = n0;
+      outM = m0;
+      outNoise = clamp(max(te, bNoise) + underG * 0.22, 0.0, 1.0);
+      return p;
+    }
+
+    void main(){
+      vec3 n0; vec2 m0; float ln;
+      vec3 pNow = evalPos(uNoiseT, uMorph, uTime, n0, m0, ln);
+
+      // Analytic finite-difference step for curved ODE velocity-aligned motion streaks!
+      vec3 nPrev; vec2 mPrev; float lnPrev;
+      float dtProbe = 0.030;
+      vec3 pPrev = evalPos(clamp(uNoiseT + dtProbe * (uNoiseT > 0.01 ? 0.38 : 0.0), 0.0, 1.0), max(0.0, uMorph - dtProbe * (uMorph > 0.001 && uMorph < 0.999 ? 0.58 : 0.0)), uTime - dtProbe, nPrev, mPrev, lnPrev);
+
+      vec4 wp = modelMatrix * vec4(pNow, 1.0);
+      vec4 mv = viewMatrix * wp;
+      vec4 clipNow = projectionMatrix * mv;
+      vec4 clipPrev = projectionMatrix * viewMatrix * modelMatrix * vec4(pPrev, 1.0);
+
+      vec2 ndcNow = clipNow.xy / max(0.001, clipNow.w);
+      vec2 ndcPrev = clipPrev.xy / max(0.001, clipPrev.w);
+      vec2 vScr = (ndcNow - ndcPrev) * uRes * 0.5;
+      float vLen = length(vScr);
+
+      vNorm = normalize(mat3(modelMatrix) * n0);
+      vWP = wp.xyz;
+      vMat = m0;
+      vLocalNoise = ln;
+      vHash = aNoise.w;
+      vOverG = clamp((uCfg - 7.5) / 4.5, 0.0, 1.0);
+      // Saturated chromatic latent noise palette (deep sapphire-cyan -> vivid magenta -> amber gold)
+      vec3 tCyan = vec3(0.08, 0.56, 1.0);
+      vec3 tMag  = vec3(0.98, 0.14, 0.66);
+      vec3 tGold = vec3(1.0, 0.68, 0.16);
+      vNoiseTint = mix(mix(tCyan, tMag, smoothstep(0.14, 0.64, aNoise.w)), tGold, smoothstep(0.68, 0.94, aNoise.w));
+
+      float depthScale = clamp(8.5 / max(2.2, -mv.z), 0.45, 2.05);
+      float baseSize = mix(3.90, 1.85, ln) * (0.88 + 0.26 * fract(aNoise.w * 19.7)) * uPR * depthScale;
+      float stretch = clamp(1.0 + vLen * 0.12 * smoothstep(0.04, 0.26, ln), 1.0, 2.85);
+      vStretch = stretch;
+      vVelDir = vLen > 0.01 ? vScr / vLen : vec2(1.0, 0.0);
+
+      gl_PointSize = clamp(baseSize * stretch, 1.7 * uPR, 16.0 * uPR);
+      gl_Position = clipNow;
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uC0, uC1, uC2, uC3, uRim;
+    uniform float uTime, uCfg;
+    varying vec3 vNorm, vWP, vNoiseTint;
+    varying vec2 vMat, vVelDir;
+    varying float vLocalNoise, vStretch, vHash, vOverG;
+
+    void main(){
+      vec2 pc = gl_PointCoord * 2.0 - 1.0;
+      vec2 vd = vec2(vVelDir.x, -vVelDir.y);
+      vec2 vp = vec2(-vd.y, vd.x);
+      vec2 ep = vec2(dot(pc, vd), dot(pc, vp) * vStretch);
+      float r2 = dot(ep, ep);
+      if (r2 > 1.0) discard;
+
+      // Semantic 4-zone palette lookup
+      float z = vMat.x;
+      vec3 baseCol = mix(uC0, uC1, smoothstep(0.12, 0.38, z));
+      baseCol = mix(baseCol, uC2, smoothstep(0.48, 0.72, z));
+      baseCol = mix(baseCol, uC3, smoothstep(0.82, 0.98, z));
+      baseCol *= 0.93 + 0.14 * fract(vHash * 37.3);
+
+      // Studio 3-point museum crystal lighting + gentle ground AO
+      vec3 N = normalize(vNorm);
+      vec3 V = normalize(cameraPosition - vWP);
+      vec3 Lkey = normalize(vec3(0.58, 0.80, 0.58));
+      vec3 Lfill = normalize(vec3(-0.74, 0.32, -0.45));
+      float ao = 0.80 + 0.20 * smoothstep(-2.35, -0.95, vWP.y);
+      float diffKey = pow(max(dot(N, Lkey), 0.0) * 0.82 + 0.26, 1.0 + vOverG * 0.55);
+      float diffFill = max(dot(N, Lfill), 0.0) * 0.30;
+      vec3 H = normalize(Lkey + V);
+      float spec = pow(max(dot(N, H), 0.0), 38.0) * (0.42 + vMat.y * 0.42);
+      float fres = pow(1.0 - abs(dot(N, V)), 2.8);
+
+      float isEmissive = smoothstep(0.86, 0.99, z);
+      vec3 litCol = baseCol * (diffKey + diffFill) * ao + vec3(1.0, 0.96, 0.88) * spec * 0.44;
+      litCol += uRim * fres * (0.38 + vMat.y * 0.34);
+      // Controlled emissive core glow (just past 1.08 bloom threshold, never blows out!)
+      litCol = mix(litCol, baseCol * 1.18 + vec3(0.28, 0.20, 0.06), isEmissive * 0.82);
+
+      // High-CFG (8..12) Bismuth-Crystal Ridge Harmonics — hyper-saturated contrast, zero whiteout!
+      if (vOverG > 0.01) {
+        float luma = dot(litCol, vec3(0.299, 0.587, 0.114));
+        vec3 sat = mix(vec3(luma), litCol, 1.0 + vOverG * 0.65);
+        vec3 irid = 0.5 + 0.5 * cos(vec3(0.0, 2.1, 4.2) + vHash * 6.28 + fres * 5.2 + uTime * 1.4);
+        float ridgeMask = clamp(vMat.y * 0.72 + pow(fres, 1.6) * 0.85, 0.0, 1.0);
+        vec3 flatClamped = min(sat * 0.86, vec3(0.92));
+        litCol = mix(litCol, flatClamped + irid * ridgeMask * 0.78, vOverG);
+      }
+
+      // Rich chromatic latent noise with 3D depth shading (no flat pastel haze; top 8% energy filaments spark!)
+      float spark = step(0.92, fract(vHash * 41.7));
+      float depthNeb = 0.56 + 0.52 * smoothstep(-3.0, 2.2, dot(vWP, normalize(cameraPosition)));
+      vec3 noiseCol = mix(vNoiseTint, uC2, 0.14) * depthNeb * mix(0.78, 1.48, spark) * (0.84 + 0.24 * (1.0 - r2));
+      noiseCol /= pow(vStretch, 0.48);
+      vec3 col = mix(litCol, noiseCol, smoothstep(0.08, 0.70, vLocalNoise));
+
+      // Subtle crystal bevel
+      float coreShade = mix(0.86, 1.08, 1.0 - r2);
+      col *= mix(coreShade, 1.0, vLocalNoise);
+
+      // Rare star-crystal specular glint on denoised ridges
+      float glint = step(0.993, fract(vHash * 97.1 + floor(uTime * 2.4) * 0.13)) * (1.0 - vLocalNoise) * (0.45 + fres);
+      col += vec3(1.25, 1.18, 1.02) * glint;
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const surfPoints = new THREE.Points(surfGeo, surfMat);
+scene.add(surfPoints);
+
+// --- Layer B: Additive Score-Field Halo & Ambient Latent Mist (16,384 Particles) ---
+reseed(seedVal + 4242);
+const haloGeo = new THREE.BufferGeometry();
+const haloBase = new Float32Array(N_HALO * 3);
+const haloSeed = new Float32Array(N_HALO * 4);
+for (let i = 0; i < N_HALO; i++) {
+  const th = rand() * TAU, ph = Math.acos(2 * rand() - 1);
+  const r = 1.55 + Math.pow(rand(), 0.75) * 2.15;
+  haloBase[i * 3] = Math.sin(ph) * Math.cos(th) * r;
+  haloBase[i * 3 + 1] = Math.cos(ph) * r * 0.82;
+  haloBase[i * 3 + 2] = Math.sin(ph) * Math.sin(th) * r;
+  haloSeed[i * 4] = gauss() * 1.48;
+  haloSeed[i * 4 + 1] = gauss() * 1.22;
+  haloSeed[i * 4 + 2] = gauss() * 1.48;
+  haloSeed[i * 4 + 3] = rand();
+}
+haloGeo.setAttribute('position', new THREE.BufferAttribute(haloBase, 3));
+haloGeo.setAttribute('aSeed', new THREE.BufferAttribute(haloSeed, 4));
+haloGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 14);
+
+const haloUniforms = {
+  uTime: { value: 0 },
+  uNoiseT: { value: surfUniforms.uNoiseT.value },
+  uMorph: { value: 0 },
+  uPR: { value: PR },
+  uColA: { value: new THREE.Color(TARGETS[0].c2) },
+  uColB: { value: new THREE.Color(TARGETS[0].rim) },
+  uBrush: { value: brushSlots }
+};
+const haloMat = new THREE.ShaderMaterial({
+  uniforms: haloUniforms,
+  transparent: true,
+  depthTest: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute vec4 aSeed;
+    uniform float uTime, uNoiseT, uMorph, uPR;
+    uniform vec4 uBrush[${MAX_BRUSH}];
+    varying float vAlpha, vHash, vHot;
+    ${FLOW_GLSL}
+    void main(){
+      float h = aSeed.w;
+      float activity = clamp(max(uNoiseT, sin(uMorph * 3.14159265) * 0.85), 0.0, 1.0);
+      vec3 p = mix(position, aSeed.xyz, activity * 0.72);
+      p.xz = rot2(p.xz, uTime * (0.08 + h * 0.14) * (h > 0.5 ? 1.0 : -1.0));
+      p += curlField(p * 0.55, uTime * 0.7) * (0.24 + activity * 0.65);
+      float hot = 0.0;
+      for (int i = 0; i < ${MAX_BRUSH}; i++) {
+        float age = uTime - uBrush[i].w;
+        if (age > 0.0 && age < 3.4) {
+          float env = smoothstep(0.0, 0.15, age) * exp(-max(0.0, age - 0.15) * 1.15);
+          float d = length(p - uBrush[i].xyz);
+          if (d < 1.85) {
+            float pull = smoothstep(1.85, 0.0, d) * env;
+            hot = max(hot, pull);
+            p += normalize(p - uBrush[i].xyz + vec3(0.01)) * pull * 0.38;
+          }
+        }
+      }
+      vec4 mv = viewMatrix * modelMatrix * vec4(p, 1.0);
+      float ds = clamp(8.0 / max(1.8, -mv.z), 0.4, 1.8);
+      vAlpha = (0.032 + activity * 0.11 + hot * 0.42) * (0.55 + 0.45 * sin(uTime * 2.2 + h * 25.0));
+      vHash = h; vHot = hot;
+      gl_PointSize = clamp((2.1 + h * 2.4 + activity * 1.4 + hot * 2.6) * uPR * ds, 1.5 * uPR, 11.0 * uPR);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uColA, uColB;
+    varying float vAlpha, vHash, vHot;
+    void main(){
+      vec2 pc = gl_PointCoord * 2.0 - 1.0;
+      float r2 = dot(pc, pc);
+      if (r2 > 1.0) discard;
+      float fall = exp(-r2 * 4.2);
+      vec3 c = mix(uColA, uColB, vHash) * 0.78;
+      c = mix(c, vec3(1.0, 0.32, 0.84), vHot * 0.82);
+      gl_FragColor = vec4(c * (1.0 + vHot * 0.45), fall * vAlpha);
+    }
+  `
+});
+scene.add(new THREE.Points(haloGeo, haloMat));
+
+// --- 3D Luminous Brush Cursor Reticle ---
+const brushReticle = new THREE.Mesh(
+  new THREE.RingGeometry(0.46, 0.52, 48),
+  new THREE.MeshBasicMaterial({ color: '#ff6ae6', transparent: true, opacity: 0.0, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
+);
+scene.add(brushReticle);
+
+// --- Post-Bloom Aspect-Matched CanvasTexture HUD (Clean Dispose on Resize!) ---
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+let hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+hudTex.magFilter = THREE.LinearFilter;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+
+let hudW = innerWidth, hudH = innerHeight, hudDpr = PR, hudDirty = true;
+let hudButtons = [], hudSliders = [];
+
+function resizeHUD() {
+  hudDpr = Math.min(devicePixelRatio || 1, 2);
+  hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = Math.max(1, Math.round(hudW * hudDpr));
+  hudCanvas.height = Math.max(1, Math.round(hudH * hudDpr));
+  if (hudTex) hudTex.dispose();
+  hudTex = new THREE.CanvasTexture(hudCanvas);
+  hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = THREE.LinearFilter;
+  hudTex.magFilter = THREE.LinearFilter;
+  hudMat.map = hudTex;
+  hudMat.needsUpdate = true;
+  hudDirty = true;
+}
+
+// --- Simulation & Interaction State ---
+let activeIdx = 0, nextIdx = 0, morphing = false, morphProgress = 0;
+let noiseT = DEMO ? 0.72 : 0.78;
+let autoDenoise = true; // runs 50 -> 0 denoising pass automatically!
+let cfgScale = 6.5;
+let touchTool = 'brush'; // 'brush' | 'orbit'
+let muted = false;
+let simTime = 0, realTime = 0, hintAlpha = 1.0;
+
+// Smooth color palette interpolation
+const curC0 = new THREE.Color(TARGETS[0].c0);
+const curC1 = new THREE.Color(TARGETS[0].c1);
+const curC2 = new THREE.Color(TARGETS[0].c2);
+const curC3 = new THREE.Color(TARGETS[0].c3);
+const curRim = new THREE.Color(TARGETS[0].rim);
+
+function commitTargetSwap(idx) {
+  posA.set(targetData[idx].pos);
+  normA.set(targetData[idx].norm);
+  matA.set(targetData[idx].mat);
+  surfGeo.attributes.position.needsUpdate = true;
+  surfGeo.attributes.aNormA.needsUpdate = true;
+  surfGeo.attributes.aMatA.needsUpdate = true;
+  activeIdx = idx;
+  morphing = false;
+  morphProgress = 0;
+  surfUniforms.uMorph.value = 0;
+  haloUniforms.uMorph.value = 0;
+}
+
+function switchTarget(idx) {
+  idx = ((idx % TARGETS.length) + TARGETS.length) % TARGETS.length;
+  if (idx === nextIdx && morphing) return;
+  if (idx === activeIdx && !morphing) return;
+  if (morphing) commitTargetSwap(nextIdx);
+  nextIdx = idx;
+  posB.set(targetData[idx].pos);
+  normB.set(targetData[idx].norm);
+  matB.set(targetData[idx].mat);
+  surfGeo.attributes.aPosB.needsUpdate = true;
+  surfGeo.attributes.aNormB.needsUpdate = true;
+  surfGeo.attributes.aMatB.needsUpdate = true;
+  morphing = true;
+  morphProgress = 0.001;
+  // Clear lingering local brush bursts so incoming sculpture arrives crystal-clean!
+  for (let i = 0; i < MAX_BRUSH; i++) brushSlots[i].w = -99;
+  playMorphSwell(idx);
+  hudDirty = true;
+}
+
+function triggerRediffuse() {
+  noiseT = 1.0;
+  autoDenoise = true;
+  camKick = 0.08;
+  playRediffuseWhoosh();
+  hudDirty = true;
+}
+
+function resetExperience() {
+  cfgScale = 6.5;
+  touchTool = 'brush';
+  tAz = 0.28; tEl = 0.14; tDist = 8.55;
+  for (let i = 0; i < MAX_BRUSH; i++) brushSlots[i].set(0, -99, 0, -99);
+  if (activeIdx !== 0 || morphing) {
+    commitTargetSwap(0);
+    posB.set(targetData[0].pos); normB.set(targetData[0].norm); matB.set(targetData[0].mat);
+    surfGeo.attributes.aPosB.needsUpdate = true; surfGeo.attributes.aNormB.needsUpdate = true; surfGeo.attributes.aMatB.needsUpdate = true;
+  }
+  noiseT = 0.92;
+  autoDenoise = true;
+  hudDirty = true;
+}
+
+let lastBrushAudio = -1;
+function stampNoiseBrush(worldPt, silent = false) {
+  brushSlots[brushPtr].set(worldPt.x, worldPt.y, worldPt.z, simTime);
+  brushPtr = (brushPtr + 1) % MAX_BRUSH;
+  floorUniforms.uBrushGlow.value.set(worldPt.x, worldPt.y, worldPt.z, 1.0);
+  if (!silent && simTime - lastBrushAudio > 0.085) {
+    lastBrushAudio = simTime;
+    playBrushSparkle();
+  }
+}
+
+// --- Cold-M Safe Generative WebAudio Engine ---
+let audioCtx = null, masterGain = null, noiseGain = null, noiseFilt = null, chordGain = null;
+const chordOscs = [];
+
+function applyMuteGain() {
+  if (!audioCtx || !masterGain) return;
+  const now = audioCtx.currentTime;
+  masterGain.gain.cancelScheduledValues(now);
+  masterGain.gain.setTargetAtTime(muted ? 0.0 : 0.24, now, 0.04);
+}
+
+function toggleMute() {
+  muted = !muted;
+  applyMuteGain();
+  hudDirty = true;
+}
+
+function initAudio() {
+  if (audioCtx || DEMO) return;
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = muted ? 0.0 : 0.24;
+    masterGain.connect(audioCtx.destination);
+
+    // 1. Gaussian noise shimmer wind (louder at high t)
+    const len = audioCtx.sampleRate * 2;
+    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const d = buf.getChannelData(0); let acc = 0;
+    for (let i = 0; i < len; i++) { acc = (acc + 0.06 * (Math.random() * 2 - 1)) / 1.06; d[i] = acc * 2.8; }
+    const nSrc = audioCtx.createBufferSource(); nSrc.buffer = buf; nSrc.loop = true;
+    noiseFilt = audioCtx.createBiquadFilter(); noiseFilt.type = 'bandpass'; noiseFilt.frequency.value = 640; noiseFilt.Q.value = 1.6;
+    noiseGain = audioCtx.createGain(); noiseGain.gain.value = 0.0;
+    nSrc.connect(noiseFilt); noiseFilt.connect(noiseGain); noiseGain.connect(masterGain);
+    nSrc.start();
+
+    // 2. Converged crystal harmonic chord (blooms as t -> 0)
+    chordGain = audioCtx.createGain(); chordGain.gain.value = 0.0;
+    const cFilt = audioCtx.createBiquadFilter(); cFilt.type = 'lowpass'; cFilt.frequency.value = 1100;
+    chordGain.connect(cFilt); cFilt.connect(masterGain);
+    const freqs = TARGETS[activeIdx].chord;
+    for (let i = 0; i < 4; i++) {
+      const o = audioCtx.createOscillator();
+      o.type = i % 2 === 0 ? 'sine' : 'triangle';
+      o.frequency.value = freqs[i] * (i === 0 ? 0.5 : 1.0);
+      const g = audioCtx.createGain(); g.gain.value = i === 0 ? 0.16 : 0.075;
+      o.connect(g); g.connect(chordGain); o.start();
+      chordOscs.push(o);
+    }
+  } catch {}
+}
+
+function updateAudio(dt) {
+  if (!audioCtx || audioCtx.state === 'suspended') return;
+  const now = audioCtx.currentTime;
+  const act = clamp(maxNoiseActivity(), 0, 1);
+  if (noiseGain && noiseFilt) {
+    noiseGain.gain.setTargetAtTime(0.03 + act * 0.28, now, 0.08);
+    noiseFilt.frequency.setTargetAtTime(360 + act * 1400 + (cfgScale - 6.5) * 45, now, 0.08);
+  }
+  if (chordGain) {
+    const clarity = Math.pow(clamp(1.0 - act, 0, 1), 1.6);
+    chordGain.gain.setTargetAtTime(0.04 + clarity * 0.24, now, 0.12);
+  }
+  const tgt = TARGETS[morphing ? nextIdx : activeIdx].chord;
+  for (let i = 0; i < chordOscs.length; i++) {
+    chordOscs[i].frequency.setTargetAtTime(tgt[i] * (i === 0 ? 0.5 : 1.0), now, 0.35);
+  }
+}
+
+function playBrushSparkle() {
+  if (!audioCtx || muted) return;
+  const now = audioCtx.currentTime;
+  const ch = TARGETS[activeIdx].chord;
+  const f = ch[Math.floor(Math.random() * ch.length)] * (Math.random() > 0.4 ? 2.0 : 4.0);
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(f, now);
+  o.frequency.exponentialRampToValueAtTime(f * 1.18, now + 0.16);
+  g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.11, now + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.24);
+}
+function playRediffuseWhoosh() {
+  if (!audioCtx || muted) return;
+  const now = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(160, now); o.frequency.exponentialRampToValueAtTime(520, now + 0.25);
+  o.frequency.exponentialRampToValueAtTime(110, now + 0.65);
+  g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.18, now + 0.06);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.72);
+}
+function playMorphSwell(idx) {
+  if (!audioCtx || muted) return;
+  const now = audioCtx.currentTime;
+  const f = TARGETS[idx].chord[2];
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(f * 0.75, now); o.frequency.exponentialRampToValueAtTime(f * 1.5, now + 0.45);
+  g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.13, now + 0.08);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.58);
+}
+
+function maxNoiseActivity() {
+  const mPulse = morphing ? Math.sin(morphProgress * PI) * 0.6 : 0;
+  return Math.max(noiseT, mPulse);
+}
+
+// --- HUD Rendering (Sleek Frosted-Glass Museum Telemetry + Interactive Dock) ---
+function rrect(ctx, x, y, w, h, r) {
+  r = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r); ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h); ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r); ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+}
+
+function drawHUD() {
+  hudDirty = false;
+  const ctx = hudCtx;
+  ctx.save();
+  ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+  ctx.clearRect(0, 0, hudW, hudH);
+  hudButtons = [];
+  hudSliders = [];
+
+  const mobile = hudW < 620;
+  const pad = mobile ? 14 : 24;
+  const tgt = TARGETS[morphing ? nextIdx : activeIdx];
+  const stepNum = Math.round(noiseT * 50);
+  const snr = clamp(20 * Math.log10(Math.max(0.02, 1.0 - noiseT) / Math.max(0.035, noiseT)), -18, 28);
+  const snrStr = (snr >= 0 ? '+' : '') + snr.toFixed(1) + ' dB';
+
+  // --- Top-Left Editorial Title ---
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.65)'; ctx.shadowBlur = 14;
+  ctx.fillStyle = 'rgba(244,248,255,0.96)';
+  ctx.font = `600 ${mobile ? 16 : 21}px system-ui, -apple-system, sans-serif`;
+  ctx.textBaseline = 'top';
+  ctx.fillText('L A T E N T   D R E A M E R', pad, pad);
+  ctx.font = `500 ${mobile ? 10 : 10.5}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = 'rgba(172,202,238,0.78)';
+  ctx.fillText(mobile ? '3D DIFFUSION SCULPTURE' : '3D FLOW-MATCHING DIFFUSION SCULPTURE', pad, pad + (mobile ? 21 : 27));
+  ctx.restore();
+
+  // --- Top-Right Live Diffusion Telemetry + Action Buttons ---
+  const btnS = mobile ? 42 : 34;
+  let rightX = hudW - pad;
+
+  if (!DEMO) {
+    // Mute Button (>= 42px on mobile)
+    const mx = rightX - btnS, my = pad;
+    rrect(ctx, mx, my, btnS, btnS, 12);
+    ctx.fillStyle = 'rgba(10,16,32,0.72)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(160,200,255,0.28)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = muted ? 'rgba(255,140,140,0.95)' : 'rgba(240,248,255,0.95)';
+    ctx.font = `600 ${mobile ? 15 : 14}px system-ui, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(muted ? '🔇' : '♪', mx + btnS * 0.5, my + btnS * 0.5 + 0.5);
+    hudButtons.push({ id: 'mute', x: mx, y: my, w: btnS, h: btnS });
+    rightX = mx - 8;
+
+    // Reset Button
+    const rx = rightX - btnS;
+    rrect(ctx, rx, my, btnS, btnS, 12);
+    ctx.fillStyle = 'rgba(10,16,32,0.72)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(160,200,255,0.28)'; ctx.stroke();
+    ctx.fillStyle = 'rgba(240,248,255,0.92)';
+    ctx.fillText('↺', rx + btnS * 0.5, my + btnS * 0.5 + 0.5);
+    hudButtons.push({ id: 'reset', x: rx, y: my, w: btnS, h: btnS });
+    rightX = rx - 10;
+  }
+
+  // Telemetry Pill (always visible in both demo and live mode!)
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const teleY = mobile && !DEMO ? pad + btnS + 8 : pad;
+  const teleW = mobile ? (hudW - pad * 2) : 254;
+  const teleH = mobile ? 36 : 44;
+  const teleX = mobile && !DEMO ? pad : (rightX - teleW);
+  rrect(ctx, teleX, teleY, teleW, teleH, 12);
+  ctx.fillStyle = 'rgba(9,14,28,0.74)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(170,210,255,0.24)'; ctx.lineWidth = 1; ctx.stroke();
+
+  // Colored target dot + name
+  ctx.fillStyle = tgt.c0;
+  ctx.beginPath(); ctx.arc(teleX + 14, teleY + (mobile ? 12 : 14), 4, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(246,250,255,0.96)';
+  ctx.font = `600 ${mobile ? 10.5 : 11.5}px system-ui, sans-serif`;
+  ctx.fillText(tgt.name, teleX + 24, teleY + (mobile ? 12.5 : 14.5));
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(255,218,128,0.94)';
+  ctx.font = `600 ${mobile ? 10.5 : 11}px ui-monospace, SFMono-Regular, monospace`;
+  ctx.fillText(`STEP ${String(stepNum).padStart(2, '0')}/50`, teleX + teleW - 12, teleY + (mobile ? 12.5 : 14.5));
+
+  // Second row inside telemetry pill: CFG · SNR + live mini denoise progress bar
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(172,204,240,0.84)';
+  ctx.font = `500 ${mobile ? 10 : 10}px ui-monospace, SFMono-Regular, monospace`;
+  ctx.fillText(`CFG ${cfgScale.toFixed(1)} · SNR ${snrStr}`, teleX + 14, teleY + (mobile ? 26.5 : 31));
+
+  // Denoise bar on right side of bottom row
+  const barW = mobile ? 76 : 68, barH = 4;
+  const barX = teleX + teleW - 12 - barW, barY = teleY + (mobile ? 24.5 : 29);
+  rrect(ctx, barX, barY, barW, barH, 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fill();
+  rrect(ctx, barX, barY, Math.max(3, barW * (1.0 - noiseT)), barH, 2);
+  ctx.fillStyle = tgt.c2; ctx.fill();
+
+  // --- Bottom Dock (Sleek Target Indicator in Demo / Full Interactive Dock Live) ---
+  if (DEMO) {
+    // Minimal centered gallery pill strip so sculpture stays center stage!
+    const pillH = 30, gap = 8;
+    ctx.font = '600 10.5px system-ui, sans-serif';
+    const widths = TARGETS.map(t => Math.max(70, ctx.measureText(t.short).width + 24));
+    const totW = widths.reduce((a, b) => a + b, 0) + gap * (TARGETS.length - 1);
+    let bx = (hudW - totW) * 0.5, by = hudH - pad - pillH;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let i = 0; i < TARGETS.length; i++) {
+      const act = i === (morphing ? nextIdx : activeIdx);
+      rrect(ctx, bx, by, widths[i], pillH, 15);
+      ctx.fillStyle = act ? 'rgba(255,214,116,0.92)' : 'rgba(10,16,32,0.68)'; ctx.fill();
+      ctx.strokeStyle = act ? 'rgba(255,235,170,0.9)' : 'rgba(160,200,255,0.22)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = act ? '#0a1020' : 'rgba(220,235,255,0.84)';
+      ctx.fillText(TARGETS[i].short, bx + widths[i] * 0.5, by + pillH * 0.5 + 0.5);
+      bx += widths[i] + gap;
+    }
+  } else if (!mobile) {
+    // Desktop Frosted-Glass Dock (single clean bar along bottom!)
+    const dockH = 54, dockW = Math.min(hudW - pad * 2, 920);
+    const dx = (hudW - dockW) * 0.5, dy = hudH - pad - dockH;
+    rrect(ctx, dx, dy, dockW, dockH, 16);
+    ctx.fillStyle = 'rgba(8,13,26,0.78)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(165,205,255,0.24)'; ctx.lineWidth = 1; ctx.stroke();
+
+    // Left: 5 Latent Target Pills
+    let cx = dx + 10;
+    const bh = 36, by = dy + 9;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let i = 0; i < TARGETS.length; i++) {
+      const t = TARGETS[i], act = i === (morphing ? nextIdx : activeIdx);
+      const bw = 68;
+      rrect(ctx, cx, by, bw, bh, 11);
+      ctx.fillStyle = act ? 'rgba(255,214,116,0.95)' : 'rgba(255,255,255,0.06)'; ctx.fill();
+      ctx.strokeStyle = act ? 'transparent' : 'rgba(170,210,255,0.18)'; ctx.stroke();
+      ctx.fillStyle = act ? '#0b1122' : 'rgba(232,242,255,0.88)';
+      ctx.font = '600 10.5px system-ui, sans-serif';
+      ctx.fillText(`${i + 1} ${t.short}`, cx + bw * 0.5, by + bh * 0.5 + 0.5);
+      hudButtons.push({ id: 't' + i, x: cx, y: by, w: bw, h: bh });
+      cx += bw + 6;
+    }
+
+    // Center: STEP slider & CFG slider
+    const drawSlider = (id, label, valTxt, normVal, sx, sw) => {
+      ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(175,206,242,0.84)';
+      ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText(label, sx, dy + 16);
+      ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(248,252,255,0.96)';
+      ctx.fillText(valTxt, sx + sw, dy + 16);
+      const ty = dy + 35, th = 6;
+      rrect(ctx, sx, ty - th * 0.5, sw, th, 3);
+      ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fill();
+      rrect(ctx, sx, ty - th * 0.5, Math.max(6, sw * normVal), th, 3);
+      ctx.fillStyle = id === 'step' ? '#58d4ff' : '#ffbf5e'; ctx.fill();
+      // thumb
+      const kx = sx + sw * normVal;
+      ctx.beginPath(); ctx.arc(kx, ty, 7, 0, TAU);
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+      ctx.strokeStyle = '#091020'; ctx.lineWidth = 2; ctx.stroke();
+      hudSliders.push({ id, x: sx, y: dy + 4, w: sw, h: dockH - 8 });
+    };
+    const remW = (dx + dockW - 118) - (cx + 12);
+    const slW = Math.max(90, (remW - 22) * 0.5);
+    drawSlider('step', 'NOISE STEP', `${stepNum}`, noiseT, cx + 10, slW);
+    drawSlider('cfg', 'CFG SCALE', cfgScale.toFixed(1), (cfgScale - 1.0) / 11.0, cx + 10 + slW + 18, slW);
+
+    // Right: RE-DIFFUSE button
+    const rbw = 100, rbx = dx + dockW - 10 - rbw;
+    rrect(ctx, rbx, by, rbw, bh, 11);
+    ctx.fillStyle = 'rgba(232,76,138,0.88)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,175,215,0.45)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.textAlign = 'center'; ctx.fillStyle = '#fff9fc';
+    ctx.font = '600 10.5px system-ui, sans-serif';
+    ctx.fillText('RE-DIFFUSE', rbx + rbw * 0.5, by + bh * 0.5 + 0.5);
+    hudButtons.push({ id: 'rediff', x: rbx, y: by, w: rbw, h: bh });
+  } else {
+    // Mobile Portrait Touch Dock (>= 42px touch targets, >= 10px labels!)
+    const dockW = hudW - pad * 2, dockH = 148;
+    const dx = pad, dy = hudH - pad - dockH;
+    rrect(ctx, dx, dy, dockW, dockH, 16);
+    ctx.fillStyle = 'rgba(8,13,26,0.82)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(165,205,255,0.26)'; ctx.lineWidth = 1; ctx.stroke();
+
+    // Row 1: 5 Target Pills (height 42px!)
+    const r1y = dy + 8, r1h = 42, gap = 5;
+    const tw = (dockW - 16 - gap * 4) / 5;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let i = 0; i < TARGETS.length; i++) {
+      const act = i === (morphing ? nextIdx : activeIdx);
+      const bx = dx + 8 + i * (tw + gap);
+      rrect(ctx, bx, r1y, tw, r1h, 10);
+      ctx.fillStyle = act ? 'rgba(255,214,116,0.95)' : 'rgba(255,255,255,0.08)'; ctx.fill();
+      ctx.fillStyle = act ? '#0a1020' : 'rgba(235,244,255,0.92)';
+      ctx.font = '600 10.5px system-ui, sans-serif';
+      ctx.fillText(TARGETS[i].short, bx + tw * 0.5, r1y + r1h * 0.5 + 0.5);
+      hudButtons.push({ id: 't' + i, x: bx, y: r1y, w: tw, h: r1h });
+    }
+
+    // Row 2: Two side-by-side 42px touch sliders (STEP & CFG)
+    const r2y = dy + 54, r2h = 42;
+    const sw = (dockW - 30) * 0.5;
+    const drawMobSlider = (id, label, valTxt, normVal, sx) => {
+      ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(182,212,248,0.88)';
+      ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText(label, sx, r2y + 11);
+      ctx.textAlign = 'right'; ctx.fillStyle = '#ffffff';
+      ctx.fillText(valTxt, sx + sw, r2y + 11);
+      const ty = r2y + 28, th = 7;
+      rrect(ctx, sx, ty - th * 0.5, sw, th, 3.5);
+      ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fill();
+      rrect(ctx, sx, ty - th * 0.5, Math.max(7, sw * normVal), th, 3.5);
+      ctx.fillStyle = id === 'step' ? '#58d4ff' : '#ffbf5e'; ctx.fill();
+      ctx.beginPath(); ctx.arc(sx + sw * normVal, ty, 8, 0, TAU);
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+      hudSliders.push({ id, x: sx - 4, y: r2y, w: sw + 8, h: r2h });
+    };
+    drawMobSlider('step', 'STEP', `${stepNum}/50`, noiseT, dx + 10);
+    drawMobSlider('cfg', 'CFG', cfgScale.toFixed(1), (cfgScale - 1.0) / 11.0, dx + 20 + sw);
+
+    // Row 3: BRUSH/ORBIT toggle + RE-DIFFUSE button (42px height!)
+    const r3y = dy + 99, r3h = 42;
+    const b1w = (dockW - 22) * 0.48, b2w = (dockW - 22) * 0.52;
+    rrect(ctx, dx + 8, r3y, b1w, r3h, 11);
+    ctx.fillStyle = touchTool === 'brush' ? 'rgba(92,202,255,0.88)' : 'rgba(255,255,255,0.12)'; ctx.fill();
+    ctx.textAlign = 'center'; ctx.fillStyle = touchTool === 'brush' ? '#071022' : '#eef5ff';
+    ctx.font = '600 11px system-ui, sans-serif';
+    ctx.fillText(touchTool === 'brush' ? '✦ NOISE BRUSH' : '◎ ORBIT VIEW', dx + 8 + b1w * 0.5, r3y + r3h * 0.5 + 0.5);
+    hudButtons.push({ id: 'tool', x: dx + 8, y: r3y, w: b1w, h: r3h });
+
+    const rbx = dx + 14 + b1w;
+    rrect(ctx, rbx, r3y, b2w, r3h, 11);
+    ctx.fillStyle = 'rgba(232,76,138,0.92)'; ctx.fill();
+    ctx.fillStyle = '#fff9fc';
+    ctx.fillText('RE-DIFFUSE', rbx + b2w * 0.5, r3y + r3h * 0.5 + 0.5);
+    hudButtons.push({ id: 'rediff', x: rbx, y: r3y, w: b2w, h: r3h });
+  }
+
+  // Fading Controls Hint Line (cleanly tucked below header — never overlaps the sculpture base!)
+  if (hintAlpha > 0.02) {
+    ctx.save(); ctx.globalAlpha = hintAlpha;
+    const hTxt = DEMO
+      ? 'FLOW-MATCHING 3D DENOISING  ·  GAUSSIAN NOISE → CRYSTAL MANIFOLD'
+      : (mobile ? 'Drag sculpture to paint noise · Pinch to zoom' : 'Drag sculpture to paint Gaussian noise · Drag background to orbit · 1–5 targets · Space re-diffuse · M mute');
+    ctx.font = `500 ${mobile ? 10 : 10.5}px system-ui, sans-serif`;
+    const hw = Math.min(hudW - pad * 2, ctx.measureText(hTxt).width + 24);
+    const hy = mobile ? (teleY + teleH + 8) : (pad + 46);
+    const hx = mobile ? (hudW - hw) * 0.5 : pad;
+    rrect(ctx, hx, hy, hw, 24, 12);
+    ctx.fillStyle = 'rgba(8,14,28,0.72)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(160,200,255,0.22)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(235,244,255,0.92)';
+    ctx.fillText(hTxt, hx + hw * 0.5, hy + 12.5);
+    ctx.restore();
+  }
+
+  ctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+// --- Raycasting for 3D Noise Brush ---
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const sculptSphere = new THREE.Sphere(new THREE.Vector3(0, 0.0, 0), 2.35);
+const tmpPlane = new THREE.Plane();
+const tmpHit = new THREE.Vector3();
+const camForward = new THREE.Vector3();
+
+function rayToSculpture(clientX, clientY, requireHit = true) {
+  ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hitSphere = raycaster.ray.intersectsSphere(sculptSphere);
+  if (requireHit && !hitSphere) return null;
+  // Intersect camera-facing plane slightly forward of sculpture center so brush hits the front facing volume!
+  camera.getWorldDirection(camForward);
+  const frontOrigin = camForward.clone().multiplyScalar(-0.75);
+  tmpPlane.setFromNormalAndCoplanarPoint(camForward, frontOrigin);
+  if (raycaster.ray.intersectPlane(tmpPlane, tmpHit)) {
+    // Clamp to bounding radius so drag strokes stay cleanly on the sculpture
+    if (tmpHit.length() > 2.45) tmpHit.setLength(2.45);
+    return tmpHit.clone();
+  }
+  return null;
+}
+
+// --- Camera & Unified Mouse / Touch / Keyboard Controls ---
+const camTarget = new THREE.Vector3(0, -0.34, 0);
+let az = 0.28, el = 0.14, dist = 8.55;
+let tAz = az, tEl = el, tDist = dist, camKick = 0;
+const fitDist = d => {
+  const asp = innerWidth / Math.max(1, innerHeight);
+  return asp < 0.72 ? d * 1.88 : (asp < 1.0 ? d * 1.36 : d);
+};
+
+const pointers = new Map();
+let activeSlider = null, dragMode = null, pinch0 = 0, pinchDist0 = 0;
+let lastBrushStampT = -1;
+const canvasEl = renderer.domElement;
+
+function applySlider(sl, clientX) {
+  const norm = clamp((clientX - sl.x) / Math.max(1, sl.w), 0, 1);
+  if (sl.id === 'step') {
+    noiseT = norm;
+    autoDenoise = false;
+  } else if (sl.id === 'cfg') {
+    cfgScale = 1.0 + norm * 11.0;
+  }
+  hudDirty = true;
+}
+
+function hitHudButton(x, y) {
+  for (const b of hudButtons) {
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b;
+  }
+  return null;
+}
+function hitHudSlider(x, y) {
+  for (const s of hudSliders) {
+    if (x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h) return s;
+  }
+  return null;
+}
+
+canvasEl.addEventListener('contextmenu', e => e.preventDefault());
+canvasEl.addEventListener('pointerdown', e => {
+  initAudio();
+  const sl = hitHudSlider(e.clientX, e.clientY);
+  if (sl) {
+    activeSlider = sl;
+    applySlider(sl, e.clientX);
+    canvasEl.setPointerCapture(e.pointerId);
+    return;
+  }
+  const btn = hitHudButton(e.clientX, e.clientY);
+  if (btn) {
+    if (btn.id.startsWith('t')) switchTarget(+btn.id.slice(1));
+    else if (btn.id === 'rediff') triggerRediffuse();
+    else if (btn.id === 'mute') toggleMute();
+    else if (btn.id === 'reset') resetExperience();
+    else if (btn.id === 'tool') { touchTool = touchTool === 'brush' ? 'orbit' : 'brush'; hudDirty = true; }
+    return;
+  }
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinch0 = Math.hypot(a.x - b.x, a.y - b.y);
+    pinchDist0 = tDist;
+    dragMode = 'pinch';
+    return;
+  }
+  // Determine Brush vs Orbit: Right-click or 'orbit' touch tool or background click -> Orbit; Sculpture hit -> Noise Brush!
+  const hit = rayToSculpture(e.clientX, e.clientY, true);
+  if (e.button === 2 || e.altKey || (e.pointerType === 'touch' && touchTool === 'orbit') || !hit) {
+    dragMode = 'orbit';
+    canvasEl.classList.add('grabbing');
+  } else {
+    dragMode = 'brush';
+    stampNoiseBrush(hit);
+    lastBrushStampT = simTime;
+  }
+});
+
+canvasEl.addEventListener('pointermove', e => {
+  if (activeSlider) { applySlider(activeSlider, e.clientX); return; }
+  if (pointers.has(e.pointerId)) {
+    const prev = pointers.get(e.pointerId);
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2 && dragMode === 'pinch') {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      tDist = clamp(pinchDist0 * (pinch0 / Math.max(1, d)), 4.4, 13.5);
+      return;
+    }
+    if (dragMode === 'orbit') {
+      tAz -= dx * 0.0068;
+      tEl = clamp(tEl + dy * 0.0052, -0.18, 1.15);
+    } else if (dragMode === 'brush') {
+      const hit = rayToSculpture(e.clientX, e.clientY, false);
+      if (hit && simTime - lastBrushStampT > 0.05) {
+        stampNoiseBrush(hit);
+        lastBrushStampT = simTime;
+      }
+      if (hit) {
+        brushReticle.position.copy(hit);
+        brushReticle.lookAt(camera.position);
+        brushReticle.material.opacity = 0.72;
+      }
+    }
+    return;
+  }
+  // Hover feedback (reticle + cursor)
+  if (DEMO) return;
+  const overHud = !!(hitHudButton(e.clientX, e.clientY) || hitHudSlider(e.clientX, e.clientY));
+  canvasEl.classList.toggle('ptr', overHud);
+  if (overHud) { brushReticle.material.opacity = 0; return; }
+  const hit = rayToSculpture(e.clientX, e.clientY, true);
+  if (hit) {
+    canvasEl.classList.remove('grab');
+    brushReticle.position.copy(hit);
+    brushReticle.lookAt(camera.position);
+    brushReticle.material.opacity = 0.34;
+  } else {
+    canvasEl.classList.add('grab');
+    brushReticle.material.opacity = 0;
+  }
+});
+
+const endPointer = e => {
+  if (activeSlider) { activeSlider = null; return; }
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) {
+    dragMode = null;
+    canvasEl.classList.remove('grabbing');
+    brushReticle.material.opacity = 0;
+  }
+};
+canvasEl.addEventListener('pointerup', endPointer);
+canvasEl.addEventListener('pointercancel', endPointer);
+canvasEl.addEventListener('wheel', e => {
+  e.preventDefault();
+  tDist = clamp(tDist + e.deltaY * 0.0055, 4.4, 13.5);
+}, { passive: false });
+
+const keysDown = new Set();
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'm') { toggleMute(); return; } // cold-M safe before gesture!
+  initAudio();
+  if (k >= '1' && k <= '5') switchTarget(+k - 1);
+  else if (k === ' ') { e.preventDefault(); triggerRediffuse(); }
+  else if (k === 'r') resetExperience();
+  else if (k === '[' || k === '-') { cfgScale = clamp(cfgScale - 0.8, 1.0, 12.0); hudDirty = true; }
+  else if (k === ']' || k === '=') { cfgScale = clamp(cfgScale + 0.8, 1.0, 12.0); hudDirty = true; }
+  else keysDown.add(k);
+});
+addEventListener('keyup', e => keysDown.delete(e.key.toLowerCase()));
+
+// --- Resize Handler ---
+function onResize() {
+  PR = Math.min(devicePixelRatio || 1, 2);
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / Math.max(1, h);
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(PR);
+  renderer.setSize(w, h);
+  composer.setPixelRatio(PR);
+  composer.setSize(w, h);
+  bloomPass.resolution.set(w, h);
+  surfUniforms.uPR.value = PR;
+  surfUniforms.uRes.value.set(w * PR, h * PR);
+  haloUniforms.uPR.value = PR;
+  resizeHUD();
+}
+addEventListener('resize', onResize);
+onResize();
+
+// --- Demo Choreography Helper (14s: Torii denoise -> 4.3s right-arch brush ribbon -> Crane morph -> Astrolabe morph!) ---
+let demoBrushIdx = 0;
+const demoBrushSteps = [
+  { t: 4.30, p: new THREE.Vector3(0.70, 1.18, 0.18) },
+  { t: 4.44, p: new THREE.Vector3(1.26, 1.24, 0.15) },
+  { t: 4.58, p: new THREE.Vector3(1.62, 1.28, 0.12) },
+  { t: 4.72, p: new THREE.Vector3(1.16, 0.62, 0.16) }
+];
+let demoStage = 0;
+
+// --- Main Render Loop ---
+let lastNow = performance.now(), lastStepHud = -1;
+function tick(now) {
+  requestAnimationFrame(tick);
+  const dt = Math.min(0.05, Math.max(0.0001, (now - lastNow) / 1000));
+  lastNow = now;
+  realTime += dt;
+  simTime += dt;
+
+  // Keyboard smooth orbit
+  if (keysDown.has('arrowleft') || keysDown.has('a')) tAz -= dt * 1.45;
+  if (keysDown.has('arrowright') || keysDown.has('d')) tAz += dt * 1.45;
+  if (keysDown.has('arrowup') || keysDown.has('w')) tEl = clamp(tEl + dt * 0.95, -0.18, 1.15);
+  if (keysDown.has('arrowdown') || keysDown.has('s')) tEl = clamp(tEl - dt * 0.95, -0.18, 1.15);
+
+  // ?demo 14s Choreography
+  if (DEMO) {
+    // 0.0 -> 2.0s: rapid reverse diffusion 0.72 -> 0.00 into Kyoto Torii!
+    if (realTime < 2.1) {
+      noiseT = Math.max(0.0, 0.72 * Math.pow(1.0 - realTime / 2.0, 1.35));
+      autoDenoise = false;
+    } else {
+      noiseT = 0.0;
+    }
+    // 4.3 -> 4.72s: sculpted 3D Gaussian noise ribbon across the right kasagi roof wing & pillar!
+    while (demoBrushIdx < demoBrushSteps.length && realTime >= demoBrushSteps[demoBrushIdx].t) {
+      stampNoiseBrush(demoBrushSteps[demoBrushIdx].p, true);
+      demoBrushIdx++;
+    }
+    // 6.8s: Latent morph to Origami Crane!
+    if (demoStage === 0 && realTime >= 6.8) { demoStage = 1; switchTarget(1); }
+    // 10.4s: Latent morph to Vitruvian Astrolabe!
+    if (demoStage === 1 && realTime >= 10.4) { demoStage = 2; switchTarget(3); }
+    // Subtle CFG pulse during Crane showcase to reveal iridescent bismuth wing-crease harmonics!
+    if (realTime > 8.4 && realTime < 10.2) {
+      cfgScale = 6.5 + Math.sin(((realTime - 8.4) / 1.8) * PI) * 4.2;
+      hudDirty = true;
+    } else {
+      cfgScale = lerp(cfgScale, 6.5, dt * 3.5);
+    }
+    // Heroic 3/4 gallery orbit (front-3/4 Torii -> dramatic 3/4 soaring Crane -> full Astrolabe!)
+    if (realTime < 6.8) {
+      tAz = 0.24 + Math.sin(realTime * 0.42) * 0.24;
+    } else if (realTime < 10.4) {
+      tAz = 0.18 + Math.sin((realTime - 6.8) * 0.45) * 0.32;
+    } else {
+      tAz = 0.32 + (realTime - 10.4) * 0.28;
+    }
+    tEl = 0.14 + Math.sin(realTime * 0.42) * 0.08;
+    tDist = 8.45 - Math.sin(realTime * 0.34) * 0.35;
+  } else {
+    // Interactive auto-denoising pass (50 -> 0 over ~2.6s after load or Space Re-Diffuse)
+    if (autoDenoise && noiseT > 0.0) {
+      noiseT = Math.max(0.0, noiseT - dt * 0.38);
+      if (noiseT <= 0.0) autoDenoise = false;
+    }
+  }
+
+  // Advance Latent Morphing (1.55s silky swirl bridge)
+  if (morphing) {
+    morphProgress += dt / 1.55;
+    if (morphProgress >= 1.0) {
+      commitTargetSwap(nextIdx);
+    } else {
+      surfUniforms.uMorph.value = morphProgress;
+      haloUniforms.uMorph.value = morphProgress;
+    }
+  }
+
+  // Smoothly interpolate sculpture palette colors (zero per-frame allocations!)
+  const tgt = TARGETS[morphing ? nextIdx : activeIdx];
+  const cs = clamp(dt * 3.2, 0, 1);
+  curC0.lerp(tgt._c0, cs);
+  curC1.lerp(tgt._c1, cs);
+  curC2.lerp(tgt._c2, cs);
+  curC3.lerp(tgt._c3, cs);
+  curRim.lerp(tgt._rim, cs);
+
+  // Sync Uniforms
+  surfUniforms.uTime.value = simTime;
+  surfUniforms.uNoiseT.value = noiseT;
+  surfUniforms.uCfg.value = cfgScale;
+  surfUniforms.uC0.value.copy(curC0);
+  surfUniforms.uC1.value.copy(curC1);
+  surfUniforms.uC2.value.copy(curC2);
+  surfUniforms.uC3.value.copy(curC3);
+  surfUniforms.uRim.value.copy(curRim);
+
+  haloUniforms.uTime.value = simTime;
+  haloUniforms.uNoiseT.value = noiseT;
+  haloUniforms.uColA.value.copy(curC2);
+  haloUniforms.uColB.value.copy(curRim);
+
+  skyUniforms.uTime.value = simTime;
+  skyUniforms.uAccent.value.copy(curC0);
+  skyUniforms.uAccent2.value.copy(curRim);
+  skyUniforms.uNoiseT.value = maxNoiseActivity();
+
+  floorUniforms.uTime.value = simTime;
+  floorUniforms.uNoiseT.value = maxNoiseActivity();
+  floorUniforms.uCfg.value = cfgScale;
+  floorUniforms.uColA.value.copy(curC0);
+  floorUniforms.uColB.value.copy(curC2);
+  floorUniforms.uBrushGlow.value.w = Math.max(0, floorUniforms.uBrushGlow.value.w - dt * 0.42);
+  pedRing.rotation.z = simTime * 0.14;
+  pedRing.material.color.copy(curC2);
+
+  // Gentle sculptural float when converged
+  surfPoints.position.y = Math.sin(simTime * 0.85) * 0.055 * (1.0 - noiseT);
+
+  // Camera damping (auto-centers cleanly above bottom dock!)
+  const aspNow = innerWidth / Math.max(1, innerHeight);
+  camTarget.y = aspNow < 0.75 ? -0.38 : -0.34;
+  camKick = lerp(camKick, 0, clamp(dt * 8, 0, 1));
+  az = lerp(az, tAz, clamp(dt * 6.5, 0, 1));
+  el = lerp(el, tEl, clamp(dt * 6.5, 0, 1));
+  dist = lerp(dist, fitDist(tDist), clamp(dt * 6.0, 0, 1));
+  camera.position.set(
+    camTarget.x + Math.sin(az) * Math.cos(el) * dist,
+    camTarget.y + Math.sin(el) * dist + camKick,
+    camTarget.z + Math.cos(az) * Math.cos(el) * dist
+  );
+  camera.lookAt(camTarget);
+
+  updateAudio(dt);
+
+  // Update HUD cleanly when step/hint/controls change (snaps hint to exact 0.00 so it never freezes faintly!)
+  const curStep = Math.round(noiseT * 50);
+  const th = DEMO ? (realTime < 2.2 ? 0.92 : 0.0) : (realTime < 7.0 ? 1.0 : 0.0);
+  const prevHint = hintAlpha;
+  hintAlpha = lerp(hintAlpha, th, clamp(dt * 2.8, 0, 1));
+  if (Math.abs(hintAlpha - th) < 0.015) hintAlpha = th;
+  if (hudDirty || curStep !== lastStepHud || Math.abs(hintAlpha - prevHint) > 0.003 || (prevHint > 0 && hintAlpha === 0)) {
+    lastStepHud = curStep;
+    drawHUD();
+  }
+
+  // Render 3D scene + selective bloom, then crisp post-bloom HUD overlay!
+  renderer.clear();
+  composer.render();
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+  if (!window.__ready) window.__ready = true;
+}
+
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
