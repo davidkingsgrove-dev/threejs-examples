@@ -173,6 +173,18 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 136 | cocktail-alchemy | Mixologie Prism | Tokyo speakeasy layered botanical cocktail over a carved crystal ice diamond: drop citrus to watch live Butterfly Pea indigo-to-magenta pH diffusion & curling dry-ice mist | S–M | shipped (2026-12-31, chat 31bc103d) |
 | 137 | chocolate-temper | Chocolatier Couverture | Marble-slab molten chocolate tempering studio: fold glossy Valrhona dark/ruby/blonde couverture ribbons with twin steel scrapers to 31.5°C mirror crystal sheen & faceted gem pralines | M | shipped (2026-12-31, chat 31bc103d) |
 | 138 | gelato-swirl | Gelateria Fiorentina | Real-time star-fluted soft-serve gelato extruder: hold/steer nozzle to spiral dual-flavor marbled ribbons into a crisp diamond-waffle cone with pistachio & chocolate-curl toppings | S–M | shipped (2026-12-31, chat 31bc103d) |
+
+### 2026-12-31 Earth Unbound — 10 Living Extreme Natural Wonders & Atmospheric Spectacles
+| 161 | supercell-tornado | Tornado Alley | Steerable EF-1..EF-5 curving supercell funnel, jade/amber RFD cloud shelf, 16k cyclonically bent wheat stalks, debris & forked lightning | M | shipped (2026-12-31) |
+| 162 | magma-caldera | Basalt & Fire | Icelandic basalt caldera under aurora: flow-advected Planck blackbody lava plates, fissure eruptions & 1,600 velocity-stretched ballistic tracers | M | shipped (2026-12-31) |
+| 163 | glacier-calving | Fjord Fracture | Planar-mirror fjord glacier: crack & topple 5 vertical ice spires into spray plumes, 800 shards & buoyant iceberg waves across 3 moods | M | shipped (2026-12-31) |
+| 164 | biolum-tide | Electric Surf | Moonlit black-sand cove: curling Gerstner breakers & Voronoi foam lace igniting neon Noctiluca bioluminescence + 16-slot wake ripples | M | shipped (2026-12-31) |
+| 165 | canyon-monsoon | Flash Flood | Antelope Canyon Navajo sandstone slot walls, view-space volumetric sunbeams & surging turquoise-amber flash-flood bore | M | shipped (2026-12-31) |
+| 166 | salt-flat-mirror | Salar Infinite | Native-res planar mirror Salar de Uyuni with continuous 0–12 mm water film slider, Voronoi salt crust, Milky Way & 9 wading flamingos | M | shipped (2026-12-31) |
+| 167 | bamboo-tempest | Arashiyama Storm | 450+ gust-bent emerald bamboo culms, rain-puddle flagstones, granite tōrō lanterns, 2.4k rain needles & sheet lightning | M | shipped (2026-12-31) |
+| 168 | geyser-basin | Prismatic Thermal | Grand Prismatic sinter terraces, backlit steam plumes, 680 misty lodgepole pines & triggerable 18.8 m boiling geyser eruption | M | shipped (2026-12-31) |
+| 169 | desert-haboob | Sirocco Wall | Knife-edge Sahara barchan dunes, weathered sandstone arch, flickering nomad camp & advancing volumetric copper dust-wall haboob | M | shipped (2026-12-31) |
+| 170 | cenote-sinkhole | Mayan Cenote | Inverted karst limestone sinkhole cathedral, volumetric sun shafts, hanging vines, swallows, Voronoi caustics & Sacred Dusk floating candles | M | shipped (2026-12-31) |
 | 139 | sugar-carousel | Sucre Tiré | Pâtissier croquembouche profiterole pyramid & live spun-caramel sugar sculpture: drag to wrap gleaming translucent amber & ruby sugar threads around glazed choux puffs | S–M | shipped (2026-12-31, chat 31bc103d) |
 | 140 | wagashi-craft | Nerikiri Kyoto | Hand-carved seasonal Japanese nerikiri sweet studio: press a wooden sankakubera knife into silky translucent pastel bean-paste domes with radial petal symmetry & gold-dust heart | S–M | shipped (2026-12-31, chat 31bc103d) |
 

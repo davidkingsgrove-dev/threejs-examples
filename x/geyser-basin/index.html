@@ -1,0 +1,1367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>Prismatic Thermal</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0e1b26;touch-action:none;user-select:none;-webkit-user-select:none}
+  canvas{display:block;width:100%;height:100%;cursor:grab}
+  canvas.hover-vent{cursor:pointer}
+  canvas:active{cursor:grabbing}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const seedStr = params.get('seed');
+let rng = (seedStr ? Math.imul([...seedStr].reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 2166136261), 16777619) : 0x51a7c3d9) >>> 0;
+const rand = () => { rng = (rng + 0x6D2B79F5) >>> 0; let t = Math.imul(rng ^ (rng >>> 15), 1 | rng); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// --- fast deterministic 2D noise ---
+function h2(x, y) { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123; return s - Math.floor(s); }
+function n2(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+  return lerp(lerp(h2(ix, iy), h2(ix + 1, iy), ux), lerp(h2(ix, iy + 1), h2(ix + 1, iy + 1), ux), uy);
+}
+function fbm2(x, y, oct = 4) {
+  let v = 0, a = 0.5, f = 1;
+  for (let i = 0; i < oct; i++) { v += a * n2(x * f, y * f); f *= 2.04; a *= 0.5; }
+  return v;
+}
+function ridge2(x, y, oct = 3) {
+  let v = 0, a = 0.5, f = 1;
+  for (let i = 0; i < oct; i++) { const r = 1 - Math.abs(n2(x * f, y * f) * 2 - 1); v += a * r * r; f *= 2.12; a *= 0.5; }
+  return v;
+}
+
+// --- renderer & camera ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.00;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.35, 520);
+
+// --- 3 cinematic Yellowstone moods (rich warm sinter vs dark misty pines vs jewel-toned pool!) ---
+const MOODS = [
+  {
+    name: 'MORNING STEAM', short: 'MORNING',
+    skyZen: new THREE.Color('#1a3f72'), skyMid: new THREE.Color('#5a88b8'), skyHor: new THREE.Color('#f4d8b6'),
+    sunDiscCol: new THREE.Color('#fff0cf'), sunPos: new THREE.Vector3(-48, 15, -72), sunCol: new THREE.Color('#ffe0b0'), sunInt: 2.65,
+    hemiSky: new THREE.Color('#9ab6cf'), hemiGnd: new THREE.Color('#6e5c4a'), hemiInt: 0.78,
+    rimCol: new THREE.Color('#b8daf2'), rimInt: 0.52,
+    fogCol: new THREE.Color('#d2c8bc'), fogDen: 0.0047,
+    steamBase: new THREE.Color('#b9c3cc'), steamLit: new THREE.Color('#fff2d8'), steamGlow: 0.0,
+    pineCol: new THREE.Color('#162420'), hillDark: new THREE.Color('#2c3335'), hillWarm: new THREE.Color('#635443'),
+    sinterTint: new THREE.Color('#b5a998'),
+    poolGlow: 0.08, stars: 0.0, exposure: 0.98, bloomStr: 0.12, bloomThr: 1.15,
+    hudInk: '#f4f9fc', hudSub: 'rgba(222,238,246,0.90)', hudShadow: 'rgba(10,18,28,0.78)', hudScrim: 'rgba(12,22,32,0.52)',
+    chipBg: 'rgba(14,24,34,0.68)', chipBr: 'rgba(216,236,246,0.32)', activeBg: 'rgba(16,158,156,0.94)', activeInk: '#ffffff',
+    hintBg: 'rgba(10,20,30,0.76)', hintInk: 'rgba(238,248,252,0.96)', accent: '#1cd6cc'
+  },
+  {
+    name: 'GOLDEN HOUR', short: 'GOLDEN',
+    skyZen: new THREE.Color('#192854'), skyMid: new THREE.Color('#7a4d6d'), skyHor: new THREE.Color('#f7a25c'),
+    sunDiscCol: new THREE.Color('#ffc978'), sunPos: new THREE.Vector3(58, 10, -64), sunCol: new THREE.Color('#ffad5a'), sunInt: 3.15,
+    hemiSky: new THREE.Color('#7082b4'), hemiGnd: new THREE.Color('#6a4832'), hemiInt: 0.72,
+    rimCol: new THREE.Color('#ffc27c'), rimInt: 0.78,
+    fogCol: new THREE.Color('#9c7772'), fogDen: 0.0054,
+    steamBase: new THREE.Color('#8e7a8f'), steamLit: new THREE.Color('#ffd39a'), steamGlow: 0.06,
+    pineCol: new THREE.Color('#121b1d'), hillDark: new THREE.Color('#27202c'), hillWarm: new THREE.Color('#6e4835'),
+    sinterTint: new THREE.Color('#b89a82'),
+    poolGlow: 0.22, stars: 0.18, exposure: 1.02, bloomStr: 0.16, bloomThr: 1.08,
+    hudInk: '#fff7ee', hudSub: 'rgba(255,228,198,0.90)', hudShadow: 'rgba(16,12,26,0.82)', hudScrim: 'rgba(20,14,28,0.54)',
+    chipBg: 'rgba(24,18,32,0.70)', chipBr: 'rgba(255,212,172,0.34)', activeBg: 'rgba(232,126,46,0.95)', activeInk: '#fffaf4',
+    hintBg: 'rgba(18,14,28,0.78)', hintInk: 'rgba(255,240,224,0.96)', accent: '#ffaa4e'
+  },
+  {
+    name: 'DUSK GLOW', short: 'DUSK',
+    skyZen: new THREE.Color('#060f22'), skyMid: new THREE.Color('#122a4a'), skyHor: new THREE.Color('#2b4e6e'),
+    sunDiscCol: new THREE.Color('#8ec8f5'), sunPos: new THREE.Vector3(-46, 14, -62), sunCol: new THREE.Color('#68a8de'), sunInt: 1.05,
+    hemiSky: new THREE.Color('#285482'), hemiGnd: new THREE.Color('#1e242a'), hemiInt: 0.56,
+    rimCol: new THREE.Color('#2be0cf'), rimInt: 0.72,
+    fogCol: new THREE.Color('#122436'), fogDen: 0.0062,
+    steamBase: new THREE.Color('#1e384e'), steamLit: new THREE.Color('#5ad8e8'), steamGlow: 0.85,
+    pineCol: new THREE.Color('#091216'), hillDark: new THREE.Color('#101924'), hillWarm: new THREE.Color('#2a201e'),
+    sinterTint: new THREE.Color('#4a5058'),
+    poolGlow: 0.78, stars: 1.0, exposure: 1.12, bloomStr: 0.22, bloomThr: 0.96,
+    hudInk: '#e8f8ff', hudSub: 'rgba(168,224,242,0.90)', hudShadow: 'rgba(4,10,20,0.86)', hudScrim: 'rgba(6,16,28,0.56)',
+    chipBg: 'rgba(8,20,34,0.72)', chipBr: 'rgba(92,222,240,0.34)', activeBg: 'rgba(26,188,196,0.95)', activeInk: '#041422',
+    hintBg: 'rgba(6,16,28,0.80)', hintInk: 'rgba(218,244,255,0.96)', accent: '#36f0e2'
+  }
+];
+let moodTarget = 0;
+const curM = {
+  skyZen: MOODS[0].skyZen.clone(), skyMid: MOODS[0].skyMid.clone(), skyHor: MOODS[0].skyHor.clone(),
+  sunDiscCol: MOODS[0].sunDiscCol.clone(), sunPos: MOODS[0].sunPos.clone(), sunCol: MOODS[0].sunCol.clone(), sunInt: MOODS[0].sunInt,
+  hemiSky: MOODS[0].hemiSky.clone(), hemiGnd: MOODS[0].hemiGnd.clone(), hemiInt: MOODS[0].hemiInt,
+  rimCol: MOODS[0].rimCol.clone(), rimInt: MOODS[0].rimInt,
+  fogCol: MOODS[0].fogCol.clone(), fogDen: MOODS[0].fogDen,
+  steamBase: MOODS[0].steamBase.clone(), steamLit: MOODS[0].steamLit.clone(), steamGlow: MOODS[0].steamGlow,
+  pineCol: MOODS[0].pineCol.clone(), hillDark: MOODS[0].hillDark.clone(), hillWarm: MOODS[0].hillWarm.clone(),
+  sinterTint: MOODS[0].sinterTint.clone(),
+  poolGlow: MOODS[0].poolGlow, stars: MOODS[0].stars, exposure: MOODS[0].exposure, bloomStr: MOODS[0].bloomStr, bloomThr: MOODS[0].bloomThr
+};
+scene.fog = new THREE.FogExp2(curM.fogCol.getHex(), curM.fogDen);
+
+// --- sky dome ---
+const skyUniforms = {
+  uZen: { value: curM.skyZen }, uMid: { value: curM.skyMid }, uHor: { value: curM.skyHor },
+  uSunDir: { value: curM.sunPos.clone().normalize() }, uSunCol: { value: curM.sunDiscCol },
+  uStars: { value: 0 }, uTime: { value: 0 }
+};
+scene.add(new THREE.Mesh(
+  new THREE.SphereGeometry(340, 40, 24),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyUniforms,
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform vec3 uZen, uMid, uHor, uSunDir, uSunCol;
+      uniform float uStars, uTime;
+      varying vec3 vDir;
+      float h21(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+      float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+      float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<4;i++){ v+=a*n2(p); p=p*2.05+vec2(2.7,1.3); a*=0.5; } return v; }
+      void main(){
+        vec3 d = normalize(vDir);
+        float y = clamp(d.y, 0.0, 1.0);
+        vec3 col = mix(uHor, uMid, smoothstep(0.0, 0.25, y));
+        col = mix(col, uZen, smoothstep(0.18, 0.78, y));
+        if (d.y > 0.01) {
+          vec2 cuv = d.xz / (d.y + 0.14) * vec2(0.75, 1.9) + vec2(uTime * 0.008, -uTime * 0.003);
+          float cl = smoothstep(0.42, 0.80, fbm(cuv)) * smoothstep(0.01, 0.14, y) * (1.0 - smoothstep(0.48, 0.88, y));
+          col = mix(col, mix(uHor, uSunCol, 0.55) * 1.12, cl * (0.48 - 0.22 * uStars));
+        }
+        float sDot = max(dot(d, normalize(uSunDir)), 0.0);
+        col += uSunCol * (pow(sDot, 6.0) * 0.34 + pow(sDot, 48.0) * 0.58 + smoothstep(0.9978, 0.9993, sDot) * 1.15) * (1.0 - 0.74 * uStars);
+        if (uStars > 0.02 && d.y > 0.05) {
+          vec2 sg = vec2(atan(d.x, d.z), asin(clamp(d.y, -1.0, 1.0))) * 46.0;
+          vec2 sid = floor(sg), sf = fract(sg) - 0.5;
+          float h = h21(sid);
+          if (h > 0.952) {
+            vec2 off = (vec2(h21(sid + 1.9), h21(sid + 6.3)) - 0.5) * 0.54;
+            float d2 = dot(sf - off, sf - off);
+            float tw = 0.65 + 0.35 * sin(uTime * 2.2 + h * 110.0);
+            col += mix(vec3(0.78, 0.90, 1.0), vec3(1.0, 0.94, 0.84), h21(sid + 8.7)) * exp(-d2 * 165.0) * 1.1 * tw * uStars * smoothstep(0.05, 0.26, y);
+          }
+        }
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+));
+
+// --- lights ---
+const sunLight = new THREE.DirectionalLight(curM.sunCol, curM.sunInt);
+sunLight.position.copy(curM.sunPos);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 12; sunLight.shadow.camera.far = 210;
+sunLight.shadow.camera.left = -62; sunLight.shadow.camera.right = 62;
+sunLight.shadow.camera.top = 42; sunLight.shadow.camera.bottom = -42;
+sunLight.shadow.bias = -0.0005;
+sunLight.shadow.normalBias = 0.14;
+scene.add(sunLight);
+const hemiLight = new THREE.HemisphereLight(curM.hemiSky, curM.hemiGnd, curM.hemiInt);
+scene.add(hemiLight);
+const rimLight = new THREE.DirectionalLight(curM.rimCol, curM.rimInt);
+rimLight.position.set(24, 14, 38);
+scene.add(rimLight);
+const ventLight = new THREE.PointLight('#0cb8e8', 10, 38, 1.6);
+ventLight.position.set(0, 1.8, -0.8);
+scene.add(ventLight);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), curM.bloomStr, 0.20, curM.bloomThr);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// --- post-bloom CanvasTexture HUD ---
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+));
+let hudButtons = [], hudW = 1280, hudH = 720, hudDpr = 1, hudDirty = true;
+function resizeHUD() {
+  hudDpr = Math.min(devicePixelRatio, 2);
+  hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = Math.max(1, Math.round(hudW * hudDpr));
+  hudCanvas.height = Math.max(1, Math.round(hudH * hudDpr));
+  hudTex.needsUpdate = true; hudDirty = true;
+}
+
+// --- wave ring buffer (CPU <-> GLSL parity) ---
+const MAX_WAVES = 10;
+const waveData = Array.from({ length: MAX_WAVES }, () => new THREE.Vector4(999, 999, -99, 0));
+const waveParams = Array.from({ length: MAX_WAVES }, () => new THREE.Vector4(7.2, 0.85, 0.34, 1.0));
+let wavePtr = 0, simTime = 0, realTime = 0, shakeAmt = 0;
+function spawnWave(x, z, amp, speed = 6.8, freq = 0.9, decay = 0.36, width = 1.15) {
+  waveData[wavePtr].set(x, z, simTime, amp);
+  waveParams[wavePtr].set(speed, freq, decay, width);
+  wavePtr = (wavePtr + 1) % MAX_WAVES;
+}
+
+// --- shared organic Yellowstone Grand Prismatic basin field (EXACT terrain <-> water parity!) ---
+const VENT_X = 0.0, VENT_Z = -0.8;
+function poolRadiusField(x, z) {
+  const dx = (x - VENT_X) / 1.24, dz = (z - VENT_Z) / 0.96;
+  const ang = Math.atan2(dz, dx);
+  const dist = Math.hypot(dx, dz);
+  const lobe = Math.sin(ang * 3.0 + 0.5) * 0.09 + Math.cos(ang * 5.0 - 1.1) * 0.055 + Math.sin(ang * 7.0 + 2.0) * 0.025;
+  const micro = (fbm2(x * 0.085 + 4.1, z * 0.085 - 2.3, 3) - 0.5) * 0.20;
+  return dist / (16.8 * (1.0 + lobe + micro));
+}
+
+// Organic meandering dendritic drainage channels (NOT pizza-spoke stripes!)
+function runoffFactor(x, z) {
+  const dx = x - VENT_X, dz = z - VENT_Z;
+  const r = Math.hypot(dx, dz);
+  if (r < 12.0 || r > 48.0) return 0;
+  // Two strongly curved meandering outflow zones (east/front-east + west/back-west + soft front-left seep)
+  const w1 = (fbm2(x * 0.065 + 2.3, z * 0.065 - 1.4, 3) - 0.5) * 9.5;
+  const w2 = (fbm2(x * 0.14 - 4.1, z * 0.14 + 3.2, 2) - 0.5) * 3.6;
+  const dA = Math.abs(dz - 0.34 * dx + 3.2 + w1 + w2); // sweeping east-southeast & west-northwest overflow
+  const dB = Math.abs(dx + 0.42 * dz - 1.5 + w1 * 0.85 - w2); // winding north-east / south-west seep
+  const dC = Math.abs(dz + 0.22 * dx - 7.5 - w1 * 0.6); // gentle front-right rivulet
+  const bandA = Math.exp(-dA * dA / (1.8 + r * 0.14));
+  const bandB = Math.exp(-dB * dB / (1.4 + r * 0.10)) * 0.78 * smoothstep(-2, 18, x * 0.5 + z);
+  const bandC = Math.exp(-dC * dC / 3.8) * 0.62 * smoothstep(2, 22, x);
+  // Modulate with braided micro-rivulets
+  const braid = smoothstep(0.28, 0.74, fbm2(x * 0.24 + w2 * 0.15, z * 0.24, 3));
+  const env = smoothstep(13.0, 17.5, r) * (1.0 - smoothstep(30.0, 48.0, r));
+  return clamp((bandA + bandB + bandC) * (0.45 + 0.75 * braid) * env, 0, 1);
+}
+
+// Secondary natural warm-sinter side seep pool (low organic shallow shelf, NOT floating rings!)
+function sidePoolField(x, z) {
+  const dx = (x + 19.5) / 5.2, dz = (z - 5.2) / 3.2;
+  const d1 = Math.hypot(dx, dz) + (fbm2(x * 0.22, z * 0.22, 2) - 0.5) * 0.35;
+  const dx2 = (x - 20.5) / 4.6, dz2 = (z + 4.8) / 2.8;
+  const d2 = Math.hypot(dx2, dz2) + (fbm2(x * 0.22 + 5.1, z * 0.22, 2) - 0.5) * 0.35;
+  return Math.min(d1, d2);
+}
+
+function terrainHeight(x, z) {
+  const pr = poolRadiusField(x, z);
+  const sp = sidePoolField(x, z);
+  const r = Math.hypot(x, z);
+  const nLo = fbm2(x * 0.025 + 11.3, z * 0.025 - 7.1, 3);
+  const nHi = fbm2(x * 0.14 - 3.7, z * 0.14 + 9.2, 3);
+  const scall = Math.sin(pr * 30.0 + nHi * 3.8) * 0.5 + 0.5;
+
+  let h;
+  if (pr < 1.0) {
+    const ventDrop = -8.8 * Math.exp(-pr * pr * 12.0);
+    const bowl = -1.65 * (1.0 - Math.pow(pr, 2.4));
+    const shelfT = smoothstep(0.50, 0.99, pr);
+    const steps = (Math.floor(shelfT * 5.0) + smoothstep(0.62, 0.95, (shelfT * 5.0) % 1)) / 5.0;
+    const shelfLift = (steps - shelfT) * 0.34;
+    h = ventDrop + bowl + shelfLift * smoothstep(0.42, 0.72, pr) + (nHi - 0.5) * 0.07;
+  } else {
+    // Low organic travertine lip collar gently kissing the water (soft organic shelves, no zebra rings!)
+    const rim = Math.exp(-Math.pow((pr - 1.035) / 0.08, 2.0)) * (0.14 + 0.08 * scall);
+    const tOut = smoothstep(1.03, 2.35, pr);
+    const shelfN = fbm2(x * 0.11 - 1.4, z * 0.11 + 2.8, 2);
+    const stepPhase = tOut * 4.0 + shelfN * 1.6;
+    const stepWave = (Math.floor(stepPhase) + smoothstep(0.65, 0.96, stepPhase % 1)) / 4.0;
+    const terraceSteps = (stepWave - stepPhase / 4.0) * 0.09 * (1.0 - smoothstep(1.7, 2.4, pr));
+    const rf = runoffFactor(x, z);
+    h = 0.06 + rim - tOut * 0.18 + terraceSteps - rf * 0.07 + (nHi - 0.5) * 0.08;
+    // Gentle recessed shallow emerald/amber travertine side terrace pools!
+    if (sp < 1.25) {
+      h -= (1.0 - smoothstep(0.4, 1.15, sp)) * 0.18;
+      h += Math.exp(-Math.pow((sp - 1.04) / 0.14, 2.0)) * 0.16;
+    }
+  }
+
+  // Low rolling distant lodgepole ridges so SKY occupies the upper ~40% of the frame!
+  const ang = Math.atan2(z, x);
+  const backMask = smoothstep(0.95, -0.35, Math.sin(ang));
+  const sideMask = smoothstep(0.25, 0.95, Math.abs(Math.cos(ang))) * 0.52;
+  const hillMask = smoothstep(56.0, 128.0, r) * clamp(backMask + sideMask, 0.08, 1.0);
+  const ridge = ridge2(x * 0.014 + 5.1, z * 0.014 - 3.4, 3);
+  h += hillMask * (3.5 + ridge * 16.5 + nLo * 5.0);
+  // Subtle distant mountain silhouette beyond the forest line
+  h += smoothstep(125.0, 215.0, r) * (0.28 + 0.72 * backMask) * (6.0 + ridge * 22.0);
+  return h;
+}
+
+// High-res adaptive polar terrain mesh
+const RAD_SEGS = 132, ANG_SEGS = 188;
+const tVerts = [], tPr = [], tRf = [], tSp = [], tIdx = [];
+const maxR = 230.0;
+function ringRadius(i) {
+  const u = i / RAD_SEGS;
+  if (u <= 0.66) return lerp(0.16, 36.0, Math.pow(u / 0.66, 1.12));
+  return lerp(36.0, maxR, Math.pow((u - 0.66) / 0.34, 1.78));
+}
+tVerts.push(VENT_X, terrainHeight(VENT_X, VENT_Z), VENT_Z);
+tPr.push(0.0); tRf.push(0.0); tSp.push(9.0);
+for (let i = 1; i <= RAD_SEGS; i++) {
+  const r = ringRadius(i);
+  for (let j = 0; j < ANG_SEGS; j++) {
+    const a = (j / ANG_SEGS) * Math.PI * 2;
+    const x = VENT_X + Math.cos(a) * r, z = VENT_Z + Math.sin(a) * r;
+    tVerts.push(x, terrainHeight(x, z), z);
+    tPr.push(poolRadiusField(x, z));
+    tRf.push(runoffFactor(x, z));
+    tSp.push(sidePoolField(x, z));
+  }
+}
+for (let j = 0; j < ANG_SEGS; j++) tIdx.push(0, 1 + ((j + 1) % ANG_SEGS), 1 + j);
+for (let i = 1; i < RAD_SEGS; i++) {
+  const r0 = 1 + (i - 1) * ANG_SEGS, r1 = 1 + i * ANG_SEGS;
+  for (let j = 0; j < ANG_SEGS; j++) {
+    const j2 = (j + 1) % ANG_SEGS;
+    tIdx.push(r0 + j, r0 + j2, r1 + j, r0 + j2, r1 + j2, r1 + j);
+  }
+}
+const terrainGeo = new THREE.BufferGeometry();
+terrainGeo.setAttribute('position', new THREE.Float32BufferAttribute(tVerts, 3));
+terrainGeo.setAttribute('aPr', new THREE.Float32BufferAttribute(tPr, 1));
+terrainGeo.setAttribute('aRf', new THREE.Float32BufferAttribute(tRf, 1));
+terrainGeo.setAttribute('aSp', new THREE.Float32BufferAttribute(tSp, 1));
+terrainGeo.setIndex(tIdx);
+terrainGeo.computeVertexNormals();
+
+const terrainUniforms = {
+  uTime: { value: 0 },
+  uSunDir: { value: curM.sunPos.clone().normalize() },
+  uSunCol: { value: curM.sunCol },
+  uHemiSky: { value: curM.hemiSky },
+  uHemiGnd: { value: curM.hemiGnd },
+  uSinterTint: { value: curM.sinterTint },
+  uHillDark: { value: curM.hillDark },
+  uHillWarm: { value: curM.hillWarm },
+  uFogCol: { value: curM.fogCol },
+  uFogDen: { value: curM.fogDen },
+  uPoolGlow: { value: curM.poolGlow },
+  uErupt: { value: 0 }
+};
+
+const terrainMat = new THREE.ShaderMaterial({
+  uniforms: terrainUniforms,
+  vertexShader: `
+    attribute float aPr, aRf, aSp;
+    varying vec3 vWorldPos, vNormal;
+    varying float vPr, vRf, vSp;
+    void main(){
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorldPos = wp.xyz;
+      vNormal = normalize(mat3(modelMatrix) * normal);
+      vPr = aPr; vRf = aRf; vSp = aSp;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform float uTime, uFogDen, uPoolGlow, uErupt;
+    uniform vec3 uSunDir, uSunCol, uHemiSky, uHemiGnd, uSinterTint, uHillDark, uHillWarm, uFogCol;
+    varying vec3 vWorldPos, vNormal;
+    varying float vPr, vRf, vSp;
+
+    float h21(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453123); }
+    float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+      return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+    float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<4;i++){ v+=a*n2(p); p=p*2.06+vec2(1.9,3.7); a*=0.5; } return v; }
+    vec2 hash22(vec2 p){ p = vec2(dot(p,vec2(127.1,311.7)), dot(p,vec2(269.5,183.3))); return fract(sin(p)*43758.5453); }
+    float voronoi(vec2 x){
+      vec2 n = floor(x), f = fract(x); float md = 8.0;
+      for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){
+        vec2 g = vec2(float(i), float(j));
+        vec2 o = hash22(n + g); o = 0.5 + 0.45 * sin(uTime * 1.1 + 6.2831 * o);
+        vec2 r = g + o - f; md = min(md, dot(r, r));
+      }
+      return sqrt(md);
+    }
+
+    // Rich, jewel-toned authentic Yellowstone Grand Prismatic microbial mat spectrum!
+    vec3 thermalSpectrum(float t, vec2 wp, float ang){
+      vec3 abyss     = vec3(0.005, 0.04, 0.24);
+      vec3 cobalt    = vec3(0.01,  0.14, 0.58);
+      vec3 sapphire  = vec3(0.01,  0.34, 0.82);
+      vec3 turquoise = vec3(0.01,  0.64, 0.72);
+      vec3 emerald   = vec3(0.11,  0.66, 0.22);
+      vec3 chartreuse= vec3(0.60,  0.72, 0.06);
+      vec3 saffron   = vec3(0.88,  0.48, 0.03);
+      vec3 rust      = vec3(0.64,  0.19, 0.03);
+      vec3 umber     = vec3(0.28,  0.09, 0.03);
+      float stream = fbm(vec2(ang * 16.0, t * 8.0) + fbm(wp * 0.16) * 1.6);
+      float ts = clamp(t + (stream - 0.5) * 0.08, 0.0, 1.0);
+      vec3 c = abyss;
+      c = mix(c, cobalt,     smoothstep(0.00, 0.18, ts));
+      c = mix(c, sapphire,   smoothstep(0.16, 0.34, ts));
+      c = mix(c, turquoise,  smoothstep(0.32, 0.50, ts));
+      c = mix(c, emerald,    smoothstep(0.48, 0.61, ts));
+      c = mix(c, chartreuse, smoothstep(0.59, 0.70, ts));
+      c = mix(c, saffron,    smoothstep(0.68, 0.80, ts));
+      c = mix(c, rust,       smoothstep(0.79, 0.91, ts));
+      c = mix(c, umber,      smoothstep(0.91, 1.00, ts));
+      // Fibrous bacterial streamer streaks in outer amber-rust shelf
+      float fil = smoothstep(0.46, 0.80, sin(ang * 42.0 + stream * 9.0) * 0.5 + 0.5) * smoothstep(0.62, 0.86, ts) * (1.0 - smoothstep(0.95, 1.02, ts));
+      c = mix(c, vec3(0.78, 0.24, 0.03), fil * 0.42);
+      return c;
+    }
+
+    void main(){
+      vec2 p = vWorldPos.xz;
+      float r = length(p - vec2(0.0, -0.8));
+      float ang = atan(p.y + 0.8, p.x);
+
+      // Screen-space derivative bump normal for organic travertine & mineral sinter crust grain (NO zebra stripes!)
+      float rockH = fbm(p * 0.42) * 0.6 + fbm(p * 1.9 + 4.3) * 0.4;
+      float terr = sin(vPr * 14.0 + fbm(p * 0.14) * 7.5) * 0.5 + 0.5;
+      float bumpH = rockH * 0.11 + terr * 0.018 * smoothstep(0.95, 1.15, vPr) * (1.0 - smoothstep(1.8, 2.5, vPr));
+      vec3 dpx = dFdx(vWorldPos), dpy = dFdy(vWorldPos);
+      vec3 N = normalize(vNormal);
+      float bx = dFdx(bumpH), by = dFdy(bumpH);
+      vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
+      float det = dot(dpx, r1);
+      if (abs(det) > 1e-6) N = normalize(N - (r1 * bx + r2 * by) * (2.6 / det));
+
+      // Authentic WARM Yellowstone mineral sinter flat (buff, ochre-taupe, grey-slate crust)
+      float g1 = fbm(p * 0.085 + 2.3), g2 = fbm(p * 0.36 - 1.7), g3 = n2(p * 2.4);
+      vec3 sinter = uSinterTint * mix(0.68, 1.10, g1);
+      sinter = mix(sinter, vec3(0.56, 0.44, 0.31), smoothstep(0.44, 0.80, g2) * 0.48);
+      // Soft irregular mineral-bleached travertine apron near the pool rim
+      sinter = mix(sinter, vec3(0.80, 0.74, 0.63), smoothstep(0.62, 0.94, terr) * smoothstep(0.96, 1.20, vPr) * (1.0 - smoothstep(1.55, 2.20, vPr)) * 0.16);
+      sinter *= 0.86 + 0.22 * g3;
+
+      // Meandering burnt-rust & golden-ochre bacterial outflow mats (broken organically with noise!)
+      float rfNoise = fbm(p * 0.22 + vec2(0.0, uTime * 0.01));
+      float rfMask = smoothstep(0.08, 0.48, vRf * (0.55 + 0.85 * rfNoise));
+      vec3 runoffCol = mix(vec3(0.44, 0.17, 0.05), vec3(0.82, 0.40, 0.06), smoothstep(0.22, 0.78, vRf * rfNoise * 1.6));
+      sinter = mix(sinter, runoffCol, rfMask * 0.76);
+
+      // Side natural shallow travertine terrace seep pools (organic flush integration!)
+      float spWater = 1.0 - smoothstep(0.82, 1.04, vSp);
+      if (spWater > 0.01) {
+        vec3 spCol = mix(vec3(0.04, 0.56, 0.48), vec3(0.76, 0.46, 0.08), smoothstep(0.25, 0.92, vSp));
+        sinter = mix(sinter, spCol, spWater * 0.92);
+      }
+      float spLip = exp(-pow((vSp - 1.04) / 0.12, 2.0));
+      sinter = mix(sinter, vec3(0.78, 0.71, 0.58), spLip * 0.48);
+
+      // Pool interior microbial-mat rainbow (direct jewel-like lighting, zero milky wash-out!)
+      float poolMask = 1.0 - smoothstep(0.95, 1.05, vPr);
+      float conv = (fbm(vec2(ang * 5.0 + uTime * 0.03, vPr * 5.5 - uTime * 0.10)) - 0.5) * 0.055;
+      vec3 poolCol = thermalSpectrum(clamp(vPr + conv, 0.0, 1.0), p, ang);
+      float lip = exp(-pow((vPr - 1.02) / 0.032, 2.0));
+      poolCol = mix(poolCol, vec3(0.72, 0.62, 0.48), lip * 0.55);
+
+      // Subtle Voronoi caustics projected onto bright turquoise-emerald-amber shelves
+      float under = smoothstep(0.06, 0.24, -vWorldPos.y) * smoothstep(1.0, 0.86, vPr);
+      float c1 = voronoi(p * 0.62 + vec2(uTime * 0.07, -uTime * 0.05));
+      float c2 = voronoi(p * 0.96 - vec2(uTime * 0.05, uTime * 0.08));
+      float caustic = pow(clamp(1.0 - min(c1, c2) * 1.18, 0.0, 1.0), 3.4);
+      poolCol += mix(vec3(0.14, 0.76, 0.96), vec3(0.96, 0.82, 0.42), smoothstep(0.45, 0.88, vPr)) * caustic * under * 0.30;
+
+      // Distant volcanic/pine hills beyond r=50m
+      float hillM = smoothstep(42.0, 82.0, r) * smoothstep(0.3, 4.2, vWorldPos.y + 0.5);
+      vec3 hillCol = mix(uHillDark, uHillWarm, smoothstep(0.40, 0.78, fbm(p * 0.045)) * 0.52);
+      hillCol = mix(hillCol, vec3(0.44, 0.40, 0.35), smoothstep(0.68, 0.88, fbm(p * 0.09 + 7.1)) * 0.32 * (1.0 - smoothstep(10.0, 22.0, vWorldPos.y)));
+
+      // Lighting
+      vec3 L = normalize(uSunDir);
+      float NdotL = max(dot(N, L), 0.0);
+      float hemi = N.y * 0.5 + 0.5;
+      float ao = mix(0.72, 1.0, smoothstep(-3.0, 0.3, vWorldPos.y)) * (0.86 + 0.14 * terr);
+      vec3 landLit = mix(sinter, hillCol, hillM) * (mix(uHemiGnd, uHemiSky, hemi) * 0.78 * ao + uSunCol * NdotL * 0.78);
+
+      // Pool lit richly: DEEP ultramarine-cobalt abyss center transitioning to glowing turquoise/emerald/amber mats!
+      float hotGlow = exp(-vPr * vPr * 4.2);
+      vec3 poolDay = poolCol * (mix(0.62, 0.84, smoothstep(0.05, 0.45, vPr)) + 0.30 * NdotL);
+      vec3 poolNight = poolCol * mix(0.26, 0.88, hotGlow);
+      vec3 poolLit = mix(poolDay, poolNight, uPoolGlow * 0.78);
+      // Eerie cobalt-cyan thermal subsurface scatter strictly inside the deep central vent!
+      poolLit += vec3(0.01, 0.42, 0.96) * exp(-vPr * vPr * 7.2) * (0.20 + uPoolGlow * 0.88 + uErupt * 0.65);
+
+      // Damp sheen on wet runoff channels & lip + subtle glint on side terrace water
+      float wet = clamp(smoothstep(0.95, 1.10, vPr) * (1.0 - smoothstep(1.10, 1.28, vPr)) + smoothstep(0.06, 0.35, vRf) * 0.75 + spWater * 0.9, 0.0, 1.0);
+      vec3 V = normalize(cameraPosition - vWorldPos);
+      vec3 H = normalize(L + V);
+      float spec = pow(max(dot(N, H), 0.0), 48.0) * wet * 0.52 * NdotL;
+      vec3 lit = mix(landLit, poolLit, poolMask) + uSunCol * spec;
+
+      // Subtle atmospheric perspective (gentle on pool!)
+      float dist = length(vWorldPos - cameraPosition);
+      float fogF = 1.0 - exp(-pow(dist * uFogDen * mix(1.0, 0.42, poolMask), 2.0));
+      vec3 col = mix(lit, uFogCol, clamp(fogF, 0.0, 0.92));
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+scene.add(new THREE.Mesh(terrainGeo, terrainMat));
+
+// --- Crystal-clear pool water surface MATCHING terrain's exact organic perimeter! ---
+const wRings = 54, wSegs = 128;
+const wVerts = [0, 0, 0], wIdx = [];
+for (let i = 1; i <= wRings; i++) {
+  const f = Math.pow(i / wRings, 1.06);
+  for (let j = 0; j < wSegs; j++) {
+    const a = (j / wSegs) * Math.PI * 2;
+    const lobe = Math.sin(a * 3.0 + 0.5) * 0.09 + Math.cos(a * 5.0 - 1.1) * 0.055 + Math.sin(a * 7.0 + 2.0) * 0.025;
+    const rx = 18.8 * (1.0 + lobe) * f * 1.24;
+    const rz = 18.8 * (1.0 + lobe) * f * 0.96;
+    wVerts.push(Math.cos(a) * rx, 0, Math.sin(a) * rz);
+  }
+}
+for (let j = 0; j < wSegs; j++) wIdx.push(0, 1 + ((j + 1) % wSegs), 1 + j);
+for (let i = 1; i < wRings; i++) {
+  const r0 = 1 + (i - 1) * wSegs, r1 = 1 + i * wSegs;
+  for (let j = 0; j < wSegs; j++) {
+    const j2 = (j + 1) % wSegs;
+    wIdx.push(r0 + j, r0 + j2, r1 + j, r0 + j2, r1 + j2, r1 + j);
+  }
+}
+const poolWaterGeo = new THREE.BufferGeometry();
+poolWaterGeo.setAttribute('position', new THREE.Float32BufferAttribute(wVerts, 3));
+poolWaterGeo.setIndex(wIdx);
+poolWaterGeo.computeVertexNormals();
+
+const waterUniforms = {
+  uTime: { value: 0 },
+  uSunDir: { value: curM.sunPos.clone().normalize() },
+  uSunCol: { value: curM.sunCol },
+  uSkyHor: { value: curM.skyHor },
+  uSkyMid: { value: curM.skyMid },
+  uFogCol: { value: curM.fogCol },
+  uFogDen: { value: curM.fogDen },
+  uBoilAmp: { value: 0.24 },
+  uWaveData: { value: waveData },
+  uWaveParams: { value: waveParams }
+};
+const waterMat = new THREE.ShaderMaterial({
+  uniforms: waterUniforms, transparent: true, depthWrite: false,
+  vertexShader: `
+    uniform float uTime, uBoilAmp;
+    uniform vec4 uWaveData[${MAX_WAVES}], uWaveParams[${MAX_WAVES}];
+    varying vec3 vWorldPos, vNormal;
+    varying float vFoam, vVentR;
+    void main(){
+      vec3 pos = position;
+      vec2 p = (modelMatrix * vec4(pos, 1.0)).xz;
+      vec2 vp = p - vec2(0.0, -0.8);
+      float vr = length(vp);
+      float h = 0.0; vec2 grad = vec2(0.0); float foam = 0.0;
+      // Central simmering boil dome
+      float dome = exp(-vr * vr * 0.26) * (0.10 + uBoilAmp * 1.15) * (0.72 + 0.28 * sin(uTime * 8.5 + sin(vr * 2.2) * 2.0));
+      h += dome;
+      if (vr > 0.05) grad += vp / vr * (-0.52 * vr * dome);
+      foam += smoothstep(0.16, 0.72, dome) * 0.90;
+      // Fine simmering ripples
+      float s2 = sin(vr * 2.4 - uTime * 3.0) * exp(-vr * 0.14) * (0.032 + uBoilAmp * 0.075);
+      h += s2;
+      if (vr > 0.05) grad += vp / vr * (cos(vr * 2.4 - uTime * 3.0) * 2.4 * exp(-vr * 0.14) * (0.032 + uBoilAmp * 0.075));
+      for (int i = 0; i < ${MAX_WAVES}; i++) {
+        vec4 w = uWaveData[i];
+        float age = uTime - w.z;
+        if (age <= 0.0 || age > 12.0 || w.w < 0.004) continue;
+        vec4 pr = uWaveParams[i];
+        vec2 dv = p - w.xy;
+        float dist = length(dv);
+        float delta = dist - age * pr.x;
+        float env = exp(-delta * delta / (pr.w * pr.w * 2.4)) * exp(-age * pr.z);
+        float ph = delta * pr.y * 3.0;
+        float a = w.w * env;
+        h += sin(ph) * a;
+        if (dist > 0.05) grad += (dv / dist) * (cos(ph) * pr.y * 3.0 * a - (2.0 * delta / (pr.w * pr.w * 2.4)) * sin(ph) * a);
+        foam += max(0.0, sin(ph + 0.3)) * a * 1.45;
+      }
+      pos.y += h;
+      vec4 wp = modelMatrix * vec4(pos, 1.0);
+      vWorldPos = wp.xyz;
+      vNormal = normalize(vec3(-grad.x, 1.0, -grad.y));
+      vFoam = clamp(foam, 0.0, 1.0);
+      vVentR = vr;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform float uTime, uFogDen, uBoilAmp;
+    uniform vec3 uSunDir, uSunCol, uSkyHor, uSkyMid, uFogCol;
+    varying vec3 vWorldPos, vNormal;
+    varying float vFoam, vVentR;
+    float h21(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453123); }
+    float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+      return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+    float fbm3(vec2 p){ return 0.5*n2(p) + 0.3*n2(p*2.04) + 0.2*n2(p*4.1); }
+    void main(){
+      // EXACT matching poolRadiusField clip (zero floating circular seam!)
+      vec2 dxz = vec2(vWorldPos.x / 1.24, (vWorldPos.z + 0.8) / 0.96);
+      float ang = atan(dxz.y, dxz.x);
+      float lobe = sin(ang*3.0+0.5)*0.09 + cos(ang*5.0-1.1)*0.055 + sin(ang*7.0+2.0)*0.025;
+      float micro = (fbm3(vWorldPos.xz * 0.085 + vec2(4.1, -2.3)) - 0.5) * 0.20;
+      float pr = length(dxz) / (16.8 * (1.0 + lobe + micro));
+      if (pr > 1.00) discard;
+      float edgeFade = 1.0 - smoothstep(0.86, 1.00, pr);
+
+      vec2 p = vWorldPos.xz;
+      float rx = n2(p * 1.8 + vec2(uTime * 0.38, -uTime * 0.22)) - n2(p * 1.8 - vec2(uTime * 0.26, uTime * 0.34));
+      float rz = n2(p * 2.2 - vec2(uTime * 0.22, uTime * 0.40)) - n2(p * 2.2 + vec2(uTime * 0.32, -uTime * 0.24));
+      vec3 N = normalize(vNormal + vec3(rx, 0.0, rz) * 0.08);
+      vec3 V = normalize(cameraPosition - vWorldPos);
+      vec3 L = normalize(uSunDir);
+      vec3 R = reflect(-V, N);
+
+      float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+      vec3 skyRefl = mix(uSkyHor, uSkyMid, smoothstep(0.0, 0.5, max(R.y, 0.0)));
+      float spec = pow(max(dot(R, L), 0.0), 110.0) * 1.8 + pow(max(dot(R, L), 0.0), 22.0) * 0.18;
+
+      float boilRing = smoothstep(0.42, 0.78, n2(p * 1.5 - vec2(0.0, uTime * 1.6))) * exp(-vVentR * vVentR * (0.34 - uBoilAmp * 0.18));
+      float foamMask = clamp(vFoam * 0.72 + boilRing * (0.28 + uBoilAmp * 0.70), 0.0, 1.0);
+      vec3 foamCol = mix(vec3(0.86, 0.96, 1.0), uSunCol, 0.28);
+
+      vec3 col = mix(vec3(0.02, 0.28, 0.52), skyRefl, clamp(fres * 0.85 + 0.08, 0.0, 0.90));
+      col += uSunCol * spec;
+      col = mix(col, foamCol, foamMask * 0.84);
+
+      // Crystal clear over the microbial mat! (Mostly Fresnel glints + crisp white ripple crests + boil dome)
+      float alpha = clamp((0.05 + fres * 0.44 + foamMask * 0.74 + spec * 0.35) * edgeFade, 0.0, 0.90);
+      gl_FragColor = vec4(col, alpha);
+    }`
+});
+const waterMesh = new THREE.Mesh(poolWaterGeo, waterMat);
+waterMesh.position.set(VENT_X, -0.02, VENT_Z);
+waterMesh.renderOrder = 2;
+scene.add(waterMesh);
+
+// Clickable vent dome + hover ring
+const ventHit = new THREE.Mesh(new THREE.CylinderGeometry(6.8, 7.6, 4.0, 20), new THREE.MeshBasicMaterial({ visible: false }));
+ventHit.position.set(VENT_X, 1.0, VENT_Z);
+scene.add(ventHit);
+const hoverRingMat = new THREE.MeshBasicMaterial({ color: '#9cf4ff', transparent: true, opacity: 0.0, depthWrite: false, blending: THREE.AdditiveBlending });
+const hoverRing = new THREE.Mesh(new THREE.RingGeometry(2.5, 2.95, 48), hoverRingMat);
+hoverRing.rotation.x = -Math.PI / 2; hoverRing.position.set(VENT_X, 0.14, VENT_Z);
+scene.add(hoverRing);
+
+// --- Layered Realistic Lodgepole Pine Silhouettes (dense misty Yellowstone forest band!) ---
+function createLodgepoleGeo() {
+  const pos = [], nrm = [], col = [];
+  const pushTri = (a, b, c, cr, cg, cb) => {
+    const ab = [b[0]-a[0], b[1]-a[1], b[2]-a[2]], ac = [c[0]-a[0], c[1]-a[1], c[2]-a[2]];
+    let nx = ab[1]*ac[2]-ab[2]*ac[1], ny = ab[2]*ac[0]-ab[0]*ac[2], nz = ab[0]*ac[1]-ab[1]*ac[0];
+    const l = Math.hypot(nx, ny, nz) || 1; nx/=l; ny/=l; nz/=l;
+    pos.push(...a, ...b, ...c);
+    nrm.push(nx,ny,nz, nx,ny,nz, nx,ny,nz);
+    col.push(cr,cg,cb, cr,cg,cb, cr,cg,cb);
+  };
+  const seg = 9;
+  for (let i = 0; i < seg; i++) {
+    const a0 = i / seg * Math.PI * 2, a1 = (i + 1) / seg * Math.PI * 2;
+    const rb = 0.20, rt = 0.05, y0 = 0, y1 = 10.6;
+    const p0 = [Math.cos(a0)*rb, y0, Math.sin(a0)*rb], p1 = [Math.cos(a1)*rb, y0, Math.sin(a1)*rb];
+    const p2 = [Math.cos(a1)*rt, y1, Math.sin(a1)*rt], p3 = [Math.cos(a0)*rt, y1, Math.sin(a0)*rt];
+    pushTri(p0, p2, p1, 0.30, 0.25, 0.20); pushTri(p0, p3, p2, 0.30, 0.25, 0.20);
+  }
+  // 8 slender irregular drooping lodgepole whorl tiers (tall narrow silhouettes like real Pinus contorta!)
+  const tierN = 8;
+  for (let t = 0; t < tierN; t++) {
+    const u = t / (tierN - 1);
+    const y0 = 2.6 + u * 6.8;
+    const h = lerp(2.2, 1.45, u);
+    const rBase = lerp(1.55, 0.38, Math.pow(u, 0.85));
+    const shade = lerp(0.42, 0.90, u);
+    const tip = [0, y0 + h, 0];
+    for (let i = 0; i < seg; i++) {
+      const a0 = i / seg * Math.PI * 2 + t * 0.41, a1 = (i + 1) / seg * Math.PI * 2 + t * 0.41;
+      const j0 = 0.72 + ((i * 7 + t * 3) % 5) * 0.14, j1 = 0.72 + (((i + 1) % seg * 7 + t * 3) % 5) * 0.14;
+      const d0 = ((i + t) % 2) * 0.26, d1 = ((i + 1 + t) % 2) * 0.26;
+      const b0 = [Math.cos(a0) * rBase * j0, y0 - d0, Math.sin(a0) * rBase * j0];
+      const b1 = [Math.cos(a1) * rBase * j1, y0 - d1, Math.sin(a1) * rBase * j1];
+      pushTri(b0, tip, b1, shade * 0.82, shade, shade * 0.86);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return g;
+}
+const pineMat = new THREE.MeshStandardMaterial({ color: curM.pineCol, vertexColors: true, roughness: 0.94, metalness: 0.0 });
+const PINE_N = 680;
+const pineMesh = new THREE.InstancedMesh(createLodgepoleGeo(), pineMat, PINE_N);
+pineMesh.receiveShadow = true;
+const dummy = new THREE.Object3D();
+let pCount = 0;
+for (let i = 0; i < 1600 && pCount < PINE_N; i++) {
+  const ang = rand() * Math.PI * 2;
+  if (Math.sin(ang) > 0.34 && Math.abs(Math.cos(ang)) < 0.88) continue;
+  const dist = 66 + Math.pow(rand(), 0.78) * 100;
+  const x = Math.cos(ang) * dist, z = Math.sin(ang) * dist, y = terrainHeight(x, z);
+  const sc = 0.70 + rand() * 1.15;
+  dummy.position.set(x, y - 0.3, z);
+  dummy.rotation.set((rand() - 0.5) * 0.05, rand() * Math.PI * 2, (rand() - 0.5) * 0.05);
+  dummy.scale.set(sc * (0.85 + rand() * 0.25), sc * (0.92 + rand() * 0.45), sc * (0.85 + rand() * 0.25));
+  dummy.updateMatrix(); pineMesh.setMatrixAt(pCount++, dummy.matrix);
+}
+pineMesh.count = pCount; pineMesh.instanceMatrix.needsUpdate = true;
+scene.add(pineMesh);
+
+// Bleached silica "bobby-sox" lodgepole snags + sunken stratified sinter shelf rocks
+const snagMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.05, 0.16, 5.2, 6), new THREE.MeshStandardMaterial({ color: '#b8aa96', roughness: 0.92 }), 18);
+for (let i = 0; i < 18; i++) {
+  const a = -Math.PI * (0.06 + rand() * 0.88);
+  const d = 38 + rand() * 18, x = Math.cos(a) * d, z = Math.sin(a) * d;
+  dummy.position.set(x, terrainHeight(x, z) + 2.0, z);
+  dummy.rotation.set((rand() - 0.5) * 0.18, rand() * Math.PI * 2, (rand() - 0.5) * 0.18);
+  const s = 0.55 + rand() * 0.8; dummy.scale.set(s, 0.5 + rand() * 0.8, s);
+  dummy.updateMatrix(); snagMesh.setMatrixAt(i, dummy.matrix);
+}
+snagMesh.castShadow = true; snagMesh.instanceMatrix.needsUpdate = true;
+scene.add(snagMesh);
+
+const rockGeo = new THREE.IcosahedronGeometry(1.0, 2);
+const rp = rockGeo.attributes.position;
+for (let i = 0; i < rp.count; i++) {
+  const x = rp.getX(i), y = rp.getY(i), z = rp.getZ(i);
+  const k = 0.80 + 0.28 * fbm2(x * 1.6 + 2.1, z * 1.6 + y * 1.1, 2);
+  rp.setXYZ(i, x * k * 1.45, y * k * 0.34, z * k * 1.15);
+}
+rockGeo.computeVertexNormals();
+const rockMesh = new THREE.InstancedMesh(rockGeo, new THREE.MeshStandardMaterial({ color: '#8f816e', roughness: 0.90 }), 28);
+for (let i = 0; i < 28; i++) {
+  const a = rand() * Math.PI * 2, d = 24 + rand() * 34;
+  const x = Math.cos(a) * d, z = Math.sin(a) * d;
+  dummy.position.set(x, terrainHeight(x, z) - 0.02, z);
+  dummy.rotation.set(rand() * 0.14, rand() * Math.PI * 2, rand() * 0.14);
+  const s = 0.45 + rand() * 1.0; dummy.scale.set(s * (1.0 + rand() * 0.5), s * 0.72, s);
+  dummy.updateMatrix(); rockMesh.setMatrixAt(i, dummy.matrix);
+}
+rockMesh.receiveShadow = true; rockMesh.castShadow = true; rockMesh.instanceMatrix.needsUpdate = true;
+scene.add(rockMesh);
+
+// --- procedural billowing soft cloud-puff texture ---
+function makeSteamTexture() {
+  const sz = 256, cv = document.createElement('canvas'); cv.width = cv.height = sz;
+  const cx = cv.getContext('2d'), img = cx.createImageData(sz, sz), d = img.data;
+  for (let y = 0; y < sz; y++) for (let x = 0; x < sz; x++) {
+    const nx = (x / sz) * 2 - 1, ny = (y / sz) * 2 - 1, r = Math.hypot(nx, ny);
+    const curl = fbm2(nx * 2.3 + 3.7, ny * 2.3 - 1.9, 4);
+    const a = clamp(smoothstep(0.98, 0.22, r + (curl - 0.5) * 0.52) * smoothstep(0.94, 0.28, r) * (0.68 + 0.46 * curl), 0, 1);
+    const idx = (y * sz + x) * 4;
+    d[idx] = d[idx + 1] = d[idx + 2] = 255; d[idx + 3] = Math.round(a * 255);
+  }
+  cx.putImageData(img, 0, 0);
+  return new THREE.CanvasTexture(cv);
+}
+const steamTex = makeSteamTexture();
+
+// --- Soft backlit steam plumes: framed around the edges & windward drift so pool colors blaze clearly! ---
+const STEAM_N = 180;
+const steamGeo = new THREE.InstancedBufferGeometry();
+const baseQuad = new THREE.PlaneGeometry(1, 1);
+steamGeo.index = baseQuad.index; steamGeo.attributes.position = baseQuad.attributes.position; steamGeo.attributes.uv = baseQuad.attributes.uv;
+const sOffset = new Float32Array(STEAM_N * 3), sParams = new Float32Array(STEAM_N * 4);
+steamGeo.setAttribute('aOff', new THREE.InstancedBufferAttribute(sOffset, 3));
+steamGeo.setAttribute('aPar', new THREE.InstancedBufferAttribute(sParams, 4));
+const steamUniforms = {
+  uMap: { value: steamTex }, uSunDir: { value: curM.sunPos.clone().normalize() },
+  uLitCol: { value: curM.steamLit }, uBaseCol: { value: curM.steamBase },
+  uGlow: { value: curM.steamGlow }, uFogCol: { value: curM.fogCol }, uFogDen: { value: curM.fogDen }
+};
+const steamMesh = new THREE.Mesh(steamGeo, new THREE.ShaderMaterial({
+  uniforms: steamUniforms, transparent: true, depthWrite: false,
+  vertexShader: `
+    attribute vec3 aOff; attribute vec4 aPar;
+    varying vec2 vUv; varying float vAlpha, vBoost, vH, vDist; varying vec3 vToCam;
+    void main(){
+      vUv = uv; vAlpha = aPar.y; vBoost = aPar.w; vH = aOff.y;
+      float s = aPar.x, cs = cos(aPar.z), sn = sin(aPar.z);
+      vec2 rp = vec2(position.x*cs - position.y*sn, position.x*sn + position.y*cs) * s;
+      vec3 camR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+      vec3 camU = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+      vec3 wp = aOff + camR * rp.x + camU * rp.y;
+      vToCam = normalize(wp - cameraPosition); vDist = length(wp - cameraPosition);
+      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+    }`,
+  fragmentShader: `
+    uniform sampler2D uMap; uniform vec3 uSunDir, uLitCol, uBaseCol, uFogCol; uniform float uGlow, uFogDen;
+    varying vec2 vUv; varying float vAlpha, vBoost, vH, vDist; varying vec3 vToCam;
+    void main(){
+      float tex = texture2D(uMap, vUv).a;
+      if (tex * vAlpha < 0.008) discard;
+      float back = pow(max(dot(vToCam, normalize(uSunDir)), 0.0), 3.0);
+      float topLit = smoothstep(0.08, 0.85, vUv.y);
+      vec3 c = mix(uBaseCol, uLitCol, clamp(topLit * 0.68 + back * 0.72 + vBoost * 0.42, 0.0, 1.0));
+      c += uLitCol * back * 0.34 * (1.0 - uGlow * 0.55);
+      c += vec3(0.06, 0.82, 0.96) * uGlow * (1.0 - smoothstep(0.5, 11.0, vH)) * (1.0 - topLit * 0.6) * 0.72;
+      float fogF = 1.0 - exp(-pow(vDist * uFogDen * 0.72, 2.0));
+      c = mix(c, uFogCol, clamp(fogF, 0.0, 0.85));
+      gl_FragColor = vec4(c, tex * vAlpha);
+    }`
+}));
+steamMesh.frustumCulled = false; steamMesh.renderOrder = 3;
+scene.add(steamMesh);
+
+const steamP = Array.from({ length: STEAM_N }, (_, i) => ({
+  kind: i < 58 ? 'ambient' : (i < 76 ? 'fumarole' : 'geyser'),
+  active: i < 76, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+  age: rand() * 8.0, life: 6.0 + rand() * 5.0, s0: 2.5, s1: 9.0, op: 0.18, rot: rand() * 6.28, vrot: (rand() - 0.5) * 0.28, boost: 0
+}));
+const fumaroles = [[-28, -11], [29, -13], [-21, 15]];
+function resetSteamParticle(p, init = false) {
+  p.age = init ? rand() * p.life : 0; p.rot = rand() * 6.28; p.boost = 0;
+  if (p.kind === 'ambient') {
+    // Ring the rear & sides of the hot spring (keeping front viewing window CRYSTAL CLEAR over the rainbow rings!)
+    const a = -Math.PI * (0.04 + rand() * 0.92) + (rand() < 0.2 ? Math.PI * (0.85 + rand() * 0.3) : 0);
+    const r = 8.5 + rand() * 10.5;
+    p.x = VENT_X + Math.cos(a) * r * 1.18;
+    p.z = VENT_Z + Math.sin(a) * r * 0.90;
+    p.y = init ? 1.2 + rand() * 9.5 : 0.6 + rand() * 0.8;
+    p.life = 5.5 + rand() * 4.5;
+    p.vx = 0.85 + rand() * 0.65; p.vy = 1.05 + rand() * 0.95; p.vz = -0.55 + (rand() - 0.5) * 0.4;
+    p.s0 = 3.0 + rand() * 2.2; p.s1 = 10.5 + rand() * 5.2; p.op = 0.13 + rand() * 0.09;
+    p.active = true;
+  } else if (p.kind === 'fumarole') {
+    const f = fumaroles[Math.floor(rand() * fumaroles.length)];
+    p.x = f[0] + (rand() - 0.5) * 1.2; p.z = f[1] + (rand() - 0.5) * 1.2;
+    p.y = terrainHeight(p.x, p.z) + (init ? rand() * 4.5 : 0.2);
+    p.life = 4.2 + rand() * 3.0;
+    p.vx = 0.6 + rand() * 0.4; p.vy = 1.1 + rand() * 0.8; p.vz = -0.3 + (rand() - 0.5) * 0.3;
+    p.s0 = 1.4 + rand() * 0.9; p.s1 = 6.2 + rand() * 2.6; p.op = 0.17 + rand() * 0.09;
+    p.active = true;
+  } else { p.active = false; p.y = -50; }
+}
+steamP.forEach(p => resetSteamParticle(p, true));
+
+// --- Roaring Multi-Layered Geyser Eruption Water & Steam Column ---
+const geyserGroup = new THREE.Group(); geyserGroup.position.set(VENT_X, 0.0, VENT_Z); scene.add(geyserGroup);
+const geyserUniforms = {
+  uTime: { value: 0 }, uHeight: { value: 0 }, uSunDir: { value: curM.sunPos.clone().normalize() },
+  uSunCol: { value: curM.sunCol }, uLitCol: { value: curM.steamLit }, uBaseCol: { value: curM.steamBase }, uGlow: { value: curM.steamGlow }
+};
+function makeColumnMesh(rBot, rTop, hMax, op, isCore) {
+  const geo = new THREE.CylinderGeometry(rTop, rBot, hMax, 32, 36, true);
+  geo.translate(0, hMax * 0.5, 0);
+  const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    uniforms: { ...geyserUniforms, uOp: { value: op }, uCore: { value: isCore ? 1.0 : 0.0 } },
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: `
+      uniform float uTime, uHeight, uCore; varying vec2 vUv; varying vec3 vNrm, vWp; varying float vDisp;
+      float h21(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+      float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+      void main(){
+        vUv = uv; vec3 p = position;
+        float pulse = 1.0 + sin(uTime * 11.0 + uv.y * 5.0) * 0.06;
+        p.y *= max(0.001, uHeight * pulse);
+        float swirl = n2(vec2(uv.x*8.0 + uTime*0.4, uv.y*6.0 - uTime*4.8)) - 0.5;
+        float swell = n2(vec2(uv.x*4.0 - uTime*0.25, uv.y*3.5 - uTime*2.9));
+        float crown = smoothstep(0.60, 1.0, uv.y) * (0.08 + 0.14 * (1.0 - uCore));
+        float baseFlare = (1.0 - smoothstep(0.0, 0.24, uv.y)) * (0.65 + 0.35 * swell);
+        p.xz *= 1.0 + swirl * (0.48 + (1.0 - uCore) * 0.32) + crown + baseFlare * 0.65;
+        p.x += pow(uv.y, 1.8) * uHeight * 1.4; p.z -= pow(uv.y, 1.8) * uHeight * 0.5;
+        vDisp = swell; vNrm = normalize(mat3(modelMatrix) * normal);
+        vec4 wp = modelMatrix * vec4(p, 1.0); vWp = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: `
+      uniform float uTime, uHeight, uOp, uCore, uGlow; uniform vec3 uSunDir, uSunCol, uLitCol, uBaseCol;
+      varying vec2 vUv; varying vec3 vNrm, vWp; varying float vDisp;
+      float h21(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+      float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+      float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<3;i++){ v+=a*n2(p); p*=2.1; a*=0.5; } return v; }
+      void main(){
+        if (uHeight < 0.02) discard;
+        float streak = mix(fbm(vec2(vUv.x*10.0, vUv.y*5.0 - uTime*5.8)), fbm(vec2(vUv.x*18.0+3.1, vUv.y*8.5 - uTime*7.4)), 0.45);
+        float topFade = 1.0 - smoothstep(0.54, 0.98, vUv.y + (streak - 0.5) * 0.30);
+        float botFade = smoothstep(0.0, 0.06, vUv.y);
+        vec3 V = normalize(cameraPosition - vWp);
+        float fres = abs(dot(normalize(vNrm), V));
+        float a = streak * 1.45 * topFade * botFade * smoothstep(0.06, 0.55, fres) * uOp * smoothstep(0.02, 0.14, uHeight);
+        if (a < 0.02) discard;
+        vec3 L = normalize(uSunDir);
+        float back = pow(max(dot(-V, L), 0.0), 2.5), rim = pow(clamp(1.0 - fres, 0.0, 1.0), 2.0) * 0.55;
+        vec3 col = mix(uBaseCol * 1.04, mix(vec3(0.78, 0.94, 1.0), uLitCol, 0.54 + back * 0.34), clamp(0.42 + vDisp * 0.52 + rim + vUv.y * 0.28, 0.0, 1.0));
+        col += uSunCol * (back * 0.24 + rim * 0.14) * (1.0 - uGlow * 0.55);
+        col += vec3(0.08, 0.86, 1.0) * uGlow * (1.0 - smoothstep(0.0, 0.52, vUv.y)) * 0.65;
+        gl_FragColor = vec4(col, clamp(a, 0.0, 0.90));
+      }`
+  }));
+  m.renderOrder = isCore ? 4 : 5;
+  geyserGroup.add(m);
+}
+makeColumnMesh(1.32, 0.58, 19.2, 0.94, true);
+makeColumnMesh(2.15, 1.08, 18.6, 0.54, false);
+makeColumnMesh(2.90, 1.55, 4.4, 0.58, false);
+
+// --- 1,000 Sparkling Liquid-Diamond Water Droplets (visibly arcing & glinting in sun!) ---
+const DROP_N = 1000;
+const dropGeo = new THREE.InstancedBufferGeometry();
+const dQuad = new THREE.PlaneGeometry(1, 1);
+dropGeo.index = dQuad.index; dropGeo.attributes.position = dQuad.attributes.position; dropGeo.attributes.uv = dQuad.attributes.uv;
+dropGeo.instanceCount = DROP_N;
+const dPos = new Float32Array(DROP_N * 3), dVel = new Float32Array(DROP_N * 3), dSz = new Float32Array(DROP_N);
+dropGeo.setAttribute('aPos', new THREE.InstancedBufferAttribute(dPos, 3));
+dropGeo.setAttribute('aVel', new THREE.InstancedBufferAttribute(dVel, 3));
+dropGeo.setAttribute('aSz', new THREE.InstancedBufferAttribute(dSz, 1));
+const dropUniforms = { uCol: { value: new THREE.Color('#fff9ee') }, uGlowCol: { value: new THREE.Color('#b6f6ff') }, uGlow: { value: 0.0 } };
+const dropMesh = new THREE.Mesh(dropGeo, new THREE.ShaderMaterial({
+  uniforms: dropUniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  vertexShader: `
+    attribute vec3 aPos, aVel; attribute float aSz;
+    varying vec2 vUv; varying float vAl;
+    void main(){
+      vUv = uv; vAl = step(0.01, aSz);
+      if (vAl < 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+      vec3 camR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+      vec3 camU = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+      vec2 v2 = vec2(dot(aVel, camR), dot(aVel, camU));
+      float spd = length(v2);
+      vec2 dir = spd > 0.05 ? v2 / spd : vec2(0.0, 1.0);
+      vec2 perp = vec2(dir.y, -dir.x);
+      float w = aSz * 0.16;
+      float len = aSz * clamp(0.24 + spd * 0.036, 0.28, 0.96);
+      vec2 off = perp * position.x * w + dir * position.y * len;
+      vec3 wp = aPos + camR * off.x + camU * off.y;
+      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+    }`,
+  fragmentShader: `
+    uniform vec3 uCol, uGlowCol; uniform float uGlow;
+    varying vec2 vUv; varying float vAl;
+    void main(){
+      if (vAl < 0.5) discard;
+      vec2 q = vUv * 2.0 - 1.0;
+      float r = dot(q, q);
+      float a = exp(-r * 2.6) * smoothstep(1.0, 0.08, sqrt(r)) * 0.88;
+      if (a < 0.03) discard;
+      vec3 col = mix(uCol, uGlowCol, uGlow * 0.52) * (1.12 + exp(-r * 6.0) * 0.22);
+      gl_FragColor = vec4(col, a);
+    }`
+}));
+dropMesh.frustumCulled = false; dropMesh.renderOrder = 6;
+scene.add(dropMesh);
+
+const drops = Array.from({ length: DROP_N }, () => ({ active: false, x: 0, y: -20, z: 0, vx: 0, vy: 0, vz: 0, life: 0, sc: 1 }));
+let dropPtr = 0;
+function spawnDrop(x, y, z, vx, vy, vz, sc = 1.0) {
+  const d = drops[dropPtr]; dropPtr = (dropPtr + 1) % DROP_N;
+  d.active = true; d.x = x; d.y = y; d.z = z; d.vx = vx; d.vy = vy; d.vz = vz; d.life = 3.2; d.sc = sc;
+}
+function spawnGeyserSteam(x, y, z, vx, vy, vz, s0, s1, op, life, boost = 0.4) {
+  for (let i = 76; i < STEAM_N; i++) {
+    const p = steamP[i];
+    if (!p.active) {
+      p.active = true; p.age = 0; p.life = life; p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz;
+      p.s0 = s0; p.s1 = s1; p.op = op; p.rot = rand() * 6.28; p.vrot = (rand() - 0.5) * 0.45; p.boost = boost; return;
+    }
+  }
+}
+
+// --- WebAudio (starts only after user gesture) ---
+let audioCtx = null, masterGain = null, simmerGain = null, roarGain = null, roarFilter = null, rainGain = null, audioReady = false, muted = false;
+function initAudio() {
+  if (audioReady) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.62; masterGain.connect(audioCtx.destination);
+    const bufLen = audioCtx.sampleRate * 2, buf = audioCtx.createBuffer(1, bufLen, audioCtx.sampleRate), data = buf.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < bufLen; i++) { const w = Math.random() * 2 - 1; b0 = 0.997*b0+w*0.029; b1 = 0.985*b1+w*0.032; b2 = 0.950*b2+w*0.048; data[i] = clamp((b0+b1+b2+w*0.14)*1.4, -1, 1); }
+    const sSrc = audioCtx.createBufferSource(); sSrc.buffer = buf; sSrc.loop = true;
+    const sFilt = audioCtx.createBiquadFilter(); sFilt.type = 'lowpass'; sFilt.frequency.value = 260;
+    simmerGain = audioCtx.createGain(); simmerGain.gain.value = 0.24;
+    sSrc.connect(sFilt); sFilt.connect(simmerGain); simmerGain.connect(masterGain); sSrc.start();
+    const rSrc = audioCtx.createBufferSource(); rSrc.buffer = buf; rSrc.loop = true;
+    roarFilter = audioCtx.createBiquadFilter(); roarFilter.type = 'bandpass'; roarFilter.frequency.value = 420; roarFilter.Q.value = 0.65;
+    roarGain = audioCtx.createGain(); roarGain.gain.value = 0.0;
+    rSrc.connect(roarFilter); roarFilter.connect(roarGain); roarGain.connect(masterGain); rSrc.start();
+    const pSrc = audioCtx.createBufferSource(); pSrc.buffer = buf; pSrc.loop = true;
+    const pFilt = audioCtx.createBiquadFilter(); pFilt.type = 'highpass'; pFilt.frequency.value = 1800;
+    rainGain = audioCtx.createGain(); rainGain.gain.value = 0.0;
+    pSrc.connect(pFilt); pFilt.connect(rainGain); rainGain.connect(masterGain); pSrc.start();
+    audioReady = true; hudDirty = true;
+  } catch {}
+}
+function playBubblePlop(pitch = 1.0) {
+  if (!audioReady || muted || audioCtx.state !== 'running') return;
+  const t = audioCtx.currentTime, osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+  const f0 = (150 + rand() * 140) * pitch;
+  osc.type = 'sine'; osc.frequency.setValueAtTime(f0, t); osc.frequency.exponentialRampToValueAtTime(f0 * 2.5, t + 0.065);
+  g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.045, t + 0.012); g.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+  osc.connect(g); g.connect(masterGain); osc.start(t); osc.stop(t + 0.09);
+}
+
+// --- Eruption State Machine ---
+let eruptState = 'idle', eruptT = 0, eruptHeight = 0, boilAmp = 0.24, pressure = 64, poolTempC = 88.4;
+let nextRippleT = 0.8, nextBubbleT = 0.5, nextPlumeT = 0.05;
+function triggerEruption() {
+  if (eruptState === 'erupting' || eruptState === 'building') return;
+  eruptState = 'building'; eruptT = 0; hudDirty = true;
+  spawnWave(VENT_X, VENT_Z, 0.44, 6.2, 0.95, 0.40, 1.3);
+}
+function resetAll() {
+  eruptState = 'idle'; eruptT = 0; eruptHeight = 0; boilAmp = 0.24; pressure = 64; poolTempC = 88.4;
+  for (let i = 0; i < MAX_WAVES; i++) waveData[i].set(999, 999, -99, 0);
+  for (let i = 0; i < DROP_N; i++) { drops[i].active = false; dSz[i] = 0; }
+  dropGeo.attributes.aSz.needsUpdate = true;
+  steamP.forEach((p, i) => { if (i >= 76) { p.active = false; p.y = -50; } else resetSteamParticle(p, true); });
+  camTarget.set(0, 3.6, -0.8); tAz = 0.28; tEl = 0.27; tDist = 52.0; moodTarget = 0; hudDirty = true;
+}
+
+// --- Low heroic BBC Planet Earth framing showing BOTH rainbow terraces AND glowing horizon sky! ---
+const camTarget = new THREE.Vector3(0, 3.6, -0.8);
+const curCamTarget = new THREE.Vector3().copy(camTarget);
+let az = 0.30, el = 0.28, dist = 53.0;
+let tAz = az, tEl = el, tDist = dist, hintAlpha = DEMO ? 0.9 : 1.0;
+function fitAspectDist(d) {
+  const aspect = innerWidth / Math.max(1, innerHeight);
+  return aspect < 1.0 ? d * Math.min(1.55, 1.08 / aspect) : d;
+}
+
+const raycaster = new THREE.Raycaster(), ptrNdc = new THREE.Vector2();
+function pickVent(cx, cy) {
+  ptrNdc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ptrNdc, camera);
+  return raycaster.intersectObject(ventHit, false).length > 0;
+}
+function checkHudClick(cx, cy) {
+  for (const b of hudButtons) if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { b.action(); return true; }
+  return false;
+}
+function setMood(i) { moodTarget = i; hudDirty = true; }
+
+const dom = renderer.domElement, pointers = new Map();
+let dragging = false, lastX = 0, lastY = 0, moveAccum = 0, pinchPrev = 0, ventHovered = false;
+dom.addEventListener('pointerdown', e => {
+  initAudio(); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) { if (checkHudClick(e.clientX, e.clientY)) return; dragging = true; lastX = e.clientX; lastY = e.clientY; moveAccum = 0; }
+  else if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchPrev = Math.hypot(a.x - b.x, a.y - b.y); }
+});
+dom.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId) && !dragging) {
+    const hv = pickVent(e.clientX, e.clientY) && eruptState === 'idle';
+    if (hv !== ventHovered) { ventHovered = hv; dom.classList.toggle('hover-vent', hv); }
+    return;
+  }
+  if (!pointers.has(e.pointerId)) return; pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchPrev > 0) tDist = clamp(tDist * (pinchPrev / Math.max(20, d)), 24, 64); pinchPrev = d; return;
+  }
+  if (!dragging) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY; moveAccum += Math.hypot(dx, dy);
+  tAz -= dx * 0.0062; tEl = clamp(tEl + dy * 0.0046, 0.11, 1.02);
+});
+dom.addEventListener('pointerup', e => {
+  pointers.delete(e.pointerId); if (pointers.size < 2) pinchPrev = 0;
+  if (dragging && moveAccum < 10 && pickVent(e.clientX, e.clientY)) triggerEruption();
+  dragging = false;
+});
+dom.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); dragging = false; });
+dom.addEventListener('wheel', e => { e.preventDefault(); tDist = clamp(tDist * (1 + e.deltaY * 0.001), 24, 64); }, { passive: false });
+addEventListener('keydown', e => {
+  initAudio();
+  if (e.key === '1') setMood(0);
+  else if (e.key === '2') setMood(1);
+  else if (e.key === '3') setMood(2);
+  else if (e.key === ' ') { e.preventDefault(); triggerEruption(); }
+  else if (e.key === 'r' || e.key === 'R') resetAll();
+  else if (e.key === 'm' || e.key === 'M') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.62; hudDirty = true; }
+  else if (e.key === 'ArrowLeft') tAz -= 0.16;
+  else if (e.key === 'ArrowRight') tAz += 0.16;
+  else if (e.key === 'ArrowUp') tEl = clamp(tEl + 0.07, 0.11, 1.02);
+  else if (e.key === 'ArrowDown') tEl = clamp(tEl - 0.07, 0.11, 1.02);
+});
+
+// --- BBC Planet Earth post-bloom CanvasTexture HUD ---
+function drawHUD() {
+  const ctx = hudCtx; ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0); ctx.clearRect(0, 0, hudW, hudH);
+  const m = MOODS[moodTarget], compact = hudW < 560, pad = compact ? 14 : 26;
+
+  const sc = ctx.createRadialGradient(pad + 100, pad + 26, 12, pad + 100, pad + 26, compact ? 240 : 340);
+  sc.addColorStop(0, m.hudScrim); sc.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sc; ctx.fillRect(0, 0, hudW, hudH);
+
+  ctx.save();
+  ctx.fillStyle = m.accent; ctx.fillRect(pad, pad + 2, 3, compact ? 38 : 48);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.shadowColor = m.hudShadow; ctx.shadowBlur = 10;
+  ctx.fillStyle = m.hudInk;
+  ctx.font = `700 ${compact ? 17 : 23}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  ctx.fillText('PRISMATIC THERMAL', pad + 12, pad);
+  ctx.font = `600 ${compact ? 9.5 : 11}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = m.hudSub;
+  const stTxt = eruptState === 'erupting' ? '  ·  ERUPTING' : (eruptState === 'building' ? '  ·  SURGING' : '');
+  ctx.fillText(`POOL  ${poolTempC.toFixed(1)} °C   ·   PRESSURE  ${Math.round(pressure)}%${stTxt}`, pad + 12, pad + (compact ? 24 : 31));
+  ctx.restore();
+
+  hudButtons = [];
+  const eruptActive = eruptState === 'erupting' || eruptState === 'building';
+  const items = [
+    { label: eruptActive ? (eruptState === 'building' ? 'SURGING' : 'ERUPTING') : 'ERUPT', active: eruptActive, primary: !eruptActive, action: () => triggerEruption() },
+    { label: 'RESET', active: false, action: () => resetAll() },
+    { label: compact ? MOODS[0].short : MOODS[0].name, active: moodTarget === 0, action: () => setMood(0) },
+    { label: compact ? MOODS[1].short : MOODS[1].name, active: moodTarget === 1, action: () => setMood(1) },
+    { label: compact ? MOODS[2].short : MOODS[2].name, active: moodTarget === 2, action: () => setMood(2) },
+    { label: muted ? 'MUTED' : (audioReady ? 'AUDIO ON' : 'AUDIO'), active: audioReady && !muted, action: () => {
+      initAudio(); muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.62; hudDirty = true;
+    }}
+  ];
+  const bh = compact ? 27 : 30, gap = compact ? 4 : 8;
+  ctx.font = `700 ${compact ? 9 : 10.5}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  const widths = items.map(it => Math.ceil(ctx.measureText(it.label).width) + (compact ? 11 : 20));
+  let bx = (hudW - (widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1))) * 0.5;
+  const by = hudH - bh - (compact ? 14 : 18);
+  items.forEach((it, i) => {
+    const bw = widths[i];
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, bh / 2);
+    ctx.fillStyle = it.active ? m.activeBg : m.chipBg; ctx.fill();
+    ctx.strokeStyle = it.active ? 'transparent' : (it.primary ? m.accent : m.chipBr); ctx.lineWidth = it.primary ? 1.5 : 1; ctx.stroke();
+    ctx.fillStyle = it.active ? m.activeInk : m.hudInk;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, bx + bw / 2, by + bh / 2 + 0.5);
+    hudButtons.push({ x: bx, y: by, w: bw, h: bh, action: it.action }); bx += bw + gap;
+  });
+
+  if (hintAlpha > 0.02) {
+    ctx.save(); ctx.globalAlpha = hintAlpha;
+    const hint = compact ? 'Tap vent to erupt · Drag to orbit · Pinch to zoom' : 'Click the vent or Space to erupt · Drag to orbit · Scroll to zoom · 1–3 mood · R reset · M mute';
+    ctx.font = `500 ${compact ? 9.5 : 11}px system-ui, -apple-system, sans-serif`;
+    const hw = Math.ceil(ctx.measureText(hint).width) + 22, hh = 24;
+    ctx.beginPath(); ctx.roundRect(hudW / 2 - hw / 2, by - hh - 8, hw, hh, 12);
+    ctx.fillStyle = m.hintBg; ctx.fill();
+    ctx.fillStyle = m.hintInk; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(hint, hudW / 2, by - hh / 2 - 7.5);
+    ctx.restore();
+  }
+  hudTex.needsUpdate = true; hudDirty = false;
+}
+
+// --- simulation loop ---
+let demoErupted = false, demoGolden = false;
+function updateSimulation(dt) {
+  simTime += dt;
+  if (DEMO) {
+    if (simTime < 4.3) {
+      tAz = lerp(0.42, 0.08, smoothstep(0.0, 4.3, simTime));
+      tEl = lerp(0.32, 0.25, smoothstep(0.0, 4.3, simTime));
+      tDist = lerp(52.0, 48.0, smoothstep(0.0, 4.3, simTime));
+      camTarget.set(0, lerp(2.8, 3.8, smoothstep(0.0, 4.3, simTime)), -0.8);
+    } else if (simTime < 9.5) {
+      tAz = lerp(0.08, -0.24, smoothstep(4.3, 9.5, simTime));
+      tEl = lerp(0.25, 0.16, smoothstep(4.3, 7.2, simTime));
+      tDist = lerp(48.0, 58.0, smoothstep(4.3, 9.5, simTime));
+      camTarget.set(0, lerp(3.8, 6.8, smoothstep(4.5, 6.8, simTime)), -0.8);
+    } else {
+      tAz = lerp(-0.24, -0.40, smoothstep(9.5, 14.0, simTime));
+      tEl = lerp(0.16, 0.24, smoothstep(9.5, 14.0, simTime));
+      tDist = lerp(58.0, 52.0, smoothstep(9.5, 14.0, simTime));
+      camTarget.set(0, lerp(6.8, 4.2, smoothstep(9.5, 14.0, simTime)), -0.8);
+    }
+    if (!demoErupted && simTime >= 3.9) { demoErupted = true; triggerEruption(); }
+    if (!demoGolden && simTime >= 6.8) { demoGolden = true; setMood(1); }
+  }
+
+  const prevP = Math.round(pressure), prevT = poolTempC.toFixed(1), prevSt = eruptState;
+  if (eruptState === 'idle') {
+    eruptHeight = lerp(eruptHeight, 0, clamp(dt * 3, 0, 1));
+    boilAmp = lerp(boilAmp, 0.24 + Math.sin(simTime * 1.4) * 0.04, clamp(dt * 2, 0, 1));
+    pressure = lerp(pressure, 64 + Math.sin(simTime * 0.45) * 14, clamp(dt * 0.8, 0, 1));
+    poolTempC = lerp(poolTempC, 88.4 + Math.sin(simTime * 0.9) * 0.6, clamp(dt * 1.5, 0, 1));
+    nextRippleT -= dt;
+    if (nextRippleT <= 0) {
+      nextRippleT = 1.65 + rand() * 0.8;
+      spawnWave(VENT_X + (rand() - 0.5) * 1.8, VENT_Z + (rand() - 0.5) * 1.6, 0.14 + rand() * 0.05, 5.2, 1.0, 0.38, 1.2);
+    }
+    nextBubbleT -= dt;
+    if (nextBubbleT <= 0) { nextBubbleT = 0.55 + rand() * 0.8; playBubblePlop(0.9 + rand() * 0.3); }
+  } else if (eruptState === 'building') {
+    eruptT += dt; const p = clamp(eruptT / 0.95, 0, 1);
+    boilAmp = lerp(0.24, 1.15, p * p); pressure = lerp(pressure, 100, clamp(dt * 4.5, 0, 1)); poolTempC = lerp(poolTempC, 96.4, clamp(dt * 2.5, 0, 1));
+    shakeAmt = Math.max(shakeAmt, p * 0.24);
+    nextRippleT -= dt;
+    if (nextRippleT <= 0) { nextRippleT = 0.22; spawnWave(VENT_X + (rand()-0.5)*2, VENT_Z + (rand()-0.5)*2, 0.28, 7.2, 1.1, 0.36, 1.1); }
+    nextBubbleT -= dt;
+    if (nextBubbleT <= 0) { nextBubbleT = 0.11; playBubblePlop(1.15 + rand() * 0.5); }
+    if (eruptT >= 0.95) {
+      eruptState = 'erupting'; eruptT = 0; shakeAmt = 0.72;
+      spawnWave(VENT_X, VENT_Z, 0.85, 8.2, 0.95, 0.24, 1.55);
+      for (let i = 0; i < 70; i++) {
+        const a = rand() * Math.PI * 2, spd = 1.4 + rand() * 5.8;
+        spawnDrop(VENT_X + Math.cos(a) * 0.8, 0.6, VENT_Z + Math.sin(a) * 0.8, Math.cos(a) * spd, 12.0 + rand() * 14.0, Math.sin(a) * spd, 0.9 + rand() * 0.7);
+      }
+    }
+  } else if (eruptState === 'erupting') {
+    eruptT += dt;
+    const surge = smoothstep(0.0, 0.55, eruptT);
+    const pulse = 0.90 + 0.12 * Math.sin(eruptT * 7.8) + 0.06 * Math.sin(eruptT * 17.3);
+    eruptHeight = lerp(eruptHeight, surge * pulse, clamp(dt * 8.0, 0, 1));
+    boilAmp = 1.15 + 0.22 * Math.sin(eruptT * 12.0);
+    pressure = lerp(100, 62, clamp(eruptT / 4.2, 0, 1)); poolTempC = lerp(poolTempC, 99.2, clamp(dt * 2.0, 0, 1));
+    shakeAmt = Math.max(shakeAmt, 0.30 * surge);
+    const emitCount = Math.round(16 + 8 * Math.sin(eruptT * 9.0));
+    for (let i = 0; i < emitCount; i++) {
+      const a = rand() * Math.PI * 2, spread = 1.4 + rand() * 5.8, hFrac = rand() * 0.76;
+      spawnDrop(VENT_X + Math.cos(a)*(0.4+hFrac*1.0), 0.5 + hFrac*eruptHeight*15.2, VENT_Z + Math.sin(a)*(0.4+hFrac*1.0),
+        Math.cos(a)*spread + 0.9, 10.5 + rand()*12.0, Math.sin(a)*spread - 0.3, 0.75 + rand()*0.95);
+    }
+    nextPlumeT -= dt;
+    if (nextPlumeT <= 0) {
+      nextPlumeT = 0.068;
+      spawnGeyserSteam(VENT_X + (rand()-0.5)*2.0 + eruptHeight*0.9, 6.5*eruptHeight + rand()*11.8*eruptHeight, VENT_Z + (rand()-0.5)*2.0,
+        1.1 + rand()*1.5, 2.5 + rand()*2.8, -0.4 + (rand()-0.5)*1.2, 2.8 + rand()*1.9, 10.6 + rand()*4.6, 0.24 + rand()*0.11, 4.4 + rand()*2.2, 0.68);
+    }
+    nextRippleT -= dt;
+    if (nextRippleT <= 0) { nextRippleT = 0.42; spawnWave(VENT_X+(rand()-0.5)*1.5, VENT_Z+(rand()-0.5)*1.5, 0.46+rand()*0.16, 7.6, 0.92, 0.27, 1.35); }
+    if (eruptT >= 4.2) { eruptState = 'subsiding'; eruptT = 0; }
+  } else if (eruptState === 'subsiding') {
+    eruptT += dt;
+    eruptHeight = Math.max(0, lerp(eruptHeight, 0, clamp(dt * 1.55, 0, 1)));
+    boilAmp = lerp(boilAmp, 0.32, clamp(dt * 1.1, 0, 1));
+    pressure = lerp(pressure, 32, clamp(dt * 0.8, 0, 1)); poolTempC = lerp(poolTempC, 90.2, clamp(dt * 0.8, 0, 1));
+    nextPlumeT -= dt;
+    if (nextPlumeT <= 0 && eruptT < 1.8) {
+      nextPlumeT = 0.20;
+      spawnGeyserSteam(VENT_X+(rand()-0.5)*2.4, 2.0 + eruptHeight*14.0, VENT_Z+(rand()-0.5)*2.4, 1.2+rand()*0.9, 2.0+rand()*1.8, -0.4+(rand()-0.5)*0.8, 3.2, 11.2, 0.20, 5.2, 0.45);
+    }
+    if (eruptT >= 3.2) { eruptState = 'idle'; eruptT = 0; }
+  }
+  if (Math.round(pressure) !== prevP || poolTempC.toFixed(1) !== prevT || eruptState !== prevSt) hudDirty = true;
+
+  if (audioReady && audioCtx.state === 'running') {
+    const t = audioCtx.currentTime;
+    simmerGain.gain.setTargetAtTime(0.22 + boilAmp * 0.16, t, 0.12);
+    roarGain.gain.setTargetAtTime(eruptHeight * 0.65, t, 0.08);
+    roarFilter.frequency.setTargetAtTime(340 + eruptHeight * 1150, t, 0.10);
+    rainGain.gain.setTargetAtTime(clamp(eruptHeight * 0.42 + (eruptState === 'subsiding' ? 0.18 : 0), 0, 0.45), t, 0.16);
+  }
+
+  for (let i = 0; i < STEAM_N; i++) {
+    const p = steamP[i];
+    if (!p.active) { sOffset[i * 3 + 1] = -99; sParams[i * 4 + 1] = 0; continue; }
+    p.age += dt;
+    if (p.age >= p.life) {
+      if (p.kind === 'geyser') { p.active = false; sOffset[i * 3 + 1] = -99; sParams[i * 4 + 1] = 0; continue; }
+      resetSteamParticle(p, false);
+    }
+    const u = p.age / p.life;
+    p.x += (p.vx + Math.sin(simTime * 0.4 + i) * 0.22) * dt;
+    p.y += p.vy * (p.kind === 'geyser' ? lerp(1.0, 0.35, u) : 1.0) * dt;
+    p.z += (p.vz + Math.cos(simTime * 0.35 + i * 1.3) * 0.18) * dt;
+    p.rot += p.vrot * dt;
+    const sz = lerp(p.s0, p.s1, Math.pow(u, 0.58));
+    const fade = smoothstep(0.0, 0.16, u) * (1.0 - smoothstep(0.45, 1.0, u));
+    sOffset[i * 3] = p.x; sOffset[i * 3 + 1] = p.y; sOffset[i * 3 + 2] = p.z;
+    sParams[i * 4] = sz; sParams[i * 4 + 1] = p.op * fade; sParams[i * 4 + 2] = p.rot; sParams[i * 4 + 3] = p.boost;
+  }
+  steamGeo.attributes.aOff.needsUpdate = true; steamGeo.attributes.aPar.needsUpdate = true;
+
+  let dropDirty = false;
+  for (let i = 0; i < DROP_N; i++) {
+    const d = drops[i]; if (!d.active) continue; dropDirty = true;
+    d.life -= dt; d.vy -= 17.5 * dt;
+    d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+    if (d.y <= 0.08 && d.vy < 0) {
+      if (Math.random() < 0.035) spawnWave(d.x, d.z, 0.14, 4.8, 1.25, 0.72, 0.9);
+      d.active = false; dSz[i] = 0;
+    } else if (d.life <= 0) { d.active = false; dSz[i] = 0; }
+    else {
+      dPos[i*3] = d.x; dPos[i*3+1] = d.y; dPos[i*3+2] = d.z;
+      dVel[i*3] = d.vx; dVel[i*3+1] = d.vy; dVel[i*3+2] = d.vz;
+      dSz[i] = d.sc * clamp(d.life * 0.7, 0.25, 1.0);
+    }
+  }
+  if (dropDirty) { dropGeo.attributes.aPos.needsUpdate = true; dropGeo.attributes.aVel.needsUpdate = true; dropGeo.attributes.aSz.needsUpdate = true; }
+
+  hoverRingMat.opacity = lerp(hoverRingMat.opacity, ventHovered && eruptState === 'idle' ? (0.48 + 0.18 * Math.sin(realTime * 4.0)) : 0.0, clamp(dt * 8, 0, 1));
+  hoverRing.scale.setScalar(1.0 + 0.06 * Math.sin(realTime * 3.0));
+  shakeAmt = Math.max(0, shakeAmt - dt * 0.65);
+}
+
+function updateMood(dt) {
+  const m = MOODS[moodTarget], s = clamp(dt * 1.85, 0, 1);
+  curM.skyZen.lerp(m.skyZen, s); curM.skyMid.lerp(m.skyMid, s); curM.skyHor.lerp(m.skyHor, s);
+  curM.sunDiscCol.lerp(m.sunDiscCol, s); curM.sunPos.lerp(m.sunPos, s); curM.sunCol.lerp(m.sunCol, s); curM.sunInt = lerp(curM.sunInt, m.sunInt, s);
+  curM.hemiSky.lerp(m.hemiSky, s); curM.hemiGnd.lerp(m.hemiGnd, s); curM.hemiInt = lerp(curM.hemiInt, m.hemiInt, s);
+  curM.rimCol.lerp(m.rimCol, s); curM.rimInt = lerp(curM.rimInt, m.rimInt, s);
+  curM.fogCol.lerp(m.fogCol, s); curM.fogDen = lerp(curM.fogDen, m.fogDen, s);
+  curM.steamBase.lerp(m.steamBase, s); curM.steamLit.lerp(m.steamLit, s); curM.steamGlow = lerp(curM.steamGlow, m.steamGlow, s);
+  curM.pineCol.lerp(m.pineCol, s); curM.hillDark.lerp(m.hillDark, s); curM.hillWarm.lerp(m.hillWarm, s);
+  curM.sinterTint.lerp(m.sinterTint, s);
+  curM.poolGlow = lerp(curM.poolGlow, m.poolGlow, s); curM.stars = lerp(curM.stars, m.stars, s);
+  curM.exposure = lerp(curM.exposure, m.exposure, s); curM.bloomStr = lerp(curM.bloomStr, m.bloomStr, s); curM.bloomThr = lerp(curM.bloomThr, m.bloomThr, s);
+
+  scene.fog.color.copy(curM.fogCol); scene.fog.density = curM.fogDen;
+  sunLight.position.copy(curM.sunPos); sunLight.color.copy(curM.sunCol); sunLight.intensity = curM.sunInt;
+  hemiLight.color.copy(curM.hemiSky); hemiLight.groundColor.copy(curM.hemiGnd); hemiLight.intensity = curM.hemiInt;
+  rimLight.color.copy(curM.rimCol); rimLight.intensity = curM.rimInt;
+  pineMat.color.copy(curM.pineCol);
+  ventLight.intensity = 6.0 + curM.poolGlow * 34.0 + eruptHeight * 18.0;
+
+  skyUniforms.uSunDir.value.copy(curM.sunPos).normalize(); skyUniforms.uStars.value = curM.stars; skyUniforms.uTime.value = simTime;
+  terrainUniforms.uSunDir.value.copy(skyUniforms.uSunDir.value); terrainUniforms.uTime.value = simTime; terrainUniforms.uFogDen.value = curM.fogDen; terrainUniforms.uPoolGlow.value = curM.poolGlow; terrainUniforms.uErupt.value = eruptHeight;
+  waterUniforms.uSunDir.value.copy(skyUniforms.uSunDir.value); waterUniforms.uTime.value = simTime; waterUniforms.uFogDen.value = curM.fogDen; waterUniforms.uBoilAmp.value = boilAmp;
+  steamUniforms.uSunDir.value.copy(skyUniforms.uSunDir.value); steamUniforms.uGlow.value = curM.steamGlow; steamUniforms.uFogDen.value = curM.fogDen;
+  geyserUniforms.uSunDir.value.copy(skyUniforms.uSunDir.value); geyserUniforms.uTime.value = simTime; geyserUniforms.uHeight.value = eruptHeight; geyserUniforms.uGlow.value = curM.steamGlow;
+  dropUniforms.uCol.value.copy(curM.steamLit).lerp(new THREE.Color('#ffffff'), 0.45); dropUniforms.uGlow.value = curM.steamGlow;
+  renderer.toneMappingExposure = curM.exposure; bloom.strength = curM.bloomStr; bloom.threshold = curM.bloomThr;
+}
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  renderer.setSize(w, h); composer.setSize(w, h); bloom.resolution.set(w, h); resizeHUD();
+}
+addEventListener('resize', onResize); onResize(); updateMood(10);
+
+let lastNow = performance.now();
+function renderFrame(now) {
+  requestAnimationFrame(renderFrame);
+  const dt = Math.min(0.05, (now - lastNow) / 1000); lastNow = now; realTime += dt;
+  updateSimulation(dt); updateMood(dt);
+
+  az = lerp(az, tAz, clamp(dt * 3.8, 0, 1));
+  el = lerp(el, tEl, clamp(dt * 3.8, 0, 1));
+  dist = lerp(dist, fitAspectDist(tDist), clamp(dt * 3.8, 0, 1));
+  curCamTarget.lerp(camTarget, clamp(dt * 3.2, 0, 1));
+  const sx = (Math.sin(realTime * 29.0) + Math.cos(realTime * 21.0)) * shakeAmt * 0.20;
+  const sy = (Math.cos(realTime * 33.0) - Math.sin(realTime * 19.0)) * shakeAmt * 0.16;
+  camera.position.set(
+    curCamTarget.x + Math.sin(az) * Math.cos(el) * dist + sx,
+    Math.max(2.0, curCamTarget.y + Math.sin(el) * dist + sy),
+    curCamTarget.z + Math.cos(az) * Math.cos(el) * dist
+  );
+  camera.lookAt(curCamTarget.x + sx * 0.35, curCamTarget.y + sy * 0.35, curCamTarget.z);
+
+  const targetHint = DEMO ? (realTime < 3.2 ? 0.92 : 0.0) : (realTime < 7.5 ? 1.0 : 0.0);
+  const prevHint = hintAlpha; hintAlpha = lerp(hintAlpha, targetHint, clamp(dt * 1.4, 0, 1));
+  if (hudDirty || Math.abs(hintAlpha - prevHint) > 0.008) drawHUD();
+
+  composer.render();
+  renderer.autoClear = false; renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!window.__ready) window.__ready = true;
+}
+requestAnimationFrame(renderFrame);
+</script>
+</body>
+</html>

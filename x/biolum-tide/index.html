@@ -1,0 +1,1360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>Electric Surf</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#01040c;touch-action:none;user-select:none;-webkit-user-select:none}
+  canvas{display:block;width:100%;height:100%;cursor:crosshair}
+  canvas.orbit-mode{cursor:grab}
+  canvas.orbit-mode:active{cursor:grabbing}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const seedStr = params.get('seed');
+let rng = (seedStr ? Math.imul([...seedStr].reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 2166136261), 16777619) : 0x2b7e5c91) >>> 0;
+const rand = () => { rng = (rng + 0x6D2B79F5) >>> 0; let t = Math.imul(rng ^ (rng >>> 15), 1 | rng); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// --- fast deterministic 2D/3D noise for sculpted volcanic rock & headlands ---
+function h2(x, y) { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123; return s - Math.floor(s); }
+function vnoise2(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+  return lerp(lerp(h2(ix, iy), h2(ix + 1, iy), ux), lerp(h2(ix, iy + 1), h2(ix + 1, iy + 1), ux), uy);
+}
+function fbmCPU(x, y, oct = 4) {
+  let v = 0, a = 0.5, f = 1;
+  for (let i = 0; i < oct; i++) { v += a * vnoise2(x * f, y * f); f *= 2.07; a *= 0.5; }
+  return v;
+}
+function ridgeCPU(x, y, oct = 4) {
+  let v = 0, a = 0.5, f = 1;
+  for (let i = 0; i < oct; i++) { const r = 1 - Math.abs(vnoise2(x * f, y * f) * 2 - 1); v += a * r * r; f *= 2.12; a *= 0.5; }
+  return v;
+}
+
+// --- shared deterministic cove shoreline & beach elevation (CPU <-> GLSL) ---
+function zShore(x) {
+  return 11.2 - 0.0092 * x * x + 1.5 * Math.sin(x * 0.078 + 0.35);
+}
+function beachHeight(x, z) {
+  const d = z - zShore(x);
+  if (d < 0) {
+    const t = clamp(-d / 28.0, 0, 1);
+    return -0.02 - 2.65 * Math.pow(t, 0.78) - 0.028 * Math.max(0, -d - 28.0);
+  }
+  const dune = 0.068 * d + 0.0046 * d * d;
+  const ripple = Math.sin(x * 0.22 + d * 0.30) * 0.06 * smoothstep(3.0, 13.0, d);
+  const edgeRise = smoothstep(24.0, 56.0, Math.abs(x)) * 0.16 * Math.max(0, d + 4.0);
+  return -0.02 + Math.min(9.5, dune + ripple + edgeRise);
+}
+
+// --- renderer & scene ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.96;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.3, 440);
+
+// --- 3 richly graded nocturnal bioluminescent moods (DEEP obsidian shadows, crisp electric glow!) ---
+const MOODS = [
+  {
+    id: 'NOCTILUCA', label: 'NOCTILUCA',
+    skyZen: new THREE.Color('#01040f'), skyMid: new THREE.Color('#051026'), skyHor: new THREE.Color('#0b1e3e'),
+    moonCol: new THREE.Color('#e6f1ff'), moonHalo: new THREE.Color('#28548c'),
+    fogCol: new THREE.Color('#071326'), fogDen: 0.0068,
+    waterDeep: new THREE.Color('#00030a'), waterShallow: new THREE.Color('#020e22'),
+    bioCore: new THREE.Color('#0052e6'), bioBright: new THREE.Color('#00c8ff'), bioHot: new THREE.Color('#bceeff'),
+    bioScale: 1.0, waveSpeed: 1.0, waveAmp: 1.0, cloudCover: 0.28, lightning: 0.0,
+    exposure: 0.98, bloomStr: 0.22, bloomThr: 0.98,
+    accent: '#18d8ff', hudInk: '#eef9ff', hudSub: 'rgba(168,220,255,0.88)',
+    hudScrim: 'rgba(1,6,18,0.58)', activeBg: 'rgba(8,128,228,0.92)', activeInk: '#ffffff',
+    chipBg: 'rgba(3,12,28,0.72)', chipBr: 'rgba(92,202,255,0.34)',
+    hintBg: 'rgba(2,9,22,0.82)', hintInk: 'rgba(218,242,255,0.95)',
+    moonPos: new THREE.Vector3(24, 32, -124)
+  },
+  {
+    id: 'STORM SURF', label: 'STORM SURF',
+    skyZen: new THREE.Color('#02020b'), skyMid: new THREE.Color('#0a0b24'), skyHor: new THREE.Color('#13193b'),
+    moonCol: new THREE.Color('#c2ceff'), moonHalo: new THREE.Color('#343e88'),
+    fogCol: new THREE.Color('#0b0e24'), fogDen: 0.0086,
+    waterDeep: new THREE.Color('#010208'), waterShallow: new THREE.Color('#060c2c'),
+    bioCore: new THREE.Color('#5a26ff'), bioBright: new THREE.Color('#28b6ff'), bioHot: new THREE.Color('#dcd0ff'),
+    bioScale: 1.16, waveSpeed: 1.28, waveAmp: 1.32, cloudCover: 0.72, lightning: 1.0,
+    exposure: 1.00, bloomStr: 0.24, bloomThr: 0.96,
+    accent: '#7a6aff', hudInk: '#f4f0ff', hudSub: 'rgba(198,192,255,0.88)',
+    hudScrim: 'rgba(4,4,20,0.60)', activeBg: 'rgba(88,62,232,0.92)', activeInk: '#ffffff',
+    chipBg: 'rgba(8,8,26,0.74)', chipBr: 'rgba(140,132,255,0.36)',
+    hintBg: 'rgba(6,6,22,0.84)', hintInk: 'rgba(228,224,255,0.95)',
+    moonPos: new THREE.Vector3(20, 31, -124)
+  },
+  {
+    id: 'EMERALD TIDE', label: 'EMERALD TIDE',
+    skyZen: new THREE.Color('#01070a'), skyMid: new THREE.Color('#04161a'), skyHor: new THREE.Color('#08282b'),
+    moonCol: new THREE.Color('#dcfff0'), moonHalo: new THREE.Color('#1d6e62'),
+    fogCol: new THREE.Color('#05181b'), fogDen: 0.0070,
+    waterDeep: new THREE.Color('#000507'), waterShallow: new THREE.Color('#02181a'),
+    bioCore: new THREE.Color('#00826e'), bioBright: new THREE.Color('#0cf5ad'), bioHot: new THREE.Color('#c2ffea'),
+    bioScale: 1.08, waveSpeed: 0.96, waveAmp: 1.02, cloudCover: 0.30, lightning: 0.0,
+    exposure: 0.98, bloomStr: 0.22, bloomThr: 0.98,
+    accent: '#14f5ad', hudInk: '#ecfff7', hudSub: 'rgba(168,242,216,0.88)',
+    hudScrim: 'rgba(1,12,14,0.58)', activeBg: 'rgba(8,162,126,0.92)', activeInk: '#021814',
+    chipBg: 'rgba(2,16,18,0.72)', chipBr: 'rgba(78,236,188,0.34)',
+    hintBg: 'rgba(2,12,14,0.82)', hintInk: 'rgba(212,252,238,0.95)',
+    moonPos: new THREE.Vector3(26, 32, -124)
+  }
+];
+let moodTarget = 0;
+const curM = {
+  skyZen: MOODS[0].skyZen.clone(), skyMid: MOODS[0].skyMid.clone(), skyHor: MOODS[0].skyHor.clone(),
+  moonCol: MOODS[0].moonCol.clone(), moonHalo: MOODS[0].moonHalo.clone(),
+  fogCol: MOODS[0].fogCol.clone(), fogDen: MOODS[0].fogDen,
+  waterDeep: MOODS[0].waterDeep.clone(), waterShallow: MOODS[0].waterShallow.clone(),
+  bioCore: MOODS[0].bioCore.clone(), bioBright: MOODS[0].bioBright.clone(), bioHot: MOODS[0].bioHot.clone(),
+  bioScale: 1.0, waveSpeed: 1.0, waveAmp: 1.0, cloudCover: 0.28, lightning: 0.0,
+  exposure: MOODS[0].exposure, bloomStr: MOODS[0].bloomStr, bloomThr: MOODS[0].bloomThr,
+  moonPos: MOODS[0].moonPos.clone()
+};
+scene.fog = new THREE.FogExp2(curM.fogCol.getHex(), curM.fogDen);
+
+// --- shared GLSL cove math & domain-warped organic foam lace (ZERO grid dots!) ---
+const GLSL_COVE = `
+float zShoreF(float x){ return 11.2 - 0.0092 * x * x + 1.5 * sin(x * 0.078 + 0.35); }
+float beachHF(float x, float z){
+  float d = z - zShoreF(x);
+  if (d < 0.0) {
+    float t = clamp(-d / 28.0, 0.0, 1.0);
+    return -0.02 - 2.65 * pow(t, 0.78) - 0.028 * max(0.0, -d - 28.0);
+  }
+  float dune = 0.068 * d + 0.0046 * d * d;
+  float ripple = sin(x * 0.22 + d * 0.30) * 0.06 * smoothstep(3.0, 13.0, d);
+  const float erStart = 24.0;
+  float edgeRise = smoothstep(erStart, 56.0, abs(x)) * 0.16 * max(0.0, d + 4.0);
+  return -0.02 + min(9.5, dune + ripple + edgeRise);
+}
+float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+float n2(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm2(vec2 p){
+  float v = 0.0, a = 0.5;
+  mat2 r = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 4; i++) { v += a * n2(p); p = r * p * 2.06 + vec2(4.1, 2.3); a *= 0.5; }
+  return v;
+}
+float voronoi(vec2 p){
+  vec2 n = floor(p), f = fract(p);
+  float md = 1.0;
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    vec2 g = vec2(float(i), float(j));
+    vec2 o = vec2(h21(n + g), h21(n + g + vec2(19.3, 7.1)));
+    o = 0.5 + 0.44 * sin(6.2831 * o);
+    vec2 d = g + o - f;
+    md = min(md, dot(d, d));
+  }
+  return sqrt(md);
+}
+float foamWeb(vec2 uv){
+  // domain-warped fluid foam web (organic liquid lightning, zero regular cell grid!)
+  vec2 w = vec2(fbm2(uv * 0.65), fbm2(uv * 0.65 + vec2(5.2, 1.3)));
+  float v1 = voronoi(uv * 0.92 + w * 0.85);
+  float v2 = voronoi(uv * 2.15 - w * 0.55 + vec2(2.7, 4.4));
+  float ridge = pow(clamp(v1, 0.0, 1.0), 1.35) * 0.7 + pow(clamp(v2, 0.0, 1.0), 1.8) * 0.45;
+  return smoothstep(0.18, 0.64, ridge);
+}
+`;
+
+// --- shared analytical Gerstner wave + KING SURGE state ---
+const MAX_RIPPLES = 16;
+const rippleUniform = Array.from({ length: MAX_RIPPLES }, () => new THREE.Vector4(0, 0, -999, 0));
+let rippleIdx = 0, surgeActive = false, surgeZ = -99, surgeAmp = 0, surgeAge = 99;
+let wavePhase = 0.0;
+
+const GLSL_WAVES = `
+uniform float uPhase, uTime, uWaveAmp, uBioScale;
+uniform float uSurgeZ, uSurgeAmp, uSurgeAge;
+uniform vec4 uRipples[16];
+
+vec3 evalGerstner(vec2 p0, float phase, float waveAmp, float surgeZ, float surgeAmp, out float outShear, out float outCrest, out float outSurgeHit) {
+  float shoreZ = zShoreF(p0.x);
+  float distShore = shoreZ - p0.y;
+  float shoal = smoothstep(42.0, 4.5, distShore) * smoothstep(-3.0, 2.2, distShore);
+  float surfZone = smoothstep(26.0, 5.5, distShore) * smoothstep(-2.4, 2.0, distShore);
+  float deepMask = smoothstep(-2.6, 0.6, distShore);
+
+  vec3 disp = vec3(0.0);
+  float shear = 0.0, crestSum = 0.0;
+
+  for (int i = 0; i < 5; i++) {
+    vec2 dir; float wl, a, q, spd, po;
+    if (i == 0) { dir = normalize(vec2(0.16, 0.987)); wl = 23.5; a = 0.86; q = 0.76; spd = 1.00; po = 0.85; }
+    else if (i == 1) { dir = normalize(vec2(-0.11, 0.994)); wl = 15.8; a = 0.48; q = 0.66; spd = 1.24; po = 2.40; }
+    else if (i == 2) { dir = normalize(vec2(0.28, 0.960)); wl = 10.6; a = 0.24; q = 0.50; spd = 1.50; po = 0.30; }
+    else if (i == 3) { dir = normalize(vec2(-0.24, 0.971)); wl = 7.4;  a = 0.12; q = 0.38; spd = 1.76; po = 4.10; }
+    else { dir = normalize(vec2(0.06, 0.998)); wl = 4.8; a = 0.07; q = 0.30; spd = 2.15; po = 1.65; }
+
+    float k = 6.283185 / wl;
+    float bend = (shoreZ - 10.0) * 0.14;
+    float th = k * (dot(dir, p0) - bend) - phase * spd * 1.18 + po;
+    float s = sin(th), c = cos(th);
+
+    float ampLoc = a * waveAmp * (0.72 + 0.66 * shoal * (i < 2 ? 1.05 : 0.45));
+    ampLoc *= smoothstep(-2.4, 2.8, distShore) * (i >= 3 ? mix(0.6, 1.0, surfZone) : 1.0);
+    float steep = q * (0.72 + 0.88 * surfZone);
+    float crestBias = pow(max(0.0, s * 0.5 + 0.5), 2.8);
+    disp.x += dir.x * (steep * ampLoc * c * 0.9 + crestBias * surfZone * ampLoc * 0.45);
+    disp.z += dir.y * (steep * ampLoc * c * 0.9 + crestBias * surfZone * ampLoc * 0.62);
+    disp.y += ampLoc * (s + 0.28 * (s * s - 0.5) * surfZone);
+
+    // tighter crest-focused shear so dark velvety troughs remain clearly visible between electric lips!
+    float frontFace = smoothstep(0.12, 0.88, c) * smoothstep(0.28, 0.98, s);
+    float crestPeak = pow(max(0.0, s), 4.6) * (i == 0 ? 1.32 : (i == 1 ? 0.92 : 0.28));
+    shear += (crestPeak * (0.38 + 0.95 * surfZone) + frontFace * surfZone * 0.46) * (a / 0.86) * waveAmp;
+    crestSum += max(0.0, s) * ampLoc;
+  }
+
+  float surgeHit = 0.0;
+  if (surgeAmp > 0.005) {
+    float sCenter = surgeZ + (shoreZ - 10.5) * 0.30 + sin(p0.x * 0.08) * 1.4;
+    float dS = p0.y - sCenter;
+    float env = exp(-(dS * dS) / 22.0) * smoothstep(-3.0, 2.2, distShore);
+    float curlBias = exp(-((dS - 1.6) * (dS - 1.6)) / 5.2) * smoothstep(-1.5, 4.0, distShore);
+    float hSurge = surgeAmp * env * (1.26 + 0.46 * shoal);
+    disp.y += hSurge;
+    disp.z += hSurge * (0.68 * smoothstep(-1.5, 4.0, dS) + 0.98 * curlBias);
+    disp.x += hSurge * 0.14 * curlBias;
+    surgeHit = clamp(curlBias * 1.35 + env * 0.45, 0.0, 1.5) * (surgeAmp / 1.9);
+    shear += surgeHit * 1.18;
+    crestSum += hSurge;
+  }
+
+  float dStack = length(p0 - vec2(20.5, -17.5));
+  float stackSplash = exp(-pow(dStack - 4.4, 2.0) / 2.6) * (0.55 + 0.45 * sin(phase * 2.4 - dStack * 0.8)) * (1.0 + surgeHit * 0.75);
+  disp.y += stackSplash * 0.36;
+  shear += stackSplash * 0.65;
+
+  float ripH = 0.0, ripS = 0.0;
+  for (int i = 0; i < 16; i++) {
+    vec4 rp = uRipples[i];
+    float age = uTime - rp.z;
+    if (age < 0.0 || age > 4.6) continue;
+    float d = length(p0 - rp.xy);
+    float rWave = age * 4.2;
+    float env = exp(-age * 0.92) * exp(-pow(d - rWave, 2.0) / (0.38 + age * 0.52));
+    float center = exp(-age * 1.45) * exp(-d * d / 1.05);
+    ripH += env * 0.16 * sin((d - rWave) * 5.6);
+    ripS += (env * 1.05 + center * 1.25) * (rp.w > 0.5 ? 1.1 : 1.0);
+  }
+  disp.y += ripH * deepMask;
+  float swashLift = 0.16 * sin(phase * 1.18 - p0.x * 0.05) + 0.24 * surgeAmp * smoothstep(2.0, -8.0, surgeZ);
+  disp.y += swashLift * smoothstep(8.0, -2.0, distShore) * (1.0 - smoothstep(-2.0, -10.0, distShore));
+
+  outShear = shear + ripS * 0.72;
+  outCrest = crestSum;
+  outSurgeHit = surgeHit;
+  return disp;
+}
+`;
+
+// --- sky dome: deep midnight indigo, delicate razor-crisp crescent moon, crisp stars & clouds ---
+const skyUniforms = {
+  uZen: { value: curM.skyZen }, uMid: { value: curM.skyMid }, uHor: { value: curM.skyHor },
+  uMoonDir: { value: curM.moonPos.clone().normalize() }, uMoonCol: { value: curM.moonCol }, uMoonHalo: { value: curM.moonHalo },
+  uCloud: { value: curM.cloudCover }, uFlash: { value: 0 }, uTime: { value: 0 }
+};
+scene.add(new THREE.Mesh(
+  new THREE.SphereGeometry(290, 48, 30),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyUniforms,
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform vec3 uZen, uMid, uHor, uMoonDir, uMoonCol, uMoonHalo;
+      uniform float uCloud, uFlash, uTime;
+      varying vec3 vDir;
+      float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+      float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<4;i++){ v+=a*n2(p); p=p*2.05+vec2(2.7,1.9); a*=0.5; } return v; }
+      void main(){
+        vec3 d = normalize(vDir);
+        float y = clamp(d.y, 0.0, 1.0);
+        vec3 col = mix(uHor, uMid, smoothstep(0.0, 0.24, y));
+        col = mix(col, uZen, smoothstep(0.18, 0.78, y));
+
+        // whisper-soft Milky Way band across zenith
+        float mw = exp(-pow(abs(d.x * 0.74 + d.y * 0.48 - 0.12), 2.0) * 16.0) * smoothstep(0.10, 0.48, y);
+        col += vec3(0.014, 0.026, 0.056) * mw * (1.0 - 0.72 * uCloud);
+
+        // crisp twinkling stars (higher density & subtle variation!)
+        if (d.y > 0.025) {
+          vec2 sg = d.xz / (d.y + 0.12) * 105.0;
+          vec2 si = floor(sg), sf = fract(sg) - 0.5;
+          float sr = h21(si);
+          if (sr > 0.960) {
+            float twinkle = 0.72 + 0.28 * sin(uTime * (1.8 + sr * 3.5) + sr * 85.0);
+            float star = exp(-dot(sf, sf) * 48.0) * twinkle * smoothstep(0.03, 0.18, y) * (1.0 - 0.80 * uCloud);
+            col += mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.94, 0.82), fract(sr * 37.0)) * star * 1.15;
+          }
+        }
+
+        // delicate razor-sharp tropical crescent moon (dark limb vanishes seamlessly into night sky!)
+        vec3 md = normalize(uMoonDir);
+        float mDot = dot(d, md);
+        float halo = pow(max(mDot, 0.0), 14.0) * 0.16 + pow(max(mDot, 0.0), 92.0) * 0.24;
+        col += uMoonHalo * halo * (1.0 - 0.50 * uCloud);
+
+        vec3 mRight = normalize(cross(vec3(0.0, 1.0, 0.0), md));
+        vec3 mUp = normalize(cross(md, mRight));
+        vec2 mp = vec2(dot(d - md, mRight), dot(d - md, mUp));
+        float mR = 0.036;
+        float distM = length(mp);
+        if (distM < mR * 1.2 && mDot > 0.5) {
+          float disc = smoothstep(mR, mR * 0.93, distM);
+          float shadeDist = length(mp - vec2(-mR * 0.42, mR * 0.20));
+          float lit = smoothstep(mR * 0.80, mR * 0.92, shadeDist);
+          float maria = 0.88 + 0.12 * fbm(mp * 48.0 + vec2(3.1, 1.7));
+          vec3 moonSurf = uMoonCol * maria * lit * 1.18;
+          col = mix(col, max(col, moonSurf), disc);
+          // ultra-faint earthshine kiss only on dark inner disc
+          col += uMoonHalo * 0.045 * disc * (1.0 - lit);
+        }
+
+        // wispy moonlit trade-wind clouds + storm lightning sheet flash
+        if (d.y > 0.005) {
+          vec2 cuv = d.xz / (d.y + 0.20) * vec2(0.88, 2.0) + vec2(uTime * 0.014, -uTime * 0.005);
+          float cn = fbm(cuv);
+          float cl = smoothstep(0.62 - uCloud * 0.34, 0.92 - uCloud * 0.22, cn);
+          cl *= smoothstep(0.015, 0.14, y) * (1.0 - smoothstep(0.68, 0.98, y));
+          float silver = pow(max(mDot, 0.0), 5.0) * 0.78 + 0.10;
+          vec3 cCol = mix(uZen * 1.2, uMoonHalo * 0.95 + uMoonCol * 0.12, silver * (1.0 - 0.35 * cn));
+          cCol += vec3(0.45, 0.55, 0.95) * uFlash * smoothstep(0.35, 0.8, cn) * 1.2;
+          col = mix(col, cCol, cl * (0.42 + 0.36 * uCloud));
+        }
+        col += vec3(0.18, 0.24, 0.58) * uFlash * (1.0 - smoothstep(0.0, 0.42, y)) * 0.42;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  })
+));
+
+// --- lights (crisp moon shadow key + cool deep ambient + soft surf under-bounce, NO pinpoint rock dots!) ---
+const moonLight = new THREE.DirectionalLight('#d0e4ff', 0.95);
+moonLight.position.copy(curM.moonPos).multiplyScalar(0.55);
+moonLight.castShadow = true;
+moonLight.shadow.mapSize.set(1024, 1024);
+moonLight.shadow.camera.near = 10; moonLight.shadow.camera.far = 160;
+const sc = 44;
+moonLight.shadow.camera.left = -sc; moonLight.shadow.camera.right = sc;
+moonLight.shadow.camera.top = sc; moonLight.shadow.camera.bottom = -sc;
+moonLight.shadow.bias = -0.0005; moonLight.shadow.normalBias = 0.04;
+scene.add(moonLight);
+scene.add(new THREE.HemisphereLight('#1e3d6b', '#020914', 0.42));
+
+// broad soft surf glow washing rocks (placed far enough forward that no shiny hotspot eyes appear!)
+const surfGlowLight = new THREE.PointLight('#08a8ff', 10, 62, 1.8);
+surfGlowLight.position.set(1.0, 4.8, 3.5);
+scene.add(surfGlowLight);
+
+// --- 1. extended glossy wet black-sand volcanic beach (FIXED +Y CCW winding!) ---
+const beachGeo = new THREE.PlaneGeometry(1, 1, 168, 104);
+{
+  const pos = beachGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const u = pos.getX(i) * 2.0; // -1..1
+    const v = 0.5 - pos.getY(i); // 1 (seaward) -> 0 (landward) as Y goes down -> +Y normals!
+    const x = u * 96.0;
+    const z = zShore(x) - 18.0 + Math.pow(v, 1.22) * 112.0;
+    pos.setXYZ(i, x, beachHeight(x, z), z);
+  }
+  beachGeo.computeVertexNormals();
+}
+const beachUniforms = {
+  uTime: { value: 0 }, uPhase: { value: 0 }, uWaveAmp: { value: 1 }, uBioScale: { value: 1 },
+  uSurgeZ: { value: -99 }, uSurgeAmp: { value: 0 },
+  uMoonDir: { value: curM.moonPos.clone().normalize() }, uMoonCol: { value: curM.moonCol }, uMoonHalo: { value: curM.moonHalo },
+  uBioCore: { value: curM.bioCore }, uBioBright: { value: curM.bioBright }, uBioHot: { value: curM.bioHot },
+  uSkyHor: { value: curM.skyHor }, uSkyMid: { value: curM.skyMid },
+  uFogCol: { value: curM.fogCol }, uFogDen: { value: curM.fogDen },
+  uRipples: { value: rippleUniform }, uFlash: { value: 0 }
+};
+const beachMat = new THREE.ShaderMaterial({
+  uniforms: beachUniforms,
+  vertexShader: `
+    varying vec3 vPos, vNorm;
+    void main(){
+      vPos = (modelMatrix * vec4(position, 1.0)).xyz;
+      vNorm = normalize(normalMatrix * normal);
+      gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime, uPhase, uWaveAmp, uBioScale, uSurgeZ, uSurgeAmp, uFlash;
+    uniform vec3 uMoonDir, uMoonCol, uMoonHalo, uBioCore, uBioBright, uBioHot, uSkyHor, uSkyMid, uFogCol;
+    uniform float uFogDen;
+    uniform vec4 uRipples[16];
+    varying vec3 vPos, vNorm;
+    ${GLSL_COVE}
+    void main(){
+      float shZ = zShoreF(vPos.x);
+      float d = vPos.z - shZ;
+      vec3 N = normalize(vNorm);
+      float g1 = n2(vPos.xz * 5.2);
+      float g2 = n2(vPos.xz * 22.0 + vec2(3.7, 9.1));
+      float sparkle = smoothstep(0.955, 0.996, h21(floor(vPos.xz * 38.0 + vec2(g1, g2))));
+      N = normalize(N + vec3((g1 - 0.5) * 0.04, 0.0, (g2 - 0.5) * 0.04));
+
+      vec3 V = normalize(cameraPosition - vPos);
+      vec3 L = normalize(uMoonDir);
+      vec3 H = normalize(L + V);
+      vec3 R = reflect(-V, N);
+
+      float swashWave = sin(uPhase * 1.18 - vPos.x * 0.06) * 1.55 + cos(uPhase * 0.62 + vPos.x * 0.11) * 0.65;
+      float surgeRunup = uSurgeAmp * 2.8 * smoothstep(2.0, -14.0, uSurgeZ);
+      float wetLine = 5.4 + swashWave * 0.95 + surgeRunup;
+      float wetness = 1.0 - smoothstep(wetLine - 2.2, wetLine + 3.6, d);
+      float freshSwash = 1.0 - smoothstep(wetLine - 4.0, wetLine + 0.1, d);
+
+      // obsidian wet volcanic black sand (deep black mirror glass!)
+      vec3 dryCol = mix(vec3(0.010, 0.011, 0.015), vec3(0.017, 0.018, 0.024), g1);
+      vec3 wetCol = vec3(0.002, 0.003, 0.007);
+      vec3 col = mix(dryCol, wetCol, wetness);
+
+      float ndl = max(dot(N, L), 0.0);
+      float fres = pow(1.0 - max(dot(N, V), 0.0), 4.4);
+      vec3 reflCol = mix(uSkyHor * 0.42, uSkyMid * 0.30, smoothstep(-0.08, 0.38, R.y));
+      float moonSpec = pow(max(dot(N, H), 0.0), mix(32.0, 240.0, wetness));
+      float moonStreak = pow(max(dot(R, L), 0.0), mix(20.0, 96.0, wetness));
+      col += dryCol * uMoonCol * ndl * 0.52;
+      col += reflCol * (0.06 + 0.62 * wetness) * (0.20 + 0.85 * fres);
+      col += uMoonCol * (moonSpec * (0.14 + 0.64 * wetness) + moonStreak * 0.28 * wetness + sparkle * 0.055 * wetness);
+
+      // live shimmering cobalt mirrored wave bands sweeping across wet obsidian sand!
+      float mirPhase = (uPhase * 1.18 - vPos.x * 0.06);
+      float band1 = pow(max(0.0, sin(mirPhase - d * 0.24 - 1.1)), 5.0);
+      float band2 = pow(max(0.0, sin(mirPhase * 1.24 - d * 0.16 + 0.5)), 7.0);
+      float surgeRefl = uSurgeAmp * 0.48 * exp(-pow(d - 1.4, 2.0) / 14.0);
+      float waveMirror = (band1 * 0.42 + band2 * 0.22 + surgeRefl) * (0.30 + 0.70 * fres) * wetness;
+      col += mix(uBioCore, uBioBright, clamp(band1 * 0.75, 0.0, 1.0)) * waveMirror * 0.86 * uBioScale;
+
+      // razor-delicate glowing Voronoi swash foam lace clinging to receding black sand!
+      float laceV = foamWeb(vPos.xz * 0.72 + vec2(0.0, -uPhase * 0.10));
+      float edgeBand = exp(-pow(d - (wetLine - 0.7), 2.0) / 0.62);
+      float trailLace = smoothstep(wetLine + 0.2, wetLine - 4.2, d) * laceV * (0.35 + 0.65 * sin(uPhase * 1.18 - vPos.x * 0.05) * 0.5 + 0.5);
+      float stranded = smoothstep(0.952, 0.994, n2(vPos.xz * 12.0 + vec2(uTime * 0.2, 0.0))) * freshSwash * laceV;
+      float sandBio = (edgeBand * (0.28 + 0.68 * laceV) + trailLace * 0.34 + stranded * 0.55) * (0.78 + 0.32 * uSurgeAmp);
+      col += mix(uBioCore, uBioBright, clamp(edgeBand * 0.85, 0.0, 1.0)) * sandBio * 0.88 * uBioScale;
+      col += uBioHot * pow(max(0.0, edgeBand * laceV), 2.2) * 0.38 * uBioScale;
+
+      // interactive glowing sand handprint / ripple rings (crisp liquid cobalt on wet black glass!)
+      for (int i = 0; i < 16; i++) {
+        vec4 rp = uRipples[i];
+        float age = uTime - rp.z;
+        if (age < 0.0 || age > 4.6) continue;
+        float distR = length(vPos.xz - rp.xy);
+        float ringR = 0.24 + age * (rp.w > 0.5 ? 0.58 : 1.08);
+        float ring = exp(-pow(distR - ringR, 2.0) / (rp.w > 0.5 ? 0.042 : 0.095)) * exp(-age * 0.72);
+        float palm = exp(-distR * distR / (rp.w > 0.5 ? 0.34 : 0.52)) * exp(-age * 0.84);
+        float specks = smoothstep(0.84, 0.99, n2(vPos.xz * 16.0 + vec2(rp.x, rp.z))) * exp(-distR * 0.68) * exp(-age * 0.68);
+        float rBio = (ring * 1.15 + palm * 0.78 + specks * 0.68) * (0.52 + 0.48 * wetness);
+        col += mix(uBioBright, uBioHot, clamp(ring * 0.78, 0.0, 1.0)) * rBio * 1.02 * uBioScale;
+      }
+
+      col += vec3(0.06, 0.08, 0.22) * uFlash * (0.25 + 0.75 * wetness);
+      float distCam = length(vPos - cameraPosition);
+      float fogAmt = 1.0 - exp(-pow(distCam * uFogDen, 2.0));
+      col = mix(col, uFogCol, clamp(fogAmt, 0.0, 1.0));
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const beachMesh = new THREE.Mesh(beachGeo, beachMat);
+beachMesh.receiveShadow = true;
+scene.add(beachMesh);
+
+// --- 2. high-density curved cove ocean: velvet black glass + saturated electric sapphire breaking crests ---
+const oceanGeo = new THREE.PlaneGeometry(1, 1, 208, 132);
+{
+  const pos = oceanGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const u = pos.getX(i) * 2.0;
+    const v = pos.getY(i) + 0.5;
+    const x = u * lerp(52.0, 148.0, Math.pow(v, 1.65));
+    const z = zShore(x) + 7.2 - Math.pow(v, 1.72) * 188.0;
+    pos.setXYZ(i, x, 0.0, z);
+  }
+  oceanGeo.computeVertexNormals();
+}
+const oceanUniforms = {
+  uTime: { value: 0 }, uPhase: { value: 0 }, uWaveAmp: { value: 1 }, uBioScale: { value: 1 },
+  uSurgeZ: { value: -99 }, uSurgeAmp: { value: 0 }, uSurgeAge: { value: 99 },
+  uMoonDir: { value: curM.moonPos.clone().normalize() }, uMoonCol: { value: curM.moonCol }, uMoonHalo: { value: curM.moonHalo },
+  uWaterDeep: { value: curM.waterDeep }, uWaterShallow: { value: curM.waterShallow },
+  uBioCore: { value: curM.bioCore }, uBioBright: { value: curM.bioBright }, uBioHot: { value: curM.bioHot },
+  uSkyHor: { value: curM.skyHor }, uSkyMid: { value: curM.skyMid }, uSkyZen: { value: curM.skyZen },
+  uFogCol: { value: curM.fogCol }, uFogDen: { value: curM.fogDen },
+  uRipples: { value: rippleUniform }, uFlash: { value: 0 }
+};
+const oceanMat = new THREE.ShaderMaterial({
+  uniforms: oceanUniforms, transparent: true, depthWrite: true,
+  vertexShader: `
+    ${GLSL_COVE}
+    ${GLSL_WAVES}
+    varying vec3 vPos, vNorm;
+    varying float vShear, vCrest, vSurgeHit, vDepth, vBeachH;
+    void main(){
+      vec2 p0 = position.xz;
+      float s0, c0, sh0;
+      vec3 d0 = evalGerstner(p0, uPhase, uWaveAmp, uSurgeZ, uSurgeAmp, s0, c0, sh0);
+      float eps = 0.24;
+      float st1, ct1, ht1, st2, ct2, ht2;
+      vec3 dx = (vec3(eps, 0.0, 0.0) + evalGerstner(p0 + vec2(eps, 0.0), uPhase, uWaveAmp, uSurgeZ, uSurgeAmp, st1, ct1, ht1)) - d0;
+      vec3 dz = (vec3(0.0, 0.0, eps) + evalGerstner(p0 + vec2(0.0, eps), uPhase, uWaveAmp, uSurgeZ, uSurgeAmp, st2, ct2, ht2)) - d0;
+      vec3 wp = vec3(p0.x, 0.0, p0.y) + d0;
+      float bh = beachHF(wp.x, wp.z);
+      wp.y = max(wp.y, bh - 0.14);
+      vNorm = normalize(cross(dz, dx));
+      vPos = wp; vShear = s0; vCrest = c0; vSurgeHit = sh0; vDepth = wp.y - bh; vBeachH = bh;
+      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime, uPhase, uWaveAmp, uBioScale, uSurgeZ, uSurgeAmp, uFlash;
+    uniform vec3 uMoonDir, uMoonCol, uMoonHalo, uWaterDeep, uWaterShallow;
+    uniform vec3 uBioCore, uBioBright, uBioHot, uSkyHor, uSkyMid, uSkyZen, uFogCol;
+    uniform float uFogDen;
+    uniform vec4 uRipples[16];
+    varying vec3 vPos, vNorm;
+    varying float vShear, vCrest, vSurgeHit, vDepth, vBeachH;
+    ${GLSL_COVE}
+    void main(){
+      if (vDepth < -0.025) discard;
+      vec3 N = normalize(vNorm);
+      float r1 = n2(vPos.xz * 1.35 + vec2(uTime * 0.22, -uPhase * 0.48));
+      float r2 = n2(vPos.xz * 3.6 + vec2(-uTime * 0.32, -uPhase * 0.88));
+      N = normalize(N + vec3((r1 - 0.5) * 0.11 + (r2 - 0.5) * 0.06, 0.0, (r2 - 0.5) * 0.11));
+
+      vec3 V = normalize(cameraPosition - vPos);
+      vec3 L = normalize(uMoonDir);
+      vec3 H = normalize(L + V);
+      vec3 R = reflect(-V, N);
+      float fres = 0.025 + 0.975 * pow(1.0 - max(dot(N, V), 0.0), 4.8);
+
+      // deep obsidian midnight water troughs!
+      float shallowT = smoothstep(2.8, 0.15, vDepth);
+      vec3 bodyCol = mix(uWaterDeep, uWaterShallow, shallowT * 0.55);
+
+      vec3 skyRefl = mix(uSkyHor, mix(uSkyMid, uSkyZen, smoothstep(0.16, 0.72, max(R.y, 0.0))), smoothstep(0.0, 0.28, max(R.y, 0.0)));
+      float moonSpec = pow(max(dot(N, H), 0.0), 260.0) * 1.15 + pow(max(dot(N, H), 0.0), 48.0) * 0.14;
+      float moonPath = pow(max(dot(R, L), 0.0), 64.0) * 0.32;
+      float seaStackBlock = 1.0 - 0.65 * exp(-pow(length(vPos.xz - vec2(20.5, -17.5)), 2.0) / 38.0);
+      vec3 col = mix(bodyCol, skyRefl * 0.52, fres * 0.68 * seaStackBlock);
+      col += uMoonCol * (moonSpec + moonPath) * seaStackBlock;
+
+      // organic domain-warped fluid foam web (NO pearl-necklace dots!)
+      vec2 fUV = vec2(vPos.x * 0.62, vPos.z * 0.85 - uPhase * 0.36);
+      float lace = foamWeb(fUV);
+      float fineFoam = fbm2(fUV * 2.2 + vec2(0.0, -uTime * 0.22));
+      float microSpk = smoothstep(0.84, 0.99, n2(vPos.xz * 7.8 + vec2(sin(vPos.z) * 1.4, -uTime * 0.45)));
+
+      // 1) Rich cobalt subsurface glow inside curling steep wave barrels facing the beach!
+      float slopeSteep = 1.0 - clamp(N.y, 0.0, 1.0);
+      float barrelFace = smoothstep(0.08, 0.58, slopeSteep) * smoothstep(0.10, 0.75, vShear) * (0.40 + 0.60 * smoothstep(-0.25, 0.55, N.z));
+      col += uBioCore * barrelFace * (0.64 + 0.42 * vSurgeHit) * uBioScale;
+
+      // 2) Crisp shear-triggered Noctiluca lip eruption (saturated neon cyan, controlled HDR peaks!)
+      float lipNoise = fineFoam * 0.32 + lace * 0.28;
+      float lipMask = smoothstep(0.66, 1.38, vShear + lipNoise);
+      float lipFoam = lipMask * (0.28 + 0.82 * lace + 0.22 * fineFoam);
+      float hotLip = smoothstep(1.16, 1.92, vShear + lace * 0.45 + vSurgeHit * 0.35);
+      float surgeErupt = smoothstep(0.28, 1.15, vSurgeHit) * (0.36 + 0.86 * lace + 0.30 * microSpk);
+
+      col += uBioCore * lipMask * 0.34 * uBioScale;
+      col += uBioBright * (lipFoam * 0.64 + surgeErupt * 0.44 + microSpk * lipMask * 0.38) * uBioScale;
+      col += uBioHot * (hotLip * 0.40 + pow(max(0.0, surgeErupt), 2.6) * 0.22) * uBioScale;
+
+      // 3) Shore-break swash edge glowing lace ribbon
+      float swashEdge = smoothstep(0.32, 0.02, vDepth);
+      float swashBand = swashEdge * (0.24 + 0.85 * lace + 0.22 * fineFoam);
+      col += mix(uBioCore, uBioBright, clamp(lace * 0.95, 0.0, 1.0)) * swashBand * 0.82 * uBioScale;
+      col += uBioHot * pow(max(0.0, swashEdge * lace), 2.4) * 0.32 * uBioScale;
+
+      // 4) Basalt sea-stack crashing collar foam
+      float dStack = length(vPos.xz - vec2(20.5, -17.5));
+      float stackFoam = exp(-pow(dStack - 4.3, 2.0) / 2.6) * (0.35 + 0.85 * lace + 0.28 * sin(uPhase * 2.2 - dStack));
+      col += mix(uBioBright, uBioHot, clamp(stackFoam * 0.6, 0.0, 1.0)) * stackFoam * (0.68 + 0.46 * vSurgeHit) * uBioScale;
+
+      // 5) Interactive 16-slot wake & ripple glowing ribbons (blazing against velvet dark water!)
+      float ripGlow = 0.0, ripHot = 0.0;
+      for (int i = 0; i < 16; i++) {
+        vec4 rp = uRipples[i];
+        float age = uTime - rp.z;
+        if (age < 0.0 || age > 4.6) continue;
+        float distR = length(vPos.xz - rp.xy);
+        float rWave = age * 4.2;
+        float ring = exp(-pow(distR - rWave, 2.0) / (0.18 + age * 0.32)) * exp(-age * 0.80);
+        float trail = exp(-distR * distR / (1.05 + age * 0.42)) * exp(-age * 0.66);
+        float spk = smoothstep(0.84, 0.99, n2(vPos.xz * 10.5 + vec2(rp.x, rp.z))) * exp(-distR * 0.55) * exp(-age * 0.72);
+        ripGlow += ring * 0.92 + trail * (0.72 + 0.52 * lace) + spk * 0.65;
+        ripHot += pow(max(0.0, ring + trail * 0.58), 2.2);
+      }
+      col += uBioBright * clamp(ripGlow, 0.0, 1.45) * 0.94 * uBioScale;
+      col += uBioHot * clamp(ripHot, 0.0, 1.0) * 0.46 * uBioScale;
+
+      col += vec3(0.08, 0.11, 0.28) * uFlash * (0.25 + 0.75 * fres);
+      float distCam = length(vPos - cameraPosition);
+      float fogAmt = 1.0 - exp(-pow(distCam * uFogDen, 2.0));
+      col = mix(col, uFogCol, clamp(fogAmt, 0.0, 1.0));
+
+      float alpha = smoothstep(-0.02, 0.22, vDepth);
+      gl_FragColor = vec4(col, alpha);
+    }
+  `
+});
+const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
+oceanMesh.frustumCulled = false;
+scene.add(oceanMesh);
+
+// --- 3. sculpted organic volcanic basalt sea-stack & smooth dark wet boulders (ZERO Moai / gem facets!) ---
+const rockUniforms = {
+  uBioCol: { value: curM.bioBright }, uBioInt: { value: 1.0 }, uTime: { value: 0 }, uFlash: { value: 0 },
+  uMoonDir: { value: curM.moonPos.clone().normalize() }
+};
+const rockMat = new THREE.MeshStandardMaterial({ color: '#070a0f', roughness: 0.78, metalness: 0.08 });
+rockMat.customProgramCacheKey = () => 'wet-basalt-v2';
+rockMat.onBeforeCompile = (sh) => {
+  Object.assign(sh.uniforms, rockUniforms);
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vWPos; varying vec3 vWNorm;')
+    .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform vec3 uBioCol, uMoonDir; uniform float uBioInt, uTime, uFlash;\nvarying vec3 vWPos; varying vec3 vWNorm;\nfloat rh(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}\nfloat rn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(rh(i),rh(i+vec2(1,0)),f.x),mix(rh(i+vec2(0,1)),rh(i+vec2(1,1)),f.x),f.y);}')
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      float wetR = 1.0 - smoothstep(0.6, 3.8, vWPos.y);
+      roughnessFactor = mix(0.86, 0.44, wetR);`)
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      // crisp procedural strata & volcanic rock micro-bump via derivatives!
+      float strata = sin(vWPos.y * 4.2 + rn(vWPos.xz * 0.6) * 2.4) * 0.06 + rn(vWPos.xz * 2.8 + vWPos.y * 0.9) * 0.08;
+      vec3 bx = dFdx(vWPos), by = dFdy(vWPos);
+      normal = normalize(normal + (dFdx(strata) * normalize(bx) + dFdy(strata) * normalize(by)) * 1.4);`)
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      vec3 wn = normalize(vWNorm);
+      float surfSide = clamp(dot(wn, normalize(vec3(-0.4, -0.45, 0.80))) * 0.65 + 0.35, 0.0, 1.0);
+      float heightFade = exp(-max(0.0, vWPos.y + 0.3) * 0.32);
+      float pulse = 0.78 + 0.22 * sin(uTime * 1.8 + vWPos.x * 0.20);
+      // delicate glowing neon bounce licking lower rock faces + faint moonlight edge rim!
+      totalEmissiveRadiance += uBioCol * surfSide * heightFade * pulse * uBioInt * 0.30;
+      float moonRim = pow(clamp(dot(wn, normalize(uMoonDir)) * 0.5 + 0.5, 0.0, 1.0), 4.0) * smoothstep(2.0, 10.0, vWPos.y);
+      totalEmissiveRadiance += vec3(0.16, 0.26, 0.42) * moonRim * 0.14;
+      totalEmissiveRadiance += vec3(0.06, 0.08, 0.22) * uFlash * clamp(wn.y * 0.5 + 0.5, 0.0, 1.0);`);
+};
+
+function makeCraggySpire(rBase, h, seedOff) {
+  // high-res tapered cylinder warped into a jagged eroded volcanic basalt pinnacle!
+  const g = new THREE.CylinderGeometry(rBase * 0.18, rBase, h, 24, 18, false);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const yn = (y + h * 0.5) / h; // 0 base -> 1 sharp peak
+    const ang = Math.atan2(z, x);
+    // dramatic columnar ribs + eroded wave-cut notch + rugged taper to asymmetric pinnacle
+    const colRib = 0.88 + 0.16 * Math.sin(ang * 5.0 + seedOff) * Math.cos(ang * 3.0 - yn * 2.2);
+    const crag = 0.72 + 0.46 * ridgeCPU(Math.cos(ang) * 1.4 + seedOff, yn * 3.8 + Math.sin(ang) * 1.4, 3);
+    const notch = 1.0 - 0.18 * Math.exp(-Math.pow((yn - 0.14) / 0.09, 2.0));
+    const strata = 1.0 + 0.07 * Math.sin(yn * 26.0 + seedOff * 2.0);
+    const taper = Math.pow(Math.max(0.06, 1.0 - yn * 0.88), 0.76);
+    const leanX = Math.sin(seedOff) * yn * yn * 1.4;
+    const leanZ = Math.cos(seedOff) * yn * yn * 0.9;
+    const rad = Math.hypot(x, z);
+    if (rad > 0.001) {
+      const targetR = (rBase * taper) * colRib * crag * notch * strata;
+      x = Math.cos(ang) * targetR + leanX;
+      z = Math.sin(ang) * targetR * 0.86 + leanZ;
+    }
+    p.setXYZ(i, x, y + (yn > 0.90 ? (0.45 + 0.95 * ridgeCPU(ang * 0.8 + seedOff, yn, 2)) * (yn - 0.88) * 14.0 : 0), z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+const seaStack = new THREE.Group();
+seaStack.position.set(20.5, -1.6, -17.5);
+const spireDefs = [
+  [0, 0, 4.4, 17.5, 1.1],
+  [-2.6, 0.7, 3.2, 11.4, 2.8],
+  [2.5, 0.4, 2.9, 9.6, 4.5],
+  [-1.2, -2.0, 3.3, 13.8, 5.9],
+  [1.9, -1.8, 2.6, 8.2, 0.4],
+  [-3.8, -0.5, 2.1, 5.6, 3.6],
+  [3.8, 1.2, 1.9, 4.5, 2.1]
+];
+for (const [x, z, r, h, s] of spireDefs) {
+  const m = new THREE.Mesh(makeCraggySpire(r, h, s), rockMat);
+  m.position.set(x, h * 0.5 - 1.2, z);
+  m.castShadow = true; m.receiveShadow = true;
+  seaStack.add(m);
+}
+scene.add(seaStack);
+
+// smooth weathered dark basalt foreground tidepool rocks (no flat cyan crystals!)
+const boulderSpots = [
+  [-11.5, 11.2, 1.65, 0.58], [-8.8, 12.8, 1.10, 0.38], [-14.2, 9.6, 2.1, 0.78],
+  [-6.2, 14.1, 0.78, 0.28], [10.4, 12.6, 1.72, 0.62], [13.4, 11.0, 1.32, 0.46],
+  [16.8, 8.9, 2.15, 0.82], [7.2, 13.8, 0.88, 0.32], [-19.5, 6.4, 2.9, 1.12],
+  [23.5, 3.2, 3.2, 1.22], [-2.5, 15.6, 0.70, 0.26], [4.5, 15.2, 0.64, 0.24]
+];
+for (const [bx, bz, sx, sy] of boulderSpots) {
+  // indexed SphereGeometry gives silky smooth wet-eroded basalt shading (no flat facets!)
+  const g = new THREE.SphereGeometry(1.0, 22, 16);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
+    const n = fbmCPU(vx * 1.6 + bx * 0.2, vz * 1.6 + bz * 0.2 + vy * 0.8, 3);
+    const k = 0.78 + 0.38 * n;
+    p.setXYZ(i, vx * sx * k, Math.max(-0.42, vy * sy * k), vz * sx * 0.84 * k);
+  }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, rockMat);
+  m.position.set(bx, beachHeight(bx, bz) + sy * 0.12, bz);
+  m.rotation.y = rand() * Math.PI * 2;
+  m.castShadow = true; m.receiveShadow = true;
+  scene.add(m);
+}
+
+// --- 4. organic procedural volcanic headland terrain ridges (ZERO pyramid blocks!) ---
+const headlandMat = new THREE.MeshStandardMaterial({ color: '#040810', roughness: 0.94, metalness: 0.02 });
+function buildHeadlandRidge(cx, cz, w, d, hMax, sideSign, seedOff) {
+  const g = new THREE.PlaneGeometry(w, d, 56, 28);
+  g.rotateX(-Math.PI / 2);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const lx = p.getX(i), lz = p.getZ(i);
+    const u = (lx + w * 0.5) / w; // 0..1 left-to-right
+    const v = (lz + d * 0.5) / d; // 0..1 back-to-front
+    // taper organically toward open bay side & dive smoothly underwater along edges!
+    const coastFade = sideSign < 0
+      ? smoothstep(0.0, 0.24, u) * (1.0 - smoothstep(0.58, 1.0, u))
+      : smoothstep(0.0, 0.42, u) * (1.0 - smoothstep(0.76, 1.0, u));
+    const depthFade = Math.sin(clamp(v, 0, 1) * Math.PI);
+    const mask = Math.pow(coastFade, 0.85) * Math.pow(depthFade, 0.72);
+    const r1 = ridgeCPU(lx * 0.032 + seedOff, lz * 0.042 + seedOff * 0.7, 4);
+    const f1 = fbmCPU(lx * 0.075 - seedOff, lz * 0.075, 3);
+    const y = -3.8 + mask * hMax * (0.45 + 0.85 * r1 + 0.25 * f1);
+    p.setY(i, y);
+  }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, headlandMat);
+  m.position.set(cx, 0, cz);
+  return m;
+}
+// sweeping distant jagged volcanic ridges framing open moonlit horizon
+scene.add(buildHeadlandRidge(-88, -54, 145, 58, 28, -1, 1.7));
+scene.add(buildHeadlandRidge(92, -62, 152, 62, 26, 1, 5.2));
+// lower closer rocky cove arms curving organically to shore
+scene.add(buildHeadlandRidge(-44, -12, 52, 34, 11.5, -1, 8.9));
+scene.add(buildHeadlandRidge(48, -14, 54, 34, 11.0, 1, 3.4));
+
+// --- 5. lush silhouetted leaning tropical coconut palms (clean dark rim, zero stiff sticks!) ---
+const palmMat = new THREE.MeshStandardMaterial({ color: '#03060a', roughness: 0.90, metalness: 0.02, side: THREE.DoubleSide });
+palmMat.customProgramCacheKey = () => 'palm-rim-v2';
+palmMat.onBeforeCompile = (sh) => {
+  Object.assign(sh.uniforms, rockUniforms);
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vWPos; varying vec3 vWNorm;')
+    .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNorm = normalize(mat3(modelMatrix) * objectNormal);');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform vec3 uBioCol; uniform float uBioInt;\nvarying vec3 vWPos; varying vec3 vWNorm;')
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      vec3 Vp = normalize(cameraPosition - vWPos);
+      float rim = pow(1.0 - abs(dot(normalize(vWNorm), Vp)), 3.8);
+      totalEmissiveRadiance += vec3(0.22, 0.34, 0.56) * rim * 0.14 + uBioCol * rim * (1.0 - smoothstep(2.0, 11.0, vWPos.y)) * 0.14 * uBioInt;`);
+};
+
+function makeFrondGeometry(len = 5.2, droop = 2.05) {
+  const segs = 16, pos = [], idx = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const z = t * len;
+    const y = Math.sin(t * Math.PI * 0.78) * 1.05 - t * t * droop;
+    const env = Math.sin(Math.pow(t, 0.62) * Math.PI) * 1.05;
+    const notch = (i % 2 === 0 ? 1.0 : 0.32);
+    const w = Math.max(0.03, env * notch);
+    pos.push(-w, y - w * 0.34, z, 0, y + 0.04, z, w, y - w * 0.34, z);
+    if (i < segs) {
+      const b = i * 3;
+      idx.push(b, b + 1, b + 3, b + 1, b + 4, b + 3, b + 1, b + 2, b + 4, b + 2, b + 5, b + 4);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+const frondGeo = makeFrondGeometry(5.2, 2.05);
+const palmCrowns = [];
+const palmConfigs = [
+  [-27.5, 4.5, 13.0, 0.52, 0.25, 1.05],
+  [-25.0, 10.5, 14.5, 0.44, -0.14, 0.96],
+  [27.2, 5.2, 13.6, -0.56, 0.22, 1.08],
+  [30.5, 10.8, 15.2, -0.44, -0.16, 1.0],
+  [25.2, 15.6, 11.4, -0.48, -0.26, 0.92]
+];
+for (const [px, pz, h, leanX, leanZ, scP] of palmConfigs) {
+  const py = beachHeight(px, pz) - 0.5;
+  const g = new THREE.Group();
+  const c0 = new THREE.Vector3(px, py, pz);
+  const c1 = new THREE.Vector3(px + leanX * h * 0.28, py + h * 0.52, pz + leanZ * h * 0.28);
+  const c2 = new THREE.Vector3(px + leanX * h * 0.78, py + h * 0.96, pz + leanZ * h * 0.68);
+  const curve = new THREE.QuadraticBezierCurve3(c0, c1, c2);
+  const trunk = new THREE.Mesh(new THREE.TubeGeometry(curve, 18, 0.30 * scP, 8, false), palmMat);
+  const tp = trunk.geometry.attributes.position;
+  for (let i = 0; i < tp.count; i++) {
+    const v = new THREE.Vector3(tp.getX(i), tp.getY(i), tp.getZ(i));
+    const t = clamp((v.y - py) / Math.max(1, h * 0.96), 0, 1);
+    const center = curve.getPoint(t);
+    const ring = 1.0 + 0.06 * Math.sin(t * 42.0);
+    const taper = lerp(1.32, 0.48, t) * ring;
+    tp.setXYZ(i, center.x + (v.x - center.x) * taper, center.y + (v.y - center.y) * taper, center.z + (v.z - center.z) * taper);
+  }
+  trunk.geometry.computeVertexNormals();
+  g.add(trunk);
+
+  const crown = new THREE.Group();
+  crown.position.copy(c2);
+  const count = 13;
+  for (let i = 0; i < count; i++) {
+    const f = new THREE.Mesh(frondGeo, palmMat);
+    const a = (i / count) * Math.PI * 2 + rand() * 0.24;
+    f.rotation.order = 'YXZ';
+    f.rotation.y = a;
+    f.rotation.x = -0.32 + (i % 3) * 0.28 + rand() * 0.14;
+    f.scale.setScalar((0.82 + rand() * 0.42) * scP);
+    crown.add(f);
+  }
+  g.add(crown);
+  palmCrowns.push({ crown, phase: rand() * 6.28 });
+  scene.add(g);
+}
+
+// --- 6. glowing crisp spray droplets & wake sparkle particles ---
+const SPRAY_N = 900;
+const sprayPos = new Float32Array(SPRAY_N * 3), sprayVel = new Float32Array(SPRAY_N * 3);
+const sprayLife = new Float32Array(SPRAY_N), sprayMaxLife = new Float32Array(SPRAY_N), spraySize = new Float32Array(SPRAY_N);
+const sprayGeo = new THREE.BufferGeometry();
+sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
+sprayGeo.setAttribute('aLife', new THREE.BufferAttribute(sprayLife, 1));
+sprayGeo.setAttribute('aMaxLife', new THREE.BufferAttribute(sprayMaxLife, 1));
+sprayGeo.setAttribute('aSize', new THREE.BufferAttribute(spraySize, 1));
+const sprayUniforms = {
+  uBioBright: { value: curM.bioBright }, uBioHot: { value: curM.bioHot },
+  uDpr: { value: Math.min(devicePixelRatio, 2) }, uDemoBoost: { value: DEMO ? 1.24 : 1.0 }
+};
+const sprayPts = new THREE.Points(sprayGeo, new THREE.ShaderMaterial({
+  uniforms: sprayUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute float aLife, aMaxLife, aSize;
+    uniform float uDpr, uDemoBoost;
+    varying float vAlpha;
+    void main(){
+      float u = aMaxLife > 0.0 ? clamp(aLife / aMaxLife, 0.0, 1.0) : 0.0;
+      vAlpha = sin(u * 3.14159) * step(0.01, aLife);
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = clamp(aSize * uDpr * uDemoBoost * (220.0 / max(4.0, -mv.z)), 2.0, 20.0);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uBioBright, uBioHot;
+    varying float vAlpha;
+    void main(){
+      float d = length(gl_PointCoord - 0.5) * 2.0;
+      if (d > 1.0) discard;
+      float core = exp(-d * d * 6.5);
+      float halo = exp(-d * d * 2.2) * 0.36;
+      vec3 col = mix(uBioBright, uBioHot, core);
+      gl_FragColor = vec4(col * (core * 1.15 + halo), vAlpha * (core + halo * 0.55));
+    }
+  `
+}));
+sprayPts.frustumCulled = false;
+scene.add(sprayPts);
+
+let sprayCursor = 0;
+function spawnSpray(x, y, z, vx, vy, vz, size, life) {
+  const i = sprayCursor; sprayCursor = (sprayCursor + 1) % SPRAY_N;
+  sprayPos[i * 3] = x; sprayPos[i * 3 + 1] = y; sprayPos[i * 3 + 2] = z;
+  sprayVel[i * 3] = vx; sprayVel[i * 3 + 1] = vy; sprayVel[i * 3 + 2] = vz;
+  spraySize[i] = size; sprayLife[i] = life; sprayMaxLife[i] = life;
+}
+function spawnRipple(x, z, kind = 0) {
+  rippleUniform[rippleIdx].set(x, z, simTime, kind);
+  rippleIdx = (rippleIdx + 1) % MAX_RIPPLES;
+}
+
+// subtle ambient drifting plankton sparkles low over the surf
+const MIST_N = 120;
+const mistPos = new Float32Array(MIST_N * 3), mistSeed = new Float32Array(MIST_N);
+for (let i = 0; i < MIST_N; i++) {
+  mistPos[i * 3] = (rand() - 0.5) * 76; mistPos[i * 3 + 1] = 0.6 + rand() * 4.5;
+  mistPos[i * 3 + 2] = -34 + rand() * 44; mistSeed[i] = rand() * 6.28;
+}
+const mistGeo = new THREE.BufferGeometry();
+mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
+scene.add(new THREE.Points(mistGeo, new THREE.ShaderMaterial({
+  uniforms: { uCol: { value: curM.bioBright }, uDpr: { value: Math.min(devicePixelRatio, 2) } },
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `uniform float uDpr; void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = clamp(uDpr * (52.0 / max(8.0, -mv.z)), 2.0, 7.0); gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `uniform vec3 uCol; void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard; gl_FragColor = vec4(uCol * 0.55, exp(-d * d * 4.5) * 0.28); }`
+})));
+
+// --- calibrated post-processing (crisp velvet darks + selective sapphire halation!) ---
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), curM.bloomStr, 0.38, curM.bloomThr);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// --- crisp post-bloom CanvasTexture HUD ---
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })
+));
+let hudW = 1280, hudH = 720, hudDpr = 1, hudButtons = [], hudDirty = true, hintAlpha = 1;
+function resizeHUD() {
+  hudW = innerWidth; hudH = innerHeight; hudDpr = Math.min(devicePixelRatio, 2);
+  hudCanvas.width = Math.round(hudW * hudDpr); hudCanvas.height = Math.round(hudH * hudDpr);
+  hudDirty = true;
+}
+
+// --- WebAudio (wave-synced surf crash + swash + bio-sparkle chimes!) ---
+let actx = null, masterGain = null, surfGain = null, surfFilter = null, swashGain = null, swashFilter = null;
+let audioReady = false, muted = false;
+function initAudio() {
+  if (audioReady) { if (actx && actx.state === 'suspended') actx.resume(); return; }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    actx = new AC();
+    masterGain = actx.createGain(); masterGain.gain.value = muted ? 0 : 0.62; masterGain.connect(actx.destination);
+    const len = actx.sampleRate * 4, buf = actx.createBuffer(1, len, actx.sampleRate), data = buf.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.99765 * b0 + w * 0.099046; b1 = 0.96300 * b1 + w * 0.2965164; b2 = 0.57000 * b2 + w * 1.0526913;
+      data[i] = (b0 + b1 + b2 + w * 0.1848) * 0.16;
+    }
+    const src1 = actx.createBufferSource(); src1.buffer = buf; src1.loop = true;
+    surfFilter = actx.createBiquadFilter(); surfFilter.type = 'lowpass'; surfFilter.frequency.value = 340; surfFilter.Q.value = 0.9;
+    surfGain = actx.createGain(); surfGain.gain.value = 0.30;
+    src1.connect(surfFilter).connect(surfGain).connect(masterGain); src1.start();
+
+    const src2 = actx.createBufferSource(); src2.buffer = buf; src2.loop = true;
+    swashFilter = actx.createBiquadFilter(); swashFilter.type = 'bandpass'; swashFilter.frequency.value = 1800; swashFilter.Q.value = 0.7;
+    swashGain = actx.createGain(); swashGain.gain.value = 0.12;
+    src2.connect(swashFilter).connect(swashGain).connect(masterGain); src2.start();
+    audioReady = true; hudDirty = true;
+  } catch { /* audio optional */ }
+}
+const CHIME_NOTES = [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.5];
+let lastChimeT = -99;
+function playBioChime(energy = 0.5) {
+  if (!audioReady || muted || !actx || simTime - lastChimeT < 0.085) return;
+  lastChimeT = simTime;
+  const now = actx.currentTime, osc = actx.createOscillator(), g = actx.createGain();
+  const freq = CHIME_NOTES[Math.floor(rand() * CHIME_NOTES.length)] * (moodTarget === 1 ? 0.75 : 1.0);
+  osc.type = 'sine'; osc.frequency.setValueAtTime(freq, now); osc.frequency.exponentialRampToValueAtTime(freq * 1.015, now + 0.45);
+  g.gain.setValueAtTime(0.0001, now); g.gain.linearRampToValueAtTime(0.042 * clamp(energy, 0.3, 1.0), now + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+  osc.connect(g).connect(masterGain); osc.start(now); osc.stop(now + 0.70);
+}
+function playSurgeBoom() {
+  if (!audioReady || muted || !actx) return;
+  const now = actx.currentTime, osc = actx.createOscillator(), g = actx.createGain();
+  osc.type = 'sine'; osc.frequency.setValueAtTime(68, now); osc.frequency.exponentialRampToValueAtTime(28, now + 2.4);
+  g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.32, now + 0.25); g.gain.exponentialRampToValueAtTime(0.0001, now + 2.8);
+  osc.connect(g).connect(masterGain); osc.start(now); osc.stop(now + 2.9);
+}
+
+// --- actions & state ---
+let simTime = 0, realTime = 0, shakeAmt = 0, orbitMode = false;
+let flashVal = 0, nextFlashT = 3.5, displayedSurfM = 1.6, displayedBioPct = 68;
+let lastDemoHand = -1, demoSurged = false, demoEmerald = false;
+
+function triggerSurge() {
+  surgeActive = true; surgeZ = -46; surgeAmp = 1.9; surgeAge = 0; shakeAmt = Math.max(shakeAmt, 0.32);
+  playSurgeBoom();
+  for (let i = 0; i < 42; i++) {
+    spawnSpray((rand() - 0.5) * 44, 1.8 + rand() * 1.4, -36 + rand() * 6, (rand() - 0.5) * 2.2, 2.8 + rand() * 3.6, 3.0 + rand() * 2.8, 0.24 + rand() * 0.24, 0.9 + rand() * 0.75);
+  }
+  hudDirty = true;
+}
+function setMood(i) { moodTarget = i; hudDirty = true; }
+function resetAll() {
+  surgeActive = false; surgeZ = -99; surgeAmp = 0; surgeAge = 99; shakeAmt = 0; orbitMode = false;
+  dom.classList.remove('orbit-mode');
+  for (const r of rippleUniform) r.set(0, 0, -999, 0);
+  tAz = -0.46; tEl = 0.115; tDist = 38.0; setMood(0); hudDirty = true;
+}
+
+// --- cinematic low coastal camera framing breakers, wet sand, basalt sea-stack & moon ---
+let az = -0.46, el = 0.115, dist = 38.0, tAz = az, tEl = el, tDist = dist;
+const camTarget = new THREE.Vector3(5.5, 2.5, -5.5);
+const curCamTarget = camTarget.clone();
+function fitAspectDist(d) {
+  const aspect = innerWidth / Math.max(1, innerHeight);
+  return aspect < 1.0 ? Math.min(48.0, d * Math.min(1.22, 0.96 / aspect)) : d;
+}
+
+const dom = renderer.domElement;
+const raycaster = new THREE.Raycaster(), ptrNdc = new THREE.Vector2();
+const waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.15), hitPt = new THREE.Vector3();
+const pointers = new Map();
+let activeMode = 'none', lastX = 0, lastY = 0, pinchPrev = 0, lastWakePos = new THREE.Vector2(999, 999), lastWakeT = -99;
+
+function hitCove(cx, cy) {
+  ptrNdc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ptrNdc, camera);
+  if (raycaster.ray.direction.y > -0.025) return null;
+  if (!raycaster.ray.intersectPlane(waterPlane, hitPt)) return null;
+  if (Math.abs(hitPt.x) > 54 || hitPt.z < -85 || hitPt.z > 32) return null;
+  return hitPt;
+}
+function paintWakeAt(cx, cy, force = false) {
+  const p = hitCove(cx, cy); if (!p) return false;
+  if (!force && Math.hypot(p.x - lastWakePos.x, p.z - lastWakePos.y) < 0.8 && simTime - lastWakeT < 0.08) return true;
+  lastWakePos.set(p.x, p.z); lastWakeT = simTime;
+  const onSand = p.z > zShore(p.x) - 0.1;
+  spawnRipple(p.x, p.z, onSand ? 1.0 : 0.0);
+  const py = Math.max(0.25, beachHeight(p.x, p.z) + 0.24);
+  for (let i = 0; i < (onSand ? 4 : 8); i++) {
+    spawnSpray(p.x + (rand() - 0.5) * 0.9, py + rand() * 0.35, p.z + (rand() - 0.5) * 0.9, (rand() - 0.5) * 2.0, 1.4 + rand() * 2.4, (rand() - 0.5) * 1.8, 0.16 + rand() * 0.18, 0.52 + rand() * 0.52);
+  }
+  playBioChime(onSand ? 0.65 : 0.9); return true;
+}
+function checkHudClick(cx, cy) {
+  for (const b of hudButtons) if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { b.action(); return true; }
+  return false;
+}
+
+dom.addEventListener('contextmenu', e => e.preventDefault());
+dom.addEventListener('pointerdown', e => {
+  initAudio(); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) {
+    if (checkHudClick(e.clientX, e.clientY)) return;
+    lastX = e.clientX; lastY = e.clientY;
+    const wantOrbit = orbitMode || e.button === 2 || e.button === 1 || e.shiftKey || !hitCove(e.clientX, e.clientY);
+    activeMode = wantOrbit ? 'orbit' : 'wake';
+    if (activeMode === 'wake') paintWakeAt(e.clientX, e.clientY, true);
+  } else if (pointers.size === 2) {
+    activeMode = 'none'; const [a, b] = [...pointers.values()]; pinchPrev = Math.hypot(a.x - b.x, a.y - b.y);
+  }
+});
+dom.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchPrev > 0) tDist = clamp(tDist * (pinchPrev / Math.max(20, d)), 22, 54);
+    pinchPrev = d; return;
+  }
+  const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
+  if (activeMode === 'orbit') {
+    tAz = clamp(tAz - dx * 0.0052, -0.76, 0.42);
+    tEl = clamp(tEl + dy * 0.0038, 0.06, 0.44);
+  } else if (activeMode === 'wake') paintWakeAt(e.clientX, e.clientY, false);
+});
+dom.addEventListener('pointerup', e => { pointers.delete(e.pointerId); if (pointers.size < 2) pinchPrev = 0; activeMode = 'none'; });
+dom.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); activeMode = 'none'; });
+dom.addEventListener('wheel', e => { e.preventDefault(); tDist = clamp(tDist * (1 + e.deltaY * 0.001), 22, 54); }, { passive: false });
+addEventListener('keydown', e => {
+  initAudio();
+  if (e.key === '1') setMood(0);
+  else if (e.key === '2') setMood(1);
+  else if (e.key === '3') setMood(2);
+  else if (e.key === ' ') { e.preventDefault(); triggerSurge(); }
+  else if (e.key === 'o' || e.key === 'O') { orbitMode = !orbitMode; dom.classList.toggle('orbit-mode', orbitMode); hudDirty = true; }
+  else if (e.key === 'r' || e.key === 'R') resetAll();
+  else if (e.key === 'm' || e.key === 'M') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.62; hudDirty = true; }
+  else if (e.key === 'ArrowLeft') tAz = clamp(tAz - 0.14, -0.76, 0.42);
+  else if (e.key === 'ArrowRight') tAz = clamp(tAz + 0.14, -0.76, 0.42);
+  else if (e.key === 'ArrowUp') tEl = clamp(tEl + 0.06, 0.06, 0.44);
+  else if (e.key === 'ArrowDown') tEl = clamp(tEl - 0.06, 0.06, 0.44);
+});
+
+// --- crisp BBC Planet Earth post-bloom CanvasTexture HUD ---
+function drawHUD() {
+  const ctx = hudCtx; ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0); ctx.clearRect(0, 0, hudW, hudH);
+  const m = MOODS[moodTarget], compact = hudW < 540, pad = compact ? 15 : 26;
+  const sc = ctx.createRadialGradient(pad + 110, pad + 26, 12, pad + 110, pad + 26, compact ? 220 : 320);
+  sc.addColorStop(0, m.hudScrim); sc.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sc; ctx.fillRect(0, 0, hudW, hudH);
+
+  ctx.save();
+  ctx.fillStyle = m.accent; ctx.fillRect(pad, pad + 2, 3, compact ? 38 : 48);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.shadowColor = 'rgba(0,0,0,0.85)'; ctx.shadowBlur = 10;
+  ctx.fillStyle = m.hudInk; ctx.font = `700 ${compact ? 18 : 24}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  ctx.fillText('ELECTRIC SURF', pad + 12, pad);
+  ctx.font = `600 ${compact ? 9.5 : 11}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = m.hudSub;
+  const statusTag = surgeActive && surgeAge < 6.8 ? `SURGE  ${displayedSurfM.toFixed(1)} m` : `${m.label}  ${displayedBioPct}%`;
+  ctx.fillText(`${statusTag}   ·   SURF  ${displayedSurfM.toFixed(1)} m`, pad + 12, pad + (compact ? 25 : 32));
+  ctx.restore();
+
+  hudButtons = [];
+  const items = [
+    { label: 'SURGE', active: surgeActive && surgeAge < 6.5, action: () => triggerSurge() },
+    { label: compact ? 'NOCT' : 'NOCTILUCA', active: moodTarget === 0, action: () => setMood(0) },
+    { label: 'STORM', active: moodTarget === 1, action: () => setMood(1) },
+    { label: 'EMERALD', active: moodTarget === 2, action: () => setMood(2) },
+    { label: 'ORBIT', active: orbitMode, action: () => { orbitMode = !orbitMode; dom.classList.toggle('orbit-mode', orbitMode); hudDirty = true; } },
+    { label: 'RESET', active: false, action: () => resetAll() },
+    { label: muted ? 'MUTE' : (audioReady ? 'SFX' : 'AUDIO'), active: audioReady && !muted, action: () => {
+      initAudio(); muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.62; hudDirty = true;
+    }}
+  ];
+  const bh = compact ? 27 : 30, gap = compact ? 4 : 7;
+  ctx.font = `700 ${compact ? 8.8 : 10.2}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  const widths = items.map(it => Math.ceil(ctx.measureText(it.label).width) + (compact ? 11 : 19));
+  let bx = (hudW - (widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1))) * 0.5;
+  const by = hudH - bh - (compact ? 14 : 18);
+  items.forEach((it, i) => {
+    const bw = widths[i];
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, bh / 2);
+    ctx.fillStyle = it.active ? m.activeBg : m.chipBg; ctx.fill();
+    ctx.strokeStyle = it.active ? 'transparent' : m.chipBr; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = it.active ? m.activeInk : m.hudInk;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, bx + bw / 2, by + bh / 2 + 0.5);
+    hudButtons.push({ x: bx, y: by, w: bw, h: bh, action: it.action }); bx += bw + gap;
+  });
+
+  if (hintAlpha > 0.02) {
+    ctx.save(); ctx.globalAlpha = hintAlpha;
+    const hint = compact ? 'Drag surf/sand to ignite · Space surge · Pinch zoom' : 'Drag surf or black sand to ignite bioluminescence · Space surge · Right-drag or sky to orbit · 1–3 mood · R reset · M mute';
+    ctx.font = `500 ${compact ? 9.5 : 10.8}px system-ui, -apple-system, sans-serif`;
+    const hw = Math.min(hudW - 20, Math.ceil(ctx.measureText(hint).width) + 22), hh = 24;
+    ctx.beginPath(); ctx.roundRect(hudW / 2 - hw / 2, by - hh - 8, hw, hh, 12);
+    ctx.fillStyle = m.hintBg; ctx.fill();
+    ctx.fillStyle = m.hintInk; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(hint, hudW / 2, by - hh / 2 - 7.5);
+    ctx.restore();
+  }
+  hudTex.needsUpdate = true; hudDirty = false;
+}
+
+// --- simulation loop ---
+function updateSimulation(dt) {
+  simTime += dt;
+  const m = curM;
+  wavePhase += dt * m.waveSpeed * 1.18;
+
+  if (DEMO) {
+    if (simTime < 5.8) {
+      tAz = lerp(-0.50, -0.30, smoothstep(0, 5.8, simTime));
+      tEl = lerp(0.11, 0.14, smoothstep(0, 5.8, simTime));
+      tDist = lerp(38.5, 35.5, smoothstep(0, 5.8, simTime));
+    } else if (simTime < 9.8) {
+      tAz = lerp(-0.30, -0.06, smoothstep(5.8, 9.8, simTime));
+      tEl = lerp(0.14, 0.16, smoothstep(5.8, 9.8, simTime));
+      tDist = lerp(35.5, 41.5, smoothstep(5.8, 9.8, simTime));
+    } else {
+      tAz = lerp(-0.06, 0.18, smoothstep(9.8, 14.0, simTime));
+      tEl = lerp(0.16, 0.135, smoothstep(9.8, 14.0, simTime));
+      tDist = lerp(41.5, 39.5, smoothstep(9.8, 14.0, simTime));
+    }
+    if (simTime >= 1.9 && simTime <= 5.6 && simTime - lastDemoHand > 0.095) {
+      lastDemoHand = simTime;
+      const u = (simTime - 1.9) / 3.7;
+      const hx = lerp(-12.5, 13.5, u);
+      const hz = zShore(hx) + Math.sin(u * Math.PI * 2.5) * 4.2 + 0.6;
+      spawnRipple(hx, hz, hz > zShore(hx) - 0.05 ? 1.0 : 0.0);
+      const py = Math.max(0.32, beachHeight(hx, hz) + 0.35);
+      for (let i = 0; i < 10; i++) {
+        spawnSpray(hx + (rand() - 0.5) * 1.1, py + rand() * 0.4, hz + (rand() - 0.5) * 1.1, (rand() - 0.5) * 2.4, 2.0 + rand() * 3.0, (rand() - 0.5) * 2.2, 0.22 + rand() * 0.24, 0.78 + rand() * 0.65);
+      }
+    }
+    if (!demoSurged && simTime >= 6.2) { demoSurged = true; triggerSurge(); }
+    if (!demoEmerald && simTime >= 10.0) { demoEmerald = true; setMood(2); }
+  }
+
+  if (surgeActive) {
+    surgeAge += dt; surgeZ += dt * 7.8;
+    if (surgeZ > -19 && surgeZ < -12) {
+      shakeAmt = Math.max(shakeAmt, 0.26);
+      for (let i = 0; i < 5; i++) {
+        const ang = rand() * Math.PI * 2;
+        spawnSpray(20.5 + Math.cos(ang) * 4.2, 1.6 + rand() * 1.8, -17.5 + Math.sin(ang) * 4.2, Math.cos(ang) * 3.5, 4.2 + rand() * 4.8, Math.sin(ang) * 3.5, 0.28 + rand() * 0.24, 0.95 + rand() * 0.7);
+      }
+    }
+    if (surgeZ > -22 && surgeZ < 14 && Math.random() < 0.90) {
+      for (let k = 0; k < 4; k++) {
+        const sx = (rand() - 0.5) * 40, sz = surgeZ + (zShore(sx) - 10.5) * 0.30 + (rand() - 0.5) * 2.2;
+        spawnSpray(sx, 2.2 + rand() * 1.2, sz, (rand() - 0.5) * 2.0, 2.6 + rand() * 3.2, 2.4 + rand() * 2.2, 0.22 + rand() * 0.22, 0.72 + rand() * 0.62);
+      }
+    }
+    if (surgeAge > 5.4) surgeAmp = Math.max(0, surgeAmp - dt * 0.95);
+    if (surgeAge > 8.6) { surgeActive = false; surgeAmp = 0; hudDirty = true; }
+  }
+
+  if (Math.random() < 0.65) {
+    const sx = (rand() - 0.5) * 38, sz = zShore(sx) - (4.0 + rand() * 10.0);
+    spawnSpray(sx, 0.9 + rand() * 0.6, sz, (rand() - 0.5) * 1.5, 1.4 + rand() * 2.0, 1.1 + rand() * 1.4, 0.14 + rand() * 0.16, 0.6 + rand() * 0.6);
+  }
+  if (Math.random() < 0.42) {
+    const a = rand() * Math.PI * 2;
+    spawnSpray(20.5 + Math.cos(a) * 4.4, 0.85, -17.5 + Math.sin(a) * 4.4, Math.cos(a) * 1.7, 2.0 + rand() * 2.6, Math.sin(a) * 1.7, 0.18 + rand() * 0.16, 0.65 + rand() * 0.5);
+  }
+
+  for (let i = 0; i < SPRAY_N; i++) {
+    if (sprayLife[i] <= 0) continue;
+    sprayLife[i] -= dt; if (sprayLife[i] <= 0) { sprayLife[i] = 0; continue; }
+    sprayVel[i * 3 + 1] -= 9.8 * dt;
+    sprayPos[i * 3] += sprayVel[i * 3] * dt;
+    sprayPos[i * 3 + 1] = Math.max(0.05, sprayPos[i * 3 + 1] + sprayVel[i * 3 + 1] * dt);
+    sprayPos[i * 3 + 2] += sprayVel[i * 3 + 2] * dt;
+  }
+  sprayGeo.attributes.position.needsUpdate = true; sprayGeo.attributes.aLife.needsUpdate = true;
+  sprayGeo.attributes.aMaxLife.needsUpdate = true; sprayGeo.attributes.aSize.needsUpdate = true;
+
+  for (let i = 0; i < MIST_N; i++) {
+    mistPos[i * 3] += (0.55 + Math.sin(simTime * 0.4 + mistSeed[i]) * 0.35) * dt;
+    mistPos[i * 3 + 1] += Math.sin(simTime * 0.7 + mistSeed[i]) * 0.14 * dt;
+    if (mistPos[i * 3] > 38) mistPos[i * 3] = -38;
+  }
+  mistGeo.attributes.position.needsUpdate = true;
+
+  for (const p of palmCrowns) {
+    const breeze = moodTarget === 1 ? 0.08 : 0.036;
+    p.crown.rotation.z = Math.sin(simTime * (moodTarget === 1 ? 2.4 : 1.25) + p.phase) * breeze;
+    p.crown.rotation.x = Math.cos(simTime * (moodTarget === 1 ? 1.8 : 0.95) + p.phase) * breeze * 0.65;
+  }
+
+  if (m.lightning > 0.1) {
+    nextFlashT -= dt;
+    if (nextFlashT <= 0) { flashVal = 0.85 + rand() * 0.30; nextFlashT = 2.6 + rand() * 3.8; }
+  }
+  flashVal = Math.max(0, flashVal - dt * 3.2);
+
+  surfGlowLight.color.copy(m.bioBright);
+  surfGlowLight.intensity = (8.0 + 7.5 * (0.7 + 0.3 * Math.sin(wavePhase * 1.18) + surgeAmp * 0.65)) * m.bioScale;
+
+  if (audioReady && actx && !muted) {
+    const roll = Math.pow(Math.max(0, Math.sin(wavePhase * 1.18)), 1.6);
+    const swash = Math.pow(Math.max(0, Math.sin(wavePhase * 1.18 - 1.35)), 1.4);
+    const sBoost = surgeAmp * 0.25;
+    surfFilter.frequency.setTargetAtTime(220 + roll * 580 + sBoost * 620, actx.currentTime, 0.12);
+    surfGain.gain.setTargetAtTime(0.22 + roll * 0.24 + sBoost * 0.35, actx.currentTime, 0.12);
+    swashFilter.frequency.setTargetAtTime(950 + swash * 2100 + sBoost * 800, actx.currentTime, 0.15);
+    swashGain.gain.setTargetAtTime(0.08 + swash * 0.18 + sBoost * 0.20, actx.currentTime, 0.15);
+  }
+
+  const prevSurf = displayedSurfM.toFixed(1), prevPct = displayedBioPct;
+  displayedSurfM = lerp(displayedSurfM, 1.55 * m.waveAmp + surgeAmp * 1.35 + Math.sin(wavePhase * 1.18) * 0.28, clamp(dt * 3.0, 0, 1));
+  let activeRip = 0; for (const r of rippleUniform) if (simTime - r.z < 3.6 && simTime >= r.z) activeRip++;
+  displayedBioPct = Math.round(clamp(54 * m.bioScale + Math.sin(wavePhase * 1.18) * 14 + surgeAmp * 18 + activeRip * 2.5, 28, 100));
+  if (displayedSurfM.toFixed(1) !== prevSurf || displayedBioPct !== prevPct) hudDirty = true;
+
+  shakeAmt = Math.max(0, shakeAmt - dt * 0.85);
+}
+
+function updateMood(dt) {
+  const m = MOODS[moodTarget], s = clamp(dt * 1.6, 0, 1);
+  curM.skyZen.lerp(m.skyZen, s); curM.skyMid.lerp(m.skyMid, s); curM.skyHor.lerp(m.skyHor, s);
+  curM.moonCol.lerp(m.moonCol, s); curM.moonHalo.lerp(m.moonHalo, s);
+  curM.fogCol.lerp(m.fogCol, s); curM.fogDen = lerp(curM.fogDen, m.fogDen, s);
+  curM.waterDeep.lerp(m.waterDeep, s); curM.waterShallow.lerp(m.waterShallow, s);
+  curM.bioCore.lerp(m.bioCore, s); curM.bioBright.lerp(m.bioBright, s); curM.bioHot.lerp(m.bioHot, s);
+  curM.bioScale = lerp(curM.bioScale, m.bioScale, s); curM.waveSpeed = lerp(curM.waveSpeed, m.waveSpeed, s);
+  curM.waveAmp = lerp(curM.waveAmp, m.waveAmp, s); curM.cloudCover = lerp(curM.cloudCover, m.cloudCover, s);
+  curM.lightning = lerp(curM.lightning, m.lightning, s); curM.exposure = lerp(curM.exposure, m.exposure, s);
+  curM.bloomStr = lerp(curM.bloomStr, m.bloomStr, s); curM.bloomThr = lerp(curM.bloomThr, m.bloomThr, s);
+  curM.moonPos.lerp(m.moonPos, s);
+
+  scene.fog.color.copy(curM.fogCol); scene.fog.density = curM.fogDen;
+  moonLight.position.copy(curM.moonPos).multiplyScalar(0.55); moonLight.color.copy(curM.moonCol);
+
+  const md = curM.moonPos.clone().normalize();
+  skyUniforms.uMoonDir.value.copy(md); skyUniforms.uCloud.value = curM.cloudCover;
+  skyUniforms.uFlash.value = flashVal; skyUniforms.uTime.value = simTime;
+  oceanUniforms.uTime.value = simTime; oceanUniforms.uPhase.value = wavePhase;
+  oceanUniforms.uWaveAmp.value = curM.waveAmp; oceanUniforms.uBioScale.value = curM.bioScale;
+  oceanUniforms.uSurgeZ.value = surgeZ; oceanUniforms.uSurgeAmp.value = surgeAmp; oceanUniforms.uSurgeAge.value = surgeAge;
+  oceanUniforms.uMoonDir.value.copy(md); oceanUniforms.uFogDen.value = curM.fogDen; oceanUniforms.uFlash.value = flashVal;
+  beachUniforms.uTime.value = simTime; beachUniforms.uPhase.value = wavePhase;
+  beachUniforms.uWaveAmp.value = curM.waveAmp; beachUniforms.uBioScale.value = curM.bioScale;
+  beachUniforms.uSurgeZ.value = surgeZ; beachUniforms.uSurgeAmp.value = surgeAmp;
+  beachUniforms.uMoonDir.value.copy(md); beachUniforms.uFogDen.value = curM.fogDen; beachUniforms.uFlash.value = flashVal;
+  rockUniforms.uBioInt.value = curM.bioScale * (0.85 + surgeAmp * 0.45);
+  rockUniforms.uTime.value = simTime; rockUniforms.uFlash.value = flashVal; rockUniforms.uMoonDir.value.copy(md);
+  renderer.toneMappingExposure = curM.exposure; bloom.strength = curM.bloomStr; bloom.threshold = curM.bloomThr;
+}
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  renderer.setSize(w, h); composer.setSize(w, h); bloom.resolution.set(w, h);
+  sprayUniforms.uDpr.value = Math.min(devicePixelRatio, 2); resizeHUD();
+}
+addEventListener('resize', onResize); onResize(); updateMood(10);
+
+wavePhase = 1.45;
+if (!DEMO) spawnRipple(-1.8, zShore(-1.8) - 1.2, 0.0);
+
+let lastNow = performance.now();
+function renderFrame(now) {
+  requestAnimationFrame(renderFrame);
+  const dt = Math.min(0.05, (now - lastNow) / 1000); lastNow = now; realTime += dt;
+  updateSimulation(dt); updateMood(dt);
+
+  az = lerp(az, tAz, clamp(dt * 4.2, 0, 1)); el = lerp(el, tEl, clamp(dt * 4.2, 0, 1));
+  dist = lerp(dist, fitAspectDist(tDist), clamp(dt * 4.2, 0, 1));
+  curCamTarget.set(camTarget.x + Math.sin(realTime * 23.0) * shakeAmt * 0.22, camTarget.y + Math.cos(realTime * 29.0) * shakeAmt * 0.16, camTarget.z);
+  const cx = curCamTarget.x + Math.sin(az) * Math.cos(el) * dist;
+  const cz = curCamTarget.z + Math.cos(az) * Math.cos(el) * dist;
+  const minGround = Math.max(2.2, beachHeight(cx, cz) + 1.55);
+  camera.position.set(cx, Math.max(minGround, curCamTarget.y + Math.sin(el) * dist), cz);
+  camera.lookAt(curCamTarget);
+
+  const targetHint = DEMO ? (realTime < 2.8 ? 0.90 : 0.0) : (realTime < 7.5 ? 1.0 : 0.0);
+  const prevHint = hintAlpha; hintAlpha = lerp(hintAlpha, targetHint, clamp(dt * 1.4, 0, 1));
+  if (hudDirty || Math.abs(hintAlpha - prevHint) > 0.008) drawHUD();
+
+  composer.render();
+  renderer.autoClear = false; renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!window.__ready) window.__ready = true;
+}
+requestAnimationFrame(renderFrame);
+</script>
+</body>
+</html>

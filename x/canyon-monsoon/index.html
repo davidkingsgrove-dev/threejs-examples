@@ -1,0 +1,1154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>Flash Flood</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#160b14;touch-action:none;user-select:none;-webkit-user-select:none}
+  canvas{display:block;width:100%;height:100%;cursor:grab}
+  canvas:active{cursor:grabbing}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const seedStr = params.get('seed');
+let rng = (seedStr ? Math.imul([...seedStr].reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 2166136261), 16777619) : 0x9b4f21d7) >>> 0;
+const rand = () => { rng = (rng + 0x6D2B79F5) >>> 0; let t = Math.imul(rng ^ (rng >>> 15), 1 | rng); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// --- fast deterministic 2D noise for watertight sculpted canyon geometry ---
+function h2(x, y) { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123; return s - Math.floor(s); }
+function n2(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+  return lerp(lerp(h2(ix, iy), h2(ix + 1, iy), ux), lerp(h2(ix, iy + 1), h2(ix + 1, iy + 1), ux), uy);
+}
+function fbm2(x, y, oct = 4) {
+  let v = 0, a = 0.5, f = 1;
+  for (let i = 0; i < oct; i++) { v += a * n2(x * f, y * f); f *= 2.07; a *= 0.5; }
+  return v;
+}
+
+// --- renderer & scene ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(54, innerWidth / innerHeight, 0.25, 190);
+camera.rotation.order = 'YXZ';
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.58, 0.88);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// --- Upper Antelope Canyon Cathedral Hall S-Curve (open sightline past 5 sunbeams!) ---
+const Z_MIN = -88, Z_MAX = 38;
+const BEAM_ZS = [5.5, -3.5, -13.0, -23.5, -34.5, -45.5];
+const BEAM_OFF = [-0.55, 0.65, -0.4, 0.45, -0.35, 0.3];
+const BEAM_RAD = [1.55, 1.95, 1.75, 2.15, 1.85, 2.05];
+
+function canyonX(z) {
+  // graceful open S-curve: layered overlapping sandstone fins WITHOUT blocking the sunbeam vista
+  return 1.95 * Math.sin(z * 0.068 + 0.35) + 0.78 * Math.sin(z * 0.138 + 1.2);
+}
+function canyonDX(z) { return (canyonX(z + 0.08) - canyonX(z - 0.08)) / 0.16; }
+function canyonCurv(z) { return (canyonDX(z + 0.4) - canyonDX(z - 0.4)) / 0.8; }
+function canyonHeight(z) {
+  return 22.8 + 1.6 * Math.sin(z * 0.085 + 0.4) + 0.85 * Math.cos(z * 0.17 - 0.5);
+}
+function floorHalfW(z) {
+  // spacious cathedral chambers narrowing dramatically between sculpted pinch fins
+  return 5.15 + 1.05 * Math.sin(z * 0.105 + 0.65) + 0.45 * Math.cos(z * 0.21 - 0.3);
+}
+function beamSkylight(z) {
+  let w = 0;
+  for (let i = 0; i < BEAM_ZS.length; i++) {
+    const d = (z - BEAM_ZS[i]) / 4.2;
+    w += Math.exp(-d * d) * 0.68;
+  }
+  return w;
+}
+function slotLean(z, v) {
+  // gentle diagonal ribbon lean so both sides stay framed like cathedral arches
+  return Math.sin(v * Math.PI) * (0.72 * Math.sin(z * 0.09 + 0.15) + 0.34 * Math.cos(z * 0.18 + 0.8));
+}
+function sandFloorY(z, localX) {
+  const slope = (-z) * 0.011;
+  const dune = Math.sin(z * 0.12 + localX * 0.25) * 0.15 + Math.cos(z * 0.075 - localX * 0.18) * 0.12;
+  // gentle natural sand banking curving right up into the base of both walls (eliminates hard seams!)
+  const ratio = clamp(Math.abs(localX) / Math.max(2.5, floorHalfW(z) * 0.92), 0, 1.35);
+  const edgeBank = Math.pow(ratio, 2.5) * 0.72;
+  const rip = Math.sin(z * 2.8 + localX * 0.55 + Math.sin(localX * 0.9 + z * 0.3) * 0.8) * 0.018;
+  return slope + dune + edgeBank + rip;
+}
+function wallHalfW(side, z, v) {
+  const fw = floorHalfW(z) * (0.95 + 0.12 * Math.sin(z * 0.13 + side * 1.4));
+  const tw = 1.15 + 0.38 * Math.sin(z * 0.12 - 0.5) + beamSkylight(z) + 0.16 * Math.cos(z * 0.25 + side);
+  const aFrame = lerp(fw, tw, Math.pow(v, 0.80));
+  // dampen high-frequency wall displacement near floor waterline for silky smooth flood shorelines!
+  const waterMask = smoothstep(0.08, 0.28, v);
+  const fin = Math.sin(z * 0.185 + side * 1.7 + v * 2.15) * 0.68 * Math.sin(v * Math.PI) * (0.25 + 0.75 * waterMask);
+  const alcove = Math.sin(Math.pow(v, 0.55) * Math.PI) * (1.25 + 0.58 * Math.sin(z * 0.125 - side * 1.15));
+  const flowRib = (fbm2(z * 0.14 + v * 0.75 + side * 3.7, v * 2.3 + z * 0.025, 4) - 0.48) * 2.15 * Math.sin(v * Math.PI * 0.92 + 0.12) * waterMask;
+  const flute = Math.sin(z * 0.58 + v * 4.2 + fbm2(z * 0.22, v * 1.8, 2) * 2.6) * 0.16 * smoothstep(0.14, 0.38, v) * (1.0 - smoothstep(0.75, 0.98, v));
+  // smooth outward talus flare at very bottom embeds cleanly beneath sand dunes
+  const baseFlare = Math.pow(Math.max(0, 1.0 - v / 0.14), 2.2) * 1.25;
+  const rimLip = smoothstep(0.92, 1.0, v) * (1.65 + 0.45 * Math.sin(z * 0.33 + side));
+  const raw = aFrame + alcove + fin + flowRib + flute + baseFlare + rimLip;
+  const minW = lerp(2.85, 0.72 + beamSkylight(z) * 0.65, Math.pow(v, 0.88));
+  return Math.max(minW, raw);
+}
+function wallPos(side, z, v, out = new THREE.Vector3()) {
+  const h = canyonHeight(z);
+  const baseSlope = (-z) * 0.011;
+  const x = canyonX(z) + slotLean(z, v) + side * wallHalfW(side, z, v);
+  const y = v <= 0.94
+    ? baseSlope - 1.55 + v * (h + 1.55) / 0.94
+    : baseSlope + h + (v - 0.94) / 0.06 * 0.42;
+  return out.set(x, y, z);
+}
+
+// --- 3 refined National Geographic Upper Antelope Canyon moods ---
+const MOODS = [
+  {
+    name: 'NOON', angleText: '78°',
+    skyZen: new THREE.Color('#0c4ca4'), skyHor: new THREE.Color('#6db8f4'),
+    fogCol: new THREE.Color('#6c3832'), fogDen: 0.0155,
+    rockCream: new THREE.Color('#f4d2a8'), rockOchre: new THREE.Color('#de945a'),
+    rockSienna: new THREE.Color('#ac5c3c'), rockRose: new THREE.Color('#844252'),
+    rockDark: new THREE.Color('#342038'), bounceTint: new THREE.Color('#f08c44'),
+    shadowTint: new THREE.Color('#3e285a'), skyRimTint: new THREE.Color('#82c4fc'),
+    beamCol: new THREE.Color('#ffebc0'), beamTiltX: 1.65, beamTiltZ: -0.95, beamGain: 1.05,
+    sandLight: new THREE.Color('#e2aa72'), sandDark: new THREE.Color('#7c4632'),
+    waterDeep: new THREE.Color('#096270'), waterShallow: new THREE.Color('#28b0b2'),
+    waterSilt: new THREE.Color('#cc9e6a'), foamCol: new THREE.Color('#faf6ee'),
+    exposure: 1.12, bloomStr: 0.22, bloomThr: 0.90, rain: 0.0, lightningGain: 0.0,
+    hudInk: '#fff8ef', hudSub: 'rgba(255,228,198,0.92)', hudScrim: 'rgba(24,10,18,0.56)',
+    chipBg: 'rgba(24,10,18,0.62)', chipBr: 'rgba(255,208,168,0.34)', activeBg: 'rgba(222,124,48,0.95)', activeInk: '#fffaf4',
+    accent: '#f6aa52', floodAccent: '#2ed4c8'
+  },
+  {
+    name: 'GOLDEN', angleText: '34°',
+    skyZen: new THREE.Color('#24245a'), skyHor: new THREE.Color('#f4a672'),
+    fogCol: new THREE.Color('#6a2a32'), fogDen: 0.0175,
+    rockCream: new THREE.Color('#ffd0a2'), rockOchre: new THREE.Color('#e47e42'),
+    rockSienna: new THREE.Color('#a44036'), rockRose: new THREE.Color('#7e2e52'),
+    rockDark: new THREE.Color('#2c1838'), bounceTint: new THREE.Color('#ff7a3e'),
+    shadowTint: new THREE.Color('#3a1e58'), skyRimTint: new THREE.Color('#ffb094'),
+    beamCol: new THREE.Color('#ffd296'), beamTiltX: 3.15, beamTiltZ: -1.85, beamGain: 1.12,
+    sandLight: new THREE.Color('#e08e58'), sandDark: new THREE.Color('#662e30'),
+    waterDeep: new THREE.Color('#095868'), waterShallow: new THREE.Color('#229ca2'),
+    waterSilt: new THREE.Color('#da9662'), foamCol: new THREE.Color('#fff0de'),
+    exposure: 1.15, bloomStr: 0.24, bloomThr: 0.88, rain: 0.0, lightningGain: 0.0,
+    hudInk: '#fff6ec', hudSub: 'rgba(255,216,192,0.92)', hudScrim: 'rgba(22,8,20,0.58)',
+    chipBg: 'rgba(22,10,22,0.66)', chipBr: 'rgba(255,190,156,0.36)', activeBg: 'rgba(222,84,48,0.95)', activeInk: '#fffaf4',
+    accent: '#ff8a4c', floodAccent: '#34d2c6'
+  },
+  {
+    name: 'MONSOON', angleText: 'OVERCAST',
+    skyZen: new THREE.Color('#182c46'), skyHor: new THREE.Color('#56809c'),
+    fogCol: new THREE.Color('#2c324a'), fogDen: 0.0205,
+    rockCream: new THREE.Color('#d2ab8c'), rockOchre: new THREE.Color('#a66c50'),
+    rockSienna: new THREE.Color('#743e3c'), rockRose: new THREE.Color('#522e46'),
+    rockDark: new THREE.Color('#221c34'), bounceTint: new THREE.Color('#84b2d2'),
+    shadowTint: new THREE.Color('#2e385c'), skyRimTint: new THREE.Color('#90ccf0'),
+    beamCol: new THREE.Color('#a8d8f4'), beamTiltX: 0.85, beamTiltZ: -0.5, beamGain: 0.42,
+    sandLight: new THREE.Color('#9e7056'), sandDark: new THREE.Color('#422c2e'),
+    waterDeep: new THREE.Color('#0b5664'), waterShallow: new THREE.Color('#24a0a8'),
+    waterSilt: new THREE.Color('#869894'), foamCol: new THREE.Color('#e6f4f8'),
+    exposure: 1.24, bloomStr: 0.18, bloomThr: 0.92, rain: 1.0, lightningGain: 1.0,
+    hudInk: '#edf7ff', hudSub: 'rgba(196,226,246,0.92)', hudScrim: 'rgba(10,14,28,0.58)',
+    chipBg: 'rgba(10,16,30,0.68)', chipBr: 'rgba(148,208,242,0.34)', activeBg: 'rgba(54,154,204,0.94)', activeInk: '#f4fbff',
+    accent: '#78c8f4', floodAccent: '#36ded0'
+  }
+];
+let moodTarget = 0;
+const curM = {};
+for (const k of Object.keys(MOODS[0])) {
+  const v = MOODS[0][k];
+  curM[k] = v instanceof THREE.Color ? v.clone() : v;
+}
+scene.fog = new THREE.FogExp2(curM.fogCol.getHex(), curM.fogDen);
+
+const beamXZUniform = BEAM_ZS.map((z, i) => new THREE.Vector4(canyonX(z) + BEAM_OFF[i], z, BEAM_RAD[i], 1.0));
+
+// --- dynamic simulation state ---
+let simTime = 0, realTime = 0;
+let floodOn = false, surgeZ = -68, wetMaxZ = -68, floodDepthScale = 0.0, flowRate = 0.0;
+let lightningVal = 0.0, nextLightning = 3.2, shakeAmt = 0.0;
+
+// --- sky dome visible through narrow winding canyon slit ---
+const skyUniforms = {
+  uZen: { value: curM.skyZen }, uHor: { value: curM.skyHor },
+  uLightning: { value: 0 }, uTime: { value: 0 }, uRain: { value: 0 }
+};
+scene.add(new THREE.Mesh(
+  new THREE.SphereGeometry(155, 32, 20),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyUniforms,
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform vec3 uZen, uHor; uniform float uLightning, uTime, uRain; varying vec3 vDir;
+      float h21(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+      float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
+      void main(){
+        vec3 d = normalize(vDir); float y = clamp(d.y, 0.0, 1.0);
+        vec3 col = mix(uHor, uZen, pow(y, 0.65));
+        float cl = n2(d.xz / (y + 0.35) * 3.0 + vec2(uTime * 0.03, 0.0));
+        col += vec3(0.08, 0.12, 0.18) * smoothstep(0.42, 0.85, cl) * (0.28 + 0.9 * uRain);
+        col += vec3(0.65, 0.84, 1.0) * uLightning * 1.15;
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+));
+
+const GLSL_NOISE = `
+  float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+  float n2(vec2 p){
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+  }
+  float fbm2(vec2 p){
+    float v = 0.0, a = 0.5;
+    for(int i = 0; i < 4; i++){ v += a * n2(p); p = p * 2.07 + vec2(1.7, 3.1); a *= 0.5; }
+    return v;
+  }
+`;
+
+// --- sculpted Navajo sandstone walls (subtle natural strata + deep sculpted violet/apricot bounce!) ---
+function buildWallGeo(side, segZ = 156, segV = 56) {
+  const verts = [], uvs = [], sides = [], indices = [];
+  const p = new THREE.Vector3(), pz = new THREE.Vector3(), pv = new THREE.Vector3();
+  const dz = 0.14, dv = 0.012;
+  for (let iz = 0; iz <= segZ; iz++) {
+    const z = lerp(Z_MIN, Z_MAX, iz / segZ);
+    for (let iv = 0; iv <= segV; iv++) {
+      const v = iv / segV;
+      wallPos(side, z, v, p);
+      wallPos(side, z + dz, v, pz);
+      wallPos(side, z, Math.min(1.0, v + dv), pv);
+      const n = new THREE.Vector3().crossVectors(pz.sub(p), pv.sub(p));
+      if (n.x * (-side) < 0) n.negate();
+      n.normalize();
+      verts.push(p.x, p.y, p.z); uvs.push(z, v);
+      sides.push(side, n.x, n.y, n.z);
+    }
+  }
+  const stride = segV + 1;
+  for (let iz = 0; iz < segZ; iz++) {
+    for (let iv = 0; iv < segV; iv++) {
+      const a = iz * stride + iv, b = a + 1, c = a + stride, d = c + 1;
+      if (side < 0) indices.push(a, c, b, b, c, d);
+      else indices.push(a, b, c, b, d, c);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  const nArr = new Float32Array(verts.length), sArr = new Float32Array(verts.length / 3);
+  for (let i = 0; i < sArr.length; i++) {
+    sArr[i] = sides[i * 4];
+    nArr[i * 3] = sides[i * 4 + 1]; nArr[i * 3 + 1] = sides[i * 4 + 2]; nArr[i * 3 + 2] = sides[i * 4 + 3];
+  }
+  g.setAttribute('normal', new THREE.BufferAttribute(nArr, 3));
+  g.setAttribute('aSide', new THREE.BufferAttribute(sArr, 1));
+  g.setIndex(indices);
+  return g;
+}
+
+const wallUniforms = {
+  uTime: { value: 0 },
+  uFogCol: { value: curM.fogCol }, uFogDen: { value: curM.fogDen },
+  uRockCream: { value: curM.rockCream }, uRockOchre: { value: curM.rockOchre },
+  uRockSienna: { value: curM.rockSienna }, uRockRose: { value: curM.rockRose },
+  uRockDark: { value: curM.rockDark }, uBounceTint: { value: curM.bounceTint },
+  uShadowTint: { value: curM.shadowTint }, uSkyRimTint: { value: curM.skyRimTint },
+  uBeamCol: { value: curM.beamCol }, uBeamGain: { value: curM.beamGain },
+  uBeamXZ: { value: beamXZUniform }, uBeamTiltX: { value: curM.beamTiltX }, uBeamTiltZ: { value: curM.beamTiltZ },
+  uSurgeZ: { value: surgeZ }, uWetMaxZ: { value: wetMaxZ }, uFloodDepth: { value: 0 },
+  uLightning: { value: 0 }, uRain: { value: 0 }
+};
+
+const wallMat = new THREE.ShaderMaterial({
+  uniforms: wallUniforms, side: THREE.DoubleSide,
+  vertexShader: `
+    attribute float aSide;
+    varying vec3 vWorld, vNormal; varying vec2 vUv; varying float vSide, vFogD;
+    void main(){
+      vUv = uv; vSide = aSide;
+      vec4 wp = modelMatrix * vec4(position, 1.0); vWorld = wp.xyz;
+      vNormal = normalize(normalMatrix * normal);
+      vec4 mv = viewMatrix * wp; vFogD = -mv.z;
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime, uFogDen, uBeamGain, uBeamTiltX, uBeamTiltZ;
+    uniform float uSurgeZ, uWetMaxZ, uFloodDepth, uLightning, uRain;
+    uniform vec3 uFogCol, uRockCream, uRockOchre, uRockSienna, uRockRose, uRockDark;
+    uniform vec3 uBounceTint, uShadowTint, uSkyRimTint, uBeamCol;
+    uniform vec4 uBeamXZ[6];
+    varying vec3 vWorld, vNormal; varying vec2 vUv; varying float vSide, vFogD;
+    ${GLSL_NOISE}
+
+    void main(){
+      vec3 N = normalize(vNormal);
+      vec3 V = normalize(cameraPosition - vWorld);
+      float z = vUv.x, v = vUv.y;
+      float slope = (-z) * 0.011;
+      float yLoc = vWorld.y - slope;
+
+      // Soft natural cross-bedded Navajo sandstone strata (sculptural tonal bands, zero harsh stripes!)
+      float warp = fbm2(vec2(z * 0.07 + vSide * 3.8, yLoc * 0.11)) * 3.2
+                 + sin(z * 0.12 + yLoc * 0.16) * 1.15;
+      float bed = yLoc * 1.25 + z * 0.08 + warp * 1.1;
+      float b1 = sin(bed * 1.9) * 0.5 + 0.5;
+      float b2 = sin(bed * 4.8 + fbm2(vec2(z * 0.28, bed * 0.65)) * 2.5) * 0.5 + 0.5;
+      float b3 = sin(bed * 11.2 + n2(vec2(z * 0.85, yLoc * 1.4)) * 2.2) * 0.5 + 0.5;
+      float fineGrain = n2(vec2(z * 14.0, yLoc * 16.0)) * 0.55 + n2(vec2(z * 32.0, yLoc * 36.0)) * 0.45;
+      float waterFlute = sin(z * 1.35 + yLoc * 0.42 + fbm2(vec2(z * 0.22, yLoc * 0.18)) * 3.6);
+
+      // crisp screen-space micro-bump for carved water flutes & fine bedding ledges
+      float relief = b1 * 0.34 + b2 * 0.26 + b3 * 0.14 + waterFlute * 0.18 + fineGrain * 0.14;
+      vec3 tX = normalize(dFdx(vWorld) + vec3(1e-5, 0.0, 0.0));
+      vec3 tY = normalize(dFdy(vWorld) + vec3(0.0, 1e-5, 0.0));
+      N = normalize(N - (tX * dFdx(relief) + tY * dFdy(relief)) * 0.82);
+
+      // restrained organic palette blend (cream-apricot -> ochre -> sienna -> rose -> muted umber seams)
+      vec3 albedo = mix(uRockSienna, uRockOchre, smoothstep(0.10, 0.90, b1 * 0.65 + b2 * 0.35));
+      albedo = mix(albedo, uRockCream, smoothstep(0.68, 0.96, b1 * 0.55 + b2 * 0.45) * 0.42);
+      albedo = mix(albedo, uRockRose, smoothstep(0.42, 0.86, n2(vec2(z * 0.15 + 3.0, bed * 0.38))) * 0.45);
+      float seam = smoothstep(0.86, 0.98, sin(bed * 3.2 + 1.1) * 0.5 + 0.5) * 0.42;
+      albedo = mix(albedo, uRockDark * 1.35, seam);
+      albedo *= (0.86 + 0.26 * fineGrain);
+
+      // delicate vertical desert varnish staining near overhangs
+      float varnish = smoothstep(0.54, 0.92, n2(vec2(z * 0.72 + vSide * 5.0, yLoc * 0.08))) * smoothstep(0.48, 0.92, v);
+      albedo *= mix(1.0, 0.64, varnish * 0.48);
+
+      // Sculptural Antelope Canyon CHIAROSCURO lighting — rich plum/violet hollows make golden sunbeams POP!
+      float skyOpen = smoothstep(0.36, 0.98, v);
+      float upFace = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+      float downFace = clamp(-N.y * 0.5 + 0.5, 0.0, 1.0);
+      // alternating shadowed concave fins vs sunlit warm convex ribbons
+      float ridgeShade = 0.5 + 0.5 * sin(z * 0.18 + vSide * 1.9 + v * 2.2);
+      float sideGlow = smoothstep(-0.25, 0.75, -N.x * (0.65 - 0.35 * uRain) + N.y * 0.58 + 0.24 * ridgeShade);
+      float alcoveAO = smoothstep(-0.5, 0.6, N.y * 0.3 + abs(N.x) * 0.8) * (0.48 + 0.52 * smoothstep(0.0, 0.32, v));
+
+      vec3 lightCol = uShadowTint * (0.58 + 0.40 * (1.0 - skyOpen) + 0.30 * (1.0 - sideGlow));
+      lightCol += uSkyRimTint * pow(skyOpen, 2.15) * (0.42 + 0.60 * upFace) * (0.88 + 0.45 * uRain);
+      // concentrated luminous bounce patches on curved belly ribs rather than uniform floodlight!
+      float midBounce = smoothstep(0.08, 0.40, v) * (1.0 - smoothstep(0.68, 0.96, v));
+      lightCol += uBounceTint * (midBounce * 1.08 + downFace * 0.32) * pow(sideGlow, 1.35) * (0.45 + 0.55 * ridgeShade);
+
+      // glowing pool bounce light & grazing sunbeam hits from every volumetric shaft
+      float beamHit = 0.0;
+      for (int i = 0; i < 6; i++) {
+        vec4 bm = uBeamXZ[i];
+        float ty = clamp(yLoc / 22.0, 0.0, 1.0);
+        vec2 bPos = bm.xy + vec2(uBeamTiltX, uBeamTiltZ) * ty;
+        float distB = length(vWorld.xz - bPos);
+        float graze = exp(-distB * distB / (bm.z * bm.z * 2.1)) * (0.35 + 0.65 * clamp(dot(N, normalize(vec3(uBeamTiltX, 20.0, uBeamTiltZ))), 0.0, 1.0));
+        float poolD = length(vWorld.xz - bm.xy);
+        float poolBounce = exp(-poolD * poolD / (bm.z * bm.z * 8.5)) * exp(-yLoc * 0.16) * (0.4 + 0.6 * downFace);
+        beamHit += (graze * 0.85 + poolBounce * 1.15) * bm.w;
+      }
+      lightCol += uBeamCol * beamHit * 0.92 * uBeamGain;
+      lightCol += vec3(0.58, 0.78, 1.05) * uLightning * (0.42 + 0.95 * skyOpen + 0.35 * upFace);
+
+      vec3 col = albedo * lightCol * alcoveAO;
+
+      // soft sculpted wet-rock darkening & glossy sheen (never crushed pure black!)
+      float wetTrail = smoothstep(uWetMaxZ + 1.4, uWetMaxZ - 2.2, z);
+      float wetActive = smoothstep(uSurgeZ + 0.6, uSurgeZ - 1.8, z);
+      float wetH = mix(1.05, 1.48 + 0.25 * sin(z * 0.25 + vSide * 2.0), wetActive) * max(wetTrail, 0.0);
+      float wetMask = (1.0 - smoothstep(wetH * 0.72, wetH + 0.22, yLoc)) * max(wetTrail, uRain * 0.32);
+      col = mix(col, col * vec3(0.62, 0.56, 0.60), wetMask * 0.78);
+      vec3 H = normalize(V + normalize(vec3(uBeamTiltX, 18.0, uBeamTiltZ)));
+      float spec = pow(max(dot(N, H), 0.0), 38.0) * wetMask * (0.75 + 0.90 * beamHit);
+      col += uBeamCol * spec * 0.55;
+      float fres = pow(1.0 - max(dot(N, V), 0.0), 3.6);
+      col += uSkyRimTint * fres * wetMask * 0.22;
+
+      // atmospheric warm-indigo depth haze separating layered canyon fins cleanly
+      float fogF = 1.0 - exp(-uFogDen * uFogDen * vFogD * vFogD);
+      vec3 depthFogCol = mix(uFogCol, uBounceTint * 0.78, 0.28 * (1.0 - uRain));
+      col = mix(col, depthFogCol, clamp(fogF * 0.92, 0.0, 0.92));
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+
+scene.add(new THREE.Mesh(buildWallGeo(-1), wallMat));
+scene.add(new THREE.Mesh(buildWallGeo(+1), wallMat));
+
+function buildEndCap(zPos, faceDir) {
+  const g = new THREE.PlaneGeometry(28, 32, 24, 16);
+  const pos = g.attributes.position, uvs = g.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const lx = pos.getX(i), ly = pos.getY(i);
+    pos.setXYZ(i, canyonX(zPos) + lx, ly + 11.5, zPos - faceDir * (lx * lx * 0.04));
+    uvs.setXY(i, zPos + lx * 0.2, clamp((ly + 14) / 28, 0, 1));
+  }
+  g.computeVertexNormals();
+  g.setAttribute('aSide', new THREE.BufferAttribute(new Float32Array(pos.count).fill(faceDir), 1));
+  return new THREE.Mesh(g, wallMat);
+}
+scene.add(buildEndCap(Z_MIN + 1.5, +1));
+scene.add(buildEndCap(Z_MAX - 1.5, -1));
+
+// --- silky wind-sculpted desert sand floor (blazing golden pools under every sunbeam!) ---
+function buildFloorGeo(segZ = 156, segX = 44) {
+  const verts = [], uvs = [], indices = [];
+  for (let iz = 0; iz <= segZ; iz++) {
+    const z = lerp(Z_MIN, Z_MAX, iz / segZ);
+    const hw = floorHalfW(z) + 4.8;
+    for (let ix = 0; ix <= segX; ix++) {
+      const lx = ((ix / segX) * 2 - 1) * hw;
+      verts.push(canyonX(z) + lx, sandFloorY(z, lx), z);
+      uvs.push(z, lx);
+    }
+  }
+  const stride = segX + 1;
+  for (let iz = 0; iz < segZ; iz++) {
+    for (let ix = 0; ix < segX; ix++) {
+      const a = iz * stride + ix, b = a + 1, c = a + stride, d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(indices); g.computeVertexNormals(); return g;
+}
+const floorUniforms = {
+  uTime: { value: 0 },
+  uFogCol: { value: curM.fogCol }, uFogDen: { value: curM.fogDen },
+  uSandLight: { value: curM.sandLight }, uSandDark: { value: curM.sandDark },
+  uShadowTint: { value: curM.shadowTint }, uBounceTint: { value: curM.bounceTint },
+  uBeamCol: { value: curM.beamCol }, uBeamGain: { value: curM.beamGain },
+  uBeamXZ: { value: beamXZUniform }, uWetMaxZ: { value: wetMaxZ },
+  uLightning: { value: 0 }, uRain: { value: 0 }
+};
+const floorMat = new THREE.ShaderMaterial({
+  uniforms: floorUniforms,
+  vertexShader: `
+    varying vec3 vWorld, vNormal; varying vec2 vUv; varying float vFogD;
+    void main(){
+      vUv = uv; vec4 wp = modelMatrix * vec4(position, 1.0); vWorld = wp.xyz;
+      vNormal = normalize(normalMatrix * normal);
+      vec4 mv = viewMatrix * wp; vFogD = -mv.z; gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime, uFogDen, uBeamGain, uWetMaxZ, uLightning, uRain;
+    uniform vec3 uFogCol, uSandLight, uSandDark, uShadowTint, uBounceTint, uBeamCol;
+    uniform vec4 uBeamXZ[6];
+    varying vec3 vWorld, vNormal; varying vec2 vUv; varying float vFogD;
+    ${GLSL_NOISE}
+    void main(){
+      float z = vUv.x, lx = vUv.y;
+      vec3 N = normalize(vNormal);
+      // silky delicate desert sand ripples (zero corrugated corduroy stripes!)
+      float drift = fbm2(vec2(lx * 0.45, z * 0.22));
+      float rip = sin(z * 5.2 + lx * 0.65 + drift * 2.6) * 0.5 + 0.5;
+      float grain = n2(vWorld.xz * 26.0) * 0.55 + n2(vWorld.xz * 58.0) * 0.45;
+      float h = rip * 0.35 + drift * 0.65;
+      N = normalize(N - vec3(dFdx(h) * 0.14, 0.0, dFdy(h) * 0.14));
+
+      vec3 col = mix(uSandDark, uSandLight, 0.42 + 0.26 * drift + 0.14 * rip + (grain - 0.5) * 0.12);
+      float edgeAO = 1.0 - smoothstep(2.2, 5.8, abs(lx)) * 0.62;
+      vec3 lightCol = uShadowTint * 0.72 + uBounceTint * (0.42 + 0.18 * drift) * edgeAO;
+
+      // blazing golden sun-pool ellipses right underneath every volumetric beam!
+      float pools = 0.0;
+      for (int i = 0; i < 6; i++) {
+        vec4 bm = uBeamXZ[i];
+        vec2 dp = vWorld.xz - bm.xy;
+        float d2 = (dp.x * dp.x) / (bm.z * bm.z * 0.95) + (dp.y * dp.y) / (bm.z * bm.z * 1.35);
+        pools += exp(-d2 * 1.75) * bm.w;
+      }
+      lightCol += uBeamCol * pools * 2.15 * uBeamGain;
+
+  // dampen faint blue raindrop ring sparkles strictly inside actual visible canyon floor (not deep under wall bases!)
+      if (uRain > 0.05 && abs(lx) < 4.5) {
+        vec2 rg = vWorld.xz * 1.3;
+        float rp = fract(uTime * 1.85 + h21(floor(rg)) * 12.0);
+        float rd = length(fract(rg) - 0.5);
+        lightCol += vec3(0.45, 0.72, 0.90) * smoothstep(0.055, 0.0, abs(rd - rp * 0.42)) * (1.0 - rp) * uRain * 0.38;
+      }
+      lightCol += vec3(0.50, 0.72, 1.0) * uLightning * 0.65;
+
+      float wet = smoothstep(uWetMaxZ + 1.0, uWetMaxZ - 1.8, z);
+      col *= mix(1.0, 0.40, wet * 0.85);
+      float spark = pow(max(grain, 0.0), 14.0) * pools * 1.1;
+      col = col * lightCol + uBeamCol * spark * 0.55;
+
+      float fogF = 1.0 - exp(-uFogDen * uFogDen * vFogD * vFogD);
+      vec3 depthFogCol = mix(uFogCol, uBounceTint * 0.78, 0.28 * (1.0 - uRain));
+      col = mix(col, depthFogCol, clamp(fogF * 0.92, 0.0, 0.92));
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+scene.add(new THREE.Mesh(buildFloorGeo(), floorMat));
+
+// --- rushing vibrant TURQUOISE-JADE desert flash flood with crisp lacy foam crests! ---
+function buildWaterGeo(segZ = 180, segX = 38) {
+  const verts = [], uvs = [], indices = [];
+  for (let iz = 0; iz <= segZ; iz++) {
+    const z = lerp(Z_MIN, Z_MAX, iz / segZ);
+    const hw = floorHalfW(z) + 4.8;
+    for (let ix = 0; ix <= segX; ix++) {
+      const u = (ix / segX) * 2 - 1;
+      verts.push(canyonX(z) + u * hw, -2.8, z);
+      uvs.push(z, u);
+    }
+  }
+  const stride = segX + 1;
+  for (let iz = 0; iz < segZ; iz++) {
+    for (let ix = 0; ix < segX; ix++) {
+      const a = iz * stride + ix, b = a + 1, c = a + stride, d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  const cArr = new Float32Array((segZ + 1) * (segX + 1));
+  const sArr = new Float32Array((segZ + 1) * (segX + 1));
+  for (let iz = 0; iz <= segZ; iz++) {
+    const z = lerp(Z_MIN, Z_MAX, iz / segZ), cv = canyonCurv(z);
+    const fRatio = floorHalfW(z) / (floorHalfW(z) + 4.8);
+    for (let ix = 0; ix <= segX; ix++) {
+      const uAbs = Math.abs((ix / segX) * 2 - 1);
+      cArr[iz * stride + ix] = cv;
+      sArr[iz * stride + ix] = uAbs / Math.max(0.3, fRatio);
+    }
+  }
+  g.setAttribute('aCurv', new THREE.BufferAttribute(cArr, 1));
+  g.setAttribute('aShore', new THREE.BufferAttribute(sArr, 1));
+  g.setIndex(indices); return g;
+}
+
+const waterUniforms = {
+  uTime: { value: 0 }, uSurgeZ: { value: surgeZ }, uFloodDepth: { value: 0 },
+  uFogCol: { value: curM.fogCol }, uFogDen: { value: curM.fogDen },
+  uWaterDeep: { value: curM.waterDeep }, uWaterShallow: { value: curM.waterShallow },
+  uWaterSilt: { value: curM.waterSilt }, uFoamCol: { value: curM.foamCol },
+  uBounceTint: { value: curM.bounceTint }, uRockOchre: { value: curM.rockOchre },
+  uSkyHor: { value: curM.skyHor }, uBeamCol: { value: curM.beamCol }, uBeamGain: { value: curM.beamGain },
+  uBeamXZ: { value: beamXZUniform }, uLightning: { value: 0 }, uRain: { value: 0 }
+};
+
+const waterMat = new THREE.ShaderMaterial({
+  uniforms: waterUniforms, transparent: true, depthWrite: true,
+  vertexShader: `
+    attribute float aCurv, aShore;
+    uniform float uTime, uSurgeZ, uFloodDepth;
+    varying vec3 vWorld; varying vec2 vUv; varying float vCrest, vDepth, vFogD, vShore;
+    float wWave(float z, float u, float t){
+      return sin(z * 1.15 - t * 6.8 + u * 1.9) * 0.12
+           + sin(z * 2.55 - t * 9.8 - u * 3.4) * 0.06
+           + cos(z * 0.55 - t * 3.8 + u * 2.6) * 0.08;
+    }
+    void main(){
+      vUv = uv; vShore = aShore;
+      float z = uv.x, u = uv.y, slope = (-z) * 0.011;
+      float dz = uSurgeZ - z;
+      float front = smoothstep(-0.8, 1.6, dz);
+      // curling frothy hydraulic bore roller right at the surging front!
+      float crest = exp(-pow((dz - 1.15) / 1.85, 2.0)) * smoothstep(-1.0, 0.25, dz);
+      float bank = clamp(aCurv * u * 3.4, -0.22, 0.36);
+      float chop = wWave(z, u, uTime);
+      float depth = (front * (1.02 + 0.16 * sin(z * 0.24 - uTime * 2.8)) + crest * 0.92 + chop * front + bank * front) * uFloodDepth;
+      vec3 p = position;
+      p.y = mix(slope - 2.0, slope + depth - 0.08, smoothstep(0.0, 0.06, front * uFloodDepth));
+      vCrest = crest * uFloodDepth; vDepth = depth;
+      vec4 wp = modelMatrix * vec4(p, 1.0); vWorld = wp.xyz;
+      vec4 mv = viewMatrix * wp; vFogD = -mv.z; gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime, uSurgeZ, uFloodDepth, uFogDen, uBeamGain, uLightning, uRain;
+    uniform vec3 uFogCol, uWaterDeep, uWaterShallow, uWaterSilt, uFoamCol;
+    uniform vec3 uBounceTint, uRockOchre, uSkyHor, uBeamCol;
+    uniform vec4 uBeamXZ[6];
+    varying vec3 vWorld; varying vec2 vUv; varying float vCrest, vDepth, vFogD, vShore;
+    ${GLSL_NOISE}
+    void main(){
+      float z = vUv.x, u = vUv.y, dz = uSurgeZ - z;
+      if (dz < -0.55 || uFloodDepth < 0.02) discard;
+
+      // high-energy turbulent rapid flow streaming toward +z (viewer)
+      vec2 flowA = vec2(u * 4.2, z * 0.65 - uTime * 4.2);
+      vec2 flowB = vec2(u * 7.8 + 1.7, z * 1.25 - uTime * 6.2);
+      float turbA = fbm2(flowA);
+      float turbB = fbm2(flowB + vec2(turbA * 0.85, 0.0));
+      float h = turbA * 0.56 + turbB * 0.44;
+
+      float wx = dFdx(h), wy = dFdy(h);
+      vec3 N = normalize(vec3(-wx * 2.5 + sin(u * 11.0 + z * 2.8 - uTime * 8.5) * 0.10, 1.0, -wy * 2.5 + cos(z * 3.8 - uTime * 11.5) * 0.16));
+      vec3 V = normalize(cameraPosition - vWorld);
+
+      // vibrant milky desert TURQUOISE-JADE water with restrained warm silt ribbons (NOT brown gravy!)
+      float siltMix = smoothstep(0.60, 0.92, turbA) * (0.28 + 0.30 * vCrest);
+      vec3 baseCol = mix(uWaterDeep, uWaterShallow, smoothstep(0.16, 0.78, h));
+      baseCol = mix(baseCol, uWaterSilt, siltMix * 0.32);
+
+      // crisp localized Fresnel canyon & sky-slit reflections on wave faces
+      vec3 R = reflect(-V, N);
+      float slitRefl = smoothstep(0.58, 0.96, 1.0 - abs(R.x) * 1.25) * smoothstep(0.14, 0.72, R.y);
+      vec3 reflCol = mix(uRockOchre * 0.92, uBounceTint * 1.15, smoothstep(0.18, 0.68, R.y));
+      reflCol = mix(reflCol, mix(uSkyHor, uBeamCol, 0.4) * 1.38, slitRefl * 0.92);
+      reflCol += vec3(0.55, 0.78, 1.0) * uLightning * slitRefl * 1.25;
+
+      float fres = 0.06 + 0.72 * pow(1.0 - max(dot(N, V), 0.0), 3.6);
+      vec3 col = mix(baseCol, reflCol, clamp(fres * 0.46, 0.0, 0.50));
+
+      // glowing refracted turquoise-amber sunbeam caustics inside water!
+      float beams = 0.0;
+      for (int i = 0; i < 6; i++) {
+        vec4 bm = uBeamXZ[i]; vec2 dp = vWorld.xz - bm.xy;
+        beams += exp(-dot(dp, dp) / (bm.z * bm.z * 1.65)) * bm.w;
+      }
+      col += mix(uWaterShallow * 1.4, uBeamCol, 0.55) * beams * (0.45 + 0.85 * turbB) * 0.78 * uBeamGain;
+
+      // crisp lacy whitewater foam hugging the EXACT curved sandstone wall base via vShore!
+      float edgeFoam = smoothstep(0.76, 1.02, vShore + (turbB - 0.45) * 0.26);
+      float streakFoam = smoothstep(0.62, 0.86, turbB * 0.78 + turbA * 0.42) * smoothstep(0.18, 0.85, sin(u * 6.2 + z * 0.95 - uTime * 5.0) * 0.5 + 0.5);
+      float crestFoam = smoothstep(0.08, 0.50, vCrest + (turbA - 0.34) * 0.64);
+      float foam = clamp(crestFoam * 1.25 + edgeFoam * 0.92 + streakFoam * 0.58, 0.0, 1.0);
+      vec3 foamLit = uFoamCol * (0.80 + 0.34 * clamp(beams, 0.0, 1.2) + 0.18 * uLightning);
+      col = mix(col, foamLit, foam * 0.90);
+
+      vec3 sunH = normalize(V + normalize(vec3(0.22, 1.0, -0.15)));
+      col += uBeamCol * pow(max(dot(N, sunH), 0.0), 56.0) * (0.55 + 1.45 * beams) * 1.15;
+
+      float alpha = smoothstep(-0.5, 0.35, dz) * smoothstep(0.0, 0.12, uFloodDepth) * (0.94 + 0.06 * foam);
+      float fogF = 1.0 - exp(-uFogDen * uFogDen * vFogD * vFogD);
+      vec3 depthFogCol = mix(uFogCol, uBounceTint * 0.78, 0.28 * (1.0 - uRain));
+      col = mix(col, depthFogCol, clamp(fogF * 0.92, 0.0, 0.92));
+      gl_FragColor = vec4(col, alpha);
+    }
+  `
+});
+const waterMesh = new THREE.Mesh(buildWaterGeo(), waterMat);
+waterMesh.renderOrder = 2; scene.add(waterMesh);
+
+// --- 6 DRAMATIC 3-layer volumetric God-ray sunbeams piercing straight down into view! ---
+const beamMats = [];
+const beamGroup = new THREE.Group();
+const beamGeoHalo = new THREE.CylinderGeometry(0.55, 1.32, 1.0, 26, 1, true);
+const beamGeoMid = new THREE.CylinderGeometry(0.32, 0.86, 1.0, 22, 1, true);
+const beamGeoCore = new THREE.CylinderGeometry(0.14, 0.42, 1.0, 18, 1, true);
+
+for (let i = 0; i < BEAM_ZS.length; i++) {
+  const bz = BEAM_ZS[i], bx = canyonX(bz) + BEAM_OFF[i], br = BEAM_RAD[i];
+  const makeBeamMat = (baseInt, power, seedOff) => new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 }, uCol: { value: curM.beamCol },
+      uGain: { value: curM.beamGain * baseInt }, uPow: { value: power }, uSeed: { value: i * 1.9 + seedOff }
+    },
+    vertexShader: `
+      varying vec2 vUv; varying vec3 vNormal, vViewDir;
+      void main(){
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        // exact inverse-transpose view-space normal prevents non-uniform Y scale from collapsing beams!
+        vNormal = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime, uGain, uPow, uSeed; uniform vec3 uCol;
+      varying vec2 vUv; varying vec3 vNormal, vViewDir;
+      ${GLSL_NOISE}
+      void main(){
+        float edge = pow(max(abs(dot(normalize(vNormal), normalize(vViewDir))), 0.0), uPow);
+        float topFade = smoothstep(1.0, 0.80, vUv.y);
+        float botFade = smoothstep(0.0, 0.14, vUv.y);
+        float rays = 0.60 + 0.40 * sin(vUv.x * 37.699 + uSeed * 5.0 + sin(uTime * 0.22 + uSeed) * 1.1);
+        float dust = 0.70 + 0.30 * fbm2(vec2(vUv.x * 8.0 + uSeed, vUv.y * 2.2 - uTime * 0.10));
+        float a = edge * topFade * botFade * rays * dust * uGain;
+        gl_FragColor = vec4(uCol * a, a);
+      }
+    `
+  });
+  const mHalo = makeBeamMat(0.11, 1.75, 0.3);
+  const mMid = makeBeamMat(0.22, 2.35, 1.1);
+  const mCore = makeBeamMat(0.32, 3.20, 2.2);
+  const gPivot = new THREE.Group();
+  const hMesh = new THREE.Mesh(beamGeoHalo, mHalo); hMesh.renderOrder = 4;
+  const midMesh = new THREE.Mesh(beamGeoMid, mMid); midMesh.renderOrder = 5;
+  const cMesh = new THREE.Mesh(beamGeoCore, mCore); cMesh.renderOrder = 6;
+  gPivot.add(hMesh, midMesh, cMesh);
+  gPivot.userData = { bx, bz, br, floorY: sandFloorY(bz, BEAM_OFF[i]), mHalo, mMid, mCore };
+  beamGroup.add(gPivot); beamMats.push(gPivot);
+}
+scene.add(beamGroup);
+
+function updateBeams() {
+  const lenBase = 26.0, up = new THREE.Vector3(0, 1, 0), tmpDir = new THREE.Vector3(), tmpMid = new THREE.Vector3();
+  for (let i = 0; i < beamMats.length; i++) {
+    const p = beamMats[i], d = p.userData;
+    const tx = d.bx + curM.beamTiltX, tz = d.bz + curM.beamTiltZ, ty = d.floorY + lenBase;
+    tmpDir.set(tx - d.bx, ty - d.floorY, tz - d.bz);
+    const len = tmpDir.length(); tmpDir.normalize();
+    tmpMid.set((d.bx + tx) * 0.5, (d.floorY + ty) * 0.5, (d.bz + tz) * 0.5);
+    p.position.copy(tmpMid); p.quaternion.setFromUnitVectors(up, tmpDir); p.scale.set(d.br, len, d.br);
+    const pulse = 0.94 + 0.06 * Math.sin(simTime * 0.72 + i * 1.9);
+    const lBoost = 1.0 + lightningVal * 0.65;
+    d.mHalo.uniforms.uTime.value = simTime; d.mHalo.uniforms.uGain.value = curM.beamGain * 0.11 * pulse * lBoost;
+    d.mMid.uniforms.uTime.value = simTime; d.mMid.uniforms.uGain.value = curM.beamGain * 0.22 * pulse * lBoost;
+    d.mCore.uniforms.uTime.value = simTime; d.mCore.uniforms.uGain.value = curM.beamGain * 0.32 * pulse * lBoost;
+  }
+}
+
+// --- 720 luminous drifting golden dust & sunlit pollen motes sparking inside the shafts! ---
+const DUST_N = 720;
+const dustPos = new Float32Array(DUST_N * 3), dustPhase = new Float32Array(DUST_N), dustSize = new Float32Array(DUST_N);
+const dustBase = [];
+for (let i = 0; i < DUST_N; i++) {
+  let bx, by, bz;
+  if (i < 540) {
+    const bi = i % BEAM_ZS.length;
+    const a = rand() * Math.PI * 2, r = Math.sqrt(rand()) * (BEAM_RAD[bi] * 1.38);
+    by = 0.5 + rand() * 21.0;
+    bx = canyonX(BEAM_ZS[bi]) + BEAM_OFF[bi] + Math.cos(a) * r + (by / 22.0) * 1.55;
+    bz = BEAM_ZS[bi] + Math.sin(a) * r - (by / 22.0) * 0.95;
+    dustSize[i] = 0.16 + rand() * 0.28;
+  } else {
+    bz = lerp(-56, 22, rand()); bx = canyonX(bz) + (rand() - 0.5) * 7.8; by = 0.6 + rand() * 20.0;
+    dustSize[i] = 0.12 + rand() * 0.20;
+  }
+  dustPos[i * 3] = bx; dustPos[i * 3 + 1] = by; dustPos[i * 3 + 2] = bz;
+  dustPhase[i] = rand() * Math.PI * 2;
+  dustBase.push({ x: bx, y: by, z: bz, vy: 0.14 + rand() * 0.24, drift: 0.28 + rand() * 0.42 });
+}
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+dustGeo.setAttribute('aSize', new THREE.BufferAttribute(dustSize, 1));
+dustGeo.setAttribute('aPhase', new THREE.BufferAttribute(dustPhase, 1));
+const dustUniforms = {
+  uTime: { value: 0 }, uCol: { value: curM.beamCol }, uGain: { value: curM.beamGain },
+  uBeamXZ: { value: beamXZUniform }, uBeamTiltX: { value: curM.beamTiltX }, uBeamTiltZ: { value: curM.beamTiltZ },
+  uPR: { value: renderer.getPixelRatio() }
+};
+const dustPts = new THREE.Points(dustGeo, new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: dustUniforms,
+  vertexShader: `
+    attribute float aSize, aPhase; uniform float uTime, uBeamTiltX, uBeamTiltZ, uPR; uniform vec4 uBeamXZ[6];
+    varying float vGlow;
+    void main(){
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      float inBeam = 0.14;
+      for (int i = 0; i < 6; i++) {
+        vec4 bm = uBeamXZ[i]; vec2 bp = bm.xy + vec2(uBeamTiltX, uBeamTiltZ) * clamp(position.y / 22.0, 0.0, 1.0);
+        float d = length(position.xz - bp);
+        inBeam = max(inBeam, exp(-d * d / (bm.z * bm.z * 1.45)));
+      }
+      vGlow = inBeam * (0.65 + 0.35 * sin(uTime * 1.9 + aPhase * 5.0));
+      gl_PointSize = clamp(aSize * 245.0 * uPR / max(1.5, -mv.z), 2.2, 15.0);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uCol; uniform float uGain; varying float vGlow;
+    void main(){
+      float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard;
+      float a = pow(1.0 - d, 2.0) * vGlow * (0.55 + 0.72 * uGain);
+      gl_FragColor = vec4(uCol * a * 1.65, a);
+    }
+  `
+}));
+dustPts.renderOrder = 7; scene.add(dustPts);
+
+// --- soft radial feathered CanvasTexture for dynamic crest spray mist ---
+function makeMistTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  g.addColorStop(0.0, 'rgba(255,252,246,0.94)');
+  g.addColorStop(0.38, 'rgba(218,244,244,0.52)');
+  g.addColorStop(1.0, 'rgba(180,228,232,0.0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const MIST_N = 110;
+const mistPos = new Float32Array(MIST_N * 3), mistSeeds = [];
+for (let i = 0; i < MIST_N; i++) {
+  mistSeeds.push({ offX: (rand() - 0.5) * 2.0, offZ: (rand() - 0.5) * 4.2, phase: rand() * Math.PI * 2, spd: 1.0 + rand() * 1.4, h: 0.4 + rand() * 2.5 });
+}
+const mistGeo = new THREE.BufferGeometry();
+mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
+const mistMat = new THREE.PointsMaterial({ map: makeMistTex(), color: '#eef7f4', size: 1.85, transparent: true, opacity: 0.34, depthWrite: false, sizeAttenuation: true });
+const mistPts = new THREE.Points(mistGeo, mistMat);
+mistPts.renderOrder = 8; mistPts.visible = false; scene.add(mistPts);
+
+// --- soft tapered gradient monsoon rain streaks (no harsh uniform wire needles!) ---
+const RAIN_N = 460;
+const rainPos = new Float32Array(RAIN_N * 6), rainCol = new Float32Array(RAIN_N * 6), rainData = [];
+for (let i = 0; i < RAIN_N; i++) {
+  const z = lerp(-62, 26, rand());
+  rainData.push({ x: canyonX(z) + (rand() - 0.5) * 4.2, y: rand() * 25.0, z, spd: 21 + rand() * 10 });
+  const i6 = i * 6;
+  // bottom droplet bright soft ice-blue, upper tail fades cleanly into dark air!
+  rainCol[i6] = 0.72; rainCol[i6 + 1] = 0.88; rainCol[i6 + 2] = 1.0;
+  rainCol[i6 + 3] = 0.08; rainCol[i6 + 4] = 0.14; rainCol[i6 + 5] = 0.22;
+}
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+rainGeo.setAttribute('color', new THREE.BufferAttribute(rainCol, 3));
+const rainMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.0, depthWrite: false, blending: THREE.AdditiveBlending });
+const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+rainLines.renderOrder = 9; scene.add(rainLines);
+
+// --- WebAudio synthesizer ---
+let audioCtx = null, masterGain = null, audioReady = false, muted = false;
+let floodGain = null, floodFilter = null, rainGain = null;
+function initAudio() {
+  if (audioReady) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  audioCtx = new AC(); masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.65;
+  masterGain.connect(audioCtx.destination);
+  const len = audioCtx.sampleRate * 3, buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate), d = buf.getChannelData(0);
+  let last = 0; for (let i = 0; i < len; i++) { last = (last + 0.03 * (Math.random() * 2 - 1)) / 1.03; d[i] = last * 3.2; }
+  const wSrc = audioCtx.createBufferSource(); wSrc.buffer = buf; wSrc.loop = true;
+  const wFlt = audioCtx.createBiquadFilter(); wFlt.type = 'bandpass'; wFlt.frequency.value = 280; wFlt.Q.value = 1.4;
+  const wG = audioCtx.createGain(); wG.gain.value = 0.16; wSrc.connect(wFlt).connect(wG).connect(masterGain); wSrc.start();
+  const fSrc = audioCtx.createBufferSource(); fSrc.buffer = buf; fSrc.loop = true;
+  floodFilter = audioCtx.createBiquadFilter(); floodFilter.type = 'lowpass'; floodFilter.frequency.value = 260;
+  floodGain = audioCtx.createGain(); floodGain.gain.value = 0.0; fSrc.connect(floodFilter).connect(floodGain).connect(masterGain); fSrc.start();
+  const rBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate), rd = rBuf.getChannelData(0);
+  for (let i = 0; i < len; i++) rd[i] = (Math.random() * 2 - 1) * 0.4;
+  const rSrc = audioCtx.createBufferSource(); rSrc.buffer = rBuf; rSrc.loop = true;
+  const rFlt = audioCtx.createBiquadFilter(); rFlt.type = 'bandpass'; rFlt.frequency.value = 2400; rFlt.Q.value = 0.6;
+  rainGain = audioCtx.createGain(); rainGain.gain.value = 0.0; rSrc.connect(rFlt).connect(rainGain).connect(masterGain); rSrc.start();
+  audioReady = true; hudDirty = true;
+}
+function playThunder() {
+  if (!audioReady || muted) return;
+  const t = audioCtx.currentTime, len = audioCtx.sampleRate * 3.5, buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate), d = buf.getChannelData(0);
+  let l = 0; for (let i = 0; i < len; i++) { l = (l + 0.05 * (Math.random() * 2 - 1)) / 1.05; d[i] = l * 4.0 * Math.exp(-i / (audioCtx.sampleRate * 1.1)); }
+  const s = audioCtx.createBufferSource(); s.buffer = buf;
+  const f = audioCtx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 180;
+  const g = audioCtx.createGain(); g.gain.setValueAtTime(0.01, t); g.gain.linearRampToValueAtTime(0.55, t + 0.14); g.gain.exponentialRampToValueAtTime(0.005, t + 3.4);
+  s.connect(f).connect(g).connect(masterGain); s.start(t);
+}
+
+// --- camera controller (unobstructed cathedral vista, safely bounded inside canyon walls!) ---
+let camZ = 16.5, tCamZ = 16.5, camYaw = 0.0, tCamYaw = 0.0, camPitch = 0.05, tCamPitch = 0.05, camLat = -0.10, tCamLat = -0.10;
+function fitFov() {
+  const aspect = innerWidth / Math.max(1, innerHeight);
+  camera.fov = aspect < 0.85 ? clamp(56 + (0.85 - aspect) * 32, 56, 72) : 54;
+  camera.updateProjectionMatrix();
+}
+function toggleFlood(force) {
+  floodOn = force !== undefined ? force : !floodOn;
+  if (floodOn && surgeZ < -60) surgeZ = -56;
+  hudDirty = true;
+}
+function setMood(i) { moodTarget = i; hudDirty = true; }
+function resetAll() {
+  floodOn = false; surgeZ = -68; wetMaxZ = -68; floodDepthScale = 0; flowRate = 0;
+  moodTarget = 0; tCamZ = 16.5; tCamYaw = 0.0; tCamPitch = 0.05; tCamLat = -0.10; hudDirty = true;
+}
+
+// --- post-bloom crisp National Geographic CanvasTexture HUD ---
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })));
+let hudW = 1280, hudH = 720, hudDpr = 1, hudButtons = [], hudDirty = true, hintAlpha = 1.0;
+
+function resizeHUD() {
+  hudDpr = Math.min(devicePixelRatio, 2); hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = Math.max(1, Math.round(hudW * hudDpr)); hudCanvas.height = Math.max(1, Math.round(hudH * hudDpr));
+  hudDirty = true;
+}
+function drawHUD() {
+  const ctx = hudCtx; ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0); ctx.clearRect(0, 0, hudW, hudH);
+  const m = MOODS[moodTarget], compact = hudW < 540, pad = compact ? 16 : 26;
+  const sc = ctx.createRadialGradient(pad + 115, pad + 26, 12, pad + 115, pad + 26, compact ? 240 : 340);
+  sc.addColorStop(0, m.hudScrim); sc.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sc; ctx.fillRect(0, 0, hudW, hudH);
+
+  ctx.save();
+  ctx.fillStyle = floodOn ? m.floodAccent : m.accent; ctx.fillRect(pad, pad + 2, 3, compact ? 38 : 48);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.shadowColor = 'rgba(18,6,12,0.82)'; ctx.shadowBlur = 10;
+  ctx.fillStyle = m.hudInk; ctx.font = `700 ${compact ? 18 : 24}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  ctx.fillText('FLASH FLOOD', pad + 12, pad);
+  ctx.font = `600 ${compact ? 9.5 : 11}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = m.hudSub;
+  ctx.fillText(`FLOW  ${Math.round(flowRate)} m³/s   ·   SUN ANGLE  ${m.angleText}`, pad + 12, pad + (compact ? 25 : 32));
+  ctx.restore();
+
+  hudButtons = [];
+  const items = [
+    { label: floodOn ? 'DRAIN' : 'FLOOD', active: floodOn, flood: true, action: () => toggleFlood() },
+    { label: 'NOON', active: moodTarget === 0, action: () => setMood(0) },
+    { label: 'GOLDEN', active: moodTarget === 1, action: () => setMood(1) },
+    { label: 'MONSOON', active: moodTarget === 2, action: () => setMood(2) },
+    { label: 'RESET', active: false, action: () => resetAll() },
+    { label: muted ? 'MUTED' : (audioReady ? 'AUDIO ON' : 'AUDIO'), active: audioReady && !muted, action: () => {
+      initAudio(); muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.65; hudDirty = true;
+    }}
+  ];
+  const bh = compact ? 28 : 30, gap = compact ? 5 : 8;
+  ctx.font = `700 ${compact ? 9.5 : 10.5}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  const widths = items.map(it => Math.ceil(ctx.measureText(it.label).width) + (compact ? 14 : 22));
+  let bx = (hudW - (widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1))) * 0.5;
+  const by = hudH - bh - (compact ? 14 : 18);
+  items.forEach((it, i) => {
+    const bw = widths[i];
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, bh / 2);
+    ctx.fillStyle = it.active ? (it.flood ? '#149a96' : m.activeBg) : m.chipBg; ctx.fill();
+    ctx.strokeStyle = it.active ? 'transparent' : m.chipBr; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = it.active ? m.activeInk : m.hudInk; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, bx + bw / 2, by + bh / 2 + 0.5);
+    hudButtons.push({ x: bx, y: by, w: bw, h: bh, action: it.action }); bx += bw + gap;
+  });
+
+  if (hintAlpha > 0.02) {
+    ctx.save(); ctx.globalAlpha = hintAlpha;
+    const hint = compact ? 'Tap FLOOD · Drag to look · Pinch to glide' : 'Space / FLOOD to surge · Drag to look · Scroll / W-S to glide · 1–3 sun · R reset · M mute';
+    ctx.font = `500 ${compact ? 9.5 : 11}px system-ui, -apple-system, sans-serif`;
+    const hw = Math.ceil(ctx.measureText(hint).width) + 22, hh = 24;
+    ctx.beginPath(); ctx.roundRect(hudW / 2 - hw / 2, by - hh - 8, hw, hh, 12);
+    ctx.fillStyle = 'rgba(20,8,14,0.74)'; ctx.fill();
+    ctx.fillStyle = 'rgba(255,244,232,0.95)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(hint, hudW / 2, by - hh / 2 - 7.5);
+    ctx.restore();
+  }
+  hudTex.needsUpdate = true; hudDirty = false;
+}
+
+// --- pointer / touch / keyboard controls ---
+const dom = renderer.domElement, pointers = new Map();
+let dragging = false, lastX = 0, lastY = 0, pinchPrev = 0;
+function checkHudClick(cx, cy) {
+  for (const b of hudButtons) if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { b.action(); return true; }
+  return false;
+}
+dom.addEventListener('pointerdown', e => {
+  initAudio(); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) { if (checkHudClick(e.clientX, e.clientY)) return; dragging = true; lastX = e.clientX; lastY = e.clientY; }
+  else if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchPrev = Math.hypot(a.x - b.x, a.y - b.y); }
+});
+dom.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return; pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchPrev > 0) tCamZ = clamp(tCamZ + (pinchPrev - d) * 0.08, -42, 24); pinchPrev = d; return;
+  }
+  if (!dragging) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
+  tCamYaw = clamp(tCamYaw - dx * 0.0046, -0.78, 0.78);
+  tCamPitch = clamp(tCamPitch - dy * 0.0038, -0.26, 0.88);
+});
+dom.addEventListener('pointerup', e => { pointers.delete(e.pointerId); if (pointers.size < 2) pinchPrev = 0; dragging = false; });
+dom.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); dragging = false; });
+dom.addEventListener('wheel', e => { e.preventDefault(); tCamZ = clamp(tCamZ + e.deltaY * 0.025, -42, 24); }, { passive: false });
+addEventListener('keydown', e => {
+  initAudio();
+  if (e.key === '1') setMood(0);
+  else if (e.key === '2') setMood(1);
+  else if (e.key === '3') setMood(2);
+  else if (e.key === ' ') { e.preventDefault(); toggleFlood(); }
+  else if (e.key === 'r' || e.key === 'R') resetAll();
+  else if (e.key === 'm' || e.key === 'M') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.65; hudDirty = true; }
+  else if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') tCamZ = clamp(tCamZ - 2.6, -42, 24);
+  else if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') tCamZ = clamp(tCamZ + 2.6, -42, 24);
+  else if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') tCamLat = clamp(tCamLat - 0.14, -0.42, 0.42);
+  else if (e.key === 'd' || e.key === 'D' || e.key === 'ArrowRight') tCamLat = clamp(tCamLat + 0.14, -0.42, 0.42);
+});
+
+// --- simulation & demo attract choreography ---
+let demoFlooded = false, demoGolden = false;
+function updateSimulation(dt) {
+  simTime += dt;
+  if (DEMO) {
+    if (simTime < 5.0) {
+      tCamZ = lerp(17.0, 12.2, smoothstep(0, 4.9, simTime));
+      tCamYaw = lerp(-0.04, 0.04, smoothstep(0, 4.9, simTime));
+      tCamPitch = lerp(0.06, 0.03, smoothstep(0, 4.9, simTime));
+      tCamLat = lerp(-0.10, 0.02, smoothstep(0, 4.9, simTime));
+    } else {
+      tCamZ = lerp(12.2, 16.5, smoothstep(5.0, 13.5, simTime));
+      tCamYaw = lerp(0.04, -0.04, smoothstep(5.0, 13.5, simTime));
+      tCamPitch = lerp(0.03, -0.02, smoothstep(5.0, 13.5, simTime));
+      tCamLat = lerp(0.02, -0.08, smoothstep(5.0, 13.5, simTime));
+    }
+    if (!demoFlooded && simTime >= 4.8) { demoFlooded = true; surgeZ = -42; toggleFlood(true); }
+    if (!demoGolden && simTime >= 9.6) { demoGolden = true; setMood(1); }
+  }
+
+  if (floodOn) {
+    floodDepthScale = lerp(floodDepthScale, 1.0, clamp(dt * 1.65, 0, 1));
+    surgeZ = Math.min(Z_MAX + 14, surgeZ + dt * 15.8);
+    wetMaxZ = Math.max(wetMaxZ, surgeZ);
+    const oldFlow = Math.round(flowRate);
+    flowRate = lerp(flowRate, (158 + 22 * Math.sin(simTime * 1.8)) * clamp((surgeZ + 52) / 28, 0.2, 1.0), clamp(dt * 2.4, 0, 1));
+    if (Math.round(flowRate) !== oldFlow) hudDirty = true;
+    const dCam = Math.abs(surgeZ - camZ);
+    if (dCam < 11) shakeAmt = Math.max(shakeAmt, (1.0 - dCam / 11) * 0.16);
+  } else {
+    floodDepthScale = lerp(floodDepthScale, 0.0, clamp(dt * 1.15, 0, 1));
+    if (floodDepthScale < 0.02) surgeZ = -68;
+    const oldFlow = Math.round(flowRate);
+    flowRate = lerp(flowRate, 0.0, clamp(dt * 1.8, 0, 1));
+    if (Math.round(flowRate) !== oldFlow) hudDirty = true;
+  }
+
+  if (curM.lightningGain > 0.2) {
+    nextLightning -= dt;
+    if (nextLightning <= 0) { lightningVal = 1.0; nextLightning = 4.2 + rand() * 5.0; playThunder(); }
+  }
+  lightningVal = Math.max(0, lightningVal - dt * 2.4);
+
+  for (let i = 0; i < DUST_N; i++) {
+    const d = dustBase[i], ph = dustPhase[i];
+    d.y -= d.vy * dt * 0.35; if (d.y < 0.4) d.y = 21.0;
+    dustPos[i * 3] = d.x + Math.sin(simTime * 0.45 + ph) * d.drift;
+    dustPos[i * 3 + 1] = d.y + Math.cos(simTime * 0.32 + ph) * 0.18;
+    dustPos[i * 3 + 2] = d.z + Math.sin(simTime * 0.38 + ph * 1.4) * d.drift * 0.8;
+  }
+  dustGeo.attributes.position.needsUpdate = true;
+
+  const showMist = floodDepthScale > 0.05 && surgeZ > -60 && surgeZ < Z_MAX + 6;
+  mistPts.visible = showMist;
+  if (showMist) {
+    mistMat.opacity = clamp(0.34 * floodDepthScale * (1.0 - smoothstep(camZ + 8, camZ + 22, surgeZ) * 0.65), 0, 0.36);
+    mistMat.color.lerp(curM.foamCol, 0.15);
+    const hw = floorHalfW(clamp(surgeZ, Z_MIN, Z_MAX));
+    for (let i = 0; i < MIST_N; i++) {
+      const ms = mistSeeds[i];
+      const z = surgeZ - 0.5 + ((ms.offZ + simTime * ms.spd) % 4.4) - 2.2;
+      const cz = clamp(z, Z_MIN, Z_MAX);
+      mistPos[i * 3] = canyonX(cz) + ms.offX * hw * 0.78;
+      mistPos[i * 3 + 1] = (-cz) * 0.011 + 0.55 + Math.abs(Math.sin(simTime * 2.8 + ms.phase)) * ms.h * floodDepthScale;
+      mistPos[i * 3 + 2] = cz;
+    }
+    mistGeo.attributes.position.needsUpdate = true;
+  }
+
+  rainLines.visible = curM.rain > 0.04;
+  rainMat.opacity = curM.rain * 0.36;
+  if (rainLines.visible) {
+    for (let i = 0; i < RAIN_N; i++) {
+      const r = rainData[i]; r.y -= r.spd * dt;
+      if (r.y < 0.0) { r.y = 24.5; r.z = lerp(-58, 24, rand()); r.x = canyonX(r.z) + (rand() - 0.5) * 4.2; }
+      const i6 = i * 6;
+      rainPos[i6] = r.x; rainPos[i6 + 1] = r.y; rainPos[i6 + 2] = r.z;
+      rainPos[i6 + 3] = r.x + 0.05; rainPos[i6 + 4] = r.y + 0.92; rainPos[i6 + 5] = r.z - 0.04;
+    }
+    rainGeo.attributes.position.needsUpdate = true;
+  }
+
+  if (audioReady) {
+    const prox = clamp(1.0 - Math.max(0, camZ - surgeZ) / 56.0, 0.08, 1.0);
+    floodGain.gain.value = lerp(floodGain.gain.value, floodDepthScale * (0.14 + 0.46 * prox), clamp(dt * 2.5, 0, 1));
+    floodFilter.frequency.value = lerp(floodFilter.frequency.value, 240 + 680 * prox * floodDepthScale, clamp(dt * 2.5, 0, 1));
+    rainGain.gain.value = lerp(rainGain.gain.value, curM.rain * 0.24, clamp(dt * 2.0, 0, 1));
+  }
+  shakeAmt = Math.max(0, shakeAmt - dt * 0.35);
+}
+
+function updateMood(dt) {
+  const m = MOODS[moodTarget], s = clamp(dt * 1.8, 0, 1);
+  for (const k of Object.keys(m)) {
+    const mv = m[k];
+    if (mv instanceof THREE.Color) curM[k].lerp(mv, s);
+    else if (typeof mv === 'number') curM[k] = lerp(curM[k], mv, s);
+  }
+  scene.fog.color.copy(curM.fogCol); scene.fog.density = curM.fogDen;
+  skyUniforms.uLightning.value = lightningVal; skyUniforms.uTime.value = simTime; skyUniforms.uRain.value = curM.rain;
+  wallUniforms.uTime.value = simTime; wallUniforms.uFogDen.value = curM.fogDen;
+  wallUniforms.uBeamGain.value = curM.beamGain; wallUniforms.uBeamTiltX.value = curM.beamTiltX; wallUniforms.uBeamTiltZ.value = curM.beamTiltZ;
+  wallUniforms.uSurgeZ.value = surgeZ; wallUniforms.uWetMaxZ.value = wetMaxZ; wallUniforms.uFloodDepth.value = floodDepthScale;
+  wallUniforms.uLightning.value = lightningVal; wallUniforms.uRain.value = curM.rain;
+  floorUniforms.uTime.value = simTime; floorUniforms.uFogDen.value = curM.fogDen;
+  floorUniforms.uBeamGain.value = curM.beamGain; floorUniforms.uWetMaxZ.value = wetMaxZ;
+  floorUniforms.uLightning.value = lightningVal; floorUniforms.uRain.value = curM.rain;
+  waterUniforms.uTime.value = simTime; waterUniforms.uFogDen.value = curM.fogDen;
+  waterUniforms.uSurgeZ.value = surgeZ; waterUniforms.uFloodDepth.value = floodDepthScale;
+  waterUniforms.uBeamGain.value = curM.beamGain; waterUniforms.uLightning.value = lightningVal; waterUniforms.uRain.value = curM.rain;
+  dustUniforms.uTime.value = simTime; dustUniforms.uGain.value = curM.beamGain;
+  dustUniforms.uBeamTiltX.value = curM.beamTiltX; dustUniforms.uBeamTiltZ.value = curM.beamTiltZ;
+  renderer.toneMappingExposure = curM.exposure + lightningVal * 0.14;
+  bloom.strength = curM.bloomStr; bloom.threshold = curM.bloomThr;
+  updateBeams();
+}
+
+function onResize() {
+  const w = innerWidth, h = innerHeight; fitFov();
+  renderer.setSize(w, h); composer.setSize(w, h); bloom.resolution.set(w, h); resizeHUD();
+}
+addEventListener('resize', onResize); onResize(); updateMood(10);
+
+let lastNow = performance.now();
+function renderFrame(now) {
+  requestAnimationFrame(renderFrame);
+  const dt = Math.min(0.05, (now - lastNow) / 1000); lastNow = now; realTime += dt;
+  updateSimulation(dt); updateMood(dt);
+
+  camZ = lerp(camZ, tCamZ, clamp(dt * 4.2, 0, 1));
+  camYaw = lerp(camYaw, tCamYaw, clamp(dt * 5.0, 0, 1));
+  camPitch = lerp(camPitch, tCamPitch, clamp(dt * 5.0, 0, 1));
+  camLat = lerp(camLat, tCamLat, clamp(dt * 4.2, 0, 1));
+
+  const hw = floorHalfW(camZ), baseFloor = (-camZ) * 0.011;
+  const floodedHere = surgeZ > camZ ? floodDepthScale * 1.15 : 0;
+  const cx = canyonX(camZ) + clamp(camLat, -0.42, 0.42) * hw;
+  const cy = baseFloor + 2.85 + floodedHere + Math.sin(realTime * 0.65) * 0.06;
+  const shX = (Math.sin(realTime * 31.0) + Math.cos(realTime * 19.0)) * shakeAmt * 0.16;
+  const shY = Math.cos(realTime * 27.0) * shakeAmt * 0.12;
+  camera.position.set(cx + shX, cy + shY, camZ);
+
+  const lookZ = camZ - 21.0;
+  const lookX = canyonX(lookZ) * 0.72 + Math.sin(camYaw) * 14.0;
+  const lookY = baseFloor + 5.2 + Math.sin(camPitch) * 15.0;
+  camera.lookAt(lookX, lookY, lookZ);
+
+  const targetHint = DEMO ? (realTime < 3.0 ? 0.92 : 0.0) : (realTime < 7.5 ? 1.0 : 0.0);
+  const prevHint = hintAlpha; hintAlpha = lerp(hintAlpha, targetHint, clamp(dt * 1.4, 0, 1));
+  if (hudDirty || Math.abs(hintAlpha - prevHint) > 0.008) drawHUD();
+
+  composer.render();
+  renderer.autoClear = false; renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!window.__ready) window.__ready = true;
+}
+requestAnimationFrame(renderFrame);
+</script>
+</body>
+</html>

@@ -1,0 +1,1225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>Salar Infinite</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#081024;touch-action:none;user-select:none;-webkit-user-select:none}
+  canvas{display:block;width:100%;height:100%;cursor:crosshair}
+  canvas.grabbing{cursor:grabbing}
+  canvas.pointer{cursor:pointer}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const seedStr = params.get('seed');
+let rng = (seedStr ? Math.imul([...seedStr].reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 2166136261), 16777619) : 0x51a7e29d) >>> 0;
+const rand = () => { rng = (rng + 0x6D2B79F5) >>> 0; let t = Math.imul(rng ^ (rng >>> 15), 1 | rng); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// --- fast deterministic 3D value noise for Volcán Tunupa ---
+function h3(x, y, z) { const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return s - Math.floor(s); }
+function n3(x, y, z) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx = x - ix, fy = y - iy, fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy), uz = fz * fz * (3 - 2 * fz);
+  const a = lerp(lerp(h3(ix, iy, iz), h3(ix + 1, iy, iz), ux), lerp(h3(ix, iy + 1, iz), h3(ix + 1, iy + 1, iz), ux), uy);
+  const b = lerp(lerp(h3(ix, iy, iz + 1), h3(ix + 1, iy, iz + 1), ux), lerp(h3(ix, iy + 1, iz + 1), h3(ix + 1, iy + 1, iz + 1), ux), uy);
+  return lerp(a, b, uz);
+}
+function fbm3CPU(x, y, z, oct = 4) {
+  let v = 0, a = 0.5, f = 1;
+  for (let i = 0; i < oct; i++) { v += a * n3(x * f, y * f, z * f); f *= 2.08; a *= 0.49; }
+  return v;
+}
+function ridge3CPU(x, y, z, oct = 3) {
+  let v = 0, a = 0.55, f = 1;
+  for (let i = 0; i < oct; i++) { const r = 1 - Math.abs(n3(x * f, y * f, z * f) * 2 - 1); v += a * r * r; f *= 2.15; a *= 0.47; }
+  return v;
+}
+
+// --- renderer & cameras ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
+renderer.localClippingEnabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.2, 720);
+const mirrorCam = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.2, 720);
+
+const mirrorRT = new THREE.WebGLRenderTarget(1280, 720, {
+  type: renderer.capabilities.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
+  minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true
+});
+const clipAbove = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.06);
+
+// --- 3 ethereal high-contrast Salar de Uyuni moods ---
+const MOODS = [
+  {
+    name: 'DAWN',
+    skyZen: new THREE.Color('#214f9e'), skyMid: new THREE.Color('#7f8cd0'), skyHor: new THREE.Color('#ffcab6'),
+    cloudLit: new THREE.Color('#fff0e2'), cloudMid: new THREE.Color('#ee9cae'), cloudShd: new THREE.Color('#4c5996'),
+    cloudCov: 0.56, cloudAmt: 0.94,
+    sunPos: new THREE.Vector3(74, 15, -180), sunDiscCol: new THREE.Color('#ffe8d4'), sunCol: new THREE.Color('#ffd0bc'), sunInt: 2.4,
+    sunOn: 1.0,
+    hemiSky: new THREE.Color('#acc4f4'), hemiGnd: new THREE.Color('#cca6a2'), hemiInt: 1.08,
+    rimCol: new THREE.Color('#ffd4de'), rimInt: 0.95,
+    fogCol: new THREE.Color('#e8c2ba'), fogDen: 0.0022,
+    saltBase: new THREE.Color('#dce2ec'), saltRim: new THREE.Color('#fffaf6'), saltCrevice: new THREE.Color('#8e96b2'),
+    saltTintWater: new THREE.Color('#bac6e0'),
+    volcBase: new THREE.Color('#4e527a'), volcSnow: new THREE.Color('#fce0d8'),
+    flamBody: new THREE.Color('#ff8e98'), flamRim: new THREE.Color('#ffe4e0'),
+    stars: 0.0, milky: 0.0, airglow: 0.0, exposure: 1.00, bloomStr: 0.13, bloomThr: 1.08,
+    hudInk: '#172038', hudSub: 'rgba(26,38,66,0.86)', hudShadow: 'rgba(255,244,238,0.75)', hudScrim: 'rgba(255,238,232,0.52)',
+    chipBg: 'rgba(18,26,48,0.62)', chipBr: 'rgba(255,255,255,0.42)', chipInk: '#faf7fa',
+    activeBg: 'rgba(222,98,114,0.95)', activeInk: '#fffafa',
+    hintBg: 'rgba(18,24,44,0.80)', hintInk: 'rgba(255,248,246,0.96)', accent: '#df5c72', trackBg: 'rgba(24,34,60,0.28)'
+  },
+  {
+    name: 'GOLDEN',
+    // High-drama Bolivian sunset: deep cobalt-indigo zenith -> fiery magenta-coral clouds -> warm apricot horizon!
+    skyZen: new THREE.Color('#0c1b4a'), skyMid: new THREE.Color('#8b4470'), skyHor: new THREE.Color('#ff9d54'),
+    cloudLit: new THREE.Color('#ffdf92'), cloudMid: new THREE.Color('#ef6c5a'), cloudShd: new THREE.Color('#2c2254'),
+    cloudCov: 0.58, cloudAmt: 0.98,
+    sunPos: new THREE.Vector3(62, 12.5, -180), sunDiscCol: new THREE.Color('#ffe4a0'), sunCol: new THREE.Color('#ffab64'), sunInt: 2.9,
+    sunOn: 1.0,
+    hemiSky: new THREE.Color('#8674b8'), hemiGnd: new THREE.Color('#8a4e3e'), hemiInt: 1.02,
+    rimCol: new THREE.Color('#ff9ca0'), rimInt: 1.35,
+    fogCol: new THREE.Color('#d28268'), fogDen: 0.0023,
+    saltBase: new THREE.Color('#d2b8be'), saltRim: new THREE.Color('#ffe8d8'), saltCrevice: new THREE.Color('#705668'),
+    saltTintWater: new THREE.Color('#7c566e'),
+    volcBase: new THREE.Color('#2e2040'), volcSnow: new THREE.Color('#f7ad86'),
+    flamBody: new THREE.Color('#f26e78'), flamRim: new THREE.Color('#ffd0a2'),
+    stars: 0.14, milky: 0.0, airglow: 0.0, exposure: 1.02, bloomStr: 0.15, bloomThr: 1.05,
+    hudInk: '#fff8f0', hudSub: 'rgba(255,232,208,0.92)', hudShadow: 'rgba(18,10,30,0.82)', hudScrim: 'rgba(20,12,34,0.46)',
+    chipBg: 'rgba(20,14,34,0.68)', chipBr: 'rgba(255,216,184,0.34)', chipInk: '#fff7ee',
+    activeBg: 'rgba(232,112,50,0.96)', activeInk: '#fffaf4',
+    hintBg: 'rgba(16,12,30,0.82)', hintInk: 'rgba(255,244,230,0.96)', accent: '#ff9648', trackBg: 'rgba(255,238,220,0.32)'
+  },
+  {
+    name: 'STARLIGHT',
+    // Award-winning moonless Uyuni astrophotography: velvety deep indigo, crisp diagonal Milky Way & dark dust rift!
+    skyZen: new THREE.Color('#020616'), skyMid: new THREE.Color('#07122e'), skyHor: new THREE.Color('#13244c'),
+    cloudLit: new THREE.Color('#304674'), cloudMid: new THREE.Color('#18284a'), cloudShd: new THREE.Color('#080e20'),
+    cloudCov: 0.24, cloudAmt: 0.22,
+    sunPos: new THREE.Vector3(-72, 28, -150), sunDiscCol: new THREE.Color('#b6d4ff'), sunCol: new THREE.Color('#80acec'), sunInt: 1.15,
+    sunOn: 0.0,
+    hemiSky: new THREE.Color('#345a9e'), hemiGnd: new THREE.Color('#0c1830'), hemiInt: 0.88,
+    rimCol: new THREE.Color('#8cbfff'), rimInt: 1.12,
+    fogCol: new THREE.Color('#0e1c3a'), fogDen: 0.0020,
+    saltBase: new THREE.Color('#3e5276'), saltRim: new THREE.Color('#8ca8d0'), saltCrevice: new THREE.Color('#162440'),
+    saltTintWater: new THREE.Color('#08142c'),
+    volcBase: new THREE.Color('#091024'), volcSnow: new THREE.Color('#5a7cb4'),
+    flamBody: new THREE.Color('#9c6888'), flamRim: new THREE.Color('#c8deff'),
+    stars: 1.0, milky: 1.0, airglow: 0.58, exposure: 1.08, bloomStr: 0.14, bloomThr: 1.06,
+    hudInk: '#eef5ff', hudSub: 'rgba(186,216,250,0.90)', hudShadow: 'rgba(2,6,18,0.88)', hudScrim: 'rgba(4,10,26,0.52)',
+    chipBg: 'rgba(8,16,38,0.70)', chipBr: 'rgba(164,204,255,0.32)', chipInk: '#ebf3ff',
+    activeBg: 'rgba(88,148,240,0.95)', activeInk: '#051022',
+    hintBg: 'rgba(4,10,28,0.84)', hintInk: 'rgba(222,238,255,0.96)', accent: '#7ab6ff', trackBg: 'rgba(186,214,248,0.32)'
+  }
+];
+let moodTarget = 1;
+const curM = {
+  skyZen: MOODS[moodTarget].skyZen.clone(), skyMid: MOODS[moodTarget].skyMid.clone(), skyHor: MOODS[moodTarget].skyHor.clone(),
+  cloudLit: MOODS[moodTarget].cloudLit.clone(), cloudMid: MOODS[moodTarget].cloudMid.clone(), cloudShd: MOODS[moodTarget].cloudShd.clone(),
+  cloudCov: MOODS[moodTarget].cloudCov, cloudAmt: MOODS[moodTarget].cloudAmt,
+  sunPos: MOODS[moodTarget].sunPos.clone(), sunDiscCol: MOODS[moodTarget].sunDiscCol.clone(), sunCol: MOODS[moodTarget].sunCol.clone(), sunInt: MOODS[moodTarget].sunInt,
+  sunOn: MOODS[moodTarget].sunOn,
+  hemiSky: MOODS[moodTarget].hemiSky.clone(), hemiGnd: MOODS[moodTarget].hemiGnd.clone(), hemiInt: MOODS[moodTarget].hemiInt,
+  rimCol: MOODS[moodTarget].rimCol.clone(), rimInt: MOODS[moodTarget].rimInt,
+  fogCol: MOODS[moodTarget].fogCol.clone(), fogDen: MOODS[moodTarget].fogDen,
+  saltBase: MOODS[moodTarget].saltBase.clone(), saltRim: MOODS[moodTarget].saltRim.clone(), saltCrevice: MOODS[moodTarget].saltCrevice.clone(),
+  saltTintWater: MOODS[moodTarget].saltTintWater.clone(),
+  volcBase: MOODS[moodTarget].volcBase.clone(), volcSnow: MOODS[moodTarget].volcSnow.clone(),
+  flamBody: MOODS[moodTarget].flamBody.clone(), flamRim: MOODS[moodTarget].flamRim.clone(),
+  stars: MOODS[moodTarget].stars, milky: MOODS[moodTarget].milky, airglow: MOODS[moodTarget].airglow,
+  exposure: MOODS[moodTarget].exposure, bloomStr: MOODS[moodTarget].bloomStr, bloomThr: MOODS[moodTarget].bloomThr
+};
+scene.fog = new THREE.FogExp2(curM.fogCol.getHex(), curM.fogDen);
+
+// --- sky dome: sculptural billowing cotton clouds + seamless 3D-noise Milky Way + pinpoint stars ---
+const skyUniforms = {
+  uZen: { value: curM.skyZen }, uMid: { value: curM.skyMid }, uHor: { value: curM.skyHor },
+  uCloudLit: { value: curM.cloudLit }, uCloudMid: { value: curM.cloudMid }, uCloudShd: { value: curM.cloudShd },
+  uCloudCov: { value: curM.cloudCov }, uCloudAmt: { value: curM.cloudAmt },
+  uSunDir: { value: curM.sunPos.clone().normalize() }, uSunCol: { value: curM.sunDiscCol },
+  uSunOn: { value: curM.sunOn }, uStars: { value: curM.stars }, uMilky: { value: curM.milky }, uAirglow: { value: curM.airglow },
+  uTime: { value: 0 }
+};
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyUniforms,
+  vertexShader: `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform vec3 uZen, uMid, uHor, uCloudLit, uCloudMid, uCloudShd, uSunDir, uSunCol;
+    uniform float uCloudCov, uCloudAmt, uSunOn, uStars, uMilky, uAirglow, uTime;
+    varying vec3 vDir;
+
+    float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float n2(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
+    }
+    float h31(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+    float n3(vec3 p){
+      vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      float a = mix(mix(h31(i), h31(i + vec3(1, 0, 0)), f.x), mix(h31(i + vec3(0, 1, 0)), h31(i + vec3(1, 1, 0)), f.x), f.y);
+      float b = mix(mix(h31(i + vec3(0, 0, 1)), h31(i + vec3(1, 0, 1)), f.x), mix(h31(i + vec3(0, 1, 1)), h31(i + vec3(1, 1, 1)), f.x), f.y);
+      return mix(a, b, f.z);
+    }
+    const mat2 ROT = mat2(0.80, -0.60, 0.60, 0.80);
+    float fbm5(vec2 p){
+      float v = 0.0, a = 0.52;
+      for(int i = 0; i < 5; i++){ v += a * n2(p); p = ROT * p * 2.04 + vec2(1.7, 9.2); a *= 0.49; }
+      return v;
+    }
+    float fbm3D(vec3 p){
+      float v = 0.0, a = 0.52;
+      for(int i = 0; i < 4; i++){ v += a * n3(p); p = p * 2.08 + vec3(1.9, 2.7, 1.3); a *= 0.48; }
+      return v;
+    }
+    // razor-sharp seamless 3D cubic-lattice pinpoint stars (windowed = ZERO square cell clipping!)
+    vec3 starCell3(vec3 d, float scale, float thresh, float sharp, float twSpd){
+      vec3 p = d * scale;
+      vec3 id = floor(p), f = fract(p) - 0.5;
+      float r = h31(id);
+      if (r < thresh) return vec3(0.0);
+      vec3 off = (vec3(h31(id + 2.3), h31(id + 5.7), h31(id + 9.1)) - 0.5) * 0.44;
+      vec3 rel = f - off;
+      float dist2 = dot(rel, rel);
+      float win = smoothstep(0.24, 0.04, length(rel));
+      if (win <= 0.001) return vec3(0.0);
+      float br = smoothstep(thresh, 1.0, r);
+      float core = exp(-dist2 * sharp);
+      float halo = exp(-dist2 * (sharp * 0.14)) * 0.16 * br;
+      float tw = 0.80 + 0.20 * sin(uTime * twSpd + r * 110.0);
+      float temp = h31(id + 13.7);
+      vec3 sc = mix(vec3(0.72, 0.86, 1.0), vec3(1.0, 0.90, 0.72), smoothstep(0.28, 0.90, temp));
+      return sc * (core + halo) * win * (0.48 + 1.55 * br * br) * tw;
+    }
+
+    void main(){
+      vec3 d = normalize(vDir);
+      vec3 sunD = normalize(uSunDir);
+      float y = max(d.y, 0.0);
+
+      // crisp vertical sky dome ramp
+      vec3 col = mix(uHor, uMid, smoothstep(0.0, 0.23, y));
+      col = mix(col, uZen, smoothstep(0.16, 0.72, y));
+
+      // faint altiplano night airglow band (subtle emerald-teal & violet wash!)
+      if (uAirglow > 0.01) {
+        float ag = exp(-pow((y - 0.08) / 0.14, 2.0));
+        float w = 0.5 + 0.5 * sin(d.x * 4.5 + d.z * 2.2 + n3(d * 3.0) * 2.5);
+        col += mix(vec3(0.03, 0.20, 0.22), vec3(0.14, 0.07, 0.24), w) * ag * uAirglow * 0.42;
+      }
+
+      // SEAMLESS 3D Milky Way galactic core arc arching diagonally DIRECTLY over Volcán Tunupa!
+      if (uMilky > 0.01 && d.y > -0.02) {
+        vec3 mwNormal = normalize(vec3(0.76, -0.64, -0.10));
+        float lat = dot(d, mwNormal);
+        vec3 coreDir = normalize(vec3(0.08, 0.26, -0.96));
+        float coreBoost = exp(-pow(distance(d, coreDir) * 1.55, 2.0));
+        float band = exp(-pow(lat * 4.6, 2.0));
+        float broad = exp(-pow(lat * 1.95, 2.0));
+        // seamless 3D volumetric gas clouds & Great Rift dark dust lane!
+        float neb = fbm3D(d * 4.8 + vec3(1.1, 0.4, 2.7));
+        float neb2 = fbm3D(d * 10.2 - vec3(2.3, 1.5, 0.9));
+        float riftNoise = fbm3D(d * 7.6 + vec3(4.1, 2.8, 5.2));
+        float darkRift = smoothstep(0.36, 0.68, riftNoise) * exp(-pow((lat + (neb - 0.5) * 0.10) * 11.0, 2.0));
+
+        vec3 outerTint = mix(vec3(0.09, 0.22, 0.66), vec3(0.46, 0.20, 0.56), smoothstep(0.34, 0.78, neb2));
+        vec3 coreTint = mix(vec3(0.36, 0.44, 0.80), vec3(0.95, 0.68, 0.42), smoothstep(0.30, 0.78, neb * 0.65 + coreBoost * 0.55));
+        float lum = (band * (0.42 + 0.88 * neb) + broad * 0.18 * neb2) * (0.38 + 0.58 * coreBoost);
+        lum *= (1.0 - 0.92 * darkRift);
+        float hFade = smoothstep(-0.01, 0.10, y);
+        col += mix(outerTint, coreTint, clamp(band * 0.60 + coreBoost * 0.62, 0.0, 1.0)) * lum * uMilky * 0.36 * hFade;
+
+        col *= mix(1.0, 0.18, darkRift * band * uMilky * hFade * 0.88);
+
+        // crisp Milky Way sparkle stardust (windowed pinpoints visible through H.264!)
+        col += starCell3(d, 74.0, 0.74, 340.0, 1.5) * band * (1.0 - 0.55 * darkRift) * uMilky * 0.95 * hFade;
+        col += starCell3(d, 46.0, 0.86, 420.0, 1.1) * broad * uMilky * 1.15 * hFade;
+      }
+
+      // crisp global sky stars (jewel-sharp pinpoints, zero square clip!)
+      if (uStars > 0.01 && d.y > 0.005) {
+        float sFade = smoothstep(0.01, 0.11, y);
+        col += (starCell3(d, 28.0, 0.905, 420.0, 1.4)
+              + starCell3(d + vec3(0.37, 0.19, 0.53), 18.0, 0.945, 520.0, 0.95) * 1.55) * uStars * sFade;
+      }
+
+      // crisp solar disc & halo (100% OFF cleanly in moonless STARLIGHT!)
+      float sFadePow = pow(clamp(uSunOn, 0.0, 1.0), 2.4);
+      if (sFadePow > 0.004) {
+        float sDot = max(dot(d, sunD), 0.0);
+        col += uSunCol * (pow(sDot, 5.5) * 0.28 + pow(sDot, 40.0) * 0.52) * sFadePow;
+        col += uSunCol * smoothstep(0.9990, 0.99965, sDot) * 2.1 * sFadePow * smoothstep(-0.005, 0.012, d.y);
+      }
+
+      // dramatic sculpted multi-layer billowing cotton clouds!
+      if (d.y > 0.006 && uCloudAmt > 0.01) {
+        float sDot = max(dot(d, sunD), 0.0);
+        vec2 drift = vec2(uTime * 0.0065, -uTime * 0.0025);
+        vec2 p1 = d.xz / (d.y + 0.135) * vec2(0.58, 0.64) + drift;
+        vec2 p2 = d.xz / (d.y + 0.24) * vec2(0.95, 1.05) + drift * 0.5 + vec2(3.8, -2.1);
+
+        float warp = fbm5(p1 * 0.62);
+        float c1 = fbm5(p1 + vec2(warp * 0.85, -warp * 0.45));
+        float d1 = smoothstep(1.0 - uCloudCov - 0.10, 1.0 - uCloudCov + 0.16, c1);
+
+        // stronger directional shadow/light step toward the low sun -> crisp 3D cotton puffs!
+        vec2 sStep = normalize(sunD.xz + 1e-4) * 0.30;
+        float c1Sun = fbm5(p1 + sStep + vec2(warp * 0.85, -warp * 0.45));
+        float lightFace = clamp((c1 - c1Sun) * 5.2 + 0.48, 0.0, 1.0);
+        float selfEdge = smoothstep(0.05, 0.60, 1.0 - d1);
+        float silverRim = (pow(sDot, 2.5) * 0.65 + 0.25) * selfEdge * smoothstep(0.15, 0.85, d1);
+
+        float c2 = fbm5(p2);
+        float d2 = smoothstep(1.0 - uCloudCov * 0.90 - 0.08, 1.0 - uCloudCov * 0.90 + 0.18, c2);
+        float hMask1 = smoothstep(0.018, 0.17, y) * (1.0 - smoothstep(0.66, 0.98, y));
+        float hMask2 = smoothstep(0.008, 0.08, y) * (1.0 - smoothstep(0.26, 0.52, y));
+
+        vec3 cl1 = mix(uCloudShd, uCloudMid, smoothstep(0.10, 0.54, lightFace));
+        cl1 = mix(cl1, uCloudLit, smoothstep(0.46, 0.90, lightFace) * (0.62 + 0.38 * pow(sDot, 1.2)));
+        cl1 += uSunCol * silverRim * 0.58 * uSunOn;
+
+        vec3 cl2 = mix(uCloudShd * 1.15, uCloudMid, 0.52);
+        cl2 = mix(cl2, uCloudLit, 0.32 + 0.50 * pow(sDot, 1.8));
+
+        col = mix(col, cl2, d2 * hMask2 * 0.72 * uCloudAmt);
+        col = mix(col, cl1, d1 * hMask1 * 0.92 * uCloudAmt);
+      }
+
+      // delicate horizon dissolve band unifying sky & infinite mirror!
+      float horDissolve = exp(-pow(max(d.y, 0.0) / 0.036, 1.7));
+      float sDotH = max(dot(d, sunD), 0.0);
+      col = mix(col, mix(uHor, uSunCol * 0.9, pow(sDotH, 3.5) * 0.38 * uSunOn), horDissolve * 0.52);
+
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(540, 56, 36), skyMat));
+
+// --- lighting ---
+const sunLight = new THREE.DirectionalLight(curM.sunCol, curM.sunInt);
+sunLight.position.copy(curM.sunPos);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 60; sunLight.shadow.camera.far = 290;
+sunLight.shadow.camera.left = -36; sunLight.shadow.camera.right = 36;
+sunLight.shadow.camera.top = 24; sunLight.shadow.camera.bottom = -12;
+sunLight.shadow.bias = -0.0004;
+sunLight.shadow.normalBias = 0.06;
+scene.add(sunLight);
+
+const hemiLight = new THREE.HemisphereLight(curM.hemiSky, curM.hemiGnd, curM.hemiInt);
+scene.add(hemiLight);
+const rimLight = new THREE.DirectionalLight(curM.rimCol, curM.rimInt);
+rimLight.position.set(-16, 12, 48);
+scene.add(rimLight);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), curM.bloomStr, 0.25, curM.bloomThr);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// --- ripple ring buffer (click/tap, foraging dips, drag wakes!) ---
+const MAX_RIPPLES = 12;
+const rippleData = Array.from({ length: MAX_RIPPLES }, () => new THREE.Vector4(999, 999, -99, 0));
+const rippleParams = Array.from({ length: MAX_RIPPLES }, () => new THREE.Vector4(5.0, 2.5, 0.34, 1.0));
+let rippleIdx = 0;
+function spawnRipple(x, z, amp = 1.0, speed = 4.9, freq = 2.6, decay = 0.32) {
+  rippleData[rippleIdx].set(x, z, simTime, amp);
+  rippleParams[rippleIdx].set(speed, freq, decay, 1.0);
+  rippleIdx = (rippleIdx + 1) % MAX_RIPPLES;
+}
+
+// --- real-time planar mirror + subtle organic crystallized Voronoi salt-crust shader ---
+const floorUniforms = {
+  uTime: { value: 0 },
+  uFilm: { value: 0.38 },
+  uBreeze: { value: 0.0 },
+  uReflTex: { value: mirrorRT.texture },
+  uReflMatrix: { value: new THREE.Matrix4() },
+  uRipples: { value: rippleData },
+  uRippleParams: { value: rippleParams },
+  uSaltBase: { value: curM.saltBase },
+  uSaltRim: { value: curM.saltRim },
+  uSaltCrevice: { value: curM.saltCrevice },
+  uSaltTintWater: { value: curM.saltTintWater },
+  uSunDir: { value: curM.sunPos.clone().normalize() },
+  uSunCol: { value: curM.sunDiscCol },
+  uHorCol: { value: curM.skyHor },
+  uFogCol: { value: curM.fogCol },
+  uFogDen: { value: curM.fogDen },
+  uStarMode: { value: curM.milky }
+};
+
+const shadowCatcherMat = new THREE.ShadowMaterial({ opacity: 0.28, color: '#242c4a' });
+const shadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(180, 180).rotateX(-Math.PI / 2), shadowCatcherMat);
+shadowCatcher.position.y = 0.008;
+shadowCatcher.receiveShadow = true;
+scene.add(shadowCatcher);
+
+const floorMat = new THREE.ShaderMaterial({
+  uniforms: floorUniforms,
+  vertexShader: `
+    varying vec3 vWP;
+    void main(){
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWP = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform float uTime, uFilm, uBreeze, uFogDen, uStarMode;
+    uniform sampler2D uReflTex;
+    uniform mat4 uReflMatrix;
+    uniform vec4 uRipples[${MAX_RIPPLES}];
+    uniform vec4 uRippleParams[${MAX_RIPPLES}];
+    uniform vec3 uSaltBase, uSaltRim, uSaltCrevice, uSaltTintWater, uSunDir, uSunCol, uHorCol, uFogCol;
+    varying vec3 vWP;
+
+    vec2 hash22(vec2 p){
+      p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+      return fract(sin(p) * 43758.5453);
+    }
+    float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float n2(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
+    }
+
+    // organic crystallized Uyuni polygon crust (warped hex lattice with natural rough rims!)
+    vec3 voronoiHex(vec2 p){
+      p += vec2(n2(p * 0.65) - 0.5, n2(p * 0.65 + 4.3) - 0.5) * 0.36;
+      vec2 n = floor(p), f = fract(p);
+      vec2 mg, mr;
+      float md = 8.0;
+      for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+          vec2 g = vec2(float(i), float(j));
+          float stag = mod(n.y + g.y, 2.0) * 0.5;
+          vec2 o = (hash22(n + g) - 0.5) * 0.42;
+          vec2 r = g + vec2(stag - 0.25, 0.0) + o - f;
+          float d = dot(r, r);
+          if (d < md) { md = d; mr = r; mg = g; }
+        }
+      }
+      md = 8.0;
+      for (int j = -2; j <= 2; j++) {
+        for (int i = -2; i <= 2; i++) {
+          vec2 g = mg + vec2(float(i), float(j));
+          float stag = mod(n.y + g.y, 2.0) * 0.5;
+          vec2 o = (hash22(n + g) - 0.5) * 0.42;
+          vec2 r = g + vec2(stag - 0.25, 0.0) + o - f;
+          if (dot(mr - r, mr - r) > 0.0001) {
+            md = min(md, dot(0.5 * (mr + r), normalize(r - mr)));
+          }
+        }
+      }
+      float cellId = h21(n + mg + 11.3);
+      return vec3(md, length(mr), cellId);
+    }
+
+    void main(){
+      vec2 xz = vWP.xz;
+      float dist = length(cameraPosition - vWP);
+      vec3 V = normalize(cameraPosition - vWP);
+      vec3 L = normalize(uSunDir);
+
+      // crisp, natural foreground salt polygons fading smoothly before the midground volcano mirror!
+      float wetFactor = smoothstep(0.01, 0.16, uFilm);
+      float dryFade = 1.0 - smoothstep(26.0, 108.0, dist);
+      float wetHexFade = 1.0 - smoothstep(14.0, 44.0, dist);
+      float detailFade = mix(dryFade, wetHexFade, wetFactor);
+
+      vec3 hex = voronoiHex(xz * 0.54);
+      float edge = hex.x;
+      float cellTone = hex.z;
+      float grain = n2(xz * 6.5) * 0.6 + n2(xz * 18.0) * 0.4;
+      float crustBreak = n2(xz * 2.2 + 3.1) * 0.6 + 0.4;
+      float fineSparkle = pow(n2(xz * 34.0), 15.0);
+
+      // thinner, irregular organic crystal ridge rims (NEVER neon CAD tile lines!)
+      float rimWidth = 0.042 + 0.036 * grain;
+      float ridge = (1.0 - smoothstep(0.0, rimWidth, edge)) * crustBreak * detailFade;
+      float crackLine = (1.0 - smoothstep(0.0, 0.015, edge)) * detailFade;
+
+      vec2 hexGrad = vec2(dFdx(ridge), dFdy(ridge));
+      vec3 saltN = normalize(vec3(-hexGrad.x * 2.0 - (grain - 0.5) * 0.08, 1.0, -hexGrad.y * 2.0));
+      float saltDiff = clamp(dot(saltN, L) * 0.5 + 0.5, 0.0, 1.0);
+      vec3 saltCol = mix(uSaltBase * (0.90 + 0.16 * cellTone), uSaltRim, clamp(ridge * 0.85 + grain * 0.14, 0.0, 1.0));
+      saltCol = mix(saltCol, uSaltCrevice, crackLine * 0.46);
+      saltCol *= (0.76 + 0.44 * saltDiff);
+      saltCol += uSunCol * fineSparkle * (0.25 + 0.75 * (1.0 - uStarMode)) * (0.25 + 0.75 * ridge) * 0.52 * detailFade;
+
+      // --- ripple ring buffer + expressive Andean breeze capillary shimmer ---
+      vec2 wGrad = vec2(0.0);
+      float rippleFoam = 0.0;
+      for (int i = 0; i < ${MAX_RIPPLES}; i++) {
+        vec4 r = uRipples[i], rp = uRippleParams[i];
+        float age = uTime - r.z;
+        if (age > 0.0 && age < 11.0 && r.w > 0.001) {
+          vec2 dv = xz - r.xy;
+          float d = length(dv) + 0.001;
+          float front = age * rp.x;
+          float spread = 1.65 + age * 0.72;
+          float band = exp(-pow((d - front) / spread, 2.0));
+          float att = exp(-age * rp.z) * exp(-d * 0.017) * r.w;
+          float ph = (d - front) * rp.y;
+          float slope = cos(ph) * rp.y * band * att * 0.044;
+          wGrad += (dv / d) * slope * wetFactor;
+          // delicate liquid-glass specular crest glint (NOT opaque chalk rings!)
+          rippleFoam += pow(max(sin(ph), 0.0), 6.0) * band * att * wetFactor;
+        }
+      }
+      if (uBreeze > 0.005) {
+        float t = uTime;
+        // anisotropic wind-driven capillary ripples across the shallow mirror!
+        float b1 = n2(vec2(xz.x * 1.1 + t * 0.95, xz.y * 2.8 - t * 0.45)) - 0.5;
+        float b2 = n2(vec2(xz.x * 2.6 - t * 1.35, xz.y * 5.8 + t * 0.65)) - 0.5;
+        float b3 = n2(vec2(xz.x * 5.4 + t * 1.85, xz.y * 11.0 - t * 0.95)) - 0.5;
+        vec2 br = vec2(b1 * 0.042 + b2 * 0.032 + b3 * 0.018, b2 * 0.075 + b1 * 0.058 + b3 * 0.028);
+        wGrad += br * uBreeze * wetFactor * (1.0 - 0.6 * ridge * (1.0 - smoothstep(0.25, 0.65, uFilm)));
+      }
+      vec3 waterN = normalize(vec3(-wGrad.x, 1.0, -wGrad.y));
+
+      // sample native-res real-time planar mirror render target!
+      vec4 clip = uReflMatrix * vec4(vWP.x, 0.0, vWP.z, 1.0);
+      vec2 distort = waterN.xz * (0.048 + 0.036 * uBreeze);
+      vec2 ruv = clamp(clip.xy / max(0.001, clip.w) * 0.5 + 0.5 + distort, vec2(0.001), vec2(0.999));
+      vec3 refl = min(texture2D(uReflTex, ruv).rgb, vec3(1.65));
+
+      // Fresnel grazing reflection (pure crystal glass in midground & deep pool!)
+      float fres = pow(1.0 - max(dot(waterN, V), 0.0), 2.3);
+      float reflMask = clamp(smoothstep(0.02, 0.24, uFilm) * (0.74 + 0.24 * fres) + smoothstep(0.42, 0.92, uFilm) * 0.12, 0.0, 0.98);
+      float distMirror = smoothstep(18.0, 52.0, dist) * wetFactor;
+      reflMask = mix(reflMask, 0.98, distMirror);
+
+      vec3 waterTint = mix(saltCol, uSaltTintWater, 0.40 * wetFactor);
+      vec3 waterCol = mix(waterTint, refl, reflMask);
+
+      // delicate peeking salt-crust ridges ONLY in shallow foreground — never ruining the distant mirror!
+      float ridgeVis = (1.0 - smoothstep(0.18, 0.80, uFilm)) * (1.0 - distMirror);
+      float nightAtt = mix(1.0, 0.48, uStarMode * wetFactor);
+      float rimBlend = ridge * ridgeVis * mix(1.0, 0.36 + 0.34 * (1.0 - uFilm), wetFactor) * nightAtt;
+      vec3 wetRimCol = mix(saltCol * mix(1.0, 0.65, uStarMode * wetFactor), refl * 0.88 + uSaltRim * 0.22 * nightAtt, 0.48 * wetFactor);
+      vec3 col = mix(waterCol, wetRimCol, clamp(rimBlend, 0.0, 0.88));
+
+      // crisp sun/breeze glitter & bright silky expanding ripple ring crest!
+      vec3 H = normalize(L + V);
+      float specTight = pow(max(dot(waterN, H), 0.0), mix(340.0, 88.0, uBreeze));
+      col += uSunCol * specTight * wetFactor * (1.0 - 0.82 * uStarMode) * (0.55 + 0.95 * uBreeze);
+      vec3 ripTint = mix(mix(uHorCol, uSunCol, 0.55), vec3(0.76, 0.88, 1.0), uStarMode);
+      col += ripTint * rippleFoam * (0.20 + 0.26 * fres) * mix(1.0, 0.52, uStarMode);
+
+      // seamless infinite horizon dissolve blending reflection & atmospheric haze
+      float horFade = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+      float farMirror = smoothstep(130.0, 380.0, dist) * wetFactor;
+      col = mix(col, mix(uFogCol, refl, 0.72 * wetFactor), clamp(horFade * 0.50, 0.0, 0.85));
+      col = mix(col, refl, farMirror * 0.85);
+
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+scene.add(new THREE.Mesh(new THREE.PlaneGeometry(920, 920, 1, 1).rotateX(-Math.PI / 2), floorMat));
+
+// --- authentic broad breached-caldera Volcán Tunupa spanning seamlessly into far altiplano ridges ---
+function makeTunupa() {
+  const g = new THREE.PlaneGeometry(520, 160, 160, 52);
+  g.rotateX(-Math.PI / 2);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const lx = pos.getX(i), lz = pos.getZ(i);
+    // main broad stratovolcano offset slightly right of center for classic photographic composition
+    const dx = (lx - 18.0) / 86.0, dz = lz / 52.0;
+    const r = Math.hypot(dx * 0.92, dz * 1.18);
+    // flat breached mesa caldera top (NO pointy circus tent cone!)
+    const shield = Math.max(0, 1.0 - Math.pow(r, 1.15));
+    const plateau = Math.min(shield, 0.68) * 1.18;
+    const rimNotch = Math.exp(-Math.pow((dx + 0.08) / 0.22, 2.0) - Math.pow((dz - 0.02) / 0.25, 2.0)) * 0.14;
+    // organic craggy FBM erosion gullies & rocky strata (zero periodic umbrella ribs!)
+    const er = ridge3CPU(lx * 0.028 + 3.1, 0.5, lz * 0.032 + 1.4, 4);
+    const crag = fbm3CPU(lx * 0.065 - 1.2, 0.8, lz * 0.065, 3);
+    // asymmetric western Tunupa spur + distant continuous low altiplano hills fading gently past frame edges
+    const spurW = Math.exp(-Math.pow((lx + 48.0) / 42.0, 2.0) - Math.pow((lz + 6.0) / 34.0, 2.0)) * 9.5;
+    const spurE = Math.exp(-Math.pow((lx - 102.0) / 48.0, 2.0) - Math.pow((lz - 4.0) / 38.0, 2.0)) * 7.8;
+    const farRangeL = Math.exp(-Math.pow((lx + 158.0) / 88.0, 2.0) - Math.pow((lz + 14.0) / 52.0, 2.0)) * 6.4;
+    const farRangeR = Math.exp(-Math.pow((lx - 196.0) / 82.0, 2.0) - Math.pow((lz + 10.0) / 48.0, 2.0)) * 5.2;
+    const edgeEnv = smoothstep(260, 200, Math.abs(lx));
+    const zEnv = smoothstep(80, 32, Math.abs(lz));
+    const baseH = (Math.pow(plateau, 1.32) * 23.5 - rimNotch * 14.0 + spurW + spurE + farRangeL + farRangeR);
+    let y = (baseH * (0.84 + 0.24 * er) + (crag - 0.45) * 3.6 * Math.min(1, baseH / 8.0)) * edgeEnv * zEnv + 0.15;
+    if (baseH < 0.08) y = -0.6;
+    pos.setY(i, y);
+  }
+  g.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.94, metalness: 0.0, color: '#ffffff' });
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uBase = { value: curM.volcBase };
+    sh.uniforms.uSnow = { value: curM.volcSnow };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vVP, vVN;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvVP = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvVN = normalize(mat3(modelMatrix) * objectNormal);`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\nuniform vec3 uBase, uSnow;\nvarying vec3 vVP, vVN;\nfloat vh2(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }\nfloat vn2(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(vh2(i),vh2(i+vec2(1,0)),f.x),mix(vh2(i+vec2(0,1)),vh2(i+vec2(1,1)),f.x),f.y); }`)
+      .replace('#include <color_fragment>', `
+        #include <color_fragment>
+        float r1 = vn2(vVP.xz * 0.08 + vec2(1.7, 0.9));
+        float r2 = vn2(vVP.xz * 0.22 - vec2(3.1, 2.4));
+        float snow = smoothstep(10.5, 17.5, vVP.y + (r1 * 0.65 + r2 * 0.35 - 0.5) * 8.0 + (vVN.y - 0.72) * 7.0) * smoothstep(0.58, 0.88, vVN.y + 0.14);
+        float footMist = smoothstep(0.0, 3.0, vVP.y);
+        vec3 rock = uBase * (0.76 + 0.40 * (r1 * 0.6 + r2 * 0.4)) * (0.86 + 0.14 * footMist);
+        diffuseColor.rgb = mix(rock, uSnow, snow * 0.76);
+      `);
+  };
+  const m = new THREE.Mesh(g, mat);
+  m.position.set(0, -0.45, -210);
+  scene.add(m);
+}
+makeTunupa();
+
+// --- minimalist hexagonal salt-block cairn (Uyuni apacheta scale cue) ---
+let pennantMesh = null;
+{
+  const cairnGrp = new THREE.Group();
+  cairnGrp.position.set(-12.6, 0, -19.5);
+  const saltBlkMat = new THREE.MeshStandardMaterial({ color: '#f4eef0', roughness: 0.80, metalness: 0.02 });
+  const darkWoodMat = new THREE.MeshStandardMaterial({ color: '#3a2c2c', roughness: 0.90 });
+  const tiers = [
+    [0.98, 0.32, 0.16, 0.1], [0.78, 0.30, 0.46, 0.45], [0.62, 0.26, 0.73, 0.88],
+    [0.46, 0.24, 0.97, 0.22], [0.32, 0.22, 1.19, 0.65]
+  ];
+  tiers.forEach(([r, h, y, rot]) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.92, r, h, 6), saltBlkMat);
+    m.position.y = y; m.rotation.y = rot; m.castShadow = true; m.receiveShadow = true;
+    cairnGrp.add(m);
+  });
+  const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.040, 1.05, 6), darkWoodMat);
+  stake.position.y = 1.72; stake.rotation.z = 0.05; stake.castShadow = true;
+  cairnGrp.add(stake);
+  pennantMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.50, 0.14), new THREE.MeshStandardMaterial({ color: '#ea6c78', roughness: 0.82, side: THREE.DoubleSide }));
+  pennantMesh.position.set(0.26, 2.14, 0);
+  cairnGrp.add(pennantMesh);
+  scene.add(cairnGrp);
+}
+
+// --- 9 graceful sculpted Andean flamingos (sturdy wading legs touching y=0 cleanly, luminous coral rim!) ---
+const flamUniforms = {
+  uBody: { value: curM.flamBody },
+  uRim: { value: curM.flamRim },
+  uSunDir: { value: curM.sunPos.clone().normalize() }
+};
+const flamMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.58, metalness: 0.02 });
+flamMat.onBeforeCompile = sh => {
+  Object.assign(sh.uniforms, flamUniforms);
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', `#include <common>\nvarying vec3 vFP, vFN;`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>\nvFP = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFN = normalize(mat3(modelMatrix) * objectNormal);`);
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', `#include <common>\nuniform vec3 uBody, uRim, uSunDir;\nvarying vec3 vFP, vFN;`)
+    .replace('#include <color_fragment>', `
+      #include <color_fragment>
+      vec3 V = normalize(cameraPosition - vFP);
+      vec3 N = normalize(vFN);
+      float fres = pow(1.0 - max(dot(N, V), 0.0), 2.2);
+      float sunBack = pow(clamp(dot(-N, normalize(uSunDir)) * 0.45 + 0.55, 0.0, 1.0), 1.8);
+      diffuseColor.rgb = mix(uBody, uRim, clamp(fres * 0.62 + sunBack * 0.28, 0.0, 0.90));
+    `)
+    .replace('#include <emissivemap_fragment>', `
+      #include <emissivemap_fragment>
+      float ef = pow(1.0 - max(dot(normalize(vFN), normalize(cameraPosition - vFP)), 0.0), 2.5);
+      totalEmissiveRadiance += uBody * 0.22 + uRim * ef * 0.34;
+    `);
+};
+const flamWingTipMat = new THREE.MeshStandardMaterial({ color: '#1b1520', roughness: 0.72 });
+const flamLegMat = new THREE.MeshStandardMaterial({ color: '#c87e84', roughness: 0.60 });
+const flamBillTipMat = new THREE.MeshStandardMaterial({ color: '#1d1720', roughness: 0.45 });
+const flamBillBaseMat = new THREE.MeshStandardMaterial({ color: '#f8d8c2', roughness: 0.50 });
+
+const bodyPts = [
+  new THREE.Vector2(0.01, -0.46), new THREE.Vector2(0.11, -0.34), new THREE.Vector2(0.21, -0.14),
+  new THREE.Vector2(0.25, 0.06),  new THREE.Vector2(0.22, 0.24),  new THREE.Vector2(0.14, 0.36),
+  new THREE.Vector2(0.05, 0.41),  new THREE.Vector2(0.01, 0.42)
+];
+const flamBodyGeo = new THREE.LatheGeometry(bodyPts, 16);
+flamBodyGeo.rotateZ(-Math.PI / 2);
+flamBodyGeo.scale(1.0, 0.88, 0.80);
+const flamWingTipGeo = new THREE.ConeGeometry(0.125, 0.36, 8);
+flamWingTipGeo.rotateZ(Math.PI / 2 + 0.16);
+flamWingTipGeo.scale(1.0, 0.80, 0.86);
+const flamHeadGeo = new THREE.SphereGeometry(0.072, 12, 10);
+flamHeadGeo.scale(1.24, 0.94, 0.88);
+// sturdier readable legs so zero stippled vanishing pixels on desktop or mobile reflections!
+const flamUpperLegGeo = new THREE.CylinderGeometry(0.022, 0.018, 0.52, 8);
+const flamLowerLegGeo = new THREE.CylinderGeometry(0.017, 0.015, 0.54, 8);
+const flamFootGeo = new THREE.CylinderGeometry(0.036, 0.044, 0.022, 8);
+
+function buildNeckCurve(pose) {
+  return new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.32, 1.00, 0),
+    new THREE.Vector3(lerp(0.57, 0.63, pose), lerp(0.95, 0.78, pose), 0),
+    new THREE.Vector3(lerp(0.36, 0.65, pose), lerp(1.37, 0.36, pose), 0),
+    new THREE.Vector3(lerp(0.46, 0.60, pose), lerp(1.62, 0.11, pose), 0)
+  ]);
+}
+function makeNeckGeo(pose) { return new THREE.TubeGeometry(buildNeckCurve(pose), 12, 0.036, 7, false); }
+const neckPosSentinel = makeNeckGeo(0.0).attributes.position.array;
+const neckPosForage = makeNeckGeo(1.0).attributes.position.array;
+
+const flamingos = [];
+const flamPlacements = [
+  { x: -10.2, z: -12.6, yaw: 0.42,  sc: 1.06, mode: 'walk',   ph: 0.2 },
+  { x: -7.6,  z: -10.2, yaw: 0.25,  sc: 1.00, mode: 'forage', ph: 1.4 },
+  { x: -4.8,  z: -7.8,  yaw: 0.18,  sc: 1.10, mode: 'stand',  ph: 2.1 },
+  { x: -1.8,  z: -11.2, yaw: -0.25, sc: 0.96, mode: 'walk',   ph: 3.3 },
+  { x: 1.4,   z: -9.4,  yaw: 2.75,  sc: 1.05, mode: 'forage', ph: 4.0 },
+  { x: 4.3,   z: -7.2,  yaw: 2.45,  sc: 1.11, mode: 'stand',  ph: 5.2 },
+  { x: 7.2,   z: -10.0, yaw: 2.88,  sc: 0.98, mode: 'forage', ph: 0.9 },
+  { x: 9.8,   z: -13.2, yaw: -2.42, sc: 1.04, mode: 'walk',   ph: 2.6 },
+  { x: 12.2,  z: -15.6, yaw: 2.65,  sc: 0.96, mode: 'stand',  ph: 4.8 }
+];
+flamPlacements.forEach(fp => {
+  const root = new THREE.Group();
+  root.position.set(fp.x, 0, fp.z);
+  root.rotation.y = fp.yaw;
+  root.scale.setScalar(fp.sc);
+  scene.add(root);
+
+  const bodyGrp = new THREE.Group();
+  root.add(bodyGrp);
+
+  const body = new THREE.Mesh(flamBodyGeo, flamMat);
+  body.position.y = 0.98; body.castShadow = true;
+  bodyGrp.add(body);
+  const tail = new THREE.Mesh(flamWingTipGeo, flamWingTipMat);
+  tail.position.set(-0.40, 0.93, 0); tail.castShadow = true;
+  bodyGrp.add(tail);
+
+  const neckGeo = makeNeckGeo(0.0);
+  const neckMesh = new THREE.Mesh(neckGeo, flamMat);
+  neckMesh.castShadow = true;
+  bodyGrp.add(neckMesh);
+
+  const headGrp = new THREE.Group();
+  bodyGrp.add(headGrp);
+  const head = new THREE.Mesh(flamHeadGeo, flamMat);
+  head.castShadow = true;
+  headGrp.add(head);
+  const billBase = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.105, 7).rotateZ(-Math.PI * 0.56), flamBillBaseMat);
+  billBase.position.set(0.088, -0.012, 0);
+  headGrp.add(billBase);
+  const billTip = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.088, 7).rotateZ(-Math.PI * 0.80), flamBillTipMat);
+  billTip.position.set(0.122, -0.058, 0);
+  headGrp.add(billTip);
+
+  const legs = [-0.082, 0.082].map(zOff => {
+    const hip = new THREE.Group();
+    hip.position.set(-0.02, 0.90, zOff);
+    const upper = new THREE.Mesh(flamUpperLegGeo, flamLegMat);
+    upper.position.y = -0.24; upper.castShadow = true;
+    hip.add(upper);
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.45, 0);
+    const lower = new THREE.Mesh(flamLowerLegGeo, flamLegMat);
+    lower.position.y = -0.24; lower.castShadow = true;
+    knee.add(lower);
+    // tiny seated foot meniscus anchoring leg cleanly into its mirror reflection at y=0!
+    const foot = new THREE.Mesh(flamFootGeo, flamLegMat);
+    foot.position.y = -0.45;
+    knee.add(foot);
+    hip.add(knee);
+    root.add(hip);
+    return { hip, knee };
+  });
+
+  flamingos.push({
+    root, bodyGrp, neckGeo, neckMesh, headGrp, legs,
+    fp, pose: fp.mode === 'forage' ? 0.85 : 0.08, x: fp.x, z: fp.z,
+    yaw: fp.yaw, homeX: fp.x, homeZ: fp.z, nextDip: 1.5 + rand() * 4.0, stepT: 0
+  });
+});
+
+// --- 3 graceful curved V-wing birds soaring above Volcán Tunupa ---
+const birdWingShape = new THREE.Shape();
+birdWingShape.moveTo(0, 0);
+birdWingShape.quadraticCurveTo(0.45, 0.20, 0.95, 0.02);
+birdWingShape.quadraticCurveTo(0.45, -0.02, 0, -0.10);
+birdWingShape.closePath();
+const birdWingGeo = new THREE.ShapeGeometry(birdWingShape);
+birdWingGeo.rotateX(0.35);
+const birdMat = new THREE.MeshBasicMaterial({ color: '#261e34', side: THREE.DoubleSide });
+const birds = [0, 1, 2].map(i => {
+  const g = new THREE.Group();
+  const wl = new THREE.Mesh(birdWingGeo, birdMat);
+  const wr = new THREE.Mesh(birdWingGeo, birdMat);
+  wr.rotation.y = Math.PI;
+  g.add(wl, wr);
+  g.scale.setScalar(1.25 - i * 0.14);
+  scene.add(g);
+  return { g, wl, wr, x: -34 + i * 16, y: 17 + i * 3.6, z: -96 - i * 16, spd: 3.1 + i * 0.45, ph: i * 2.2 };
+});
+
+// --- gesture-gated high-altitude WebAudio (Andean breeze + airy glass pad + ripple plinks!) ---
+let audioCtx = null, masterGain = null, breezeGain = null, breezeFilter = null, padGain = null, muted = false, audioReady = false;
+function initAudio() {
+  if (audioReady) { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {}); return; }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.65;
+    masterGain.connect(audioCtx.destination);
+    const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 3, audioCtx.sampleRate);
+    const d = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; last = (last + 0.03 * w) / 1.03; d[i] = last * 3.2; }
+    const src = audioCtx.createBufferSource(); src.buffer = buf; src.loop = true;
+    breezeFilter = audioCtx.createBiquadFilter(); breezeFilter.type = 'bandpass'; breezeFilter.frequency.value = 320; breezeFilter.Q.value = 1.4;
+    breezeGain = audioCtx.createGain(); breezeGain.gain.value = 0.06;
+    src.connect(breezeFilter).connect(breezeGain).connect(masterGain); src.start();
+    padGain = audioCtx.createGain(); padGain.gain.value = 0.0;
+    const lp = audioCtx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 540;
+    padGain.connect(lp).connect(masterGain);
+    [110, 164.81, 246.94].forEach(hz => {
+      const o = audioCtx.createOscillator(); o.type = 'sine'; o.frequency.value = hz;
+      const g = audioCtx.createGain(); g.gain.value = 0.04;
+      o.connect(g).connect(padGain); o.start();
+    });
+    audioReady = true; hudDirty = true;
+  } catch {}
+}
+function playRippleSFX(strength = 1.0) {
+  if (!audioReady || muted || !audioCtx) return;
+  const t = audioCtx.currentTime;
+  if (filmTarget < 0.08) {
+    const b = audioCtx.createBuffer(1, 2048, audioCtx.sampleRate), ch = b.getChannelData(0);
+    for (let i = 0; i < ch.length; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / 260);
+    const s = audioCtx.createBufferSource(); s.buffer = b;
+    const f = audioCtx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 2800;
+    const g = audioCtx.createGain(); g.gain.value = 0.14 * strength;
+    s.connect(f).connect(g).connect(masterGain); s.start(t);
+    return;
+  }
+  const o = audioCtx.createOscillator(); o.type = 'sine';
+  const f0 = 420 + Math.random() * 280;
+  o.frequency.setValueAtTime(f0, t);
+  o.frequency.exponentialRampToValueAtTime(f0 * 2.15, t + 0.085);
+  const og = audioCtx.createGain(); og.gain.setValueAtTime(0.0001, t);
+  og.gain.linearRampToValueAtTime(0.08 * strength, t + 0.008);
+  og.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+  o.connect(og).connect(masterGain); o.start(t); o.stop(t + 0.22);
+  const nb = audioCtx.createBuffer(1, 8192, audioCtx.sampleRate), nd = nb.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = (Math.random() * 2 - 1) * Math.exp(-i / 1800);
+  const ns = audioCtx.createBufferSource(); ns.buffer = nb;
+  const nf = audioCtx.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 1800; nf.Q.value = 0.9;
+  const ng = audioCtx.createGain(); ng.gain.value = 0.07 * strength;
+  ns.connect(nf).connect(ng).connect(masterGain); ns.start(t);
+}
+
+// --- post-bloom CanvasTexture HUD ---
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+));
+let hudButtons = [], sliderRect = null, hudW = 1280, hudH = 720, hudDpr = 1, hudDirty = true;
+function resizeHUD() {
+  hudDpr = Math.min(devicePixelRatio, 2);
+  hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = Math.max(1, Math.round(hudW * hudDpr));
+  hudCanvas.height = Math.max(1, Math.round(hudH * hudDpr));
+  hudTex.needsUpdate = true; hudDirty = true;
+}
+
+// --- simulation state ---
+let simTime = 0, realTime = 0, hintAlpha = DEMO ? 0.92 : 1.0;
+let filmTarget = 0.36, filmVal = 0.36;
+let breezeTarget = 0.0, breezeVal = 0.0;
+let az = 0.14, el = 0.045, dist = 26.5;
+let tAz = az, tEl = el, tDist = dist;
+const camTarget = new THREE.Vector3(0, 1.85, -13.5);
+const curCamTarget = camTarget.clone();
+
+function fitAspectDist(d) {
+  const aspect = innerWidth / Math.max(1, innerHeight);
+  return aspect < 1.0 ? d * Math.min(2.35, 1.62 / aspect) : d;
+}
+function setMood(i) { moodTarget = i; hudDirty = true; }
+function cycleFilmPreset() {
+  if (filmTarget < 0.18) filmTarget = 0.36;
+  else if (filmTarget < 0.68) filmTarget = 0.96;
+  else filmTarget = 0.0;
+  hudDirty = true;
+}
+function toggleBreeze() { breezeTarget = breezeTarget > 0.5 ? 0.0 : 1.0; hudDirty = true; }
+function resetAll() {
+  tAz = 0.14; tEl = 0.045; tDist = 26.5;
+  filmTarget = 0.36; breezeTarget = 0.0;
+  for (let i = 0; i < MAX_RIPPLES; i++) rippleData[i].w = 0;
+  spawnRipple(0, -1.5, 0.85, 4.6, 2.5, 0.38);
+  hudDirty = true;
+}
+
+const raycaster = new THREE.Raycaster(), ptrNdc = new THREE.Vector2(), floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hitPt = new THREE.Vector3();
+function raycastFloor(cx, cy) {
+  ptrNdc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ptrNdc, camera);
+  const ok = raycaster.ray.intersectPlane(floorPlane, hitPt);
+  return ok && Math.hypot(hitPt.x, hitPt.z) < 95 ? hitPt : null;
+}
+function hitSlider(cx, cy) {
+  return sliderRect && cx >= sliderRect.x - 10 && cx <= sliderRect.x + sliderRect.w + 10 && cy >= sliderRect.y - 12 && cy <= sliderRect.y + sliderRect.h + 12;
+}
+function applySliderX(cx) { if (!sliderRect) return; filmTarget = clamp((cx - sliderRect.x) / sliderRect.w, 0, 1); hudDirty = true; }
+function checkHudClick(cx, cy) { for (const b of hudButtons) if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { b.action(); return true; } return false; }
+
+const dom = renderer.domElement, pointers = new Map();
+let dragging = false, slidingFilm = false, lastX = 0, lastY = 0, moveAccum = 0, pinchPrev = 0, nextTrail = 0;
+dom.addEventListener('pointerdown', e => {
+  initAudio(); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) {
+    if (hitSlider(e.clientX, e.clientY)) { slidingFilm = true; applySliderX(e.clientX); return; }
+    if (checkHudClick(e.clientX, e.clientY)) return;
+    dragging = true; lastX = e.clientX; lastY = e.clientY; moveAccum = 0; dom.classList.add('grabbing');
+  } else if (pointers.size === 2) {
+    slidingFilm = false;
+    const [a, b] = [...pointers.values()]; pinchPrev = Math.hypot(a.x - b.x, a.y - b.y);
+  }
+});
+dom.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) {
+    const overBtn = hudButtons.some(b => e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) || hitSlider(e.clientX, e.clientY);
+    dom.classList.toggle('pointer', overBtn); return;
+  }
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (slidingFilm) { applySliderX(e.clientX); return; }
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchPrev > 0) tDist = clamp(tDist * (pinchPrev / Math.max(20, d)), 10, 56);
+    pinchPrev = d; return;
+  }
+  if (!dragging) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY; moveAccum += Math.hypot(dx, dy);
+  tAz = clamp(tAz - dx * 0.0052, -1.15, 1.15);
+  tEl = clamp(tEl + dy * 0.0036, 0.015, 0.56);
+  if (moveAccum > 18 && simTime >= nextTrail && filmVal > 0.06) {
+    const p = raycastFloor(e.clientX, e.clientY);
+    if (p) { spawnRipple(p.x, p.z, 0.42, 4.2, 2.8, 0.52); nextTrail = simTime + 0.14; }
+  }
+});
+dom.addEventListener('pointerup', e => {
+  pointers.delete(e.pointerId); if (pointers.size < 2) pinchPrev = 0;
+  if (slidingFilm) { slidingFilm = false; return; }
+  if (dragging && moveAccum < 9) {
+    const p = raycastFloor(e.clientX, e.clientY);
+    if (p) { spawnRipple(p.x, p.z, 1.25, 5.0, 2.5, 0.30); playRippleSFX(1.0); }
+    else { spawnRipple(0, -1.0, 1.0, 4.8, 2.5, 0.32); playRippleSFX(0.8); }
+  }
+  dragging = false; dom.classList.remove('grabbing');
+});
+dom.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); dragging = false; slidingFilm = false; dom.classList.remove('grabbing'); });
+dom.addEventListener('wheel', e => { e.preventDefault(); tDist = clamp(tDist * (1 + e.deltaY * 0.001), 10, 56); }, { passive: false });
+addEventListener('keydown', e => {
+  initAudio();
+  if (e.key === '1') setMood(0);
+  else if (e.key === '2') setMood(1);
+  else if (e.key === '3') setMood(2);
+  else if (e.key === ' ') { e.preventDefault(); toggleBreeze(); }
+  else if (e.key === 'f' || e.key === 'F') cycleFilmPreset();
+  else if (e.key === 'r' || e.key === 'R') resetAll();
+  else if (e.key === 'm' || e.key === 'M') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.65; hudDirty = true; }
+  else if (e.key === 'ArrowLeft') tAz = clamp(tAz - 0.12, -1.15, 1.15);
+  else if (e.key === 'ArrowRight') tAz = clamp(tAz + 0.12, -1.15, 1.15);
+  else if (e.key === 'ArrowUp') tEl = clamp(tEl + 0.06, 0.015, 0.56);
+  else if (e.key === 'ArrowDown') tEl = clamp(tEl - 0.06, 0.015, 0.56);
+});
+
+// --- crisp museum-editorial post-bloom CanvasTexture HUD ---
+function drawHUD() {
+  const ctx = hudCtx; ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0); ctx.clearRect(0, 0, hudW, hudH);
+  const m = MOODS[moodTarget], compact = hudW < 540, pad = compact ? 16 : 26;
+
+  const sc = ctx.createRadialGradient(pad + 115, pad + 26, 10, pad + 115, pad + 26, compact ? 235 : 350);
+  sc.addColorStop(0, m.hudScrim); sc.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sc; ctx.fillRect(0, 0, hudW, hudH);
+
+  const filmMm = (filmVal * 12.0).toFixed(1);
+  const stateTxt = breezeTarget > 0.5 ? 'BREEZE' : (filmTarget < 0.08 ? 'DRY CRUST' : 'GLASS CALM');
+  ctx.save();
+  ctx.fillStyle = m.accent; ctx.fillRect(pad, pad + 2, 3, compact ? 38 : 48);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.shadowColor = m.hudShadow; ctx.shadowBlur = 10;
+  ctx.fillStyle = m.hudInk; ctx.font = `700 ${compact ? 18 : 24}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  ctx.fillText('SALAR INFINITE', pad + 12, pad);
+  ctx.font = `600 ${compact ? 9.5 : 11}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = m.hudSub;
+  ctx.fillText(`WATER FILM  ${filmMm} mm   ·   ELEVATION  3,656 m   ·   ${stateTxt}`, pad + 12, pad + (compact ? 25 : 32));
+
+  // widened sleek FILM slider so DRY / MIRROR / POOL labels breathe generously!
+  const sx = pad + 12, sy = pad + (compact ? 48 : 56), sw = compact ? 156 : 196, sh = 4;
+  ctx.shadowBlur = 0;
+  ctx.font = `700 ${compact ? 8.5 : 9.5}px "Helvetica Neue", system-ui, sans-serif`;
+  ctx.fillStyle = m.hudSub;
+  ctx.textAlign = 'left'; ctx.fillText('DRY', sx, sy + 9);
+  ctx.textAlign = 'center'; ctx.fillText('MIRROR', sx + sw * 0.44, sy + 9);
+  ctx.textAlign = 'right'; ctx.fillText('POOL', sx + sw, sy + 9);
+  ctx.beginPath(); ctx.roundRect(sx, sy, sw, sh, 2);
+  ctx.fillStyle = m.trackBg; ctx.fill();
+  ctx.beginPath(); ctx.roundRect(sx, sy, Math.max(4, sw * filmTarget), sh, 2);
+  ctx.fillStyle = m.accent; ctx.fill();
+  ctx.beginPath(); ctx.arc(sx + sw * filmTarget, sy + sh / 2, compact ? 5.5 : 6, 0, Math.PI * 2);
+  ctx.fillStyle = m.hudInk; ctx.fill();
+  sliderRect = { x: sx, y: sy, w: sw, h: sh };
+  ctx.restore();
+
+  hudButtons = [];
+  const filmLbl = filmTarget < 0.14 ? 'DRY' : (filmTarget < 0.68 ? 'MIRROR' : 'POOL');
+  const items = [
+    { label: filmLbl, active: false, action: () => cycleFilmPreset() },
+    { label: 'BREEZE', active: breezeTarget > 0.5, action: () => toggleBreeze() },
+    { label: 'DAWN', active: moodTarget === 0, action: () => setMood(0) },
+    { label: 'GOLDEN', active: moodTarget === 1, action: () => setMood(1) },
+    { label: 'STARLIGHT', active: moodTarget === 2, action: () => setMood(2) },
+    { label: muted ? 'MUTED' : (audioReady ? 'SOUND' : 'AUDIO'), active: audioReady && !muted, action: () => {
+      initAudio(); muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.65; hudDirty = true;
+    }}
+  ];
+  const bh = compact ? 27 : 30, gap = compact ? 4 : 8;
+  ctx.font = `700 ${compact ? 8.8 : 10.5}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
+  const widths = items.map(it => Math.ceil(ctx.measureText(it.label).width) + (compact ? 11 : 22));
+  let bx = (hudW - (widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1))) * 0.5;
+  const by = hudH - bh - (compact ? 14 : 18);
+  items.forEach((it, i) => {
+    const bw = widths[i];
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, bh / 2);
+    ctx.fillStyle = it.active ? m.activeBg : m.chipBg; ctx.fill();
+    ctx.strokeStyle = it.active ? 'transparent' : m.chipBr; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = it.active ? m.activeInk : m.chipInk;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, bx + bw / 2, by + bh / 2 + 0.5);
+    hudButtons.push({ x: bx, y: by, w: bw, h: bh, action: it.action }); bx += bw + gap;
+  });
+
+  if (hintAlpha > 0.02) {
+    ctx.save(); ctx.globalAlpha = hintAlpha;
+    const hint = compact ? 'Tap water to ripple · Drag to orbit · Pinch to zoom' : 'Click water to ripple · Drag to orbit · Scroll to zoom · Space breeze · F film · 1–3 mood · R reset · M mute';
+    ctx.font = `500 ${compact ? 9.5 : 11}px system-ui, -apple-system, sans-serif`;
+    const hw = Math.ceil(ctx.measureText(hint).width) + 24, hh = 24;
+    ctx.beginPath(); ctx.roundRect(hudW / 2 - hw / 2, by - hh - 8, hw, hh, 12);
+    ctx.fillStyle = m.hintBg; ctx.fill();
+    ctx.fillStyle = m.hintInk; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(hint, hudW / 2, by - hh / 2 - 7.5);
+    ctx.restore();
+  }
+  hudTex.needsUpdate = true; hudDirty = false;
+}
+
+// --- simulation loop ---
+let demoRip1 = false, demoRip2 = false, demoStars = false, demoRip3 = false;
+function updateSimulation(dt) {
+  simTime += dt;
+  const prevMm = (filmVal * 12.0).toFixed(1);
+  filmVal = lerp(filmVal, filmTarget, clamp(dt * 4.2, 0, 1));
+  breezeVal = lerp(breezeVal, breezeTarget, clamp(dt * 2.2, 0, 1));
+  if ((filmVal * 12.0).toFixed(1) !== prevMm) hudDirty = true;
+
+  if (DEMO) {
+    if (simTime < 6.4) {
+      tAz = lerp(0.18, -0.06, smoothstep(0, 6.4, simTime));
+      tEl = lerp(0.052, 0.036, smoothstep(0, 6.4, simTime));
+      tDist = lerp(28.0, 22.8, smoothstep(0, 6.4, simTime));
+      filmTarget = 0.36;
+    } else {
+      tAz = lerp(-0.06, -0.22, smoothstep(6.4, 14.0, simTime));
+      tEl = lerp(0.036, 0.056, smoothstep(6.4, 14.0, simTime));
+      tDist = lerp(22.8, 28.5, smoothstep(6.4, 14.0, simTime));
+      filmTarget = 0.44;
+    }
+    if (!demoRip1 && simTime >= 2.8) { demoRip1 = true; spawnRipple(0.0, 1.2, 0.92, 5.0, 2.6, 0.30); }
+    if (!demoRip2 && simTime >= 4.4) { demoRip2 = true; spawnRipple(4.8, -5.2, 0.62, 4.4, 2.8, 0.40); }
+    if (!demoStars && simTime >= 5.6) { demoStars = true; setMood(2); }
+    if (!demoRip3 && simTime >= 10.4) { demoRip3 = true; spawnRipple(-2.6, -2.0, 0.78, 4.8, 2.6, 0.32); }
+  }
+
+  if (pennantMesh) pennantMesh.rotation.y = Math.sin(simTime * (2.6 + breezeVal * 8.0)) * (0.08 + breezeVal * 0.28);
+
+  for (const fl of flamingos) {
+    const ph = simTime + fl.fp.ph;
+    const isWalk = fl.fp.mode === 'walk', isForage = fl.fp.mode === 'forage';
+    const targetPose = isForage ? (0.72 + 0.26 * Math.sin(ph * 0.72)) : (0.06 + 0.05 * Math.sin(ph * 0.55));
+    fl.pose = lerp(fl.pose, targetPose, clamp(dt * 3.0, 0, 1));
+    const arr = fl.neckGeo.attributes.position.array;
+    for (let i = 0; i < arr.length; i++) arr[i] = lerp(neckPosSentinel[i], neckPosForage[i], fl.pose);
+    fl.neckGeo.attributes.position.needsUpdate = true;
+    fl.neckGeo.computeVertexNormals();
+
+    const hx = lerp(0.46, 0.60, fl.pose), hy = lerp(1.62, 0.11, fl.pose);
+    fl.headGrp.position.set(hx, hy, 0);
+    fl.headGrp.rotation.z = lerp(0.05 + 0.08 * Math.sin(ph * 0.8), -1.18 + 0.16 * Math.sin(ph * 1.4), fl.pose);
+    fl.headGrp.rotation.y = isForage ? 0 : Math.sin(ph * 0.45) * 0.32;
+    fl.bodyGrp.position.y = Math.sin(ph * (isWalk ? 2.6 : 1.1)) * (isWalk ? 0.024 : 0.012);
+    fl.bodyGrp.rotation.z = lerp(0.0, -0.14, fl.pose);
+
+    if (isWalk) {
+      fl.stepT += dt * 0.90;
+      const moveD = Math.sin(fl.stepT * 0.28) * 1.4;
+      fl.x = fl.homeX + Math.cos(fl.yaw) * moveD;
+      fl.z = fl.homeZ - Math.sin(fl.yaw) * moveD;
+      fl.root.position.set(fl.x, 0, fl.z);
+      const swing = Math.sin(fl.stepT * 2.4);
+      fl.legs[0].hip.rotation.z = swing * 0.22; fl.legs[0].knee.rotation.z = -Math.max(0, swing) * 0.34;
+      fl.legs[1].hip.rotation.z = -swing * 0.22; fl.legs[1].knee.rotation.z = -Math.max(0, -swing) * 0.34;
+    } else if (fl.fp.mode === 'stand' && fl.fp.ph > 4.0) {
+      fl.legs[1].hip.rotation.z = 0.56; fl.legs[1].knee.rotation.z = -1.22;
+      fl.legs[0].hip.rotation.z = 0; fl.legs[0].knee.rotation.z = 0;
+    } else {
+      fl.legs[0].hip.rotation.z = 0.03; fl.legs[0].knee.rotation.z = -0.04;
+      fl.legs[1].hip.rotation.z = -0.03; fl.legs[1].knee.rotation.z = 0.02;
+    }
+
+    fl.nextDip -= dt;
+    if (isForage && fl.pose > 0.78 && fl.nextDip <= 0 && filmVal > 0.08) {
+      fl.nextDip = 2.4 + rand() * 3.0;
+      spawnRipple(fl.x + Math.cos(fl.yaw) * hx * fl.fp.sc, fl.z - Math.sin(fl.yaw) * hx * fl.fp.sc, 0.32, 3.4, 3.3, 0.58);
+    }
+  }
+
+  for (const b of birds) {
+    b.x += b.spd * dt; if (b.x > 68) b.x = -68;
+    const flap = Math.sin(simTime * 3.8 + b.ph) * 0.44 + 0.14;
+    b.g.position.set(b.x, b.y + Math.sin(simTime * 0.6 + b.ph) * 0.8, b.z);
+    b.wl.rotation.z = flap; b.wr.rotation.z = -flap;
+  }
+
+  if (audioReady && breezeGain && breezeFilter && padGain) {
+    breezeGain.gain.setTargetAtTime(0.055 + breezeVal * 0.14, audioCtx.currentTime, 0.25);
+    breezeFilter.frequency.setTargetAtTime(280 + breezeVal * 520, audioCtx.currentTime, 0.25);
+    padGain.gain.setTargetAtTime(curM.milky * 0.36, audioCtx.currentTime, 0.6);
+  }
+}
+
+function updateMood(dt) {
+  const m = MOODS[moodTarget], s = clamp(dt * (DEMO ? 1.05 : 1.85), 0, 1);
+  curM.skyZen.lerp(m.skyZen, s); curM.skyMid.lerp(m.skyMid, s); curM.skyHor.lerp(m.skyHor, s);
+  curM.cloudLit.lerp(m.cloudLit, s); curM.cloudMid.lerp(m.cloudMid, s); curM.cloudShd.lerp(m.cloudShd, s);
+  curM.cloudCov = lerp(curM.cloudCov, m.cloudCov, s); curM.cloudAmt = lerp(curM.cloudAmt, m.cloudAmt, s);
+  curM.sunPos.lerp(m.sunPos, s); curM.sunDiscCol.lerp(m.sunDiscCol, s); curM.sunCol.lerp(m.sunCol, s); curM.sunInt = lerp(curM.sunInt, m.sunInt, s);
+  curM.sunOn = lerp(curM.sunOn, m.sunOn, clamp(dt * (moodTarget === 2 ? 3.8 : 1.85), 0, 1));
+  curM.hemiSky.lerp(m.hemiSky, s); curM.hemiGnd.lerp(m.hemiGnd, s); curM.hemiInt = lerp(curM.hemiInt, m.hemiInt, s);
+  curM.rimCol.lerp(m.rimCol, s); curM.rimInt = lerp(curM.rimInt, m.rimInt, s);
+  curM.fogCol.lerp(m.fogCol, s); curM.fogDen = lerp(curM.fogDen, m.fogDen, s);
+  curM.saltBase.lerp(m.saltBase, s); curM.saltRim.lerp(m.saltRim, s); curM.saltCrevice.lerp(m.saltCrevice, s); curM.saltTintWater.lerp(m.saltTintWater, s);
+  curM.volcBase.lerp(m.volcBase, s); curM.volcSnow.lerp(m.volcSnow, s);
+  curM.flamBody.lerp(m.flamBody, s); curM.flamRim.lerp(m.flamRim, s);
+  curM.stars = lerp(curM.stars, m.stars, s); curM.milky = lerp(curM.milky, m.milky, s); curM.airglow = lerp(curM.airglow, m.airglow, s);
+  curM.exposure = lerp(curM.exposure, m.exposure, s); curM.bloomStr = lerp(curM.bloomStr, m.bloomStr, s); curM.bloomThr = lerp(curM.bloomThr, m.bloomThr, s);
+
+  scene.fog.color.copy(curM.fogCol); scene.fog.density = curM.fogDen;
+  sunLight.position.copy(curM.sunPos); sunLight.color.copy(curM.sunCol); sunLight.intensity = curM.sunInt;
+  hemiLight.color.copy(curM.hemiSky); hemiLight.groundColor.copy(curM.hemiGnd); hemiLight.intensity = curM.hemiInt;
+  rimLight.color.copy(curM.rimCol); rimLight.intensity = curM.rimInt;
+
+  const sNorm = curM.sunPos.clone().normalize();
+  skyUniforms.uSunDir.value.copy(sNorm); skyUniforms.uSunOn.value = curM.sunOn;
+  skyUniforms.uCloudCov.value = curM.cloudCov; skyUniforms.uCloudAmt.value = curM.cloudAmt;
+  skyUniforms.uStars.value = curM.stars; skyUniforms.uMilky.value = curM.milky; skyUniforms.uAirglow.value = curM.airglow;
+  skyUniforms.uTime.value = simTime;
+
+  floorUniforms.uSunDir.value.copy(sNorm);
+  floorUniforms.uFilm.value = filmVal;
+  floorUniforms.uBreeze.value = breezeVal;
+  floorUniforms.uFogDen.value = curM.fogDen;
+  floorUniforms.uStarMode.value = curM.milky;
+  floorUniforms.uTime.value = simTime;
+  shadowCatcherMat.opacity = clamp((1.0 - smoothstep(0.0, 0.55, filmVal)) * 0.34, 0.0, 0.34);
+
+  flamUniforms.uSunDir.value.copy(sNorm);
+  renderer.toneMappingExposure = curM.exposure;
+  bloom.strength = curM.bloomStr; bloom.threshold = curM.bloomThr;
+}
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  mirrorCam.aspect = w / h; mirrorCam.updateProjectionMatrix();
+  renderer.setSize(w, h); composer.setSize(w, h); bloom.resolution.set(w, h); resizeHUD();
+}
+addEventListener('resize', onResize); onResize(); updateMood(10);
+
+const reflMatrix = new THREE.Matrix4();
+let lastNow = performance.now();
+function renderFrame(now) {
+  requestAnimationFrame(renderFrame);
+  const dt = Math.min(0.05, (now - lastNow) / 1000); lastNow = now; realTime += dt;
+  updateSimulation(dt); updateMood(dt);
+
+  az = lerp(az, tAz, clamp(dt * 4.2, 0, 1));
+  el = lerp(el, tEl, clamp(dt * 4.2, 0, 1));
+  dist = lerp(dist, fitAspectDist(tDist), clamp(dt * 4.2, 0, 1));
+  curCamTarget.copy(camTarget);
+  camera.position.set(
+    curCamTarget.x + Math.sin(az) * Math.cos(el) * dist,
+    Math.max(0.85, curCamTarget.y + Math.sin(el) * dist),
+    curCamTarget.z + Math.cos(az) * Math.cos(el) * dist
+  );
+  camera.lookAt(curCamTarget);
+
+  mirrorCam.position.set(camera.position.x, -camera.position.y, camera.position.z);
+  mirrorCam.lookAt(curCamTarget.x, -curCamTarget.y, curCamTarget.z);
+  mirrorCam.updateMatrixWorld(); mirrorCam.updateProjectionMatrix();
+  reflMatrix.multiplyMatrices(mirrorCam.projectionMatrix, mirrorCam.matrixWorldInverse);
+  floorUniforms.uReflMatrix.value.copy(reflMatrix);
+
+  const prevShadowAuto = renderer.shadowMap.autoUpdate; renderer.shadowMap.autoUpdate = false;
+  renderer.clippingPlanes = [clipAbove];
+  shadowCatcher.visible = false;
+  // hide floor mesh during mirror pass
+  floorMeshRef.visible = false;
+  renderer.setRenderTarget(mirrorRT); renderer.clear(); renderer.render(scene, mirrorCam);
+  renderer.setRenderTarget(null);
+  floorMeshRef.visible = true; shadowCatcher.visible = filmVal < 0.55;
+  renderer.clippingPlanes = []; renderer.shadowMap.autoUpdate = prevShadowAuto;
+
+  const targetHint = DEMO ? (realTime < 3.0 ? 0.92 : 0.0) : (realTime < 7.5 ? 1.0 : 0.0);
+  const prevHint = hintAlpha; hintAlpha = lerp(hintAlpha, targetHint, clamp(dt * 1.4, 0, 1));
+  if (hudDirty || Math.abs(hintAlpha - prevHint) > 0.008) drawHUD();
+
+  composer.render();
+  renderer.autoClear = false; renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!window.__ready) window.__ready = true;
+}
+const floorMeshRef = scene.children.find(c => c.material === floorMat);
+requestAnimationFrame(renderFrame);
+</script>
+</body>
+</html>
