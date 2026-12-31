@@ -94,7 +94,7 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 79 | wfc-cliff-town | Terracotta Tide | Townscaper-style constraint-solved coastal cliff town builder: click to snap arches, domes, stairs, awnings, lanterns & gulls over sunlit sea | M | shipped (2026-12-30) |
 | 80 | lenia-nca | Self-Healing Coral | Continuous 256² GPU Lenia & self-healing morphogenesis coral relief (Brain Coral, Orbium Gliders, Anemone Mandala, Mycelial Reef): laser-slice wounds & watch cyan stem fronts regrow in 3D | M | shipped (2026-12-30) |
 | 81 | biolum-jellyfish | Abyssal Medusae | Translucent pulsing jellyfish with subsurface bell scatter, Verlet tentacles, marine snow & volumetric ocean god-rays | S–M | shipped (2026-12-30) |
-| 82 | ghibli-meadow | Wind Meadow | 100k GPU-instanced wind-rippling grass blades, rolling cloud shadows, wildflowers & cursor parting | S–M | queued (2026-12-30, chat 5122d2a0) |
+| 82 | ghibli-meadow | Wind Meadow | 100k GPU-instanced wind-rippling grass blades, rolling cloud shadows, wildflowers & cursor parting | S–M | shipped (2026-12-30) |
 | 83 | neural-reef | Neural Abyss | Evolving CTRNN artificial-life reef inside a GPU wave-caustics glass aquarium with clickable live firing Brain X-Ray HUD | M | shipped (2026-12-30) |
 | 84 | ik-strider | Obsidian Strider | Zero-keyframe 3-DOF analytical IK 8-legged biomechanical spider climbing sculpted stone ruins & arches with live IK gait telemetry | M | shipped (2026-12-30) |
 | 85 | ferrofluid-lab | Ferrofluid Studio | 14 KB raymarched SDF magnetic liquid metal: conformal 3D Rosensweig spikes, necking orbiting droplets, thin-film bismuth, dual-pole & mic FFT | S–M | shipped (2026-12-30) |

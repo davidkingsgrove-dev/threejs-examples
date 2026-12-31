@@ -1,0 +1,1887 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>Wind Meadow</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#3a7ec4;touch-action:none;user-select:none;-webkit-user-select:none}
+  canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const seedParam = params.get('seed');
+let rngState = (seedParam ? Math.imul(seedParam.split('').reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 2166136261), 16777619) : 0x6b4e91a3) >>> 0;
+const rand = () => {
+  rngState = (rngState + 0x6D2B79F5) >>> 0;
+  let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+
+// --- Shared rolling hills & winding footpath math ---
+const TREE_X = -5.2, TREE_Z = -17.8;
+function hillY(x, z) {
+  const hMain = 6.9 * Math.exp(-((x + 5.6) ** 2 / 440 + (z + 20.0) ** 2 / 330));
+  const hRight = 4.9 * Math.exp(-((x - 22.0) ** 2 / 520 + (z + 27.0) ** 2 / 420));
+  const hLeft = 4.2 * Math.exp(-((x + 29.5) ** 2 / 430 + (z + 28.0) ** 2 / 370));
+  const hFore = 1.42 * Math.exp(-((x - 6.2) ** 2 / 250 + (z - 9.2) ** 2 / 230));
+  const roll = 0.70 * Math.sin(x * 0.085 + 0.4) * Math.cos(z * 0.075 - 0.3)
+             + 0.34 * Math.sin(x * 0.16 - z * 0.14 + 1.1)
+             + 0.18 * Math.cos(x * 0.27 + z * 0.22);
+  return hMain + hRight + hLeft + hFore + roll;
+}
+function hillNormal(x, z, out = new THREE.Vector3()) {
+  const e = 0.25;
+  return out.set(-(hillY(x + e, z) - hillY(x - e, z)), 2 * e, -(hillY(x, z + e) - hillY(x, z - e))).normalize();
+}
+function pathCenterX(z) {
+  const t = clamp((z - 12.0) / -29.5, 0, 1);
+  return 4.3 * (1 - t) - 3.5 * t + Math.sin(t * Math.PI * 1.45 + 0.32) * 2.45;
+}
+function pathMask(x, z) {
+  if (z > 16 || z < -18.2) return 0;
+  const d = Math.abs(x - pathCenterX(z));
+  const endFade = smoothstep(15.2, 9.2, z) * smoothstep(-18.2, -13.2, z);
+  return (1 - smoothstep(0.55, 1.42, d)) * endFade;
+}
+
+// --- Renderer, scene, camera ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.2, 320);
+
+// --- 3 Painterly Studio Ghibli Moods ---
+const MOODS = [
+  {
+    name: 'BREEZE',
+    skyTop: new THREE.Color('#1958b8'), skyMid: new THREE.Color('#4d9ee2'), skyHor: new THREE.Color('#cbe8ea'),
+    cloudLit: new THREE.Color('#fffef5'), cloudMid: new THREE.Color('#d8e8f4'), cloudShade: new THREE.Color('#7fa3cb'), cloudRim: new THREE.Color('#fff5d0'),
+    sunPos: new THREE.Vector3(38, 28, -48), sunCol: new THREE.Color('#fff3d4'), sunDiscCol: new THREE.Color('#fff7d6'),
+    sunInt: 2.25, hemiSky: new THREE.Color('#9ed4ff'), hemiGnd: new THREE.Color('#274a22'), hemiInt: 0.92,
+    grassBase: new THREE.Color('#0b2c16'), grassMid: new THREE.Color('#2a7629'), grassTip: new THREE.Color('#8ac438'),
+    sheenCol: new THREE.Color('#daf070'), sssCol: new THREE.Color('#ebdf78'),
+    shadowTint: new THREE.Color('#1f536b'), shadowStr: 0.62,
+    pathCol: new THREE.Color('#b6956a'), pathDark: new THREE.Color('#7a5e3d'),
+    leafBot: new THREE.Color('#0f3a2e'), leafMid: new THREE.Color('#2b7434'), leafTop: new THREE.Color('#92ca42'),
+    ridgeNear: new THREE.Color('#437d6b'), ridgeFar: new THREE.Color('#6fa0b8'),
+    fogCol: new THREE.Color('#bedee6'), fogDen: 0.0042,
+    shadowOpacity: 0.36, winGlow: new THREE.Color('#8ea0a8'), winEmit: 0.0,
+    seedCol: new THREE.Color('#fff5c8'), seedAlpha: 0.78, fireflyAlpha: 0.0,
+    ribbonAlpha: 0.15, ribbonCol: new THREE.Color('#fffef4'),
+    stars: 0.0, moon: 0.0, sunGlow: 0.85,
+    exposure: 1.00, bloomStr: 0.13, bloomThr: 0.96,
+    hudInk: 'rgba(255,254,248,0.98)', hudSub: 'rgba(226,242,250,0.88)',
+    hudChipBg: 'rgba(13,34,54,0.58)', hudChipBr: 'rgba(255,255,255,0.34)', hudActiveBg: 'rgba(255,250,236,0.96)', hudActiveInk: '#153a24',
+    hintBg: 'rgba(12,30,48,0.68)', hintInk: 'rgba(255,252,244,0.96)'
+  },
+  {
+    name: 'GOLDEN',
+    skyTop: new THREE.Color('#27326e'), skyMid: new THREE.Color('#c86d5c'), skyHor: new THREE.Color('#ffc478'),
+    cloudLit: new THREE.Color('#ffe8b6'), cloudMid: new THREE.Color('#e49e84'), cloudShade: new THREE.Color('#6b486c'), cloudRim: new THREE.Color('#ffb85c'),
+    sunPos: new THREE.Vector3(-34, 15.5, -58), sunCol: new THREE.Color('#ffa852'), sunDiscCol: new THREE.Color('#ffe09e'),
+    sunInt: 2.45, hemiSky: new THREE.Color('#ffba80'), hemiGnd: new THREE.Color('#302618'), hemiInt: 0.78,
+    grassBase: new THREE.Color('#18280e'), grassMid: new THREE.Color('#566d1b'), grassTip: new THREE.Color('#d8a02e'),
+    sheenCol: new THREE.Color('#ffd966'), sssCol: new THREE.Color('#ff9a38'),
+    shadowTint: new THREE.Color('#2d2248'), shadowStr: 0.58,
+    pathCol: new THREE.Color('#b6804d'), pathDark: new THREE.Color('#684228'),
+    leafBot: new THREE.Color('#1e2618'), leafMid: new THREE.Color('#5a5f20'), leafTop: new THREE.Color('#d49e34'),
+    ridgeNear: new THREE.Color('#5c475e'), ridgeFar: new THREE.Color('#9c6b78'),
+    fogCol: new THREE.Color('#df996e'), fogDen: 0.0048,
+    shadowOpacity: 0.40, winGlow: new THREE.Color('#ffcf68'), winEmit: 1.4,
+    seedCol: new THREE.Color('#ffe094'), seedAlpha: 0.84, fireflyAlpha: 0.38,
+    ribbonAlpha: 0.18, ribbonCol: new THREE.Color('#ffe7b4'),
+    stars: 0.14, moon: 0.0, sunGlow: 0.95,
+    exposure: 0.99, bloomStr: 0.18, bloomThr: 0.92,
+    hudInk: 'rgba(255,248,236,0.98)', hudSub: 'rgba(255,226,188,0.88)',
+    hudChipBg: 'rgba(34,18,28,0.64)', hudChipBr: 'rgba(255,214,166,0.36)', hudActiveBg: 'rgba(242,140,56,0.96)', hudActiveInk: '#fffaf2',
+    hintBg: 'rgba(30,15,24,0.72)', hintInk: 'rgba(255,238,214,0.96)'
+  },
+  {
+    name: 'TWILIGHT',
+    skyTop: new THREE.Color('#080d24'), skyMid: new THREE.Color('#1a2a5c'), skyHor: new THREE.Color('#5b5a8e'),
+    cloudLit: new THREE.Color('#b4c4e8'), cloudMid: new THREE.Color('#5a6b9e'), cloudShade: new THREE.Color('#182042'), cloudRim: new THREE.Color('#d8e4ff'),
+    sunPos: new THREE.Vector3(26, 20, -52), sunCol: new THREE.Color('#9ec0ff'), sunDiscCol: new THREE.Color('#e8f2ff'),
+    sunInt: 1.48, hemiSky: new THREE.Color('#4c64a4'), hemiGnd: new THREE.Color('#0e1c24'), hemiInt: 0.68,
+    grassBase: new THREE.Color('#06171e'), grassMid: new THREE.Color('#164a4e'), grassTip: new THREE.Color('#4ea28f'),
+    sheenCol: new THREE.Color('#8ee6d6'), sssCol: new THREE.Color('#70b4ec'),
+    shadowTint: new THREE.Color('#0c1430'), shadowStr: 0.52,
+    pathCol: new THREE.Color('#5e627c'), pathDark: new THREE.Color('#2d3148'),
+    leafBot: new THREE.Color('#0d2234'), leafMid: new THREE.Color('#214e5e'), leafTop: new THREE.Color('#62a0aa'),
+    ridgeNear: new THREE.Color('#1d2a4d'), ridgeFar: new THREE.Color('#343f6b'),
+    fogCol: new THREE.Color('#2e3866'), fogDen: 0.0050,
+    shadowOpacity: 0.28, winGlow: new THREE.Color('#ffd374'), winEmit: 2.6,
+    seedCol: new THREE.Color('#ffe08c'), seedAlpha: 0.48, fireflyAlpha: 1.0,
+    ribbonAlpha: 0.12, ribbonCol: new THREE.Color('#bce4ff'),
+    stars: 1.0, moon: 1.0, sunGlow: 0.16,
+    exposure: 1.04, bloomStr: 0.22, bloomThr: 0.88,
+    hudInk: 'rgba(238,244,255,0.98)', hudSub: 'rgba(186,206,242,0.86)',
+    hudChipBg: 'rgba(10,16,38,0.68)', hudChipBr: 'rgba(180,206,255,0.34)', hudActiveBg: 'rgba(246,198,92,0.96)', hudActiveInk: '#10182a',
+    hintBg: 'rgba(8,14,34,0.74)', hintInk: 'rgba(226,236,255,0.96)'
+  }
+];
+let moodTarget = 0;
+const M = {};
+for (const [k, v] of Object.entries(MOODS[0])) {
+  if (v instanceof THREE.Color || v instanceof THREE.Vector3) M[k] = v.clone();
+  else if (typeof v === 'number') M[k] = v;
+}
+
+// --- Post-processing composer ---
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), M.bloomStr, 0.22, M.bloomThr);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// --- Post-bloom CanvasTexture HUD ---
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+));
+let hudButtons = [], hudW = 1280, hudH = 720, hudDpr = 1, hudDirty = true;
+function resizeHUD() {
+  hudDpr = Math.min(devicePixelRatio, 2);
+  hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = Math.max(1, Math.round(hudW * hudDpr));
+  hudCanvas.height = Math.max(1, Math.round(hudH * hudDpr));
+  hudTex.needsUpdate = true; hudDirty = true;
+}
+
+// --- Lights (PCFShadowMap) ---
+scene.fog = new THREE.FogExp2(M.fogCol.getHex(), M.fogDen);
+const sunLight = new THREE.DirectionalLight(M.sunCol, M.sunInt);
+sunLight.position.copy(M.sunPos);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(1024, 1024);
+sunLight.shadow.camera.near = 6; sunLight.shadow.camera.far = 120;
+sunLight.shadow.camera.left = -28; sunLight.shadow.camera.right = 28;
+sunLight.shadow.camera.top = 24; sunLight.shadow.camera.bottom = -20;
+sunLight.shadow.bias = -0.0005;
+sunLight.shadow.normalBias = 0.04;
+scene.add(sunLight);
+const hemiLight = new THREE.HemisphereLight(M.hemiSky, M.hemiGnd, M.hemiInt);
+scene.add(hemiLight);
+
+// --- Shared GLSL wind + cloud shadow chunks ---
+const GLSL_NOISE = `
+  float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+  float vnoise(vec2 p){
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x),
+               mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+  }
+  float fbm3(vec2 p){
+    float s = 0.0, a = 0.5;
+    for(int i = 0; i < 3; i++){ s += a * vnoise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; }
+    return s;
+  }
+  float fbm4(vec2 p){
+    float s = 0.0, a = 0.5;
+    for(int i = 0; i < 4; i++){ s += a * vnoise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; }
+    return s;
+  }
+  // bold rolling cloud shadows drifting across the sunlit hillside
+  float cloudShadow(vec2 xz, float t){
+    vec2 uv = xz * 0.025 + vec2(-t * 0.036, -t * 0.018);
+    float c = fbm3(uv) * 0.76 + fbm3(uv * 2.15 + 3.4) * 0.24;
+    return smoothstep(0.43, 0.61, c);
+  }
+  // distinct diagonal Miyazaki wind ribbons sweeping across the grass
+  float gustField(vec2 xz, float t){
+    vec2 dir = normalize(vec2(0.84, 0.54));
+    float d = dot(xz, dir);
+    float warp = sin(xz.y * 0.085 + t * 0.45) * 1.4 + fbm3(xz * 0.055 - dir * t * 0.14) * 2.4;
+    float w1 = sin(d * 0.19 - t * 1.55 + warp);
+    float w2 = sin((d * 0.34 - xz.y * 0.11) - t * 2.35 + warp * 0.7);
+    float ridge = smoothstep(-0.35, 0.92, w1 * 0.65 + w2 * 0.35);
+    return clamp(ridge, 0.0, 1.0);
+  }
+`;
+
+// --- Shared Trail + Vortex + Gust Burst uniforms ---
+const TRAIL_N = 10;
+const trailArr = Array.from({ length: TRAIL_N }, () => new THREE.Vector4(0, 999, 0, 10));
+const shared = {
+  uTime: { value: 0 },
+  uSunDir: { value: M.sunPos.clone().normalize() },
+  uSunCol: { value: M.sunCol },
+  uGustBoost: { value: 0 },
+  uGustWaveR: { value: -50 },
+  uGustOrigin: { value: new THREE.Vector2(0, 6) },
+  uTrail: { value: trailArr },
+  uVortex: { value: new THREE.Vector4(0, 999, 0, 0) },
+  uShadowTint: { value: M.shadowTint },
+  uShadowStr: { value: M.shadowStr },
+  uFogCol: { value: M.fogCol },
+  uFogDen: { value: M.fogDen }
+};
+
+// --- Painterly Sky Dome with Towering Ghibli Cumulus Castles, Soft Sunbeams & Crescent Moon ---
+const skyUniforms = {
+  uTop: { value: M.skyTop }, uMid: { value: M.skyMid }, uHor: { value: M.skyHor },
+  uCloudLit: { value: M.cloudLit }, uCloudMid: { value: M.cloudMid }, uCloudShade: { value: M.cloudShade }, uCloudRim: { value: M.cloudRim },
+  uSunDir: shared.uSunDir, uSunDiscCol: { value: M.sunDiscCol },
+  uSunGlow: { value: M.sunGlow }, uStars: { value: M.stars }, uMoon: { value: M.moon },
+  uTime: shared.uTime
+};
+const skyDome = new THREE.Mesh(
+  new THREE.SphereGeometry(220, 48, 32),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, uniforms: skyUniforms,
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform vec3 uTop, uMid, uHor, uCloudLit, uCloudMid, uCloudShade, uCloudRim, uSunDir, uSunDiscCol;
+      uniform float uSunGlow, uStars, uMoon, uTime;
+      varying vec3 vDir;
+      ${GLSL_NOISE}
+      // Sculpted crisp Ghibli cumulus tower silhouette with scalloped painted billows
+      float cloudTower(vec2 ae, vec2 ctr, vec2 rad, float seed, float drift){
+        vec2 q = (ae - ctr) / rad;
+        float r2 = dot(q, q);
+        if (r2 > 2.6) return 0.0;
+        vec2 np = ae * vec2(4.4, 5.4) + vec2(seed - drift, seed * 0.7);
+        float n1 = fbm4(np);
+        float n2 = fbm3(np * 2.4 + vec2(2.7, -1.9));
+        float sc = vnoise(np * 5.2 + vec2(-1.3, 4.1));
+        float baseCut = smoothstep(-0.60, -0.16, q.y + (n1 - 0.5) * 0.30);
+        float dome = (1.0 - r2 * 0.58) + (n1 - 0.44) * 0.88 + (n2 - 0.48) * 0.34 + (sc - 0.5) * 0.15;
+        return clamp(dome * baseCut, 0.0, 1.0);
+      }
+      void main(){
+        vec3 d = normalize(vDir);
+        float y = clamp(d.y, -0.15, 1.0);
+        // Deep Ghibli cerulean sky starting cleanly inside camera FOV
+        vec3 col = mix(uHor, uMid, smoothstep(-0.01, 0.22, y));
+        col = mix(col, uTop, smoothstep(0.14, 0.58, y));
+
+        // Atmospheric sun halo, disc, and ultra-soft feathered angular godrays (ZERO geometry cones!)
+        vec3 L = normalize(uSunDir);
+        float sd = max(dot(d, L), 0.0);
+        vec3 sR = normalize(cross(vec3(0.0, 1.0, 0.0), L));
+        vec3 sU = cross(L, sR);
+        float rayAng = atan(dot(d, sU), dot(d, sR));
+        float softRays = (0.5 + 0.5 * sin(rayAng * 9.0 + uTime * 0.12)) * (0.55 + 0.45 * sin(rayAng * 17.0 - 1.1));
+        col += uSunDiscCol * pow(sd, 5.0) * (0.20 + 0.10 * softRays) * uSunGlow;
+        col += uSunDiscCol * pow(sd, 44.0) * 0.48 * uSunGlow;
+        col += uSunDiscCol * smoothstep(0.9978, 0.9993, sd) * 1.25 * uSunGlow;
+
+        // Crisp twilight stars
+        if (uStars > 0.02 && y > 0.06) {
+          vec2 sg = vec2(atan(d.x, d.z) * 20.0, asin(clamp(y, 0.0, 1.0)) * 30.0);
+          vec2 id = floor(sg), f = fract(sg) - 0.5;
+          float h = h21(id);
+          if (h > 0.925) {
+            vec2 o = (vec2(h21(id + 3.1), h21(id + 7.7)) - 0.5) * 0.66;
+            float r2 = dot(f - o, f - o);
+            float tw = 0.60 + 0.40 * sin(uTime * 2.4 + h * 90.0);
+            float sp = exp(-r2 * 180.0) * 1.35 + exp(-r2 * 28.0) * 0.18;
+            col += mix(vec3(0.84, 0.92, 1.0), vec3(1.0, 0.93, 0.80), h21(id + 1.9)) * sp * tw * uStars * smoothstep(0.06, 0.30, y);
+          }
+        }
+
+        // Silver crescent moon shining cleanly in the clear upper-left indigo sky above the cloud bank
+        if (uMoon > 0.02) {
+          vec3 MDir = normalize(vec3(-0.34, 0.34, -0.88));
+          vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), MDir));
+          vec3 up = cross(MDir, right);
+          vec2 mp = vec2(dot(d, right), dot(d, up));
+          if (dot(d, MDir) > 0.8) {
+            float m1 = smoothstep(0.052, 0.048, length(mp));
+            float m2 = smoothstep(0.047, 0.041, length(mp - vec2(0.018, 0.011)));
+            float cres = max(0.0, m1 - m2);
+            float halo = exp(-dot(mp, mp) * 72.0) * 0.40;
+            col += vec3(0.94, 0.97, 1.0) * (cres * 1.95 + halo) * uMoon;
+          }
+        }
+
+        // Iconic Studio Ghibli towering painted cumulus cloud castles!
+        if (y > 0.01) {
+          float az = atan(d.x, -d.z); // 0 directly ahead (-Z)
+          vec2 ae = vec2(az, y);
+          float drift = uTime * 0.0085;
+          // Composed towering cumulus castles framing oak & distant windmill while keeping moon sky clear
+          float c1 = cloudTower(ae, vec2(0.36 + drift * 0.35, 0.25), vec2(0.34, 0.22), 1.3, drift * 2.2);
+          float c1b = cloudTower(ae, vec2(0.27 + drift * 0.35, 0.39), vec2(0.21, 0.16), 4.7, drift * 2.5);
+          float c2 = cloudTower(ae, vec2(-0.56 + drift * 0.28, 0.17), vec2(0.32, 0.14), 7.1, drift * 1.9);
+          float c3 = cloudTower(ae, vec2(-0.14 + drift * 0.25, 0.12), vec2(0.38, 0.10), 9.4, drift * 1.6);
+          float c4 = cloudTower(ae, vec2(0.92 + drift * 0.30, 0.22), vec2(0.38, 0.18), 12.2, drift * 2.0);
+          float dens = max(max(c1, c1b * 0.96), max(max(c2, c3 * 0.85), c4));
+
+          // Subtle high wispy cirrus streaks
+          vec2 cp = d.xz / (y + 0.38) * 1.15 + vec2(-drift * 1.8, -drift * 0.6);
+          float cirrus = smoothstep(0.64, 0.84, fbm3(cp * vec2(1.4, 3.2))) * smoothstep(0.26, 0.46, y) * (1.0 - smoothstep(0.68, 0.92, y)) * 0.26;
+
+          // Directional self-shadow sample toward sun for sculpted sunlit cloud crowns & periwinkle undersides
+          vec2 sunAe = vec2(atan(L.x, -L.z) - az, L.y - y);
+          vec2 sStep = normalize(sunAe + vec2(0.001, 0.18)) * vec2(0.055, 0.045);
+          vec2 aeS = ae + sStep;
+          float dSun = max(
+            max(cloudTower(aeS, vec2(0.36 + drift * 0.35, 0.25), vec2(0.34, 0.22), 1.3, drift * 2.2),
+                cloudTower(aeS, vec2(0.27 + drift * 0.35, 0.39), vec2(0.21, 0.16), 4.7, drift * 2.5) * 0.96),
+            max(max(cloudTower(aeS, vec2(-0.56 + drift * 0.28, 0.17), vec2(0.32, 0.14), 7.1, drift * 1.9),
+                    cloudTower(aeS, vec2(-0.14 + drift * 0.25, 0.12), vec2(0.38, 0.10), 9.4, drift * 1.6) * 0.85),
+                cloudTower(aeS, vec2(0.92 + drift * 0.30, 0.22), vec2(0.38, 0.18), 12.2, drift * 2.0))
+          );
+
+          // Crisp sculpted Kazuo Oga 3-tone gouache cloud ramp
+          float cMask = smoothstep(0.27, 0.36, dens) * smoothstep(0.015, 0.075, y);
+          float lit = clamp((dens - dSun) * 2.55 + smoothstep(0.06, 0.40, y) * 0.68 + 0.20, 0.0, 1.0);
+          vec3 cCol = mix(uCloudShade, uCloudMid, smoothstep(0.20, 0.52, lit));
+          cCol = mix(cCol, uCloudLit, smoothstep(0.48, 0.78, lit));
+          float rim = pow(sd, 3.0) * smoothstep(0.24, 0.52, dens) * (1.0 - smoothstep(0.55, 0.84, dens));
+          cCol += uCloudRim * rim * 0.42;
+          cCol = mix(uHor, cCol, smoothstep(0.02, 0.12, y));
+
+          col = mix(col, mix(uCloudMid, uCloudLit, 0.75), cirrus);
+          col = mix(col, cCol, cMask * 0.97);
+        }
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+);
+scene.add(skyDome);
+
+// --- Layered Distant Ghibli Valley Ridges (vast countryside scale) ---
+const ridgeUniforms = {
+  uNear: { value: M.ridgeNear }, uFar: { value: M.ridgeFar }, uHor: { value: M.skyHor },
+  uSunDir: shared.uSunDir, uSunCol: shared.uSunCol
+};
+function addDistantRidge(radius, baseY, amp, freq, phase, farMix) {
+  const segs = 120;
+  const g = new THREE.CylinderGeometry(radius, radius * 1.04, 34, segs, 6, true);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    if (y > -10) {
+      const a = Math.atan2(x, -z);
+      const t = (y + 17) / 34;
+      const h = baseY + amp * (
+        0.55 * Math.sin(a * freq + phase) +
+        0.30 * Math.sin(a * freq * 2.1 - phase * 0.7) +
+        0.15 * Math.cos(a * freq * 3.7 + 1.2)
+      );
+      p.setY(i, lerp(-18, h, t));
+    }
+  }
+  g.computeVertexNormals();
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...ridgeUniforms, uMix: { value: farMix } },
+    side: THREE.BackSide,
+    vertexShader: `varying vec3 vN, vWP; void main(){ vec4 wp = modelMatrix * vec4(position, 1.0); vWP = wp.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * wp; }`,
+    fragmentShader: `
+      uniform vec3 uNear, uFar, uHor, uSunDir, uSunCol;
+      uniform float uMix;
+      varying vec3 vN, vWP;
+      void main(){
+        vec3 N = normalize(vN);
+        float sun = clamp(dot(N, normalize(uSunDir)) * 0.45 + 0.58, 0.0, 1.0);
+        vec3 base = mix(uNear, uFar, uMix);
+        base *= 0.80 + 0.28 * sun;
+        float topRim = smoothstep(-2.0, 15.0, vWP.y);
+        base = mix(mix(base, uHor, 0.42), base + uSunCol * 0.06, topRim);
+        gl_FragColor = vec4(base, 1.0);
+      }`
+  });
+  const m = new THREE.Mesh(g, mat);
+  m.position.set(0, -1.5, -10);
+  scene.add(m);
+}
+addDistantRidge(108, 7.6, 5.8, 3.0, 0.8, 0.15);
+addDistantRidge(156, 13.8, 9.2, 4.0, 2.3, 0.78);
+
+// --- Rolling Hill Terrain (custom painterly shader + PCF shadow catcher) ---
+const TERRAIN_SZ = 156, TERRAIN_SEG = 132;
+const tGeo = new THREE.PlaneGeometry(TERRAIN_SZ, TERRAIN_SZ, TERRAIN_SEG, TERRAIN_SEG);
+tGeo.rotateX(-Math.PI / 2);
+const tPos = tGeo.attributes.position;
+const tPathAttr = new Float32Array(tPos.count);
+for (let i = 0; i < tPos.count; i++) {
+  const x = tPos.getX(i), z = tPos.getZ(i);
+  tPos.setY(i, hillY(x, z));
+  tPathAttr[i] = pathMask(x, z);
+}
+tGeo.setAttribute('aPath', new THREE.BufferAttribute(tPathAttr, 1));
+tGeo.computeVertexNormals();
+
+const groundUniforms = {
+  ...shared,
+  uGrassBase: { value: M.grassBase }, uGrassMid: { value: M.grassMid }, uGrassTip: { value: M.grassTip },
+  uSheenCol: { value: M.sheenCol }, uPathCol: { value: M.pathCol }, uPathDark: { value: M.pathDark }
+};
+const terrainMesh = new THREE.Mesh(
+  tGeo,
+  new THREE.ShaderMaterial({
+    uniforms: groundUniforms,
+    vertexShader: `
+      attribute float aPath;
+      varying vec3 vWP, vN;
+      varying float vPath;
+      void main(){
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWP = wp.xyz;
+        vN = normalize(mat3(modelMatrix) * normal);
+        vPath = aPath;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: `
+      uniform vec3 uSunDir, uGrassBase, uGrassMid, uGrassTip, uSheenCol, uPathCol, uPathDark, uShadowTint, uFogCol;
+      uniform float uTime, uShadowStr, uFogDen;
+      varying vec3 vWP, vN;
+      varying float vPath;
+      ${GLSL_NOISE}
+      void main(){
+        vec3 N = normalize(vN);
+        vec3 L = normalize(uSunDir);
+        float wrap = clamp(dot(N, L) * 0.55 + 0.52, 0.0, 1.0);
+        float gust = gustField(vWP.xz, uTime);
+        float macro = fbm3(vWP.xz * 0.09);
+        vec3 grass = mix(uGrassBase, uGrassMid, smoothstep(0.16, 0.84, macro * 0.58 + wrap * 0.52));
+        grass = mix(grass, uGrassTip, gust * 0.24 * wrap);
+        grass = mix(grass, uSheenCol, smoothstep(0.68, 1.0, gust) * 0.14 * wrap);
+        // warm packed-earth dirt footpath with subtle edge grass mottling
+        float peb = fbm3(vWP.xz * 1.65);
+        vec3 dirt = mix(uPathDark, uPathCol, smoothstep(0.22, 0.78, peb) * (0.65 + 0.40 * wrap));
+        vec3 col = mix(grass, dirt, smoothstep(0.12, 0.66, vPath));
+        // bold rolling cloud shadows
+        float cs = cloudShadow(vWP.xz, uTime);
+        col = mix(col, mix(col * 0.54, col * uShadowTint * 1.25, 0.65), cs * uShadowStr);
+        col *= 0.80 + 0.24 * wrap;
+        float dist = length(cameraPosition - vWP);
+        float f = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+        col = mix(col, uFogCol, clamp(f, 0.0, 0.92));
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+);
+scene.add(terrainMesh);
+
+const shadowCatcherMat = new THREE.ShadowMaterial({ color: '#133242', opacity: M.shadowOpacity, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+const shadowCatcher = new THREE.Mesh(tGeo, shadowCatcherMat);
+shadowCatcher.receiveShadow = true;
+shadowCatcher.position.y = 0.025;
+scene.add(shadowCatcher);
+
+// --- 104,000 GPU-Instanced Wind-Rippling Grass Blades (SINGLE DRAW CALL!) ---
+const GRASS_COUNT = isCoarse ? 66000 : 104000;
+function makeBladeGeometry() {
+  const segs = 4;
+  const pos = [], uvs = [], idx = [];
+  for (let i = 0; i < segs; i++) {
+    const t = i / segs;
+    const halfW = 0.072 * (1 - t * 0.70);
+    const zCurve = t * t * 0.08;
+    pos.push(-halfW, t, zCurve, halfW, t, zCurve);
+    uvs.push(0, t, 1, t);
+  }
+  pos.push(0, 1.0, 0.14);
+  uvs.push(0.5, 1.0);
+  for (let i = 0; i < segs - 1; i++) {
+    const b = i * 2;
+    idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+  }
+  const top = (segs - 1) * 2;
+  idx.push(top, top + 1, top + 2);
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  return g;
+}
+
+const gGeo = makeBladeGeometry();
+const aOffset = new Float32Array(GRASS_COUNT * 3);
+const aData = new Float32Array(GRASS_COUNT * 4);
+const aHillN = new Float32Array(GRASS_COUNT * 3);
+const tmpN = new THREE.Vector3();
+
+let placed = 0, attempts = 0;
+while (placed < GRASS_COUNT && attempts < GRASS_COUNT * 4) {
+  attempts++;
+  const u = rand(), v = rand();
+  let x, z, distScale = 1.0;
+  if (u < 0.56) {
+    x = (rand() - 0.5) * 35;
+    z = -12 + Math.pow(v, 0.85) * 29;
+  } else if (u < 0.88) {
+    x = -5 + (rand() - 0.5) * 58;
+    z = -35 + v * 28;
+    distScale = 1.28;
+  } else {
+    x = (rand() - 0.5) * 80;
+    z = -48 + v * 68;
+    distScale = 1.48;
+  }
+  const pm = pathMask(x, z);
+  if (pm > 0.34 && rand() < pm * 1.18) continue;
+  if (Math.hypot(x - TREE_X, z - TREE_Z) < 1.05) continue;
+
+  const y = hillY(x, z) - 0.04;
+  hillNormal(x, z, tmpN);
+  const patchScale = 0.78 + 0.42 * Math.sin(x * 0.22 + z * 0.17);
+  const pathShrink = 1.0 - pm * 0.56;
+  const h = (0.72 + Math.pow(rand(), 1.28) * 0.94) * patchScale * pathShrink * distScale;
+  const wScale = (0.88 + rand() * 0.62) * distScale;
+  const yaw = rand() * Math.PI * 2;
+  const colorSeed = rand();
+
+  const i3 = placed * 3, i4 = placed * 4;
+  aOffset[i3] = x; aOffset[i3 + 1] = y; aOffset[i3 + 2] = z;
+  aHillN[i3] = tmpN.x; aHillN[i3 + 1] = tmpN.y; aHillN[i3 + 2] = tmpN.z;
+  aData[i4] = yaw; aData[i4 + 1] = h; aData[i4 + 2] = wScale; aData[i4 + 3] = colorSeed;
+  placed++;
+}
+gGeo.setAttribute('aOffset', new THREE.InstancedBufferAttribute(aOffset, 3));
+gGeo.setAttribute('aHillN', new THREE.InstancedBufferAttribute(aHillN, 3));
+gGeo.setAttribute('aData', new THREE.InstancedBufferAttribute(aData, 4));
+gGeo.instanceCount = placed;
+
+const grassUniforms = {
+  ...shared,
+  uGrassBase: { value: M.grassBase }, uGrassMid: { value: M.grassMid }, uGrassTip: { value: M.grassTip },
+  uSheenCol: { value: M.sheenCol }, uSssCol: { value: M.sssCol }
+};
+const grassMesh = new THREE.Mesh(
+  gGeo,
+  new THREE.ShaderMaterial({
+    uniforms: grassUniforms,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      attribute vec3 aOffset;
+      attribute vec3 aHillN;
+      attribute vec4 aData;
+      uniform float uTime, uGustBoost, uGustWaveR;
+      uniform vec2 uGustOrigin;
+      uniform vec4 uTrail[${TRAIL_N}];
+      uniform vec4 uVortex;
+      varying float vT, vGust, vSeed, vPart;
+      varying vec3 vWP, vN;
+      ${GLSL_NOISE}
+      void main(){
+        float t = uv.y;
+        float yaw = aData.x, h = aData.y, ws = aData.z, seed = aData.w;
+        float cy = cos(yaw), sy = sin(yaw);
+        vec3 local = vec3(position.x * ws, position.y * h, position.z * h);
+        vec3 p = vec3(local.x * cy - local.z * sy, local.y, local.x * sy + local.z * cy);
+
+        // View-space micro-thickening so edge-on blades stay lush and velvety
+        vec3 toCam = normalize(cameraPosition - aOffset);
+        vec3 bladeFace = vec3(-sy, 0.0, cy);
+        float edgeView = 1.0 - abs(dot(normalize(vec2(bladeFace.x, bladeFace.z)), normalize(vec2(toCam.x, toCam.z))));
+        vec3 camRight = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));
+        p.xz += camRight.xz * (position.x * ws * edgeView * 0.55);
+
+        // Sweeping diagonal Ghibli wind gust waves + radial Space gust shock-ring
+        vec2 windDir = normalize(vec2(0.84, 0.54));
+        float gust = gustField(aOffset.xz, uTime);
+        float dBurst = length(aOffset.xz - uGustOrigin);
+        float burstRing = exp(-pow((dBurst - uGustWaveR) * 0.22, 2.0)) * uGustBoost;
+        float totalGust = clamp(gust + burstRing * 1.15, 0.0, 1.65);
+
+        float flutter = sin(uTime * (4.6 + seed * 1.7) + aOffset.x * 1.25 + aOffset.z * 0.92) * 0.14;
+        float bendMag = (0.12 + totalGust * 0.92 + flutter);
+        vec2 pushDir = windDir * bendMag;
+
+        // Cursor / walker parting trail ring buffer
+        float partAmt = 0.0;
+        for(int i = 0; i < ${TRAIL_N}; i++){
+          vec4 tr = uTrail[i];
+          if (tr.z <= 0.01) continue;
+          vec2 dv = aOffset.xz - tr.xy;
+          float d = length(dv);
+          float rad = 2.95 + tr.w * 0.55;
+          if (d < rad) {
+            float f = smoothstep(rad, 0.12, d) * tr.z;
+            vec2 outDir = d > 0.001 ? dv / d : vec2(1.0, 0.0);
+            pushDir += outDir * f * 1.48;
+            partAmt = max(partAmt, f);
+          }
+        }
+        // Hold-to-gust vortex swirl
+        if (uVortex.z > 0.01) {
+          vec2 dv = aOffset.xz - uVortex.xy;
+          float d = length(dv);
+          if (d < 5.8) {
+            float vf = smoothstep(5.8, 0.2, d) * uVortex.z;
+            vec2 nrm = d > 0.001 ? dv / d : vec2(1.0, 0.0);
+            vec2 tang = vec2(-nrm.y, nrm.x);
+            pushDir += (nrm * 0.65 + tang * 1.35) * vf * 1.42;
+            partAmt = max(partAmt, vf * 0.9);
+          }
+        }
+
+        // True circular-arc bending preserves blade length gracefully!
+        float bLen = length(pushDir);
+        float ang = min(bLen, 1.38) * t;
+        vec2 bAxis = bLen > 0.001 ? pushDir / bLen : windDir;
+        float arcH = h * (bLen > 0.02 ? (1.0 - cos(ang)) / max(bLen, 0.02) : 0.5 * bLen * t * t);
+        float arcY = h * (bLen > 0.02 ? sin(ang) / max(bLen, 0.02) : t);
+        p.x += bAxis.x * arcH * (0.65 + 0.55 * t);
+        p.z += bAxis.y * arcH * (0.65 + 0.55 * t);
+        p.y = mix(p.y, arcY, 0.85) - partAmt * 0.18 * t * h;
+
+        vec3 wp = aOffset + p;
+        vWP = wp;
+        vT = t;
+        vGust = totalGust;
+        vSeed = seed;
+        vPart = partAmt;
+        vN = normalize(mix(aHillN, vec3(-bAxis.x * 0.42, 0.88, -bAxis.y * 0.42), t * 0.48));
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 uSunDir, uGrassBase, uGrassMid, uGrassTip, uSheenCol, uSssCol, uShadowTint, uFogCol;
+      uniform float uTime, uShadowStr, uFogDen;
+      varying float vT, vGust, vSeed, vPart;
+      varying vec3 vWP, vN;
+      ${GLSL_NOISE}
+      void main(){
+        vec3 N = normalize(vN);
+        vec3 L = normalize(uSunDir);
+        vec3 V = normalize(cameraPosition - vWP);
+
+        // Lush rich root-to-tip Ghibli palette with grounded root ambient occlusion
+        float rootAO = mix(0.46, 1.0, smoothstep(0.0, 0.44, vT));
+        vec3 col = mix(uGrassBase, uGrassMid, smoothstep(0.04, 0.62, vT));
+        col = mix(col, uGrassTip, smoothstep(0.48, 1.0, vT));
+        col *= (0.86 + 0.28 * vSeed) * rootAO;
+
+        // Subtle warm clover/chartreuse meadow color patches
+        float patchVar = vnoise(vWP.xz * 0.12 + 2.7);
+        col = mix(col, col * vec3(1.14, 1.04, 0.78), patchVar * 0.34 * vT);
+
+        // Soft wrap Lambert from hillside normal
+        float wrap = clamp(dot(N, L) * 0.50 + 0.52, 0.0, 1.0);
+        col *= 0.64 + 0.44 * wrap;
+
+        // High-contrast sweeping diagonal wind waves (deep emerald troughs -> luminous sunlit silk crests!)
+        float waveDark = mix(0.68, 1.18, smoothstep(0.08, 0.86, vGust));
+        col *= waveDark;
+        float crest = smoothstep(0.46, 1.08, vGust);
+        float glint = (0.32 + 0.68 * pow(max(dot(V, reflect(-L, N)), 0.0), 3.4)) * vT;
+        col = mix(col, uSheenCol, clamp(crest * (0.22 + 0.30 * vT), 0.0, 0.56));
+        col += uSheenCol * crest * glint * 0.17;
+
+        // Luminous rim & darkened base inside cursor-parted furrow so parting pops clearly!
+        float furrowRim = smoothstep(0.16, 0.52, vPart) * smoothstep(1.0, 0.42, vPart);
+        col = mix(col, uGrassBase * 0.72, smoothstep(0.52, 1.0, vPart) * (1.0 - vT * 0.52));
+        col += uSheenCol * furrowRim * vT * 0.32;
+
+        // Controlled warm backlit translucency
+        float sss = pow(max(dot(V, -L), 0.0), 3.2) * smoothstep(0.32, 1.0, vT);
+        col += uSssCol * sss * (0.32 + 0.24 * crest);
+
+        // Synchronized bold cool rolling cloud shadows gliding across the sunlit meadow
+        float cs = cloudShadow(vWP.xz, uTime);
+        col = mix(col, mix(col * 0.44, col * uShadowTint * 1.18, 0.70), cs * uShadowStr);
+
+        // Clean aerial fog that preserves rich foreground contrast
+        float dist = length(cameraPosition - vWP);
+        float f = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+        col = mix(col, uFogCol, clamp(f, 0.0, 0.90));
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+);
+grassMesh.frustumCulled = false;
+scene.add(grassMesh);
+
+// --- Solitary Wind-Swept Hilltop Oak (Unified Painterly Canopy + Outer Trembling Leaf Sprigs + Visible Crimson Ribbon) ---
+const treeGroup = new THREE.Group();
+const treeBaseY = hillY(TREE_X, TREE_Z) - 0.18;
+treeGroup.position.set(TREE_X, treeBaseY, TREE_Z);
+scene.add(treeGroup);
+
+// Procedural warm sun-dappled bark material with mossy base
+const barkMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSunDir: shared.uSunDir, uSunCol: shared.uSunCol, uFogCol: shared.uFogCol, uFogDen: shared.uFogDen
+  },
+  vertexShader: `varying vec3 vN, vWP, vLP; void main(){ vLP = position; vec4 wp = modelMatrix * vec4(position, 1.0); vWP = wp.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * wp; }`,
+  fragmentShader: `
+    uniform vec3 uSunDir, uSunCol, uFogCol;
+    uniform float uFogDen;
+    varying vec3 vN, vWP, vLP;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 N = normalize(vN);
+      vec3 L = normalize(uSunDir);
+      float bark = fbm3(vec2(atan(vLP.z, vLP.x) * 4.5, vLP.y * 2.8));
+      vec3 col = mix(vec3(0.18, 0.12, 0.09), vec3(0.42, 0.30, 0.21), smoothstep(0.22, 0.78, bark));
+      // emerald moss creeping up the root flare
+      float moss = smoothstep(1.3, -0.1, vLP.y) * smoothstep(0.32, 0.68, bark);
+      col = mix(col, vec3(0.20, 0.39, 0.16), moss * 0.68);
+      float wrap = clamp(dot(N, L) * 0.55 + 0.48, 0.0, 1.0);
+      // subtle canopy shade on upper trunk
+      float topShade = mix(1.0, 0.58, smoothstep(2.6, 5.2, vLP.y));
+      col *= (0.45 + 0.75 * wrap) * topShade;
+      col += uSunCol * pow(max(dot(N, L), 0.0), 3.0) * 0.12;
+      float dist = length(cameraPosition - vWP);
+      float f = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+      gl_FragColor = vec4(mix(col, uFogCol, clamp(f * 0.85, 0.0, 0.85)), 1.0);
+    }`
+});
+function taperedTube(pts, rStart, rEnd, tubularSegs = 18, radSegs = 9) {
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const g = new THREE.TubeGeometry(curve, tubularSegs, 1, radSegs, false);
+  const pos = g.attributes.position, uv = g.attributes.uv;
+  const c = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    const t = clamp(uv.getX(i), 0, 1);
+    const r = lerp(rStart, rEnd, Math.pow(t, 0.76)) * (1 + 0.24 * Math.exp(-t * 8.5));
+    curve.getPointAt(t, c);
+    pos.setXYZ(i, c.x + (pos.getX(i) - c.x) * r, c.y + (pos.getY(i) - c.y) * r, c.z + (pos.getZ(i) - c.z) * r);
+  }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, barkMat);
+  m.castShadow = true; m.receiveShadow = true;
+  return { mesh: m, tip: pts[pts.length - 1] };
+}
+
+// Graceful leaning oak trunk
+const trunk = taperedTube([
+  new THREE.Vector3(0, -0.35, 0),
+  new THREE.Vector3(0.20, 1.85, 0.08),
+  new THREE.Vector3(0.58, 4.05, 0.20),
+  new THREE.Vector3(0.96, 5.65, 0.30)
+], 0.72, 0.30, 20, 10);
+treeGroup.add(trunk.mesh);
+
+// Gnarled roots gripping the crest
+for (let r = 0; r < 5; r++) {
+  const a = r * (Math.PI * 2 / 5) + 0.35;
+  treeGroup.add(taperedTube([
+    new THREE.Vector3(Math.cos(a) * 0.24, 0.72, Math.sin(a) * 0.24),
+    new THREE.Vector3(Math.cos(a) * 0.92, 0.14, Math.sin(a) * 0.92),
+    new THREE.Vector3(Math.cos(a) * 1.62, -0.40, Math.sin(a) * 1.62)
+  ], 0.30, 0.09, 8, 6).mesh);
+}
+
+// Sweeping wind-trained boughs + one clear projecting lower branch for the fluttering red wind ribbon!
+const boughDefs = [
+  [[0.40, 3.3, 0.15], [2.1, 4.4, 0.72], [4.1, 5.5, 1.05]],
+  [[0.52, 3.8, 0.22], [-1.5, 5.0, -0.55], [-3.0, 6.2, -0.95]],
+  [[0.65, 4.4, 0.25], [1.8, 5.9, -1.35], [3.3, 6.9, -2.1]],
+  [[0.80, 5.0, 0.30], [-0.5, 6.5, 1.55], [0.6, 7.6, 2.35]],
+  [[0.92, 5.5, 0.32], [1.7, 7.2, 0.4], [2.4, 8.3, 0.65]],
+  [[0.82, 5.2, 0.28], [-1.2, 6.9, 0.3], [-1.7, 8.1, 0.45]]
+];
+const canopyAnchors = [];
+boughDefs.forEach(pts => {
+  const vs = pts.map(p => new THREE.Vector3(...p));
+  treeGroup.add(taperedTube(vs, 0.28, 0.10, 12, 7).mesh);
+  canopyAnchors.push(vs[2], vs[1].clone().lerp(vs[2], 0.58));
+});
+canopyAnchors.push(new THREE.Vector3(0.7, 7.6, 0.2), new THREE.Vector3(1.1, 6.3, -0.1), new THREE.Vector3(-1.4, 6.0, 0.9));
+
+// Dedicated slender lower right-hand windward twig CLEAR BELOW the canopy so the crimson ribbon is unmistakably visible!
+const ribbonBranch = taperedTube([
+  new THREE.Vector3(0.38, 3.05, 0.18),
+  new THREE.Vector3(1.55, 3.35, 0.65),
+  new THREE.Vector3(2.65, 3.52, 0.95)
+], 0.14, 0.055, 10, 6);
+treeGroup.add(ribbonBranch.mesh);
+
+// Smooth indexed noise-ruffled foliage core puff (ZERO flat polygon facets!)
+function makeRuffledPuffGeo() {
+  const g = new THREE.SphereGeometry(1.0, 16, 12);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const bump = 1.0 + 0.14 * Math.sin(x * 3.8 + y * 3.4) * Math.cos(z * 3.6)
+                     + 0.07 * Math.cos(x * 6.5 - z * 5.8 + y * 4.8);
+    p.setXYZ(i, x * bump, y * bump, z * bump);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+const puffGeo = makeRuffledPuffGeo();
+const CANOPY_CENTER = new THREE.Vector3(TREE_X + 0.65, treeBaseY + 6.4, TREE_Z + 0.15);
+
+const leafUniforms = {
+  uTime: shared.uTime, uSunDir: shared.uSunDir, uSunCol: shared.uSunCol,
+  uBot: { value: M.leafBot }, uMid: { value: M.leafMid }, uTop: { value: M.leafTop },
+  uFogCol: shared.uFogCol, uFogDen: shared.uFogDen,
+  uCanopyCtr: { value: CANOPY_CENTER }
+};
+// Unified Ghibli painterly cel-softened oak crown shader (normal-transfer from canopy center fuses puffs into ONE lush brushstroke crown!)
+const leafMat = new THREE.ShaderMaterial({
+  uniforms: leafUniforms,
+  vertexShader: `
+    uniform float uTime;
+    varying vec3 vN, vWP, vCol;
+    void main(){
+      #ifdef USE_INSTANCING_COLOR
+        vCol = instanceColor;
+      #else
+        vCol = vec3(1.0);
+      #endif
+      vec3 inst = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+      vec3 p = position;
+      float sway = sin(uTime * 1.55 + inst.x * 0.55 + inst.z * 0.45) * 0.13 + sin(uTime * 2.9 + inst.y * 0.85) * 0.04;
+      p.x += sway; p.z += sway * 0.55;
+      vec4 wp = modelMatrix * instanceMatrix * vec4(p, 1.0);
+      vWP = wp.xyz;
+      vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform vec3 uBot, uMid, uTop, uSunDir, uSunCol, uFogCol, uCanopyCtr;
+    uniform float uFogDen;
+    varying vec3 vN, vWP, vCol;
+    ${GLSL_NOISE}
+    void main(){
+      // Blend local ruffled normal strongly toward radial crown normal -> kills plastic bubble look!
+      vec3 macroN = normalize((vWP - uCanopyCtr) * vec3(0.85, 1.25, 0.85));
+      vec3 N = normalize(mix(macroN, normalize(vN), 0.28));
+      vec3 L = normalize(uSunDir);
+      vec3 V = normalize(cameraPosition - vWP);
+
+      // Painterly leaf-cluster brushstroke dapple
+      float brush = fbm3(vWP.xy * 1.85 + vec2(vWP.z * 1.4, 0.0)) * 0.65 + vnoise(vWP.xz * 4.2 + vWP.y * 3.1) * 0.35;
+      float sunDot = dot(N, L) * 0.5 + 0.52;
+      float upBias = clamp(macroN.y * 0.48 + 0.52, 0.0, 1.0);
+      float lit = clamp(sunDot * 0.64 + upBias * 0.36 + (brush - 0.5) * 0.34, 0.0, 1.0);
+
+      // Soft 3-band Studio Ghibli gouache canopy ramp
+      float b1 = smoothstep(0.24, 0.46, lit);
+      float b2 = smoothstep(0.56, 0.80, lit);
+      vec3 col = mix(uBot, uMid, b1);
+      col = mix(col, uTop, b2);
+      col *= mix(vec3(1.0), vCol, 0.22);
+
+      // Sunlit leaf-edge translucency & crown rim
+      float rim = pow(1.0 - max(dot(macroN, V), 0.0), 2.3) * smoothstep(0.32, 0.90, sunDot);
+      col += mix(uTop, uSunCol, 0.55) * rim * 0.32;
+
+      float dist = length(cameraPosition - vWP);
+      float f = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+      gl_FragColor = vec4(mix(col, uFogCol, clamp(f * 0.85, 0.0, 0.85)), 1.0);
+    }`
+});
+const PUFF_N = 185;
+const foliageMesh = new THREE.InstancedMesh(puffGeo, leafMat, PUFF_N);
+foliageMesh.castShadow = true; foliageMesh.receiveShadow = true;
+const dummy = new THREE.Object3D();
+const leafTints = ['#b8e066', '#92c84e', '#78b446', '#cde874', '#9ed058'].map(h => new THREE.Color(h));
+const outerShellPts = [];
+for (let i = 0; i < PUFF_N; i++) {
+  const a = canopyAnchors[i % canopyAnchors.length];
+  const ang = rand() * Math.PI * 2, rad = Math.pow(rand(), 0.72) * 1.95;
+  const s = 0.72 + rand() * 0.72;
+  const px = a.x + Math.cos(ang) * rad;
+  const py = a.y + (rand() - 0.34) * 1.08;
+  const pz = a.z + Math.sin(ang) * rad;
+  dummy.position.set(px, py, pz);
+  dummy.rotation.set(rand() * 1.2, rand() * Math.PI * 2, rand() * 1.2);
+  dummy.scale.set(s * (1.12 + rand() * 0.28), s * (0.76 + rand() * 0.22), s * (1.06 + rand() * 0.28));
+  dummy.updateMatrix();
+  foliageMesh.setMatrixAt(i, dummy.matrix);
+  foliageMesh.setColorAt(i, leafTints[Math.floor(rand() * leafTints.length)]);
+  outerShellPts.push(new THREE.Vector3(px, py, pz), s);
+}
+foliageMesh.instanceMatrix.needsUpdate = true; foliageMesh.instanceColor.needsUpdate = true;
+treeGroup.add(foliageMesh);
+
+// 480 Crisp Painterly Outer Oak Leaf-Sprig Tufts (breaks up sphere edges with fluttering botanical leaf silhouettes!)
+const sprigTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 128, 128);
+  const leaves = [
+    [64, 58, 0, 26, 15], [40, 48, -0.7, 23, 13], [88, 50, 0.7, 23, 13],
+    [48, 84, -0.5, 22, 13], [82, 82, 0.55, 22, 13], [64, 30, 0.1, 21, 12],
+    [28, 72, -1.1, 18, 11], [100, 70, 1.05, 18, 11]
+  ];
+  leaves.forEach(([x, y, rot, rx, ry], idx) => {
+    g.save(); g.translate(x, y); g.rotate(rot);
+    const v = 215 + (idx % 3) * 18;
+    g.fillStyle = `rgb(${v},${v},${v})`;
+    g.beginPath(); g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); g.fill();
+    g.restore();
+  });
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+})();
+const SPRIG_N = 560;
+const sprigGeo = new THREE.PlaneGeometry(1.52, 1.52);
+const sprigMat = new THREE.ShaderMaterial({
+  uniforms: { ...leafUniforms, uMap: { value: sprigTex } },
+  side: THREE.DoubleSide,
+  vertexShader: `
+    uniform float uTime;
+    varying vec2 vUv;
+    varying vec3 vWP, vCol;
+    void main(){
+      vUv = uv;
+      #ifdef USE_INSTANCING_COLOR
+        vCol = instanceColor;
+      #else
+        vCol = vec3(1.0);
+      #endif
+      vec3 inst = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+      // Billboard softly toward camera while fluttering in wind
+      vec4 centerW = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+      float fl = sin(uTime * 3.2 + inst.x * 2.1 + inst.z * 1.9) * 0.11 + sin(uTime * 1.6 + inst.y) * 0.08;
+      centerW.x += fl; centerW.z += fl * 0.6;
+      float sc = length(vec3(instanceMatrix[0][0], instanceMatrix[0][1], instanceMatrix[0][2]));
+      vec3 camR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+      vec3 camU = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+      float rot = inst.x * 2.3 + inst.z * 1.7 + sin(uTime * 2.5 + inst.y) * 0.18;
+      float cr = cos(rot), sr = sin(rot);
+      vec2 lp = vec2(position.x * cr - position.y * sr, position.x * sr + position.y * cr) * sc;
+      vec3 wp = centerW.xyz + camR * lp.x + camU * lp.y;
+      vWP = wp;
+      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+    }`,
+  fragmentShader: `
+    uniform sampler2D uMap;
+    uniform vec3 uBot, uMid, uTop, uSunDir, uSunCol, uFogCol, uCanopyCtr;
+    uniform float uFogDen;
+    varying vec2 vUv;
+    varying vec3 vWP, vCol;
+    void main(){
+      vec4 tex = texture2D(uMap, vUv);
+      if (tex.a < 0.45) discard;
+      vec3 macroN = normalize((vWP - uCanopyCtr) * vec3(0.82, 1.25, 0.82));
+      vec3 L = normalize(uSunDir);
+      vec3 V = normalize(cameraPosition - vWP);
+      float sunDot = dot(macroN, L) * 0.5 + 0.54;
+      float upBias = clamp(macroN.y * 0.48 + 0.52, 0.0, 1.0);
+      float lit = clamp(sunDot * 0.62 + upBias * 0.38 + (tex.r - 0.88) * 0.45, 0.0, 1.0);
+      vec3 col = mix(uBot, uMid, smoothstep(0.22, 0.48, lit));
+      col = mix(col, uTop, smoothstep(0.54, 0.82, lit));
+      col *= mix(vec3(1.0), vCol, 0.25);
+      float rim = pow(1.0 - max(dot(macroN, V), 0.0), 2.1) * smoothstep(0.28, 0.90, sunDot);
+      col += mix(uTop, uSunCol, 0.55) * rim * 0.34;
+      float dist = length(cameraPosition - vWP);
+      float f = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+      gl_FragColor = vec4(mix(col, uFogCol, clamp(f * 0.85, 0.0, 0.85)), 1.0);
+    }`
+});
+const sprigMesh = new THREE.InstancedMesh(sprigGeo, sprigMat, SPRIG_N);
+for (let i = 0; i < SPRIG_N; i++) {
+  const pi = (i % PUFF_N) * 2;
+  const ctr = outerShellPts[pi];
+  const rad = outerShellPts[pi + 1] * (1.16 + rand() * 0.28);
+  const th = rand() * Math.PI * 2, ph = Math.acos(2 * rand() - 1);
+  dummy.position.set(ctr.x + Math.sin(ph) * Math.cos(th) * rad * 1.12, ctr.y + Math.cos(ph) * rad * 0.82, ctr.z + Math.sin(ph) * Math.sin(th) * rad * 1.12);
+  dummy.rotation.set(0, 0, 0);
+  dummy.scale.setScalar(0.76 + rand() * 0.56);
+  dummy.updateMatrix();
+  sprigMesh.setMatrixAt(i, dummy.matrix);
+  sprigMesh.setColorAt(i, leafTints[Math.floor(rand() * leafTints.length)]);
+}
+sprigMesh.instanceMatrix.needsUpdate = true; sprigMesh.instanceColor.needsUpdate = true;
+treeGroup.add(sprigMesh);
+
+// Iconic fluttering vermilion-crimson wind ribbon tied to the clear projecting lower oak branch!
+const RIBBON_SEG = 18;
+const ribbonGeo = new THREE.PlaneGeometry(3.4, 0.28, RIBBON_SEG, 1);
+ribbonGeo.translate(1.7, 0, 0);
+const ribbonMat = new THREE.ShaderMaterial({
+  uniforms: { uSunDir: shared.uSunDir, uFogCol: shared.uFogCol, uFogDen: shared.uFogDen },
+  side: THREE.DoubleSide,
+  vertexShader: `varying vec2 vUv; varying vec3 vWP, vN; void main(){ vUv = uv; vec4 wp = modelMatrix * vec4(position, 1.0); vWP = wp.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * wp; }`,
+  fragmentShader: `
+    uniform vec3 uSunDir, uFogCol;
+    uniform float uFogDen;
+    varying vec2 vUv;
+    varying vec3 vWP, vN;
+    void main(){
+      // V-notch forked swallowtail at ribbon tip
+      if (vUv.x > 0.88 && abs(vUv.y - 0.5) < (vUv.x - 0.88) * 3.8) discard;
+      float stripe = smoothstep(0.16, 0.22, abs(vUv.y - 0.5)) * (1.0 - smoothstep(0.28, 0.34, abs(vUv.y - 0.5)));
+      vec3 base = mix(vec3(0.84, 0.20, 0.16), vec3(0.98, 0.92, 0.78), stripe * 0.85);
+      float lit = 0.68 + 0.38 * abs(dot(normalize(vN), normalize(uSunDir)));
+      vec3 col = base * lit;
+      float dist = length(cameraPosition - vWP);
+      float f = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+      gl_FragColor = vec4(mix(col, uFogCol, clamp(f * 0.85, 0.0, 0.85)), 1.0);
+    }`
+});
+const ribbonMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
+ribbonMesh.position.set(2.58, 3.48, 0.92);
+ribbonMesh.rotation.y = -0.35;
+treeGroup.add(ribbonMesh);
+const ribbonBase = ribbonGeo.attributes.position.array.slice();
+
+// --- Distant Storytelling: Tiny Ghibli Red-Roofed Cottage & Turning White Windmill on Sunlit Right Ridge Crest ---
+const distantGroup = new THREE.Group();
+const cotX = 15.8, cotZ = -31.0, cotY = hillY(cotX, cotZ) - 0.15;
+distantGroup.position.set(cotX, cotY, cotZ);
+distantGroup.rotation.y = -0.35;
+scene.add(distantGroup);
+const stuccoMat = new THREE.MeshStandardMaterial({ color: '#f3ebd8', roughness: 0.92 });
+const roofMat = new THREE.MeshStandardMaterial({ color: '#c44b38', roughness: 0.82 });
+const winMat = new THREE.MeshStandardMaterial({ color: M.winGlow, emissive: M.winGlow, emissiveIntensity: 0.0, roughness: 0.4 });
+const cotBody = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.5, 1.8), stuccoMat);
+cotBody.position.set(0, 0.75, 0); distantGroup.add(cotBody);
+const cotRoof = new THREE.Mesh(new THREE.ConeGeometry(2.0, 1.35, 4), roofMat);
+cotRoof.position.set(0, 2.15, 0); cotRoof.rotation.y = Math.PI * 0.25; distantGroup.add(cotRoof);
+const cotWin = new THREE.Mesh(new THREE.PlaneGeometry(0.48, 0.46), winMat);
+cotWin.position.set(-0.40, 0.85, 0.92); distantGroup.add(cotWin);
+const cotWin2 = cotWin.clone(); cotWin2.position.set(0.48, 0.85, 0.92); distantGroup.add(cotWin2);
+
+// Slender white hilltop windmill slowly spinning in the breeze
+const wmGroup = new THREE.Group();
+wmGroup.position.set(3.8, 0.35, -2.4);
+distantGroup.add(wmGroup);
+const wmTower = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.64, 4.4, 8), stuccoMat);
+wmTower.position.y = 2.2; wmGroup.add(wmTower);
+const wmCap = new THREE.Mesh(new THREE.ConeGeometry(0.44, 0.72, 8), roofMat);
+wmCap.position.y = 4.65; wmGroup.add(wmCap);
+const wmHub = new THREE.Group();
+wmHub.position.set(0, 4.1, 0.40);
+wmGroup.add(wmHub);
+const sailMat = new THREE.MeshStandardMaterial({ color: '#fbf7eb', roughness: 0.85, side: THREE.DoubleSide });
+for (let i = 0; i < 4; i++) {
+  const arm = new THREE.Group();
+  arm.rotation.z = i * Math.PI * 0.5;
+  const spar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.25, 0.06), new THREE.MeshStandardMaterial({ color: '#7a5a3e', roughness: 0.9 }));
+  spar.position.y = 1.12; arm.add(spar);
+  const sail = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 1.78), sailMat);
+  sail.position.set(0.25, 1.28, 0.02); sail.rotation.y = 0.14; arm.add(sail);
+  wmHub.add(arm);
+}
+
+// --- 5 Graceful Gliding Swallows arcing through the cumulus sky ---
+const birdGeo = (() => {
+  const g = new THREE.BufferGeometry();
+  const pos = new Float32Array([
+    0, 0, 0.18,   -0.55, 0.08, -0.05,  0, 0, -0.22,
+    0, 0, 0.18,    0, 0, -0.22,        0.55, 0.08, -0.05
+  ]);
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+})();
+const birdMat = new THREE.MeshBasicMaterial({ color: '#f7f8f5', side: THREE.DoubleSide });
+const birds = Array.from({ length: 5 }, (_, i) => {
+  const m = new THREE.Mesh(birdGeo.clone(), birdMat);
+  m.scale.setScalar(0.85 + rand() * 0.45);
+  scene.add(m);
+  return { mesh: m, cx: -6 + i * 5.2, cz: -30 - i * 3.5, cy: 13.5 + i * 1.4, rx: 11 + i * 2.5, rz: 7 + i * 1.8, spd: 0.22 + i * 0.035, ph: i * 1.35 };
+});
+
+// --- Weathered Split-Rail Cedar Wooden Fence (warm painterly shader, never flat black!) ---
+const woodMat = new THREE.ShaderMaterial({
+  uniforms: { uSunDir: shared.uSunDir, uSunCol: shared.uSunCol, uShadowTint: shared.uShadowTint, uShadowStr: shared.uShadowStr, uFogCol: shared.uFogCol, uFogDen: shared.uFogDen, uTime: shared.uTime },
+  vertexShader: `varying vec3 vN, vWP; void main(){ vec4 wp = modelMatrix * vec4(position, 1.0); vWP = wp.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * wp; }`,
+  fragmentShader: `
+    uniform vec3 uSunDir, uSunCol, uShadowTint, uFogCol;
+    uniform float uShadowStr, uFogDen, uTime;
+    varying vec3 vN, vWP;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 N = normalize(vN);
+      vec3 L = normalize(uSunDir);
+      float grain = fbm3(vWP.xz * 4.5 + vec2(0.0, vWP.y * 8.0));
+      vec3 cedar = mix(vec3(0.32, 0.22, 0.15), vec3(0.58, 0.44, 0.30), grain);
+      float wrap = clamp(dot(N, L) * 0.50 + 0.56, 0.0, 1.0);
+      vec3 col = cedar * (0.58 + 0.54 * wrap) + uSunCol * pow(max(dot(N, L), 0.0), 3.0) * 0.12;
+      float cs = cloudShadow(vWP.xz, uTime);
+      col = mix(col, mix(col * 0.55, col * uShadowTint * 1.25, 0.65), cs * uShadowStr);
+      float dist = length(cameraPosition - vWP);
+      float f = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+      gl_FragColor = vec4(mix(col, uFogCol, clamp(f * 0.88, 0.0, 0.88)), 1.0);
+    }`
+});
+const fencePts = [];
+for (let i = 0; i < 6; i++) {
+  const fz = 1.6 - i * 2.55;
+  const fx = pathCenterX(fz) + 2.25 + Math.sin(i * 0.7) * 0.25;
+  fencePts.push(new THREE.Vector3(fx, hillY(fx, fz), fz));
+}
+const postGeo = new THREE.CylinderGeometry(0.105, 0.135, 1.36, 7);
+fencePts.forEach((p, i) => {
+  const post = new THREE.Mesh(postGeo, woodMat);
+  post.position.set(p.x, p.y + 0.56, p.z);
+  post.rotation.set((rand() - 0.5) * 0.08, rand() * 3, (rand() - 0.5) * 0.10);
+  post.castShadow = true; post.receiveShadow = true;
+  scene.add(post);
+  if (i < fencePts.length - 1) {
+    const q = fencePts[i + 1];
+    for (const ry of [0.46, 0.92]) {
+      const a = p.clone().add(new THREE.Vector3(0, ry, 0));
+      const b = q.clone().add(new THREE.Vector3(0, ry + (rand() - 0.5) * 0.05, 0));
+      const len = a.distanceTo(b) + 0.18;
+      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.060, len, 6), woodMat);
+      rail.position.copy(a).lerp(b, 0.5);
+      rail.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+      rail.castShadow = true; rail.receiveShadow = true;
+      scene.add(rail);
+    }
+  }
+});
+
+// --- Watertight Mossy Limestone Cairn (off roadside!) & Sun-Warm Stepping Stones ---
+function makeSmoothRockGeo(radius, detail, seedOff) {
+  const g = new THREE.IcosahedronGeometry(radius, detail);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const n = 0.86 + 0.16 * Math.sin(x * 3.1 + seedOff) * Math.cos(z * 2.8 - seedOff * 0.6)
+                   + 0.08 * Math.sin(y * 4.4 + x * 1.9);
+    p.setXYZ(i, x * n * 1.15, y * n * 0.66, z * n * 1.05);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+const rockMat = new THREE.ShaderMaterial({
+  uniforms: { uSunDir: shared.uSunDir, uSunCol: shared.uSunCol, uShadowTint: shared.uShadowTint, uShadowStr: shared.uShadowStr, uFogCol: shared.uFogCol, uFogDen: shared.uFogDen, uTime: shared.uTime },
+  vertexShader: `varying vec3 vN, vWP, vLP; void main(){ vLP = position; vec4 wp = modelMatrix * vec4(position, 1.0); vWP = wp.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * wp; }`,
+  fragmentShader: `
+    uniform vec3 uSunDir, uSunCol, uShadowTint, uFogCol;
+    uniform float uShadowStr, uFogDen, uTime;
+    varying vec3 vN, vWP, vLP;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 N = normalize(vN);
+      vec3 L = normalize(uSunDir);
+      float gr = fbm3(vWP.xz * 4.2 + vWP.y * 3.1);
+      vec3 stone = mix(vec3(0.32, 0.31, 0.28), vec3(0.56, 0.54, 0.47), smoothstep(0.18, 0.82, gr));
+      float moss = smoothstep(0.38, 0.82, N.y) * smoothstep(0.30, 0.65, gr);
+      stone = mix(stone, vec3(0.24, 0.45, 0.18), moss * 0.78);
+      // subtle crevice occlusion underneath each stacked stone
+      float ao = mix(0.62, 1.0, smoothstep(-0.35, 0.25, N.y));
+      float wrap = clamp(dot(N, L) * 0.52 + 0.48, 0.0, 1.0);
+      vec3 col = stone * (0.44 + 0.64 * wrap) * ao + uSunCol * pow(max(dot(N, L), 0.0), 3.0) * 0.08;
+      float cs = cloudShadow(vWP.xz, uTime);
+      col = mix(col, mix(col * 0.55, col * uShadowTint * 1.25, 0.65), cs * uShadowStr);
+      float dist = length(cameraPosition - vWP);
+      float f = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+      gl_FragColor = vec4(mix(col, uFogCol, clamp(f * 0.88, 0.0, 0.88)), 1.0);
+    }`
+});
+// Placed neatly on the grassy verge beside the footpath (never blocking the trail!)
+const cx = pathCenterX(-5.4) - 1.95, cz = -5.4;
+let cy = hillY(cx, cz) - 0.04;
+[0.42, 0.32, 0.24, 0.17, 0.11].forEach((r, i) => {
+  const st = new THREE.Mesh(makeSmoothRockGeo(r, 2, i * 2.7 + 1.3), rockMat);
+  st.position.set(cx + (rand() - 0.5) * 0.05, cy + r * 0.48, cz + (rand() - 0.5) * 0.05);
+  st.rotation.y = rand() * Math.PI * 2;
+  st.castShadow = true; st.receiveShadow = true;
+  scene.add(st);
+  cy += r * 0.98;
+});
+for (let i = 0; i < 7; i++) {
+  const sz = 6.8 - i * 3.1;
+  const sx = pathCenterX(sz) + (rand() - 0.5) * 0.42;
+  const st = new THREE.Mesh(makeSmoothRockGeo(0.42 + rand() * 0.12, 2, 10 + i * 3.1), rockMat);
+  st.scale.set(1.12, 0.24, 0.82);
+  st.position.set(sx, hillY(sx, sz) + 0.01, sz);
+  st.rotation.y = rand() * Math.PI;
+  st.receiveShadow = true;
+  scene.add(st);
+}
+
+// --- 1,650 Instanced Wildflowers WITH Swaying Stems (single draw call!) ---
+const FLOWER_N = 1650;
+function makeFlowerGeo() {
+  // aPart: 0 = green stem, 1 = colored petals, 2 = warm golden center
+  const pos = [], part = [], idx = [];
+  let v = 0;
+  // Crossed slender 3-segment stem from y = 0 up to y = 0.72
+  for (let s = 0; s < 3; s++) {
+    const y0 = s * 0.24, y1 = (s + 1) * 0.24;
+    const w = 0.018 * (1 - s * 0.18);
+    pos.push(-w, y0, 0, w, y0, 0, -w * 0.85, y1, 0.01, w * 0.85, y1, 0.01);
+    part.push(0, 0, 0, 0);
+    idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
+    v += 4;
+  }
+  // 5 cupped painterly petals perched atop stem at y = 0.72, gently tilted forward
+  const hy = 0.72;
+  for (let p = 0; p < 5; p++) {
+    const a = (p / 5) * Math.PI * 2;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const px = -sa * 0.058, pz = ca * 0.058;
+    pos.push(ca * 0.02, hy, sa * 0.02); part.push(1.0);
+    pos.push(ca * 0.14 + px, hy + 0.042, sa * 0.14 + pz); part.push(1.0);
+    pos.push(ca * 0.14 - px, hy + 0.042, sa * 0.14 - pz); part.push(1.0);
+    pos.push(ca * 0.21, hy + 0.022, sa * 0.21); part.push(1.0);
+    idx.push(v, v + 1, v + 3, v, v + 3, v + 2);
+    v += 4;
+  }
+  // Golden pollen center disc (aPart = 2.0)
+  const cIdx = v; pos.push(0, hy + 0.058, 0); part.push(2.0); v++;
+  for (let p = 0; p < 6; p++) {
+    const a = (p / 6) * Math.PI * 2;
+    pos.push(Math.cos(a) * 0.056, hy + 0.032, Math.sin(a) * 0.056); part.push(2.0);
+    idx.push(cIdx, cIdx + 1 + p, cIdx + 1 + ((p + 1) % 6));
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aPart', new THREE.Float32BufferAttribute(part, 1));
+  g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+const flowerGeo = makeFlowerGeo();
+const flowerMat = new THREE.ShaderMaterial({
+  uniforms: { ...shared, uGrassMid: { value: M.grassMid } },
+  side: THREE.DoubleSide,
+  vertexShader: `
+    attribute float aPart;
+    uniform float uTime, uGustBoost, uGustWaveR;
+    uniform vec2 uGustOrigin;
+    uniform vec4 uTrail[${TRAIL_N}];
+    uniform vec4 uVortex;
+    varying vec3 vCol, vWP;
+    varying float vPart, vT;
+    ${GLSL_NOISE}
+    void main(){
+      #ifdef USE_INSTANCING_COLOR
+        vCol = instanceColor;
+      #else
+        vCol = vec3(1.0);
+      #endif
+      vPart = aPart;
+      float t = clamp(position.y / 0.78, 0.0, 1.0);
+      vT = t;
+      vec3 inst = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+      float gust = gustField(inst.xz, uTime);
+      float dB = length(inst.xz - uGustOrigin);
+      float br = exp(-pow((dB - uGustWaveR) * 0.22, 2.0)) * uGustBoost;
+      vec2 windDir = normalize(vec2(0.84, 0.54));
+      float fl = sin(uTime * 3.8 + inst.x * 1.1 + inst.z * 0.9) * 0.12;
+      vec2 off = windDir * (0.08 + gust * 0.55 + br * 0.75 + fl);
+      for(int i = 0; i < ${TRAIL_N}; i++){
+        vec4 tr = uTrail[i];
+        if (tr.z <= 0.01) continue;
+        vec2 dv = inst.xz - tr.xy; float d = length(dv);
+        if (d < 2.9) off += (d > 0.01 ? dv / d : vec2(1.0, 0.0)) * smoothstep(2.9, 0.2, d) * tr.z * 0.85;
+      }
+      if (uVortex.z > 0.01) {
+        vec2 dv = inst.xz - uVortex.xy; float d = length(dv);
+        if (d < 5.6) {
+          vec2 nrm = d > 0.01 ? dv / d : vec2(1.0, 0.0);
+          off += (nrm * 0.6 + vec2(-nrm.y, nrm.x) * 1.1) * smoothstep(5.6, 0.2, d) * uVortex.z * 0.85;
+        }
+      }
+      vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+      wp.x += off.x * t * t; wp.z += off.y * t * t;
+      wp.y -= min(length(off) * 0.18 * t * t, 0.24);
+      vWP = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform vec3 uSunDir, uSunCol, uGrassMid, uShadowTint, uFogCol;
+    uniform float uTime, uShadowStr, uFogDen;
+    varying vec3 vCol, vWP;
+    varying float vPart, vT;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 base;
+      if (vPart < 0.5) base = uGrassMid * mix(0.55, 1.05, vT);
+      else if (vPart < 1.5) base = vCol * (0.78 + 0.26 * clamp(uSunDir.y * 1.4 + 0.2, 0.3, 1.0));
+      else base = vec3(1.0, 0.78, 0.16);
+      float cs = cloudShadow(vWP.xz, uTime);
+      base = mix(base, mix(base * 0.56, base * uShadowTint * 1.3, 0.65), cs * uShadowStr);
+      float dist = length(cameraPosition - vWP);
+      float f = 1.0 - exp(-pow(dist * uFogDen, 2.0));
+      gl_FragColor = vec4(mix(base, uFogCol, clamp(f, 0.0, 0.90)), 1.0);
+    }`
+});
+const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, FLOWER_N);
+const fColors = [
+  '#fffaf0', '#fffaf0', '#fff5dc', // white alpine daisies
+  '#e84b3a', '#f05f46',            // scarlet poppies
+  '#5288ec', '#4276de',            // vivid cornflowers
+  '#ffd43b', '#ffbe2e'             // golden buttercups
+].map(h => new THREE.Color(h));
+let fPlaced = 0;
+for (let i = 0; i < FLOWER_N * 2 && fPlaced < FLOWER_N; i++) {
+  const x = (rand() - 0.5) * 44;
+  const z = -25 + Math.pow(rand(), 0.78) * 39;
+  if (pathMask(x, z) > 0.22) continue;
+  if (Math.hypot(x - TREE_X, z - TREE_Z) < 1.3) continue;
+  const y = hillY(x, z) - 0.02;
+  const sc = 0.85 + rand() * 0.72;
+  dummy.position.set(x, y, z);
+  dummy.rotation.set((rand() - 0.5) * 0.28, rand() * Math.PI * 2, (rand() - 0.5) * 0.28);
+  dummy.scale.set(sc, sc * (0.9 + rand() * 0.45), sc);
+  dummy.updateMatrix();
+  flowerMesh.setMatrixAt(fPlaced, dummy.matrix);
+  const cid = Math.floor(Math.abs(Math.sin(x * 0.22 + z * 0.19) * 4.99 + rand() * 2.0)) % fColors.length;
+  flowerMesh.setColorAt(fPlaced, fColors[cid]);
+  fPlaced++;
+}
+flowerMesh.count = fPlaced; flowerMesh.instanceMatrix.needsUpdate = true; flowerMesh.instanceColor.needsUpdate = true;
+scene.add(flowerMesh);
+
+// --- Delicate Gossamer Miyazaki "Visible Breeze" Ribbons skimming the grass crests ---
+const WIND_RIBBON_N = 8;
+const windRibbons = [];
+const windRibbonUniforms = { uTime: shared.uTime, uCol: { value: M.ribbonCol }, uAlpha: { value: M.ribbonAlpha }, uBoost: shared.uGustBoost };
+const windRibbonMat = new THREE.ShaderMaterial({
+  uniforms: windRibbonUniforms,
+  transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  vertexShader: `
+    attribute float aPhase;
+    varying vec2 vUv;
+    varying float vPh;
+    void main(){ vUv = uv; vPh = aPhase; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform float uTime, uAlpha, uBoost;
+    uniform vec3 uCol;
+    varying vec2 vUv;
+    varying float vPh;
+    void main(){
+      float prog = fract(uTime * 0.26 + vPh);
+      float trail = smoothstep(prog - 0.26, prog - 0.03, vUv.x) * (1.0 - smoothstep(prog - 0.015, prog + 0.035, vUv.x));
+      float ends = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
+      float taper = sin(vUv.y * 3.14159);
+      float a = trail * ends * taper * taper * taper * (uAlpha + uBoost * 0.18);
+      if (a < 0.005) discard;
+      gl_FragColor = vec4(uCol, clamp(a, 0.0, 0.38));
+    }`
+});
+for (let i = 0; i < WIND_RIBBON_N; i++) {
+  const segs = 40;
+  const g = new THREE.PlaneGeometry(1, 0.075, segs, 1);
+  const pos = g.attributes.position;
+  const phAttr = new Float32Array(pos.count).fill(i / WIND_RIBBON_N);
+  const x0 = -15 + rand() * 8, z0 = -11 + (i / WIND_RIBBON_N) * 20;
+  const hOff = 1.05 + (i % 3) * 0.55 + rand() * 0.35;
+  const len = 14 + rand() * 11;
+  for (let k = 0; k < pos.count; k++) {
+    const u = pos.getX(k) + 0.5;
+    const v = pos.getY(k) * Math.sin(u * Math.PI);
+    const wx = x0 + u * len * 0.84;
+    const wz = z0 + u * len * 0.54 + Math.sin(u * Math.PI * 2.4 + i * 1.1) * 1.65;
+    const wy = hillY(wx, wz) + hOff + Math.sin(u * Math.PI * 2.2 + i * 1.7) * 0.48 + v;
+    pos.setXYZ(k, wx, wy, wz);
+  }
+  g.setAttribute('aPhase', new THREE.BufferAttribute(phAttr, 1));
+  const m = new THREE.Mesh(g, windRibbonMat);
+  m.frustumCulled = false;
+  scene.add(m);
+  windRibbons.push(m);
+}
+
+// --- Distance-Faded Delicate Dandelion Seeds & Sunlit Pollen (ZERO giant blobs on lens!) ---
+const SEED_N = 460;
+const seedPos = new Float32Array(SEED_N * 3);
+const seedSz = new Float32Array(SEED_N);
+const seedState = Array.from({ length: SEED_N }, (_, i) => {
+  seedSz[i] = 0.7 + rand() * 0.8;
+  return { x: (rand() - 0.5) * 44, y: rand() * 8.5, z: -26 + rand() * 44, spd: 1.5 + rand() * 2.1, bob: rand() * Math.PI * 2, burst: 0 };
+});
+const seedGeo = new THREE.BufferGeometry();
+seedGeo.setAttribute('position', new THREE.BufferAttribute(seedPos, 3));
+seedGeo.setAttribute('aSize', new THREE.BufferAttribute(seedSz, 1));
+const seedUniforms = { uCol: { value: M.seedCol }, uAlpha: { value: M.seedAlpha }, uDpr: { value: Math.min(devicePixelRatio, 2) } };
+const seedMat = new THREE.ShaderMaterial({
+  uniforms: seedUniforms,
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute float aSize;
+    uniform float uDpr;
+    varying float vFade;
+    void main(){
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      float dist = -mv.z;
+      // Smooth near-lens fade prevents giant blurry white snowballs!
+      vFade = smoothstep(3.8, 8.8, dist) * (1.0 - smoothstep(36.0, 56.0, dist));
+      gl_PointSize = clamp((${DEMO ? '110.0' : '96.0'} * aSize * uDpr) / max(dist, 3.0), 1.5, 11.0);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    uniform vec3 uCol;
+    uniform float uAlpha;
+    varying float vFade;
+    void main(){
+      vec2 p = gl_PointCoord - 0.5;
+      float r = length(p);
+      if (r > 0.5) discard;
+      float core = exp(-r * r * 30.0);
+      float halo = exp(-r * r * 9.5) * 0.34;
+      float a = (core + halo) * uAlpha * vFade;
+      if (a < 0.01) discard;
+      gl_FragColor = vec4(uCol, a);
+    }`
+});
+const seedPts = new THREE.Points(seedGeo, seedMat);
+seedPts.frustumCulled = false;
+scene.add(seedPts);
+
+// --- 110 Warm Bokeh Fireflies (TWILIGHT & late GOLDEN) ---
+const FF_N = 140;
+const ffPos = new Float32Array(FF_N * 3);
+const ffPhase = new Float32Array(FF_N);
+const ffBase = Array.from({ length: FF_N }, (_, i) => {
+  ffPhase[i] = rand() * 20;
+  return { x: (rand() - 0.5) * 28, z: -20 + rand() * 30, h: 0.45 + rand() * 2.8, ph: ffPhase[i], sp: 0.5 + rand() * 0.7 };
+});
+const ffGeo = new THREE.BufferGeometry();
+ffGeo.setAttribute('position', new THREE.BufferAttribute(ffPos, 3));
+ffGeo.setAttribute('aPhase', new THREE.BufferAttribute(ffPhase, 1));
+const ffUniforms = { uTime: shared.uTime, uAlpha: { value: 0 }, uDpr: { value: Math.min(devicePixelRatio, 2) } };
+const ffMat = new THREE.ShaderMaterial({
+  uniforms: ffUniforms,
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute float aPhase;
+    uniform float uTime, uDpr;
+    varying float vPulse;
+    void main(){
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      float dist = -mv.z;
+      vPulse = (0.35 + 0.65 * pow(0.5 + 0.5 * sin(uTime * 2.6 + aPhase), 2.0)) * smoothstep(2.5, 6.0, dist);
+      gl_PointSize = clamp((175.0 * uDpr) / max(dist, 3.0), 3.0, 18.0);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    uniform float uAlpha;
+    varying float vPulse;
+    void main(){
+      vec2 p = gl_PointCoord - 0.5;
+      float r2 = dot(p, p);
+      if (r2 > 0.25) discard;
+      float core = exp(-r2 * 44.0) * 1.2 + exp(-r2 * 12.0) * 0.45;
+      vec3 col = mix(vec3(1.0, 0.76, 0.24), vec3(1.0, 0.97, 0.76), exp(-r2 * 50.0));
+      gl_FragColor = vec4(col, core * uAlpha * vPulse);
+    }`
+});
+const ffPts = new THREE.Points(ffGeo, ffMat);
+ffPts.frustumCulled = false;
+scene.add(ffPts);
+
+// --- WebAudio: rolling wind-in-grass swell + gentle wooden pentatonic wind-chimes ---
+let audioCtx = null, masterGain = null, windFilter = null, windGain = null;
+let muted = false, audioUnlocked = false;
+function initAudio() {
+  audioUnlocked = true;
+  if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); hudDirty = true; return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  audioCtx = new AC();
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = muted ? 0 : 0.42;
+  masterGain.connect(audioCtx.destination);
+  const len = audioCtx.sampleRate * 3;
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) { last = last * 0.968 + (Math.random() * 2 - 1) * 0.032; d[i] = last; }
+  const src = audioCtx.createBufferSource(); src.buffer = buf; src.loop = true;
+  windFilter = audioCtx.createBiquadFilter(); windFilter.type = 'bandpass'; windFilter.frequency.value = 340; windFilter.Q.value = 0.72;
+  windGain = audioCtx.createGain(); windGain.gain.value = 0.14;
+  src.connect(windFilter).connect(windGain).connect(masterGain);
+  src.start(); hudDirty = true;
+}
+const CHIME_NOTES = [587.33, 659.25, 739.99, 880.0, 987.77, 1174.66];
+function playChime(count = 1) {
+  if (!audioCtx || muted) return;
+  for (let k = 0; k < count; k++) {
+    const t = audioCtx.currentTime + k * 0.11 + rand() * 0.04;
+    const f = CHIME_NOTES[Math.floor(rand() * CHIME_NOTES.length)];
+    const o = audioCtx.createOscillator(), o2 = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    o2.type = 'triangle'; o2.frequency.value = f * 2.004;
+    const g2 = audioCtx.createGain(); g2.gain.value = 0.22;
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.085, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + 1.8);
+    o.connect(g); o2.connect(g2).connect(g); g.connect(masterGain);
+    o.start(t); o2.start(t); o.stop(t + 1.9); o2.stop(t + 1.9);
+  }
+}
+
+// --- Trail Ring Buffer & Gust Burst ---
+let trailIdx = 0, trailTimer = 0, gustCount = 0;
+function pushTrail(x, z, str = 1.0) {
+  trailArr[trailIdx].set(x, z, str, 0);
+  trailIdx = (trailIdx + 1) % TRAIL_N;
+}
+let gustBoost = 0, gustWaveR = -50;
+function triggerGustBurst(ox = 0, oz = 5) {
+  gustBoost = 1.45; gustWaveR = 0.5;
+  shared.uGustOrigin.value.set(ox, oz);
+  gustCount++;
+  for (let i = 0; i < 150; i++) {
+    const s = seedState[i];
+    s.x = ox + (rand() - 0.5) * 18;
+    s.z = oz + (rand() - 0.5) * 12;
+    s.y = hillY(s.x, s.z) + 0.4 + rand() * 2.6;
+    s.burst = 1.5 + rand() * 1.1;
+  }
+  playChime(3);
+  hudDirty = true;
+}
+
+// --- Camera & Interactive Controls ---
+let camYaw = -0.08, camPitch = 0.03, camZoom = 0.0;
+let tYaw = camYaw, tPitch = camPitch, tZoom = camZoom;
+let simTime = DEMO ? 1.4 : 0, realTime = 0, hintAlpha = 1.0, nextAutoChime = 9.0;
+let swirlActive = false, orbiting = false, lastX = 0, lastY = 0;
+const keysHeld = new Set();
+const raycaster = new THREE.Raycaster(), ptrNdc = new THREE.Vector2();
+const lastCursorWorld = new THREE.Vector3(0, 0, 999);
+const pointers = new Map();
+let pinchPrev = 0;
+
+function pickMeadow(cx, cy) {
+  ptrNdc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ptrNdc, camera);
+  const hits = raycaster.intersectObject(terrainMesh, false);
+  return hits.length ? hits[0].point : null;
+}
+function checkHudClick(cx, cy) {
+  for (const b of hudButtons) if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { b.action(); return true; }
+  return false;
+}
+function setMood(i) { moodTarget = i; hudDirty = true; }
+function resetView() {
+  tYaw = -0.08; tPitch = 0.03; tZoom = 0; setMood(0);
+  for (const tr of trailArr) tr.set(0, 999, 0, 10);
+  triggerGustBurst(0, 5);
+}
+
+const dom = renderer.domElement;
+dom.addEventListener('pointerdown', e => {
+  initAudio();
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) {
+    if (checkHudClick(e.clientX, e.clientY)) return;
+    lastX = e.clientX; lastY = e.clientY;
+    if (e.button === 2 || e.shiftKey) { orbiting = true; }
+    else {
+      swirlActive = true;
+      const p = pickMeadow(e.clientX, e.clientY);
+      if (p) { pushTrail(p.x, p.z, 1.4); shared.uVortex.value.set(p.x, p.z, 1.25, 0); lastCursorWorld.copy(p); }
+    }
+  } else if (pointers.size === 2) {
+    swirlActive = false; orbiting = true;
+    const [a, b] = [...pointers.values()]; pinchPrev = Math.hypot(a.x - b.x, a.y - b.y);
+  }
+});
+dom.addEventListener('pointermove', e => {
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchPrev > 0) tZoom = clamp(tZoom + (pinchPrev - d) * 0.025, -4, 7);
+    pinchPrev = d; return;
+  }
+  const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
+  if (orbiting) {
+    tYaw = clamp(tYaw - dx * 0.0055, -0.78, 0.78);
+    tPitch = clamp(tPitch + dy * 0.0038, -0.10, 0.42);
+    return;
+  }
+  const p = pickMeadow(e.clientX, e.clientY);
+  if (p) {
+    if (p.distanceTo(lastCursorWorld) > 0.55 || trailTimer > 0.07) {
+      pushTrail(p.x, p.z, swirlActive ? 1.4 : 1.0);
+      lastCursorWorld.copy(p); trailTimer = 0;
+    }
+    if (swirlActive) shared.uVortex.value.set(p.x, p.z, 1.3, 0);
+  }
+});
+dom.addEventListener('pointerup', e => { pointers.delete(e.pointerId); if (pointers.size < 2) pinchPrev = 0; swirlActive = false; orbiting = false; });
+dom.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); swirlActive = false; orbiting = false; });
+dom.addEventListener('contextmenu', e => e.preventDefault());
+dom.addEventListener('wheel', e => { e.preventDefault(); tZoom = clamp(tZoom + e.deltaY * 0.008, -4, 7); }, { passive: false });
+addEventListener('keydown', e => {
+  initAudio();
+  keysHeld.add(e.code);
+  if (e.key === '1') setMood(0);
+  else if (e.key === '2') setMood(1);
+  else if (e.key === '3') setMood(2);
+  else if (e.key === ' ') { e.preventDefault(); triggerGustBurst(lastCursorWorld.z < 50 ? lastCursorWorld.x : 0, lastCursorWorld.z < 50 ? lastCursorWorld.z : 5); }
+  else if (e.key === 'r' || e.key === 'R') resetView();
+  else if (e.key === 'm' || e.key === 'M') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.42; hudDirty = true; }
+});
+addEventListener('keyup', e => keysHeld.delete(e.code));
+
+// --- Post-bloom HUD Drawing ---
+function drawHUD() {
+  const ctx = hudCtx; ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0); ctx.clearRect(0, 0, hudW, hudH);
+  const m = MOODS[moodTarget], compact = hudW < 540, pad = compact ? 16 : 26;
+
+  // Soft unclipped radial scrim behind title (reaches alpha=0 well inside canvas — zero rectangle seam!)
+  const scR = compact ? 155 : 210;
+  const rg = ctx.createRadialGradient(pad + 86, pad + 20, 6, pad + 86, pad + 20, scR);
+  rg.addColorStop(0, 'rgba(8,22,40,0.34)');
+  rg.addColorStop(0.55, 'rgba(8,22,40,0.12)');
+  rg.addColorStop(1, 'rgba(8,22,40,0)');
+  ctx.fillStyle = rg;
+  ctx.fillRect(0, 0, hudW, Math.min(hudH, pad + 20 + scR + 8));
+
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.shadowColor = 'rgba(6,16,32,0.52)'; ctx.shadowBlur = 10;
+  ctx.fillStyle = m.hudInk; ctx.font = `600 ${compact ? 19 : 25}px "Georgia", serif`;
+  ctx.fillText('WIND MEADOW', pad, pad);
+  ctx.font = `600 ${compact ? 10 : 11}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = m.hudSub;
+  ctx.fillText(gustCount > 0 ? `${placed.toLocaleString()} BLADES · ${gustCount} GUST${gustCount === 1 ? '' : 'S'}` : `${placed.toLocaleString()} BLADES · GHIBLI FIELD`, pad, pad + (compact ? 25 : 32));
+  ctx.shadowBlur = 0;
+
+  hudButtons = [];
+  const items = [
+    { label: '1 BREEZE', active: moodTarget === 0, action: () => setMood(0) },
+    { label: '2 GOLDEN', active: moodTarget === 1, action: () => setMood(1) },
+    { label: '3 TWILIGHT', active: moodTarget === 2, action: () => setMood(2) },
+    { label: 'GUST', active: false, action: () => triggerGustBurst(0, 4.5) },
+    { label: muted ? 'MUTED' : (audioUnlocked ? 'AUDIO ON' : 'AUDIO'), active: audioUnlocked && !muted, action: () => {
+      initAudio(); muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.42; hudDirty = true;
+    }}
+  ];
+  const bh = compact ? 34 : 32, gap = compact ? 5 : 8;
+  ctx.font = `600 ${compact ? 9.5 : 11}px system-ui, -apple-system, sans-serif`;
+  const widths = items.map(it => Math.ceil(ctx.measureText(it.label).width) + (compact ? 13 : 22));
+  const totalW = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
+  let bx = (hudW - totalW) * 0.5;
+  const by = hudH - bh - (compact ? 16 : 18);
+  items.forEach((it, i) => {
+    const bw = widths[i];
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, bh / 2);
+    ctx.fillStyle = it.active ? m.hudActiveBg : m.hudChipBg; ctx.fill();
+    ctx.strokeStyle = it.active ? 'transparent' : m.hudChipBr; ctx.lineWidth = 1.1; ctx.stroke();
+    ctx.fillStyle = it.active ? m.hudActiveInk : m.hudInk;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(it.label, bx + bw / 2, by + bh / 2 + 0.5);
+    hudButtons.push({ x: bx, y: by, w: bw, h: bh, action: it.action });
+    bx += bw + gap;
+  });
+
+  if (hintAlpha > 0.02) {
+    ctx.save(); ctx.globalAlpha = hintAlpha;
+    const hint = compact ? 'Drag to part grass · Pinch zoom · Tap GUST' : 'Move cursor to part grass · Hold to swirl · WASD / Shift-drag orbit · Space gust · 1–3 mood · M mute';
+    ctx.font = `500 ${compact ? 10 : 11.5}px system-ui, -apple-system, sans-serif`;
+    const hw = Math.ceil(ctx.measureText(hint).width) + 24, hh = 26;
+    ctx.beginPath(); ctx.roundRect(hudW / 2 - hw / 2, by - hh - 8, hw, hh, 13);
+    ctx.fillStyle = m.hintBg; ctx.fill();
+    ctx.fillStyle = m.hintInk; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(hint, hudW / 2, by - hh / 2 - 7.5);
+    ctx.restore();
+  }
+  hudTex.needsUpdate = true; hudDirty = false;
+}
+
+// --- Demo choreography & simulation update ---
+let demoBurstDone = false, demoTrailTimer = 0;
+// Pre-warm a graceful foreground parting curve on ?demo so Frame 0 immediately showcases lush parted grass!
+if (DEMO) {
+  for (let i = 0; i < 6; i++) {
+    const u = i / 6;
+    pushTrail(lerp(-7.5, -1.5, u), 4.2 + Math.sin(u * Math.PI) * 2.2, 0.75 + u * 0.55);
+  }
+}
+
+function updateSimulation(dt) {
+  simTime += dt;
+  trailTimer += dt;
+
+  // Smooth WASD / Arrow keyboard camera glide
+  if (keysHeld.has('ArrowLeft') || keysHeld.has('KeyA')) tYaw = clamp(tYaw + dt * 0.75, -0.78, 0.78);
+  if (keysHeld.has('ArrowRight') || keysHeld.has('KeyD')) tYaw = clamp(tYaw - dt * 0.75, -0.78, 0.78);
+  if (keysHeld.has('ArrowUp') || keysHeld.has('KeyW')) tZoom = clamp(tZoom - dt * 3.2, -4, 7);
+  if (keysHeld.has('ArrowDown') || keysHeld.has('KeyS')) tZoom = clamp(tZoom + dt * 3.2, -4, 7);
+
+  for (let i = 0; i < TRAIL_N; i++) {
+    trailArr[i].z = Math.max(0, trailArr[i].z - dt * 0.58);
+    trailArr[i].w += dt;
+  }
+  if (!swirlActive) shared.uVortex.value.z = Math.max(0, shared.uVortex.value.z - dt * 2.0);
+
+  if (gustBoost > 0.005) {
+    gustWaveR += dt * 16.5;
+    gustBoost = Math.max(0, gustBoost - dt * 0.52);
+    shared.uGustBoost.value = gustBoost;
+    shared.uGustWaveR.value = gustWaveR;
+  } else {
+    shared.uGustBoost.value = 0;
+  }
+
+  // ?demo attract sequence: showcases BREEZE -> Gust Wave -> GOLDEN -> TWILIGHT crescent moon & fireflies!
+  if (DEMO) {
+    tYaw = -0.07 + Math.sin(realTime * 0.34) * 0.16;
+    tPitch = 0.025 + Math.sin(realTime * 0.40) * 0.035;
+    tZoom = Math.sin(realTime * 0.28) * 1.1;
+    if (realTime < 5.6) {
+      demoTrailTimer += dt;
+      if (demoTrailTimer > 0.07) {
+        demoTrailTimer = 0;
+        const u = realTime / 5.6;
+        pushTrail(lerp(-6.5, 8.8, u), 4.6 + Math.sin(u * Math.PI * 1.7) * 3.4, 1.38);
+      }
+    }
+    if (!demoBurstDone && realTime >= 3.5) { demoBurstDone = true; triggerGustBurst(-0.6, 3.4); }
+    if (realTime >= 5.6 && moodTarget === 0) setMood(1);
+    if (realTime >= 8.7 && moodTarget === 1) setMood(2);
+  }
+
+  // Spinning distant hilltop windmill sails
+  wmHub.rotation.z -= dt * (0.95 + gustBoost * 1.25);
+
+  // Graceful soaring swallows with subtle flapping wings
+  for (const b of birds) {
+    const a = simTime * b.spd + b.ph;
+    const x = b.cx + Math.cos(a) * b.rx;
+    const z = b.cz + Math.sin(a) * b.rz;
+    const y = b.cy + Math.sin(a * 2.0) * 0.9;
+    b.mesh.position.set(x, y, z);
+    const nx = b.cx + Math.cos(a + 0.05) * b.rx;
+    const nz = b.cz + Math.sin(a + 0.05) * b.rz;
+    b.mesh.lookAt(nx, y, nz);
+    const bp = b.mesh.geometry.attributes.position;
+    const flap = Math.sin(simTime * 5.8 + b.ph * 3.0) * 0.16;
+    bp.setY(1, flap); bp.setY(5, flap);
+    bp.needsUpdate = true;
+  }
+
+  // Waving vermilion ribbon tied below the oak bough
+  const rp = ribbonGeo.attributes.position;
+  for (let i = 0; i < rp.count; i++) {
+    const bx = ribbonBase[i * 3], by = ribbonBase[i * 3 + 1];
+    const t = bx / 3.4;
+    const wave = Math.sin(simTime * (5.2 + gustBoost * 3.4) - t * 6.8) * 0.28 * t
+               + Math.sin(simTime * 2.3 - t * 2.8) * 0.16 * t;
+    rp.setXYZ(i, bx, by + wave - t * t * 0.34, Math.sin(simTime * 4.0 - t * 5.4) * 0.24 * t);
+  }
+  rp.needsUpdate = true;
+
+  // Drifting dandelion seeds riding wind & gust burst
+  for (let i = 0; i < SEED_N; i++) {
+    const s = seedState[i];
+    const spMult = 1.0 + s.burst + gustBoost * 0.85;
+    s.x += (0.84 * s.spd * spMult) * dt;
+    s.z += (0.54 * s.spd * spMult) * dt;
+    s.y += (Math.sin(simTime * 1.4 + s.bob) * 0.42 + 0.13 + s.burst * 0.50) * dt;
+    s.burst = Math.max(0, s.burst - dt * 0.45);
+    if (s.x > 24 || s.z > 20) {
+      s.x = -24 + rand() * 8; s.z = -28 + rand() * 44; s.y = hillY(s.x, s.z) + 0.6 + rand() * 5.6;
+    }
+    const minH = hillY(s.x, s.z) + 0.45;
+    if (s.y < minH) s.y = minH + 0.2;
+    seedPos[i * 3] = s.x; seedPos[i * 3 + 1] = s.y; seedPos[i * 3 + 2] = s.z;
+  }
+  seedGeo.attributes.position.needsUpdate = true;
+
+  // Twilight fireflies bobbing above the meadow crests
+  for (let i = 0; i < FF_N; i++) {
+    const f = ffBase[i];
+    const x = f.x + Math.sin(simTime * f.sp + f.ph) * 2.2;
+    const z = f.z + Math.cos(simTime * f.sp * 0.78 + f.ph) * 2.0;
+    const y = hillY(x, z) + f.h + Math.sin(simTime * 1.3 + f.ph * 2) * 0.55;
+    ffPos[i * 3] = x; ffPos[i * 3 + 1] = y; ffPos[i * 3 + 2] = z;
+  }
+  ffGeo.attributes.position.needsUpdate = true;
+
+  // WebAudio wind swell & wooden chimes
+  if (audioCtx && windFilter && windGain && !muted) {
+    const env = 0.5 + 0.5 * Math.sin(simTime * 0.85) + gustBoost * 0.65;
+    windFilter.frequency.setTargetAtTime(240 + env * 360, audioCtx.currentTime, 0.15);
+    windGain.gain.setTargetAtTime(0.10 + env * 0.14, audioCtx.currentTime, 0.15);
+    nextAutoChime -= dt;
+    if (nextAutoChime <= 0) { nextAutoChime = 9.0 + rand() * 8.0; playChime(1); }
+  }
+}
+
+function updateMood(dt) {
+  const m = MOODS[moodTarget], s = clamp(dt * 2.2, 0, 1);
+  for (const k of Object.keys(M)) {
+    if (M[k] instanceof THREE.Color || M[k] instanceof THREE.Vector3) M[k].lerp(m[k], s);
+    else M[k] = lerp(M[k], m[k], s);
+  }
+  scene.fog.color.copy(M.fogCol); scene.fog.density = M.fogDen;
+  sunLight.position.copy(M.sunPos); sunLight.color.copy(M.sunCol); sunLight.intensity = M.sunInt;
+  hemiLight.color.copy(M.hemiSky); hemiLight.groundColor.copy(M.hemiGnd); hemiLight.intensity = M.hemiInt;
+  shared.uSunDir.value.copy(M.sunPos).normalize();
+  shared.uShadowStr.value = M.shadowStr;
+  shared.uFogDen.value = M.fogDen;
+  skyUniforms.uSunGlow.value = M.sunGlow; skyUniforms.uStars.value = M.stars; skyUniforms.uMoon.value = M.moon;
+  shadowCatcherMat.opacity = M.shadowOpacity; shadowCatcherMat.color.copy(M.shadowTint);
+  winMat.color.copy(M.winGlow); winMat.emissive.copy(M.winGlow); winMat.emissiveIntensity = M.winEmit;
+  seedUniforms.uAlpha.value = M.seedAlpha;
+  ffUniforms.uAlpha.value = M.fireflyAlpha;
+  windRibbonUniforms.uAlpha.value = M.ribbonAlpha;
+  renderer.toneMappingExposure = M.exposure;
+  bloom.strength = M.bloomStr; bloom.threshold = M.bloomThr;
+}
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  renderer.setSize(w, h); composer.setSize(w, h); bloom.resolution.set(w, h);
+  const dpr = Math.min(devicePixelRatio, 2);
+  seedUniforms.uDpr.value = dpr; ffUniforms.uDpr.value = dpr;
+  resizeHUD();
+}
+addEventListener('resize', onResize); onResize();
+updateMood(10);
+
+const camLook = new THREE.Vector3();
+let lastNow = performance.now();
+function renderFrame(now) {
+  requestAnimationFrame(renderFrame);
+  const dt = Math.min(0.05, (now - lastNow) / 1000); lastNow = now; realTime += dt;
+  updateSimulation(dt);
+  updateMood(dt);
+  shared.uTime.value = simTime;
+
+  camYaw = lerp(camYaw, tYaw, clamp(dt * 4.5, 0, 1));
+  camPitch = lerp(camPitch, tPitch, clamp(dt * 4.5, 0, 1));
+  camZoom = lerp(camZoom, tZoom, clamp(dt * 4.5, 0, 1));
+
+  // Responsive framing: sweeping 16:9 pastoral vista on desktop, centered full-oak composition on 390x844 mobile!
+  const portrait = innerWidth / Math.max(1, innerHeight) < 0.85;
+  const cx = Math.sin(camYaw) * (10.2 + camZoom * 0.45) + (portrait ? -0.4 : 1.9);
+  const cz = (portrait ? 14.8 : 11.6) + camZoom * 0.9;
+  const cy = hillY(cx, cz) + (portrait ? 3.25 : 2.75) + camPitch * 6.4;
+  camera.position.set(cx, cy, cz);
+  camLook.set(TREE_X + (portrait ? 1.15 : 3.2) - Math.sin(camYaw) * 2.1, treeBaseY + (portrait ? 3.5 : 3.9) + camPitch * 2.4, TREE_Z + 1.4);
+  camera.lookAt(camLook);
+
+  // Fade hint cleanly before the 4.8s poster in ?demo so poster stays crisp!
+  const targetHint = DEMO ? (realTime < 2.2 ? 0.95 : 0.0) : (realTime < 7.5 ? 1.0 : 0.0);
+  const prevHint = hintAlpha; hintAlpha = lerp(hintAlpha, targetHint, clamp(dt * 2.4, 0, 1));
+  if (hudDirty || Math.abs(hintAlpha - prevHint) > 0.008) drawHUD();
+
+  composer.render();
+  renderer.autoClear = false;
+  renderer.render(hudScene, hudCam);
+  renderer.autoClear = true;
+  if (!window.__ready) window.__ready = true;
+}
+requestAnimationFrame(renderFrame);
+</script>
+</body>
+</html>
