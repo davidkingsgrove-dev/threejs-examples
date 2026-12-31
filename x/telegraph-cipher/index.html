@@ -1,0 +1,1440 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Enigma &amp; Brass Telegraph — Mechanical Cryptography</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#090807;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+let autoDemo = DEMO;
+const PI = Math.PI, TAU = PI * 2;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// --- Authentic Enigma I 3-Rotor Cipher (Rotors I, II, III + UKW-B Reflector + Double-Stepping) ---
+const ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const ROW_KEYS = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
+const ROTOR_SPECS = [
+  { name: 'I',   wire: 'EKMFLGDQVZNTOWYHXUSPAIBRCJ', notch: 16 },
+  { name: 'II',  wire: 'AJDKSIRUXBLHWTMCQGZNPYFVOE', notch: 4  },
+  { name: 'III', wire: 'BDFHJLCPRTXVZNYEIWGAKMUSQO', notch: 21 }
+].map(r => {
+  const fwd = [...r.wire].map(c => c.charCodeAt(0) - 65), inv = new Array(26);
+  fwd.forEach((v, i) => { inv[v] = i; });
+  return { ...r, fwd, inv };
+});
+const UKWB = [...'YRUHQSLDPXNGOKMIEBFZCWVJAT'].map(c => c.charCodeAt(0) - 65);
+const MORSE = {
+  A:'.-',B:'-...',C:'-.-.',D:'-..',E:'.',F:'..-.',G:'--.',H:'....',I:'..',J:'.---',
+  K:'-.-',L:'.-..',M:'--',N:'-.',O:'---',P:'.--.',Q:'--.-',R:'.-.',S:'...',T:'-',
+  U:'..-',V:'...-',W:'.--',X:'-..-',Y:'-.--',Z:'--..'
+};
+const PRESET_MSGS = ['HOROLOGY UNLOCKS LOST TIME', 'THE SECRET IN BRASS GEARS', 'DECRYPT AT MIDNIGHT'];
+let presetIdx = 0;
+
+let rotPos = [0, 0, 0], sessionKey = [0, 0, 0];
+let plainLog = '', cipherLog = '', tapeEntries = [];
+let decryptMode = false, activeLampIdx = -1;
+let lastPairText = 'READY', activeMorseStr = '';
+let lastManualTypeMs = -1e9, typeLock = false;
+let xrayOpen = false, xrayT = 0, lampMode = 0, lampT = 0;
+let hintTimer = 0, camShake = 0;
+
+const passFwd = (s, c) => (ROTOR_SPECS[s].fwd[(c + rotPos[s]) % 26] - rotPos[s] + 26) % 26;
+const passInv = (s, c) => (ROTOR_SPECS[s].inv[(c + rotPos[s]) % 26] - rotPos[s] + 26) % 26;
+
+function enigmaEncryptChar(idx) {
+  const midN = rotPos[1] === ROTOR_SPECS[1].notch, rightN = rotPos[2] === ROTOR_SPECS[2].notch;
+  const stepped = [false, false, true];
+  if (midN) { rotPos[0] = (rotPos[0] + 1) % 26; rotPos[1] = (rotPos[1] + 1) % 26; stepped[0] = stepped[1] = true; }
+  else if (rightN) { rotPos[1] = (rotPos[1] + 1) % 26; stepped[1] = true; }
+  rotPos[2] = (rotPos[2] + 1) % 26;
+  const f0 = idx, f1 = passFwd(2, f0), f2 = passFwd(1, f1), f3 = passFwd(0, f2);
+  const rOut = UKWB[f3], b1 = passInv(0, rOut), b2 = passInv(1, b1), b3 = passInv(2, b2);
+  return { inIdx: idx, outIdx: b3, stepped, fwd: [f0, f1, f2, f3], bwd: [rOut, b1, b2, b3] };
+}
+
+// --- Synthesized Electro-Mechanical WebAudio (Cold-M Safe) ---
+let audioCtx = null, masterGain = null, noiseBuf = null;
+let muted = false, audioStarted = false, morseGain = null, sparkNoiseGain = null;
+
+function ensureAudio() {
+  if (muted || DEMO) return false;
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.44;
+    masterGain.connect(audioCtx.destination);
+    const len = Math.floor(audioCtx.sampleRate * 0.5);
+    noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    const mOsc = audioCtx.createOscillator();
+    mOsc.type = 'sine'; mOsc.frequency.value = 680;
+    const mFilt = audioCtx.createBiquadFilter();
+    mFilt.type = 'bandpass'; mFilt.frequency.value = 680; mFilt.Q.value = 2.4;
+    morseGain = audioCtx.createGain(); morseGain.gain.value = 0.0001;
+    mOsc.connect(mFilt); mFilt.connect(morseGain); morseGain.connect(masterGain); mOsc.start();
+    const sSrc = audioCtx.createBufferSource();
+    sSrc.buffer = noiseBuf; sSrc.loop = true;
+    const sBp = audioCtx.createBiquadFilter();
+    sBp.type = 'bandpass'; sBp.frequency.value = 3500; sBp.Q.value = 1.6;
+    sparkNoiseGain = audioCtx.createGain(); sparkNoiseGain.gain.value = 0.0001;
+    sSrc.connect(sBp); sBp.connect(sparkNoiseGain); sparkNoiseGain.connect(masterGain); sSrc.start();
+    audioStarted = true;
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return true;
+}
+
+function playKeyClack(pv = 0) {
+  if (!ensureAudio()) return;
+  const t = audioCtx.currentTime;
+  const src = audioCtx.createBufferSource(); src.buffer = noiseBuf;
+  const bp = audioCtx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1480 + pv * 240; bp.Q.value = 2.1;
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(0.001, t); g.gain.exponentialRampToValueAtTime(0.32, t + 0.003); g.gain.exponentialRampToValueAtTime(0.0008, t + 0.042);
+  src.connect(bp); bp.connect(g); g.connect(masterGain); src.start(t); src.stop(t + 0.05);
+  const osc = audioCtx.createOscillator(); osc.type = 'triangle';
+  osc.frequency.setValueAtTime(215 + pv * 22, t); osc.frequency.exponentialRampToValueAtTime(86, t + 0.036);
+  const og = audioCtx.createGain(); og.gain.setValueAtTime(0.18, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+  osc.connect(og); og.connect(masterGain); osc.start(t); osc.stop(t + 0.045);
+}
+
+function playRotorTick(n = 1) {
+  if (!ensureAudio()) return;
+  const t0 = audioCtx.currentTime + 0.012;
+  for (let i = 0; i < n; i++) {
+    const dt = t0 + i * 0.018;
+    const o = audioCtx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(1920 - i * 240, dt); o.frequency.exponentialRampToValueAtTime(720, dt + 0.022);
+    const g = audioCtx.createGain(); g.gain.setValueAtTime(0.13, dt); g.gain.exponentialRampToValueAtTime(0.0008, dt + 0.026);
+    o.connect(g); g.connect(masterGain); o.start(dt); o.stop(dt + 0.03);
+  }
+}
+
+function playSwitchClick(freq = 520) {
+  if (!ensureAudio()) return;
+  const t = audioCtx.currentTime, o = audioCtx.createOscillator();
+  o.type = 'triangle'; o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(freq * 0.45, t + 0.045);
+  const g = audioCtx.createGain(); g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.0008, t + 0.05);
+  o.connect(g); g.connect(masterGain); o.start(t); o.stop(t + 0.055);
+}
+
+function setMorseTone(on) {
+  if (!audioCtx || !morseGain || muted || DEMO) return;
+  const t = audioCtx.currentTime;
+  morseGain.gain.cancelScheduledValues(t); morseGain.gain.setTargetAtTime(on ? 0.16 : 0.0001, t, on ? 0.004 : 0.008);
+  sparkNoiseGain.gain.cancelScheduledValues(t); sparkNoiseGain.gain.setTargetAtTime(on ? 0.13 : 0.0001, t, on ? 0.003 : 0.010);
+}
+
+// --- Renderer, Selective Bloom Composer & Study Studio Lighting ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+let PR = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.00;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const bgEmerald = new THREE.Color(0x0b0907), bgSignal = new THREE.Color(0x050914);
+scene.background = bgEmerald.clone();
+scene.fog = new THREE.FogExp2(0x0b0907, 0.046);
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.12, 60);
+
+const composerRT = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(innerWidth * PR)), Math.max(1, Math.floor(innerHeight * PR)), { type: THREE.HalfFloatType });
+const composer = new EffectComposer(renderer, composerRT);
+composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+
+// Tight selective HDR bloom (threshold 1.52: zero static brass glare, pure glow on lamps/traces/sparks!)
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.30, 0.24, 1.52);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uMood: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tDiffuse;uniform float uTime,uMood;varying vec2 vUv;
+    float h12(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+    void main(){
+      vec3 c=texture2D(tDiffuse,vUv).rgb;
+      c*=mix(vec3(1.02,1.0,.96),vec3(.94,.99,1.06),uMood);
+      vec3 sc=c*c*(3.-2.*c);c=mix(c,sc,.08);
+      vec2 d=vUv-.5;c*=clamp(1.-dot(d,d)*.48,.64,1.);
+      c+=(h12(gl_FragCoord.xy+fract(uTime)*89.1)-.5)*.007;
+      gl_FragColor=vec4(clamp(c,0.,1.),1.);
+    }`
+});
+composer.addPass(gradePass);
+
+function buildStudyEnv() {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const es = new THREE.Scene(); es.background = new THREE.Color(0x060608);
+  const disp = [];
+  const card = (w, h, p, r, col, m) => {
+    const g = new THREE.PlaneGeometry(w, h), mt = new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(m), side: THREE.DoubleSide });
+    const ms = new THREE.Mesh(g, mt); ms.position.set(...p); ms.rotation.set(...r); es.add(ms); disp.push(g, mt);
+  };
+  card(4.2, 3.6, [-4.5, 6.4, -2.6], [0.85, 0.45, 0], 0xffd89c, 1.55);
+  card(2.2, 4.4, [-7.8, 3.2, -2.4], [0.15, 1.15, 0], 0x22b868, 0.95);
+  card(1.8, 8.0, [7.8, 4.2, 2.0], [0.22, -1.25, 0], 0x9ec4ff, 1.35);
+  card(5.4, 1.2, [1.0, 7.2, 6.2], [1.05, 0, 0], 0xfff0d6, 1.25);
+  card(4.4, 1.4, [-1.5, 4.6, -7.8], [-0.45, 0.15, 0], 0x7aa8e4, 1.05);
+  card(9.0, 7.0, [0.4, 9.2, 0.0], [PI / 2, 0, 0], 0x040406, 1.0);
+  card(14, 14, [0, -6.5, 0], [-PI / 2, 0, 0], 0x1a120c, 1.0);
+  const rt = pmrem.fromScene(es, 0.032);
+  disp.forEach(d => d.dispose()); pmrem.dispose();
+  return rt.texture;
+}
+scene.environment = buildStudyEnv();
+scene.environmentIntensity = 0.80;
+
+const hemiLight = new THREE.HemisphereLight(0x52647c, 0x28190e, 0.48);
+scene.add(hemiLight);
+
+const bankerSpot = new THREE.SpotLight(0xffd088, 16.5, 16.5, 0.96, 0.82, 1.35);
+bankerSpot.position.set(0.18, 3.65, -1.05);
+bankerSpot.target.position.set(0.22, 0.26, 0.14);
+bankerSpot.castShadow = true;
+bankerSpot.shadow.mapSize.set(1024, 1024);
+bankerSpot.shadow.bias = -0.0005;
+bankerSpot.shadow.normalBias = 0.016;
+scene.add(bankerSpot); scene.add(bankerSpot.target);
+
+const rimLight = new THREE.DirectionalLight(0x98bee8, 0.68);
+rimLight.position.set(4.8, 3.6, -3.4);
+rimLight.castShadow = true;
+rimLight.shadow.mapSize.set(1024, 1024);
+rimLight.shadow.camera.left = -4.6; rimLight.shadow.camera.right = 4.6;
+rimLight.shadow.camera.top = 3.6; rimLight.shadow.camera.bottom = -3.6;
+rimLight.shadow.bias = -0.0006;
+scene.add(rimLight);
+
+const frontFill = new THREE.DirectionalLight(0xffe2bc, 0.38);
+frontFill.position.set(1.2, 2.5, 5.0);
+scene.add(frontFill);
+
+// Subtle emerald study glow tucked behind the rear-center Banker's Lamp shade (zero tint on nameplate/keys!)
+const emeraldGlow = new THREE.PointLight(0x14b85e, 1.15, 3.2, 2.0);
+emeraldGlow.position.set(0.20, 1.38, -1.28);
+scene.add(emeraldGlow);
+
+const activeLampLight = new THREE.PointLight(0xff9e28, 0, 1.85, 2.0);
+scene.add(activeLampLight);
+
+const sparkLight = new THREE.PointLight(0x52c4ff, 0, 3.5, 2.0);
+scene.add(sparkLight);
+
+// --- Procedural PBR Textures ---
+function makeWoodTex(dark) {
+  const c = document.createElement('canvas'), b = document.createElement('canvas');
+  c.width = b.width = 512; c.height = b.height = 256;
+  const x = c.getContext('2d'), bx = b.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, dark ? '#382012' : '#58321b');
+  g.addColorStop(0.5, dark ? '#4a2a17' : '#6f4122');
+  g.addColorStop(1, dark ? '#301a0f' : '#4e2b16');
+  x.fillStyle = g; x.fillRect(0, 0, 512, 256);
+  bx.fillStyle = '#808080'; bx.fillRect(0, 0, 512, 256);
+  for (let i = 0; i < 180; i++) {
+    const y = (i / 180) * 256, wv = Math.sin(i * 0.17) * 5 + Math.cos(i * 0.05) * 9;
+    const a = 0.05 + (i % 7 === 0 ? 0.12 : 0.04);
+    x.strokeStyle = i % 3 === 0 ? `rgba(18,8,3,${a})` : `rgba(132,80,38,${a * 0.7})`;
+    x.lineWidth = 0.8 + (i % 4) * 0.5;
+    x.beginPath();
+    for (let px = 0; px <= 512; px += 32) {
+      const py = y + Math.sin(px * 0.015 + i * 0.25) * 2.4 + wv * 0.15;
+      if (px === 0) x.moveTo(px, py); else x.lineTo(px, py);
+    }
+    x.stroke();
+    bx.strokeStyle = i % 2 === 0 ? 'rgba(42,42,42,0.22)' : 'rgba(212,212,212,0.16)';
+    bx.lineWidth = 1.1; bx.beginPath(); bx.moveTo(0, y); bx.lineTo(512, y); bx.stroke();
+  }
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace; map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  const bump = new THREE.CanvasTexture(b); bump.wrapS = bump.wrapT = THREE.RepeatWrapping;
+  return { map, bump };
+}
+
+function makeNoiseBump(brushed) {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const x = c.getContext('2d');
+  if (brushed) {
+    x.fillStyle = '#808080'; x.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 256; y++) { const v = 106 + Math.floor(Math.random() * 44); x.fillStyle = `rgb(${v},${v},${v})`; x.fillRect(0, y, 256, 1); }
+  } else {
+    const img = x.createImageData(256, 256);
+    for (let i = 0; i < img.data.length; i += 4) {
+      const v = 100 + ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) * 32;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255;
+    }
+    x.putImageData(img, 0, 0);
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(brushed ? 2 : 4, brushed ? 2 : 4);
+  return t;
+}
+
+function makeBlotterTex() {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 640;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(440, 290, 40, 512, 320, 580);
+  g.addColorStop(0, '#162c22'); g.addColorStop(0.65, '#0d1d16'); g.addColorStop(1, '#08120e');
+  x.fillStyle = g; x.fillRect(0, 0, 1024, 640);
+  x.strokeStyle = 'rgba(212,170,88,0.46)'; x.lineWidth = 3; x.strokeRect(24, 24, 976, 592);
+  x.strokeStyle = 'rgba(212,170,88,0.22)'; x.lineWidth = 1.5; x.strokeRect(34, 34, 956, 572);
+  for (const [cx, cy] of [[42,42],[982,42],[42,598],[982,598]]) { x.beginPath(); x.arc(cx, cy, 8, 0, TAU); x.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function makeNameplateTex() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = '#16120e'; x.fillRect(0, 0, 512, 128);
+  x.strokeStyle = '#d4a64c'; x.lineWidth = 6; x.strokeRect(8, 8, 496, 112);
+  x.strokeStyle = 'rgba(212,166,76,0.48)'; x.lineWidth = 2; x.strokeRect(18, 18, 476, 92);
+  x.fillStyle = '#f0ca78'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.font = '700 44px Georgia, serif'; x.fillText('E N I G M A   I', 256, 54);
+  x.fillStyle = '#bfa268'; x.font = '600 17px ui-monospace, Consolas, monospace';
+  x.fillText('CH. SCHERBIUS · BERLIN 1927 · SER. A-0482', 256, 92);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function makeRotorRingTex(notchIdx) {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 128;
+  const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 0, 128);
+  g.addColorStop(0, '#bda678'); g.addColorStop(0.16, '#ebe0c2');
+  g.addColorStop(0.84, '#e2d2aa'); g.addColorStop(1, '#ae9462');
+  x.fillStyle = g; x.fillRect(0, 0, 1024, 128);
+  x.fillStyle = '#241c12'; x.fillRect(0, 0, 1024, 10); x.fillRect(0, 118, 1024, 10);
+  const step = 1024 / 26;
+  for (let i = 0; i < 26; i++) {
+    const cx = (i + 0.5) * step;
+    x.strokeStyle = 'rgba(38,26,14,0.52)'; x.lineWidth = 2;
+    x.beginPath(); x.moveTo(i * step, 12); x.lineTo(i * step, 116); x.stroke();
+    if (i === notchIdx) { x.fillStyle = 'rgba(176,40,24,0.22)'; x.fillRect(i * step + 2, 12, step - 4, 104); }
+    x.save(); x.translate(cx, 64); x.rotate(PI / 2);
+    x.fillStyle = i === notchIdx ? '#8e180d' : '#18120c';
+    x.font = '700 48px Georgia, serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(ALPHA[i], 0, 2);
+    x.restore();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+function makeGlyphDiscTex(ch, isLamp) {
+  const c = document.createElement('canvas'); c.width = c.height = 96;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(46, 42, 4, 48, 48, 46);
+  if (isLamp) {
+    g.addColorStop(0, '#4a3316'); g.addColorStop(0.70, '#20160b'); g.addColorStop(1, '#0d0905');
+  } else {
+    g.addColorStop(0, '#262321'); g.addColorStop(0.76, '#131110'); g.addColorStop(1, '#080707');
+  }
+  x.fillStyle = g; x.beginPath(); x.arc(48, 48, 46, 0, TAU); x.fill();
+  if (!isLamp) {
+    x.strokeStyle = 'rgba(232,216,184,0.34)'; x.lineWidth = 3;
+    x.beginPath(); x.arc(48, 48, 38, 0, TAU); x.stroke();
+  }
+  x.fillStyle = isLamp ? '#ffe092' : '#f7ecd6';
+  x.font = `700 ${isLamp ? 54 : 50}px "Segoe UI", Georgia, serif`;
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(ch, 48, 51);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+const deskWood = makeWoodTex(true); deskWood.map.repeat.set(3, 2); deskWood.bump.repeat.set(3, 2);
+const oakWood = makeWoodTex(false);
+const crinkleBump = makeNoiseBump(false), brushedBump = makeNoiseBump(true);
+
+const matOak = new THREE.MeshStandardMaterial({ map: oakWood.map, bumpMap: oakWood.bump, bumpScale: 0.014, roughness: 0.44, metalness: 0.05 });
+const matDesk = new THREE.MeshStandardMaterial({ map: deskWood.map, bumpMap: deskWood.bump, bumpScale: 0.012, roughness: 0.52, metalness: 0.04 });
+const matBlotter = new THREE.MeshStandardMaterial({ map: makeBlotterTex(), bumpMap: crinkleBump, bumpScale: 0.004, roughness: 0.78, metalness: 0.03 });
+const matEbonite = new THREE.MeshStandardMaterial({ color: 0x161517, bumpMap: crinkleBump, bumpScale: 0.008, roughness: 0.62, metalness: 0.20 });
+const matBrass = new THREE.MeshStandardMaterial({ color: 0xd4a24a, bumpMap: brushedBump, bumpScale: 0.005, roughness: 0.28, metalness: 0.90 });
+const matBrassDark = new THREE.MeshStandardMaterial({ color: 0x8a662b, bumpMap: brushedBump, bumpScale: 0.006, roughness: 0.36, metalness: 0.84 });
+const matChrome = new THREE.MeshStandardMaterial({ color: 0xcfd6de, roughness: 0.20, metalness: 0.93 });
+const matCopper = new THREE.MeshStandardMaterial({ color: 0xc46734, bumpMap: brushedBump, bumpScale: 0.007, roughness: 0.30, metalness: 0.88 });
+const matPorcelain = new THREE.MeshStandardMaterial({ color: 0xc2b9a8, roughness: 0.46, metalness: 0.04 });
+const matCord = new THREE.MeshStandardMaterial({ color: 0x3b251c, bumpMap: crinkleBump, bumpScale: 0.012, roughness: 0.88, metalness: 0.04 });
+
+// --- Desk, Leather Blotter & Study Backdrop ---
+const deskMesh = new THREE.Mesh(new THREE.BoxGeometry(14, 0.24, 9), matDesk);
+deskMesh.position.set(0.1, -0.12, -0.2); deskMesh.receiveShadow = true; scene.add(deskMesh);
+const blotterMesh = new THREE.Mesh(new THREE.BoxGeometry(5.65, 0.022, 3.35), matBlotter);
+blotterMesh.position.set(0.28, 0.011, 0.05); blotterMesh.receiveShadow = true; scene.add(blotterMesh);
+const backWall = new THREE.Mesh(new THREE.PlaneGeometry(18, 9), new THREE.MeshStandardMaterial({ color: 0x0f0c0a, roughness: 0.90 }));
+backWall.position.set(0, 3.4, -4.4); scene.add(backWall);
+
+// --- HERO A: Enigma I 3-Rotor Electro-Mechanical Cipher Machine ---
+const enigmaGroup = new THREE.Group();
+enigmaGroup.position.set(-0.62, 0.022, 0.14);
+scene.add(enigmaGroup);
+
+const caseW = 2.42, caseD = 2.28, caseH = 0.54;
+const addBox = (parent, w, h, d, x, y, z, mat, cast = true, rx = 0) => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z); m.rotation.x = rx; m.castShadow = cast; m.receiveShadow = true;
+  parent.add(m); return m;
+};
+addBox(enigmaGroup, caseW, 0.12, caseD, 0, 0.06, 0, matOak);
+addBox(enigmaGroup, 0.11, caseH, caseD, -caseW * 0.5 + 0.055, caseH * 0.5, 0, matOak);
+addBox(enigmaGroup, 0.11, caseH, caseD,  caseW * 0.5 - 0.055, caseH * 0.5, 0, matOak);
+addBox(enigmaGroup, caseW - 0.22, caseH + 0.22, 0.12, 0, (caseH + 0.22) * 0.5, -caseD * 0.5 + 0.06, matOak);
+addBox(enigmaGroup, caseW - 0.22, 0.30, 0.10, 0, 0.15, caseD * 0.5 - 0.05, matOak);
+
+for (const sx of [-1, 1]) {
+  for (const sz of [-1, 1]) addBox(enigmaGroup, 0.16, 0.14, 0.16, sx * (caseW * 0.5 - 0.05), sz < 0 ? caseH - 0.04 : 0.26, sz * (caseD * 0.5 - 0.05), matBrass);
+  addBox(enigmaGroup, 0.05, 0.16, 0.12, sx * (caseW * 0.5 + 0.02), 0.30, 0.35, matBrass, false);
+}
+
+// Front Steckerbrett Plugboard & Braided Patch Cords
+addBox(enigmaGroup, caseW - 0.26, 0.22, 0.04, 0, 0.16, caseD * 0.5 - 0.01, matEbonite, false);
+const sockGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.04, 10); sockGeo.rotateX(PI / 2);
+for (let i = 0; i < 12; i++) {
+  const sx = -0.88 + i * 0.16;
+  const s1 = new THREE.Mesh(sockGeo, matBrass); s1.position.set(sx, 0.20, caseD * 0.5 + 0.015);
+  const s2 = new THREE.Mesh(sockGeo, matBrass); s2.position.set(sx, 0.12, caseD * 0.5 + 0.015);
+  enigmaGroup.add(s1, s2);
+}
+for (const [a, b, drop] of [[1, 5, 0.06], [7, 10, 0.05]]) {
+  const x1 = -0.88 + a * 0.16, x2 = -0.88 + b * 0.16;
+  const cc = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(x1, 0.16, caseD * 0.5 + 0.03),
+    new THREE.Vector3(lerp(x1, x2, 0.3), 0.07, caseD * 0.5 + 0.16 + drop),
+    new THREE.Vector3(lerp(x1, x2, 0.7), 0.06, caseD * 0.5 + 0.18 + drop),
+    new THREE.Vector3(x2, 0.16, caseD * 0.5 + 0.03)
+  ]);
+  const cord = new THREE.Mesh(new THREE.TubeGeometry(cc, 16, 0.015, 8, false), matCord);
+  cord.castShadow = true; enigmaGroup.add(cord);
+}
+
+// Tiered Crinkle-Ebonite Interior Decks & Nameplate
+addBox(enigmaGroup, caseW - 0.22, 0.34, 0.84, 0, 0.28, -0.64, matEbonite, false);
+addBox(enigmaGroup, caseW - 0.22, 0.34, 0.68, 0, 0.34, 0.08, matEbonite, false);
+addBox(enigmaGroup, caseW - 0.22, 0.22, 0.76, 0, 0.23, 0.74, matEbonite, false, 0.16);
+addBox(enigmaGroup, 0.84, 0.024, 0.18, -0.66, 0.525, -0.17, new THREE.MeshStandardMaterial({ map: makeNameplateTex(), roughness: 0.36, metalness: 0.72 }), false);
+
+// 3 Sculpted Notched Brass Thumbwheel Rotors + Reflector UKW-B + Entry Stator ETW
+const SHAFT_Y = 0.64, SHAFT_Z = -0.64, ROTOR_X = [-0.30, 0.06, 0.42], REFL_X = -0.68, ETW_X = 0.76, ROTOR_R = 0.265;
+const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.72, 16), matChrome);
+spindle.rotation.z = PI / 2; spindle.position.set(0.04, SHAFT_Y, SHAFT_Z); enigmaGroup.add(spindle);
+for (const bx of [-0.88, 0.90]) addBox(enigmaGroup, 0.07, 0.38, 0.18, bx, SHAFT_Y - 0.10, SHAFT_Z, matBrassDark);
+const lockLever = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.24, 12), matBrass);
+lockLever.position.set(-0.92, SHAFT_Y + 0.08, SHAFT_Z + 0.06); lockLever.rotation.x = 0.5; enigmaGroup.add(lockLever);
+
+const reflGroup = new THREE.Group(); reflGroup.position.set(REFL_X, SHAFT_Y, SHAFT_Z); enigmaGroup.add(reflGroup);
+const reflBodyMat = new THREE.MeshStandardMaterial({ color: 0x3b3228, bumpMap: brushedBump, bumpScale: 0.006, roughness: 0.40, metalness: 0.76, transparent: true, opacity: 1.0 });
+const reflDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.245, 0.245, 0.18, 28), reflBodyMat); reflDrum.rotation.z = PI / 2; reflDrum.castShadow = true; reflGroup.add(reflDrum);
+const reflRing = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.015, 10, 26), matCopper); reflRing.rotation.y = PI / 2; reflRing.position.x = 0.095; reflGroup.add(reflRing);
+
+const etwGroup = new THREE.Group(); etwGroup.position.set(ETW_X, SHAFT_Y, SHAFT_Z); enigmaGroup.add(etwGroup);
+const etwDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.235, 0.12, 26), matBrassDark); etwDrum.rotation.z = PI / 2; etwDrum.castShadow = true; etwGroup.add(etwDrum);
+const etwRing = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.014, 10, 26), matCopper); etwRing.rotation.y = PI / 2; etwRing.position.x = -0.065; etwGroup.add(etwRing);
+
+function makeThumbwheelGeo() {
+  const s = new THREE.Shape(), teeth = 26, steps = teeth * 4;
+  for (let i = 0; i <= steps; i++) {
+    const a = (i / steps) * TAU, w = Math.cos(a * teeth);
+    const r = lerp(0.272, 0.315, 0.5 + 0.5 * Math.sign(w) * Math.pow(Math.abs(w), 0.7));
+    if (i === 0) s.moveTo(Math.cos(a) * r, Math.sin(a) * r); else s.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  const hole = new THREE.Path(); hole.absarc(0, 0, 0.055, 0, TAU, true); s.holes.push(hole);
+  const g = new THREE.ExtrudeGeometry(s, { depth: 0.056, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.007, bevelSegments: 2 });
+  g.translate(0, 0, -0.028); g.rotateY(PI / 2);
+  return g;
+}
+const thumbGeo = makeThumbwheelGeo();
+const pinGeo = new THREE.CylinderGeometry(0.0085, 0.0085, 0.045, 6); pinGeo.rotateZ(PI / 2);
+
+// Calibrated so active letter rotPos[i] sits dead-center inside the front-top brass viewing aperture
+const WINDOW_ANGLE = PI * 0.36;
+const rotorMeshes = [], rotorHitMeshes = [], rotorShellMats = [];
+const rotorVisualAngles = [0, 0, 0], rotorTargetAngles = [0, 0, 0], rotorVel = [0, 0, 0];
+const rotorAngleForPos = p => ((p + 0.5) / 26) * TAU - WINDOW_ANGLE;
+
+for (let i = 0; i < 3; i++) {
+  const rg = new THREE.Group(); rg.position.set(ROTOR_X[i], SHAFT_Y, SHAFT_Z); enigmaGroup.add(rg);
+  const tw = new THREE.Mesh(thumbGeo, matBrass); tw.position.x = 0.072; tw.castShadow = true; tw.userData.rotorSlot = i; rg.add(tw); rotorHitMeshes.push(tw);
+  const ringMat = new THREE.MeshStandardMaterial({ map: makeRotorRingTex(ROTOR_SPECS[i].notch), roughness: 0.64, metalness: 0.06, transparent: true, opacity: 1.0 });
+  rotorShellMats.push(ringMat);
+  const ringDrum = new THREE.Mesh(new THREE.CylinderGeometry(ROTOR_R, ROTOR_R, 0.135, 32, 1, true), ringMat);
+  ringDrum.rotation.z = PI / 2; ringDrum.position.x = -0.028; ringDrum.userData.rotorSlot = i; rg.add(ringDrum); rotorHitMeshes.push(ringDrum);
+  const coreMat = new THREE.MeshStandardMaterial({ color: 0x1e1812, roughness: 0.46, metalness: 0.42, transparent: true, opacity: 1.0 });
+  rotorShellMats.push(coreMat);
+  const coreDrum = new THREE.Mesh(new THREE.CylinderGeometry(ROTOR_R - 0.012, ROTOR_R - 0.012, 0.13, 24), coreMat);
+  coreDrum.rotation.z = PI / 2; coreDrum.position.x = -0.028; rg.add(coreDrum);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(ROTOR_R + 0.002, 0.011, 10, 28), matBrass);
+  collar.rotation.y = PI / 2; collar.position.x = -0.095; rg.add(collar);
+  const pinInst = new THREE.InstancedMesh(pinGeo, matCopper, 26), dm = new THREE.Object3D();
+  for (let p = 0; p < 26; p++) { const a = (p / 26) * TAU; dm.position.set(0, Math.sin(a) * 0.205, Math.cos(a) * 0.205); dm.updateMatrix(); pinInst.setMatrixAt(p, dm.matrix); }
+  rg.add(pinInst);
+  const wireMat = new THREE.MeshStandardMaterial({ color: 0xb86634, roughness: 0.35, metalness: 0.85, transparent: true, opacity: 0.0 });
+  wireMat.userData.isInternalWire = true; rotorShellMats.push(wireMat);
+  for (let w = 0; w < 8; w++) {
+    const a0 = (w / 8) * TAU, a1 = (ROTOR_SPECS[i].fwd[w * 3] / 26) * TAU;
+    const wc = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.085, Math.sin(a0) * 0.195, Math.cos(a0) * 0.195),
+      new THREE.Vector3(0, Math.sin((a0 + a1) * 0.5) * 0.125, Math.cos((a0 + a1) * 0.5) * 0.125),
+      new THREE.Vector3(0.075, Math.sin(a1) * 0.195, Math.cos(a1) * 0.195)
+    ]);
+    rg.add(new THREE.Mesh(new THREE.TubeGeometry(wc, 8, 0.005, 5, false), wireMat));
+  }
+  rotorVisualAngles[i] = rotorTargetAngles[i] = rotorAngleForPos(rotPos[i]);
+  rg.rotation.x = rotorVisualAngles[i];
+  rotorMeshes.push(rg);
+}
+
+// Sculpted Ebonite & Brass Upper Rotor Hood (clean open picture-frame viewing apertures; fades gracefully into X-Ray glass in-place!)
+const hoodGroup = new THREE.Group();
+hoodGroup.position.set(0, 0.52, -0.64);
+enigmaGroup.add(hoodGroup);
+const hoodMat = new THREE.MeshStandardMaterial({ color: 0x161517, bumpMap: crinkleBump, bumpScale: 0.008, roughness: 0.58, metalness: 0.24, transparent: true, opacity: 0.98 });
+const hoodBrassMat = new THREE.MeshStandardMaterial({ color: 0xd4a24a, roughness: 0.28, metalness: 0.90, transparent: true, opacity: 1.0 });
+const hoodGlassMat = new THREE.MeshPhysicalMaterial({ color: 0x8ad8ff, roughness: 0.10, metalness: 0.05, transparent: true, opacity: 0.14, depthWrite: false });
+
+addBox(hoodGroup, 0.44, 0.26, 0.78, -0.84, 0.13, 0, hoodMat);
+addBox(hoodGroup, 0.36, 0.26, 0.78,  0.88, 0.13, 0, hoodMat);
+addBox(hoodGroup, 1.36, 0.22, 0.15,  0.04, 0.11,  0.34, hoodMat);
+addBox(hoodGroup, 1.36, 0.28, 0.16,  0.04, 0.14, -0.32, hoodMat);
+// Open 4-bar brass picture-frame apertures around each active rotor letter!
+const winY = 0.27, winZ = 0.17;
+for (let i = 0; i < 3; i++) {
+  const rx = ROTOR_X[i] - 0.028;
+  const fg = new THREE.Group(); fg.position.set(rx, winY, winZ); fg.rotation.x = 0.46; hoodGroup.add(fg);
+  addBox(fg, 0.17, 0.02, 0.022, 0, 0, -0.068, hoodBrassMat, false);
+  addBox(fg, 0.17, 0.02, 0.022, 0, 0,  0.068, hoodBrassMat, false);
+  addBox(fg, 0.022, 0.02, 0.12, -0.074, 0, 0, hoodBrassMat, false);
+  addBox(fg, 0.022, 0.02, 0.12,  0.074, 0, 0, hoodBrassMat, false);
+  if (i < 2) addBox(hoodGroup, 0.07, 0.18, 0.48, (ROTOR_X[i] + ROTOR_X[i + 1]) * 0.5 - 0.02, 0.09, 0, hoodMat, false);
+}
+const inspectGlass = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.015, 0.46), hoodGlassMat);
+inspectGlass.position.set(0.04, 0.295, -0.04); hoodGroup.add(inspectGlass);
+
+// 26 Incandescent Amber Glass Lampboard Bulbs + 26 Tactile Round Mechanical Typewriter Keys (100% Upright Glyphs!)
+const keyMeshes = new Array(26), keyHitMeshes = [], keyDepress = new Float32Array(26), keyTarget = new Float32Array(26), keyLocalPos = new Array(26);
+const lampMats = new Array(26), lampGlow = new Float32Array(26), lampLocalPos = new Array(26);
+
+const bezelGeo = new THREE.TorusGeometry(0.068, 0.011, 8, 20); bezelGeo.rotateX(PI / 2);
+const discGeo = new THREE.CircleGeometry(0.063, 24); discGeo.rotateX(-PI / 2); // +X right, -Z top -> guaranteed upright!
+const keyRimGeo = new THREE.CylinderGeometry(0.072, 0.075, 0.024, 22);
+const keyBodyGeo = new THREE.CylinderGeometry(0.064, 0.064, 0.014, 22);
+const keyStemGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.13, 8);
+
+for (let row = 0; row < 3; row++) {
+  const letters = ROW_KEYS[row], n = letters.length, sp = 0.205;
+  const x0 = -((n - 1) * sp) * 0.5 + (row === 1 ? 0.04 : (row === 2 ? -0.02 : 0));
+  for (let col = 0; col < n; col++) {
+    const ch = letters[col], idx = ch.charCodeAt(0) - 65, lx = x0 + col * sp;
+    // Lampboard Bulb
+    const lz = -0.14 + row * 0.195, ly = 0.515;
+    const lBez = new THREE.Mesh(bezelGeo, matBrassDark); lBez.position.set(lx, ly + 0.008, lz); enigmaGroup.add(lBez);
+    const lTex = makeGlyphDiscTex(ch, true);
+    const lMat = new THREE.MeshStandardMaterial({
+      map: lTex, emissiveMap: lTex, color: 0x543f22,
+      emissive: new THREE.Color(0xff9c1e), emissiveIntensity: 0.07, roughness: 0.36, metalness: 0.08
+    });
+    const lDisc = new THREE.Mesh(discGeo, lMat); lDisc.position.set(lx, ly + 0.012, lz); enigmaGroup.add(lDisc);
+    lampMats[idx] = lMat; lampLocalPos[idx] = new THREE.Vector3(lx, ly + 0.02, lz);
+
+    // Tactile Round Mechanical Typewriter Key
+    const kz = 0.50 + row * 0.225, ky = 0.44 - row * 0.048;
+    const kg = new THREE.Group(); kg.position.set(lx, ky, kz); enigmaGroup.add(kg);
+    const stem = new THREE.Mesh(keyStemGeo, matChrome); stem.position.y = -0.068; kg.add(stem);
+    const rim = new THREE.Mesh(keyRimGeo, matChrome); rim.castShadow = true; rim.userData.keyIdx = idx; kg.add(rim);
+    const body = new THREE.Mesh(keyBodyGeo, matEbonite); body.position.y = 0.009; body.userData.keyIdx = idx; kg.add(body);
+    const kTop = new THREE.Mesh(discGeo, new THREE.MeshStandardMaterial({ map: makeGlyphDiscTex(ch, false), roughness: 0.62, metalness: 0.04 }));
+    kTop.position.y = 0.017; kTop.userData.keyIdx = idx; kg.add(kTop);
+    keyMeshes[idx] = kg; keyHitMeshes.push(rim, body, kTop); keyLocalPos[idx] = new THREE.Vector3(lx, ky, kz);
+  }
+}
+
+// --- Live Luminous Dual-Color 3D Electric Signal Trace (Saturated Electric Gold vs Vivid Sapphire Cyan!) ---
+const TUBE_SEGS = 64, TUBE_RADIAL = 6;
+function makeDynamicTube(r, g, b) {
+  const pos = new Float32Array((TUBE_SEGS + 1) * TUBE_RADIAL * 3), idx = [];
+  for (let i = 0; i < TUBE_SEGS; i++) {
+    for (let j = 0; j < TUBE_RADIAL; j++) {
+      const jn = (j + 1) % TUBE_RADIAL, a = i * TUBE_RADIAL + j, b0 = i * TUBE_RADIAL + jn, c = (i + 1) * TUBE_RADIAL + jn, d = (i + 1) * TUBE_RADIAL + j;
+      idx.push(a, b0, c, a, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setIndex(idx);
+  const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+  const mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false;
+  return { mesh, geo, mat };
+}
+// Saturated HDR values > 1.52 bloom cleanly WITHOUT desaturating cyan into white!
+const fwdTube = makeDynamicTube(2.65, 1.48, 0.12); // Electric Amber-Gold forward
+const bwdTube = makeDynamicTube(0.10, 1.72, 2.95); // Vivid Sapphire-Cyan return
+enigmaGroup.add(fwdTube.mesh, bwdTube.mesh);
+
+const orbGeo = new THREE.SphereGeometry(0.030, 12, 10);
+const fwdOrbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.9, 1.85, 0.25), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+const bwdOrbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.20, 2.15, 3.15), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+const fwdOrb = new THREE.Mesh(orbGeo, fwdOrbMat), bwdOrb = new THREE.Mesh(orbGeo, bwdOrbMat);
+enigmaGroup.add(fwdOrb, bwdOrb);
+
+// Glowing contact-pin nodes marking active rotor junctions in X-Ray
+const nodeGeo = new THREE.SphereGeometry(0.019, 8, 8);
+const fwdNodes = Array.from({ length: 4 }, () => { const m = new THREE.Mesh(nodeGeo, fwdOrbMat); enigmaGroup.add(m); return m; });
+const bwdNodes = Array.from({ length: 4 }, () => { const m = new THREE.Mesh(nodeGeo, bwdOrbMat); enigmaGroup.add(m); return m; });
+
+const _tTan = new THREE.Vector3(), _tNorm = new THREE.Vector3(), _tBin = new THREE.Vector3(), _tUp = new THREE.Vector3(), _tPt = new THREE.Vector3();
+let fwdCurve = null, bwdCurve = null, signalAge = 10.0;
+
+const contactPt = (x, cIdx, r) => {
+  const a = (cIdx / 26) * TAU + 0.35;
+  return new THREE.Vector3(x, SHAFT_Y + Math.sin(a) * r, SHAFT_Z + Math.cos(a) * r);
+};
+
+function updateTube(tube, curve, radius) {
+  const arr = tube.geo.attributes.position.array;
+  for (let i = 0; i <= TUBE_SEGS; i++) {
+    const u = i / TUBE_SEGS;
+    curve.getPoint(u, _tPt); curve.getTangent(u, _tTan).normalize();
+    _tUp.set(Math.abs(_tTan.y) > 0.92 ? 1 : 0, Math.abs(_tTan.y) > 0.92 ? 0 : 1, 0);
+    _tNorm.crossVectors(_tTan, _tUp).normalize(); _tBin.crossVectors(_tTan, _tNorm).normalize();
+    const rt = radius * (0.76 + 0.24 * Math.sin(u * PI));
+    for (let j = 0; j < TUBE_RADIAL; j++) {
+      const a = (j / TUBE_RADIAL) * TAU, ca = Math.cos(a) * rt, sa = Math.sin(a) * rt, o = (i * TUBE_RADIAL + j) * 3;
+      arr[o] = _tPt.x + _tNorm.x * ca + _tBin.x * sa;
+      arr[o + 1] = _tPt.y + _tNorm.y * ca + _tBin.y * sa;
+      arr[o + 2] = _tPt.z + _tNorm.z * ca + _tBin.z * sa;
+    }
+  }
+  tube.geo.attributes.position.needsUpdate = true;
+}
+
+function buildSignalTrace(res) {
+  const kp = keyLocalPos[res.inIdx], lp = lampLocalPos[res.outIdx];
+  const [f0, f1, f2, f3] = res.fwd, [b0, b1, b2, b3] = res.bwd;
+  // Distinct radial orbits (forward outer r=0.236, return inner r=0.162) for crystal-clear dual-color separation!
+  const fn0 = contactPt(ETW_X - 0.02, f0, 0.236), fn1 = contactPt(ROTOR_X[2] - 0.05, f1, 0.236), fn2 = contactPt(ROTOR_X[1] - 0.05, f2, 0.236), fn3 = contactPt(ROTOR_X[0] - 0.05, f3, 0.236);
+  const fPts = [
+    new THREE.Vector3(kp.x, kp.y + 0.03, kp.z),
+    new THREE.Vector3(lerp(kp.x, ETW_X, 0.55), 0.57, lerp(kp.z, SHAFT_Z + 0.26, 0.55)),
+    fn0, contactPt(ROTOR_X[2] + 0.05, f0, 0.236), fn1,
+    contactPt(ROTOR_X[1] + 0.05, f1, 0.236), fn2,
+    contactPt(ROTOR_X[0] + 0.05, f2, 0.236), fn3,
+    contactPt(REFL_X + 0.04, f3, 0.228),
+    new THREE.Vector3(REFL_X - 0.09, SHAFT_Y + 0.16, SHAFT_Z + 0.04)
+  ];
+  fwdCurve = new THREE.CatmullRomCurve3(fPts); updateTube(fwdTube, fwdCurve, 0.0145);
+  [fn0, fn1, fn2, fn3].forEach((p, i) => fwdNodes[i].position.copy(p));
+
+  const bn0 = contactPt(REFL_X + 0.04, b0, 0.166), bn1 = contactPt(ROTOR_X[0] + 0.05, b1, 0.162), bn2 = contactPt(ROTOR_X[1] + 0.05, b2, 0.162), bn3 = contactPt(ROTOR_X[2] + 0.05, b3, 0.162);
+  const bPts = [
+    new THREE.Vector3(REFL_X - 0.09, SHAFT_Y + 0.16, SHAFT_Z + 0.04),
+    bn0, contactPt(ROTOR_X[0] - 0.06, b0, 0.162), bn1,
+    contactPt(ROTOR_X[1] - 0.06, b1, 0.162), bn2,
+    contactPt(ROTOR_X[2] - 0.06, b2, 0.162), bn3,
+    contactPt(ETW_X - 0.02, b3, 0.172),
+    new THREE.Vector3(lerp(ETW_X, lp.x, 0.45), 0.62, lerp(SHAFT_Z + 0.24, lp.z, 0.55)),
+    new THREE.Vector3(lp.x, lp.y + 0.02, lp.z)
+  ];
+  bwdCurve = new THREE.CatmullRomCurve3(bPts); updateTube(bwdTube, bwdCurve, 0.0155);
+  [bn0, bn1, bn2, bn3].forEach((p, i) => bwdNodes[i].position.copy(p));
+  signalAge = 0;
+}
+
+// --- HERO B: Glass-Domed Brass Spark-Gap Morse Transmitter & Scrolling 3D Paper Ticker Tape ---
+const teleGroup = new THREE.Group();
+teleGroup.position.set(1.66, 0.022, 0.04);
+scene.add(teleGroup);
+addBox(teleGroup, 1.56, 0.12, 1.88, 0, 0.06, 0, matOak);
+addBox(teleGroup, 1.48, 0.024, 1.80, 0, 0.13, 0, matBrassDark, false);
+
+for (const [dz, sag] of [[-0.22, 0.12], [-0.04, 0.08]]) {
+  const cPts = [new THREE.Vector3(0.58, 0.24, -0.30 + dz), new THREE.Vector3(0.84, 0.06 + sag * 0.2, -0.26 + dz), new THREE.Vector3(0.95, 0.18, -0.20 + dz)];
+  const cab = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(cPts), 14, 0.018, 8, false), matCord);
+  cab.castShadow = true; scene.add(cab);
+  for (const px of [0.58, 0.94]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.07, 12), matBrass);
+    post.position.set(px, 0.20, -0.25 + dz); scene.add(post);
+  }
+}
+
+const jarC = new THREE.Vector3(-0.08, 0.145, -0.32);
+const jarRing = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.56, 0.055, 36), matBrass);
+jarRing.position.set(jarC.x, jarC.y + 0.025, jarC.z); jarRing.castShadow = jarRing.receiveShadow = true; teleGroup.add(jarRing);
+const jarPad = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.03, 32), matEbonite);
+jarPad.position.set(jarC.x, jarC.y + 0.06, jarC.z); teleGroup.add(jarPad);
+
+const SPARK_Y = jarC.y + 0.43, SPARK_Z = jarC.z, SPARK_X0 = jarC.x - 0.12, SPARK_X1 = jarC.x + 0.12;
+for (const sx of [-1, 1]) {
+  const px = jarC.x + sx * 0.28;
+  const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.15, 22), matCopper);
+  coil.position.set(px, jarC.y + 0.15, SPARK_Z); coil.castShadow = true; teleGroup.add(coil);
+  for (const dy of [-0.072, 0.072]) {
+    const fl = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.098, 0.016, 22), matBrass);
+    fl.position.set(px, jarC.y + 0.15 + dy, SPARK_Z); teleGroup.add(fl);
+  }
+  const porc = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.044, 0.22, 16), matPorcelain);
+  porc.position.set(px, jarC.y + 0.31, SPARK_Z); teleGroup.add(porc);
+  for (const ry of [0.27, 0.32, 0.37]) {
+    const rib = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.009, 8, 16), matPorcelain);
+    rib.rotation.x = PI / 2; rib.position.set(px, jarC.y + ry, SPARK_Z); teleGroup.add(rib);
+  }
+  const cl = new THREE.Mesh(new THREE.SphereGeometry(0.042, 14, 12), matBrass); cl.position.set(px, SPARK_Y, SPARK_Z); teleGroup.add(cl);
+  const rd = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.15, 10), matBrass); rd.rotation.z = PI / 2; rd.position.set(jarC.x + sx * 0.20, SPARK_Y, SPARK_Z); teleGroup.add(rd);
+  const sp = new THREE.Mesh(new THREE.SphereGeometry(0.055, 20, 16), matBrass); sp.position.set(sx < 0 ? SPARK_X0 - 0.03 : SPARK_X1 + 0.03, SPARK_Y, SPARK_Z); sp.castShadow = true; teleGroup.add(sp);
+}
+sparkLight.position.set(teleGroup.position.x + jarC.x, teleGroup.position.y + SPARK_Y + 0.06, teleGroup.position.z + SPARK_Z);
+
+// Crystal-clear Blown-Glass Bell Jar (razor-sharp Fresnel rim, zero milky interior fog!)
+const jarPts = [];
+for (let i = 0; i <= 24; i++) {
+  const t = i / 24;
+  if (t < 0.56) jarPts.push(new THREE.Vector2(0.465, (t / 0.56) * 0.56));
+  else { const a = ((t - 0.56) / 0.44) * (PI * 0.5); jarPts.push(new THREE.Vector2(Math.max(0.004, Math.cos(a) * 0.465), 0.56 + Math.sin(a) * 0.36)); }
+}
+const jarGlassMat = new THREE.ShaderMaterial({
+  uniforms: { uSpark: { value: 0 }, uMood: { value: 0 } },
+  transparent: true, depthWrite: false, side: THREE.FrontSide,
+  vertexShader: `varying vec3 vN,vV;void main(){vec4 w=modelMatrix*vec4(position,1.);vN=normalize(mat3(modelMatrix)*normal);vV=normalize(cameraPosition-w.xyz);gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `
+    precision highp float;uniform float uSpark,uMood;varying vec3 vN,vV;
+    void main(){
+      vec3 N=normalize(vN),V=normalize(vV);
+      float ndv=clamp(abs(dot(N,V)),0.,1.), fres=pow(1.-ndv,3.4);
+      vec3 rim=mix(vec3(.92,.82,.64),vec3(.52,.78,1.),uMood);
+      vec3 col=mix(vec3(.10,.18,.18),rim,fres);
+      col+=vec3(.30,.76,1.35)*uSpark*fres*1.10;
+      vec3 h=normalize(normalize(vec3(-.55,.72,.42))+V);
+      float sp=pow(max(dot(N,h),0.),96.);
+      col+=vec3(.98,.94,.86)*sp*.85;
+      float a=clamp(.03+fres*.46+sp*.58+uSpark*fres*.18,0.,.76);
+      gl_FragColor=vec4(col,a);
+    }`
+});
+const bellJar = new THREE.Mesh(new THREE.LatheGeometry(jarPts, 40), jarGlassMat); bellJar.position.set(jarC.x, jarC.y + 0.05, jarC.z); teleGroup.add(bellJar);
+const jarFinial = new THREE.Mesh(new THREE.SphereGeometry(0.054, 16, 14), jarGlassMat); jarFinial.position.set(jarC.x, jarC.y + 1.01, jarC.z); teleGroup.add(jarFinial);
+
+// 3D Jagged Sapphire-Violet Electric Spark Arcs (Ribbon Geometry -> crisp & thick in H.264!)
+const ARC_SEGS = 14;
+function makeArcRibbon(r, g, b, halfW) {
+  const pos = new Float32Array((ARC_SEGS + 1) * 6), idx = [];
+  for (let i = 0; i < ARC_SEGS; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setIndex(idx);
+  const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), transparent: true, opacity: 0, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+  const mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false;
+  return { mesh, geo, mat, halfW };
+}
+const arcCore = makeArcRibbon(2.6, 3.6, 4.2, 0.013);
+const arcHalo1 = makeArcRibbon(0.28, 1.85, 3.4, 0.022);
+const arcHalo2 = makeArcRibbon(1.55, 0.65, 3.1, 0.018);
+teleGroup.add(arcCore.mesh, arcHalo1.mesh, arcHalo2.mesh);
+
+const sparkHotMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 2.5, 3.6), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+const sparkHotL = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), sparkHotMat); sparkHotL.position.set(SPARK_X0 + 0.01, SPARK_Y, SPARK_Z);
+const sparkHotR = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), sparkHotMat); sparkHotR.position.set(SPARK_X1 - 0.01, SPARK_Y, SPARK_Z);
+teleGroup.add(sparkHotL, sparkHotR);
+
+const SPARK_N = 28, sparkPartPos = new Float32Array(SPARK_N * 3), sparkPartVel = new Float32Array(SPARK_N * 3), sparkPartLife = new Float32Array(SPARK_N);
+const sparkPartGeo = new THREE.BufferGeometry(); sparkPartGeo.setAttribute('position', new THREE.BufferAttribute(sparkPartPos, 3));
+teleGroup.add(new THREE.Points(sparkPartGeo, new THREE.PointsMaterial({ color: new THREE.Color(0.9, 2.2, 3.2), size: 0.044, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false })));
+
+function updateArcRibbon(arc, amp, seed, bias) {
+  const arr = arc.geo.attributes.position.array;
+  for (let i = 0; i <= ARC_SEGS; i++) {
+    const u = i / ARC_SEGS, env = Math.sin(u * PI), x = lerp(SPARK_X0 + 0.012, SPARK_X1 - 0.012, u);
+    const jy = (Math.sin(u * 31 + seed) * 0.55 + (Math.random() - 0.5) * 1.45) * amp * env;
+    const jz = (Math.cos(u * 25 - seed * 1.3) * 0.55 + (Math.random() - 0.5) * 1.45) * amp * env;
+    const hw = arc.halfW * (0.55 + 0.65 * env), o = i * 6;
+    arr[o] = x; arr[o + 1] = SPARK_Y + jy + hw * (1 - bias); arr[o + 2] = SPARK_Z + jz + hw * bias;
+    arr[o + 3] = x; arr[o + 4] = SPARK_Y + jy - hw * (1 - bias); arr[o + 5] = SPARK_Z + jz - hw * bias;
+  }
+  arc.geo.attributes.position.needsUpdate = true;
+}
+
+// Articulated Brass Morse Straight Key
+const morseKeyPivot = new THREE.Group(); morseKeyPivot.position.set(0.32, 0.24, 0.44); teleGroup.add(morseKeyPivot);
+addBox(teleGroup, 0.18, 0.10, 0.12, 0.32, 0.19, 0.44, matBrassDark, false);
+const mkAnvil = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.06, 12), matCopper); mkAnvil.position.set(0.32, 0.17, 0.66); teleGroup.add(mkAnvil);
+addBox(morseKeyPivot, 0.045, 0.035, 0.44, 0, 0.015, 0.11, matBrass);
+const mkKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.056, 0.038, 18), matEbonite); mkKnob.position.set(0, 0.052, 0.30); mkKnob.castShadow = true; morseKeyPivot.add(mkKnob);
+const mkRim = new THREE.Mesh(new THREE.CylinderGeometry(0.076, 0.076, 0.012, 18), matBrass); mkRim.position.set(0, 0.034, 0.30); morseKeyPivot.add(mkRim);
+const morseKeyHitMeshes = [mkKnob, mkRim];
+
+// Scrolling 3D Paper Ticker Tape Printer (cleanly clears telegraph plinth front edge — ZERO clipping!)
+const tapeCanvas = document.createElement('canvas'); tapeCanvas.width = 1024; tapeCanvas.height = 160;
+const tapeCtx = tapeCanvas.getContext('2d');
+const tapeTex = new THREE.CanvasTexture(tapeCanvas); tapeTex.colorSpace = THREE.SRGBColorSpace; tapeTex.anisotropy = 4;
+
+addBox(teleGroup, 0.28, 0.24, 0.28, -0.34, 0.26, 0.32, matBrassDark);
+const tapeSpool = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.11, 24), matBrass); tapeSpool.rotation.z = PI / 2; tapeSpool.position.set(-0.49, 0.30, 0.32); teleGroup.add(tapeSpool);
+const spoolPaper = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.095, 24), new THREE.MeshStandardMaterial({ color: 0xefe3c8, roughness: 0.86 })); spoolPaper.rotation.z = PI / 2; spoolPaper.position.set(-0.49, 0.30, 0.32); teleGroup.add(spoolPaper);
+
+const TAPE_SEGS = 34, tapeGeo = new THREE.BufferGeometry(), tV = [], tUv = [], tI = [];
+// Stays above plinth y=0.145 past z=0.96, then smoothly drapes down to leather blotter y=0.025!
+const tapeCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-0.34, 0.265, 0.44),
+  new THREE.Vector3(-0.34, 0.215, 0.72),
+  new THREE.Vector3(-0.32, 0.172, 0.97),
+  new THREE.Vector3(-0.26, 0.075, 1.15),
+  new THREE.Vector3(-0.18, 0.026, 1.38)
+]);
+for (let i = 0; i <= TAPE_SEGS; i++) {
+  const u = i / TAPE_SEGS, p = tapeCurve.getPoint(u), tw = Math.sin(u * PI) * 0.02;
+  tV.push(p.x - 0.146, p.y + 0.004, p.z + tw, p.x + 0.146, p.y + 0.004, p.z - tw);
+  tUv.push(1 - u, 1, 1 - u, 0);
+  if (i < TAPE_SEGS) { const a = i * 2; tI.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+}
+tapeGeo.setAttribute('position', new THREE.Float32BufferAttribute(tV, 3));
+tapeGeo.setAttribute('uv', new THREE.Float32BufferAttribute(tUv, 2));
+tapeGeo.setIndex(tI); tapeGeo.computeVertexNormals();
+const tapeMesh = new THREE.Mesh(tapeGeo, new THREE.MeshStandardMaterial({ map: tapeTex, roughness: 0.88, metalness: 0.01, side: THREE.DoubleSide }));
+tapeMesh.receiveShadow = tapeMesh.castShadow = true; teleGroup.add(tapeMesh);
+
+function redrawTickerTape() {
+  const x = tapeCtx;
+  x.fillStyle = '#efe1c2'; x.fillRect(0, 0, 1024, 160);
+  x.fillStyle = 'rgba(128,92,52,0.16)'; x.fillRect(0, 0, 1024, 18); x.fillRect(0, 142, 1024, 18);
+  x.strokeStyle = 'rgba(162,64,48,0.38)'; x.lineWidth = 2;
+  x.beginPath(); x.moveTo(0, 22); x.lineTo(1024, 22); x.moveTo(0, 138); x.lineTo(1024, 138); x.stroke();
+  x.fillStyle = 'rgba(42,30,18,0.44)';
+  for (let px = 18; px < 1024; px += 36) { x.beginPath(); x.arc(px, 10, 4.5, 0, TAU); x.fill(); x.beginPath(); x.arc(px, 150, 4.5, 0, TAU); x.fill(); }
+  const vis = tapeEntries.slice(-8);
+  if (vis.length === 0) {
+    x.fillStyle = 'rgba(46,34,22,0.72)'; x.font = '700 32px ui-monospace, Consolas, monospace';
+    x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('ENIGMA I  ·  AWAITING TRANSMISSION', 512, 80);
+  } else {
+    const sw = 116, sx0 = 964 - (vis.length - 1) * sw;
+    vis.forEach((e, i) => {
+      const cx = sx0 + i * sw;
+      x.strokeStyle = 'rgba(90,68,40,0.24)'; x.lineWidth = 1.5;
+      x.beginPath(); x.moveTo(cx - sw * 0.5, 24); x.lineTo(cx - sw * 0.5, 136); x.stroke();
+      x.fillStyle = e.dec ? '#0a5832' : '#140d07';
+      x.font = '700 42px ui-monospace, Consolas, monospace'; x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillText(`${e.p}→${e.c}`, cx, 64);
+      x.fillStyle = e.dec ? '#16764c' : '#7c2812';
+      x.font = '700 28px ui-monospace, Consolas, monospace';
+      x.fillText(e.m.replace(/\./g, '·').replace(/-/g, '—'), cx, 112);
+    });
+  }
+  tapeTex.needsUpdate = true;
+}
+redrawTickerTape();
+
+// --- HERO PROP: Sculpted 1920s Cased-Emerald Brass Banker's Lamp (Unobstructed Rear-Center Crown!) ---
+function makeShadeTex() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(128, 72, 12, 128, 64, 138);
+  g.addColorStop(0, '#1ad46e'); g.addColorStop(0.45, '#0c8a46'); g.addColorStop(0.85, '#065229'); g.addColorStop(1, '#033219');
+  x.fillStyle = g; x.fillRect(0, 0, 256, 128);
+  // Subtle cased-glass vertical highlight & rim bevel
+  x.fillStyle = 'rgba(220,255,230,0.14)'; x.fillRect(0, 42, 256, 14);
+  x.fillStyle = 'rgba(0,0,0,0.28)'; x.fillRect(0, 0, 256, 8); x.fillRect(0, 120, 256, 8);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const shadeTex = makeShadeTex();
+const lampGroup = new THREE.Group();
+lampGroup.position.set(0.24, 0.022, -1.52);
+lampGroup.rotation.y = -0.14;
+scene.add(lampGroup);
+
+const lBase1 = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.39, 0.09, 28), matBrass); lBase1.position.y = 0.045; lBase1.castShadow = lBase1.receiveShadow = true; lampGroup.add(lBase1);
+const lBase2 = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.27, 0.08, 24), matBrassDark); lBase2.position.y = 0.12; lampGroup.add(lBase2);
+const stemCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, 0.14, 0), new THREE.Vector3(0, 0.78, -0.06),
+  new THREE.Vector3(0, 1.32, 0.06), new THREE.Vector3(0, 1.54, 0.34)
+]);
+const lampStem = new THREE.Mesh(new THREE.TubeGeometry(stemCurve, 22, 0.034, 12, false), matBrass); lampStem.castShadow = true; lampGroup.add(lampStem);
+
+const shadePivot = new THREE.Group(); shadePivot.position.set(0, 1.52, 0.36); shadePivot.rotation.x = 0.24; lampGroup.add(shadePivot);
+const emeraldShadeMat = new THREE.MeshStandardMaterial({ map: shadeTex, emissiveMap: shadeTex, color: 0x107a42, emissive: new THREE.Color(0x18cc68), emissiveIntensity: 0.92, roughness: 0.18, metalness: 0.08 });
+const shadeOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.29, 1.06, 28, 1, true, -PI * 0.52, PI * 1.04), emeraldShadeMat);
+shadeOuter.rotation.z = PI / 2; shadeOuter.castShadow = true; shadePivot.add(shadeOuter);
+const shadeInnerMat = new THREE.MeshStandardMaterial({ color: 0xfff2d2, emissive: new THREE.Color(0xffca72), emissiveIntensity: 1.25, roughness: 0.34, side: THREE.BackSide });
+const shadeInner = new THREE.Mesh(new THREE.CylinderGeometry(0.278, 0.278, 1.04, 24, 1, true, -PI * 0.50, PI * 1.00), shadeInnerMat);
+shadeInner.rotation.z = PI / 2; shadePivot.add(shadeInner);
+for (const sx of [-0.535, 0.535]) {
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.29, 0.024, 20, 1, false, -PI * 0.52, PI * 1.04), matBrass);
+  cap.rotation.z = PI / 2; cap.position.x = sx; shadePivot.add(cap);
+  const fin = new THREE.Mesh(new THREE.SphereGeometry(0.034, 10, 8), matBrass); fin.position.set(sx + Math.sign(sx) * 0.024, 0, 0); shadePivot.add(fin);
+}
+const edisonMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.45, 0.72) });
+const edisonBulb = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 12), edisonMat); edisonBulb.position.set(0, -0.02, 0.03); shadePivot.add(edisonBulb);
+const pullChain = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.36, 6), matBrass); pullChain.position.set(0.16, -0.21, 0.02); shadePivot.add(pullChain);
+const pullBead = new THREE.Mesh(new THREE.SphereGeometry(0.023, 10, 8), matBrass); pullBead.position.set(0.16, -0.39, 0.02); shadePivot.add(pullBead);
+
+// --- Morse Sequencer, Auto-Typer & Enigma Controller ---
+const morseQueue = [];
+let morseTimer = 0, morseKeyDown = false, manualSparkTimer = 0, sparkIntensity = 0;
+let typeQueue = [], typeQueueTimer = 0, typeQueueCadence = 0.25;
+
+function enqueueMorse(ch) {
+  const code = MORSE[ch]; if (!code) return;
+  if (morseQueue.length > 18) morseQueue.length = 6;
+  for (let i = 0; i < code.length; i++) {
+    morseQueue.push({ on: true, dur: code[i] === '-' ? 0.145 : 0.058, char: ch, morse: code });
+    morseQueue.push({ on: false, dur: 0.050, char: ch, morse: code });
+  }
+  morseQueue.push({ on: false, dur: 0.095, char: ch, morse: code });
+}
+
+function updateMorse(dt) {
+  if (manualSparkTimer > 0) manualSparkTimer = Math.max(0, manualSparkTimer - dt);
+  if (morseTimer > 0) morseTimer -= dt;
+  if (morseTimer <= 0) {
+    if (morseQueue.length > 0) {
+      const ev = morseQueue.shift();
+      morseKeyDown = ev.on; morseTimer = ev.dur;
+      activeMorseStr = `${ev.char} ${ev.morse.replace(/\./g, '·').replace(/-/g, '—')}`;
+    } else morseKeyDown = false;
+  }
+  const firing = morseKeyDown || manualSparkTimer > 0;
+  setMorseTone(firing);
+  sparkIntensity = lerp(sparkIntensity, firing ? 1 : 0, clamp(dt * 34, 0, 1));
+}
+
+function syncRotors(snap = false) {
+  for (let i = 0; i < 3; i++) {
+    const tgt = rotorAngleForPos(rotPos[i]);
+    if (snap) { rotorTargetAngles[i] = rotorVisualAngles[i] = tgt; rotorVel[i] = 0; rotorMeshes[i].rotation.x = tgt; }
+    else { const diff = ((tgt - rotorTargetAngles[i] + PI) % TAU + TAU) % TAU - PI; rotorTargetAngles[i] += diff; }
+  }
+}
+
+function stepRotorManual(slot) {
+  typeQueue.length = 0; decryptMode = false;
+  rotPos[slot] = (rotPos[slot] + 1) % 26;
+  rotorTargetAngles[slot] += TAU / 26; rotorVel[slot] += 3.2;
+  sessionKey = [...rotPos]; plainLog = ''; cipherLog = ''; tapeEntries = [];
+  redrawTickerTape();
+  lastPairText = `KEY ${ALPHA[rotPos[0]]}-${ALPHA[rotPos[1]]}-${ALPHA[rotPos[2]]}`;
+  playRotorTick(1);
+}
+
+function pressLetter(ch, isManual = false) {
+  const up = ch.toUpperCase(), idx = up.charCodeAt(0) - 65;
+  if (idx < 0 || idx > 25) return null;
+  if (plainLog.length === 0 && !decryptMode) sessionKey = [...rotPos];
+  if (isManual) lastManualTypeMs = performance.now();
+
+  const res = enigmaEncryptChar(idx), outCh = ALPHA[res.outIdx];
+  keyTarget[idx] = 1.0; keyDepress[idx] = Math.max(keyDepress[idx], 0.35);
+  let sc = 0;
+  for (let i = 0; i < 3; i++) if (res.stepped[i]) { rotorTargetAngles[i] += TAU / 26; rotorVel[i] += 2.8; sc++; }
+
+  activeLampIdx = res.outIdx; lampGlow[res.outIdx] = 1.25;
+  const lp = lampLocalPos[res.outIdx];
+  activeLampLight.position.set(enigmaGroup.position.x + lp.x, enigmaGroup.position.y + lp.y + 0.14, enigmaGroup.position.z + lp.z);
+  buildSignalTrace(res);
+
+  plainLog += up; cipherLog += outCh;
+  tapeEntries.push({ p: up, c: outCh, m: MORSE[outCh], dec: decryptMode });
+  if (tapeEntries.length > 32) tapeEntries.shift();
+  redrawTickerTape();
+  tapeSpool.rotation.x += 0.28; spoolPaper.rotation.x += 0.28;
+  lastPairText = `${up} → ${outCh}`;
+  enqueueMorse(outCh);
+  camShake = Math.min(0.015, camShake + 0.007);
+  playKeyClack((idx - 13) / 13); playRotorTick(sc);
+  return outCh;
+}
+
+function startBroadcast(msg, cadence = 0.25, key = null) {
+  typeQueue.length = 0; morseQueue.length = 0; decryptMode = false;
+  if (key) { rotPos = [...key]; syncRotors(false); }
+  sessionKey = [...rotPos]; plainLog = ''; cipherLog = ''; tapeEntries = []; redrawTickerTape();
+  typeQueue = [...msg.toUpperCase()].filter(c => c >= 'A' && c <= 'Z');
+  typeQueueCadence = cadence; typeQueueTimer = 0.04;
+}
+
+function triggerDecrypt(cadence = 0.25) {
+  if (!cipherLog.length) { startBroadcast('SECRET', 0.24, [0, 0, 0]); return; }
+  const feed = cipherLog, rk = [...sessionKey];
+  typeQueue.length = 0; morseQueue.length = 0;
+  rotPos = [...rk]; syncRotors(false); sessionKey = [...rk];
+  plainLog = ''; cipherLog = ''; tapeEntries = []; decryptMode = true; redrawTickerTape();
+  typeQueue = [...feed]; typeQueueCadence = cadence; typeQueueTimer = 0.12;
+  playSwitchClick(680);
+}
+
+// --- Aspect-Aware Camera Framing ---
+let camYaw = 0.10, targetYaw = 0.10, camPitch = 0.56, targetPitch = 0.56, camDist = 5.8, targetDist = 5.8;
+const camLook = new THREE.Vector3(0.08, 0.48, -0.06), targetLook = new THREE.Vector3(0.08, 0.48, -0.06);
+
+function fitDist(focus = 0) {
+  const aspect = innerWidth / Math.max(1, innerHeight);
+  const vfov = THREE.MathUtils.degToRad(camera.fov), hfov = 2 * Math.atan(Math.tan(vfov * 0.5) * aspect);
+  const rx = focus === 1 ? 2.15 : 2.72, ry = focus === 1 ? 1.38 : 1.56;
+  return Math.max(rx / Math.tan(hfov * 0.5), ry / Math.tan(vfov * 0.5)) * (aspect < 0.8 ? 0.94 : 1.04);
+}
+
+function resetAll() {
+  typeQueue.length = 0; morseQueue.length = 0; morseKeyDown = false; manualSparkTimer = 0;
+  rotPos = [0, 0, 0]; sessionKey = [0, 0, 0]; syncRotors(true);
+  plainLog = ''; cipherLog = ''; tapeEntries = []; decryptMode = false;
+  activeLampIdx = -1; lastPairText = 'READY'; activeMorseStr = '';
+  lampGlow.fill(0); signalAge = 10; xrayOpen = false; lampMode = 0; typeLock = false;
+  redrawTickerTape();
+  targetYaw = 0.10; targetPitch = innerWidth < innerHeight ? 0.68 : 0.56;
+  targetLook.set(0.08, 0.48, -0.06); targetDist = fitDist(0);
+}
+
+// --- Post-Bloom Crisp CanvasTexture HUD ---
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+let hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+let hudW = 1, hudH = 1, hudButtons = [];
+
+function resizeHud() {
+  hudW = Math.max(1, Math.floor(innerWidth * PR)); hudH = Math.max(1, Math.floor(innerHeight * PR));
+  hudCanvas.width = hudW; hudCanvas.height = hudH;
+  if (hudTex) hudTex.dispose();
+  hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = hudTex.magFilter = THREE.LinearFilter;
+  hudMat.map = hudTex; hudMat.needsUpdate = true;
+}
+
+function rRect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+}
+
+function drawHud(elapsed) {
+  const ctx = hudCtx, W = hudW, H = hudH, s = PR, compact = innerWidth < 680;
+  ctx.clearRect(0, 0, W, H); hudButtons = [];
+  const alpha = clamp((elapsed - 0.05) / 0.45, 0, 1);
+  const padX = (compact ? 10 : 22) * s, padY = (compact ? 10 : 18) * s;
+
+  // Top-Left Title + Clickable Rotor Key + Live Cipher Tape Readout
+  ctx.save(); ctx.globalAlpha = alpha;
+  const titleStr = compact ? 'E N I G M A  &  T E L E G R A P H' : 'E N I G M A   &   T E L E G R A P H';
+  const tFont = `700 ${(compact ? 12.2 : 17.0) * s}px Georgia, serif`;
+  const mFont = `600 ${(compact ? 10.2 : 11.2) * s}px ui-monospace, Consolas, monospace`;
+  const showP = plainLog.slice(-(compact ? 12 : 18)), showC = cipherLog.slice(-(compact ? 12 : 18));
+  const stripStr = plainLog.length
+    ? (decryptMode ? `CIPHER ${showP} → PLAIN ${showC}` : `PLAIN ${showP} → CIPHER ${showC}`)
+    : 'AWAITING KEYSTROKE  ·  UKW-B RECIPROCAL';
+
+  ctx.font = tFont; const tw = ctx.measureText(titleStr).width;
+  ctx.font = mFont; const sw = ctx.measureText(stripStr).width;
+  const cardW = Math.min(W - padX * 2, Math.max(tw, sw, (compact ? 290 : 352) * s) + (compact ? 20 : 26) * s);
+  const cardH = (compact ? 84 : 86) * s;
+
+  rRect(ctx, padX, padY, cardW, cardH, 11 * s);
+  ctx.fillStyle = 'rgba(10, 9, 8, 0.80)'; ctx.fill();
+  ctx.lineWidth = 1.1 * s; ctx.strokeStyle = decryptMode ? 'rgba(66,224,148,0.58)' : 'rgba(220,178,98,0.38)'; ctx.stroke();
+
+  const ix = padX + (compact ? 11 : 14) * s;
+  ctx.font = tFont; ctx.fillStyle = '#f8ecd4'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(titleStr, ix, padY + (compact ? 20 : 24) * s);
+
+  const rkY = padY + (compact ? 29 : 32) * s, rkH = 24 * s;
+  let rx = ix; const romans = ['I', 'II', 'III'];
+  ctx.font = `700 ${(compact ? 10.2 : 11.2) * s}px ui-monospace, Consolas, monospace`;
+  for (let i = 0; i < 3; i++) {
+    const rw = (compact ? 44 : 48) * s;
+    rRect(ctx, rx, rkY, rw, rkH, 6 * s);
+    ctx.fillStyle = 'rgba(218,170,76,0.20)'; ctx.fill();
+    ctx.lineWidth = 1 * s; ctx.strokeStyle = 'rgba(228,184,96,0.52)'; ctx.stroke();
+    ctx.fillStyle = '#ffdf92'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(`${romans[i]}:${ALPHA[rotPos[i]]}`, rx + rw * 0.5, rkY + rkH * 0.53);
+    const hy = compact ? 8 : 3;
+    hudButtons.push({ id: `rot${i}`, x: rx / s, y: rkY / s - hy, w: rw / s, h: rkH / s + hy * 2 });
+    rx += rw + 6 * s;
+  }
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = sparkIntensity > 0.25 ? '#6ee6ff' : '#e8c474';
+  ctx.fillText(activeMorseStr ? `${lastPairText} · ${activeMorseStr}` : lastPairText, rx + 4 * s, rkY + rkH * 0.53);
+
+  ctx.font = mFont; ctx.fillStyle = decryptMode ? '#6df2ae' : 'rgba(244,232,206,0.92)';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(stripStr, ix, padY + cardH - 10 * s);
+  ctx.restore();
+
+  // Top-Right Status Pill (+ X-Ray Signal Legend when open!)
+  if (!compact) {
+    ctx.save(); ctx.globalAlpha = alpha;
+    const modeStr = xrayOpen
+      ? `X-RAY · GOLD FWD / CYAN RET · ${lampMode === 0 ? 'EMERALD' : 'SIGNAL RM'}`
+      : `CHASSIS  ·  ${lampMode === 0 ? 'EMERALD LAMP' : 'SIGNAL ROOM'}`;
+    ctx.font = `600 ${10.8 * s}px ui-monospace, Consolas, monospace`;
+    const mw = ctx.measureText(modeStr).width + 32 * s, mh = 28 * s, mx = W - padX - mw;
+    rRect(ctx, mx, padY, mw, mh, mh * 0.5);
+    ctx.fillStyle = 'rgba(10, 10, 12, 0.78)'; ctx.fill();
+    ctx.lineWidth = 1.0 * s; ctx.strokeStyle = xrayOpen ? 'rgba(64,220,255,0.62)' : 'rgba(220,178,98,0.36)'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(mx + 14 * s, padY + mh * 0.5, (3.2 + sparkIntensity * 1.8) * s, 0, TAU);
+    ctx.fillStyle = sparkIntensity > 0.2 ? '#60e0ff' : (lampMode === 0 ? '#24d87c' : '#5ca4ff'); ctx.fill();
+    ctx.fillStyle = '#f2e8d4'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(modeStr, mx + 24 * s, padY + mh * 0.52);
+    ctx.restore();
+  }
+
+  // Bottom Hint + Clickable Pill Bar (Full-width >=44px tall touch bar on mobile!)
+  const pills = compact
+    ? [
+        { id: 'xray', label: xrayOpen ? 'HOOD' : 'X-RAY', active: xrayOpen },
+        { id: 'broadcast', label: 'SEND', active: typeQueue.length > 0 && !decryptMode },
+        { id: 'decrypt', label: 'DECRYPT', active: decryptMode },
+        { id: 'lamp', label: lampMode === 0 ? 'LAMP' : 'NIGHT', active: lampMode === 1 },
+        { id: 'mute', label: muted ? 'MUTE' : 'AUDIO', active: !muted && audioStarted }
+      ]
+    : [
+        { id: 'xray', label: xrayOpen ? 'HOOD · X' : 'X-RAY · X', active: xrayOpen },
+        { id: 'broadcast', label: 'BROADCAST · SPACE', active: typeQueue.length > 0 && !decryptMode },
+        { id: 'decrypt', label: 'DECRYPT · D', active: decryptMode },
+        { id: 'lamp', label: lampMode === 0 ? 'EMERALD · L' : 'SIGNAL RM · L', active: lampMode === 1 },
+        { id: 'typelock', label: typeLock ? 'TYPE LOCK ON' : 'TYPE A–Z', active: typeLock },
+        { id: 'mute', label: muted ? 'MUTED · M' : 'AUDIO · M', active: !muted && audioStarted },
+        { id: 'reset', label: 'RESET · R', active: false }
+      ];
+
+  ctx.save(); ctx.globalAlpha = alpha;
+  const pFont = `600 ${(compact ? 10.8 : 11.0) * s}px ui-monospace, Consolas, monospace`;
+  ctx.font = pFont;
+  const gap = (compact ? 6 : 8) * s, pillH = (compact ? 44 : 32) * s;
+  let widths, px;
+  if (compact) {
+    const avail = W - 20 * s - gap * (pills.length - 1);
+    const each = avail / pills.length;
+    widths = pills.map(() => each);
+    px = 10 * s;
+  } else {
+    widths = pills.map(p => ctx.measureText(p.label).width + 28 * s);
+    px = (W - (widths.reduce((a, b) => a + b, 0) + gap * (pills.length - 1))) * 0.5;
+  }
+  const py = H - pillH - (compact ? 14 : 18) * s;
+
+  const hintFade = DEMO ? clamp(1 - (elapsed - 11) / 2.6, 0.30, 0.78) : clamp(1 - (hintTimer - 7.5) / 2.5, 0, 0.86);
+  if (hintFade > 0.02) {
+    ctx.save(); ctx.globalAlpha = alpha * hintFade;
+    const hintStr = compact ? 'Tap 3D keys or rotors · Drag orbit · Pinch zoom' : 'Type A–Z or click 3D keys · Click rotors (1–3) · Space broadcast · D decrypt · X x-ray · L lamp · M mute · R reset';
+    ctx.font = `400 ${(compact ? 10.4 : 11.2) * s}px "Segoe UI", system-ui, sans-serif`;
+    const hw = Math.min(W - 18 * s, ctx.measureText(hintStr).width + 24 * s), hh = 24 * s;
+    rRect(ctx, (W - hw) * 0.5, py - hh - 8 * s, hw, hh, hh * 0.5);
+    ctx.fillStyle = 'rgba(10,9,8,0.70)'; ctx.fill();
+    ctx.fillStyle = 'rgba(238,228,208,0.88)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(hintStr, W * 0.5, py - hh * 0.48 - 8 * s);
+    ctx.restore();
+  }
+
+  ctx.font = pFont;
+  pills.forEach((p, idx) => {
+    const pw = widths[idx];
+    rRect(ctx, px, py, pw, pillH, (compact ? 11 : 16) * s);
+    ctx.fillStyle = p.active ? 'rgba(224,174,82,0.28)' : 'rgba(12,11,10,0.82)'; ctx.fill();
+    ctx.lineWidth = (p.active ? 1.4 : 1.0) * s; ctx.strokeStyle = p.active ? '#f0c46c' : 'rgba(220,178,98,0.32)'; ctx.stroke();
+    ctx.fillStyle = p.active ? '#fff8e6' : 'rgba(238,230,214,0.92)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(p.label, px + pw * 0.5, py + pillH * 0.52);
+    hudButtons.push({ id: p.id, x: px / s, y: py / s, w: pw / s, h: pillH / s });
+    px += pw + gap;
+  });
+  ctx.restore();
+  hudMat.map.needsUpdate = true;
+}
+
+// --- Actions & Mouse / Touch / Keyboard Controls ---
+function handleAction(id) {
+  autoDemo = false;
+  if (id === 'mute') {
+    muted = !muted;
+    if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.44, audioCtx.currentTime, 0.04);
+    if (!muted) ensureAudio();
+    return;
+  }
+  ensureAudio();
+  if (id === 'xray') {
+    xrayOpen = !xrayOpen;
+    if (xrayOpen) { targetLook.set(-0.22, 0.54, -0.18); targetPitch = 0.66; targetYaw = 0.04; targetDist = fitDist(1) * 0.96; }
+    else { targetLook.set(0.08, 0.48, -0.06); targetPitch = innerWidth < innerHeight ? 0.68 : 0.56; targetDist = fitDist(0); }
+    playSwitchClick(xrayOpen ? 640 : 420);
+  } else if (id === 'broadcast') {
+    startBroadcast(PRESET_MSGS[presetIdx++ % PRESET_MSGS.length], 0.24, null);
+    playSwitchClick(560);
+  } else if (id === 'decrypt') triggerDecrypt(0.24);
+  else if (id === 'lamp') { lampMode = 1 - lampMode; playSwitchClick(lampMode ? 360 : 580); }
+  else if (id === 'typelock') { typeLock = !typeLock; playSwitchClick(typeLock ? 720 : 460); }
+  else if (id === 'reset') { resetAll(); playSwitchClick(480); }
+  else if (id.startsWith('rot')) stepRotorManual(parseInt(id.slice(3), 10));
+}
+
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), pointers = new Map();
+let dragging = false, moved = 0, pinchDist = 0;
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  const rect = renderer.domElement.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  for (const b of hudButtons) if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) { handleAction(b.id); return; }
+  autoDemo = false; ensureAudio();
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  renderer.domElement.setPointerCapture(e.pointerId);
+  if (pointers.size === 1) { dragging = true; moved = 0; }
+  else if (pointers.size === 2) { const pts = [...pointers.values()]; pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y); }
+});
+
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId), dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved += Math.hypot(dx, dy);
+  if (pointers.size === 2) {
+    const pts = [...pointers.values()], d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    if (pinchDist > 0) targetDist = clamp(targetDist * (pinchDist / Math.max(d, 1)), 2.2, fitDist(0) * 1.45);
+    pinchDist = d; return;
+  }
+  if (dragging && moved > 5) { targetYaw -= dx * 0.006; targetPitch = clamp(targetPitch + dy * 0.0052, 0.14, 1.38); }
+});
+
+const endPtr = e => {
+  const wasClick = dragging && moved < 8 && pointers.size === 1;
+  pointers.delete(e.pointerId); if (pointers.size === 0) dragging = false;
+  if (!wasClick) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  let h = raycaster.intersectObjects(keyHitMeshes, false);
+  if (h.length) { typeQueue.length = 0; decryptMode = false; pressLetter(ALPHA[h[0].object.userData.keyIdx], true); return; }
+  h = raycaster.intersectObjects(rotorHitMeshes, false);
+  if (h.length) { stepRotorManual(h[0].object.userData.rotorSlot); return; }
+  if (raycaster.intersectObjects(morseKeyHitMeshes, false).length) { manualSparkTimer = 0.18; playSwitchClick(680); }
+};
+renderer.domElement.addEventListener('pointerup', endPtr);
+renderer.domElement.addEventListener('pointercancel', endPtr);
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault(); autoDemo = false;
+  targetDist = clamp(targetDist * (1 + e.deltaY * 0.0011), 2.2, fitDist(0) * 1.45);
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 'escape') { typeLock = false; return; }
+  if (k === ' ') { e.preventDefault(); handleAction('broadcast'); return; }
+  if (k === '1' || k === '2' || k === '3') { autoDemo = false; ensureAudio(); stepRotorManual(+k - 1); return; }
+  const midWord = (performance.now() - lastManualTypeMs) < 750;
+  if ((!typeLock && !midWord) || e.altKey) {
+    if (k === 'm') { handleAction('mute'); return; }
+    if (k === 'x') { handleAction('xray'); return; }
+    if (k === 'd') { handleAction('decrypt'); return; }
+    if (k === 'l') { handleAction('lamp'); return; }
+    if (k === 'r') { handleAction('reset'); return; }
+  }
+  if (k.length === 1 && k >= 'a' && k <= 'z') {
+    autoDemo = false; typeQueue.length = 0; decryptMode = false; ensureAudio(); pressLetter(k, true);
+  }
+});
+
+function onResize() {
+  camera.aspect = innerWidth / Math.max(1, innerHeight);
+  camera.fov = innerWidth < innerHeight ? 42 : 35;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+  composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
+  bloomPass.resolution.set(innerWidth, innerHeight);
+  if (!autoDemo) { targetDist = fitDist(xrayOpen ? 1 : 0); targetPitch = innerWidth < innerHeight ? 0.68 : 0.56; }
+  resizeHud();
+}
+addEventListener('resize', onResize);
+onResize();
+targetDist = camDist = fitDist(0); camPitch = targetPitch;
+
+window.__enigma = () => ({
+  key: rotPos.map(i => ALPHA[i]).join('-'), sessionKey: sessionKey.map(i => ALPHA[i]).join('-'),
+  plain: plainLog, cipher: cipherLog, decryptMode, xrayOpen, lampMode, muted, audioCreated: !!audioCtx, typeQueueLen: typeQueue.length
+});
+
+// --- 14-Second ?demo Attract Choreography (Continuous Action Across All 3 Acts & Poster!) ---
+let demoStage = -1;
+function updateDemo(t) {
+  if (!autoDemo) return;
+  const cyc = t % 14.0, baseD = fitDist(0), xrayD = fitDist(1);
+  if (cyc < 4.3) {
+    if (demoStage !== 0) { demoStage = 0; lampMode = 0; xrayOpen = false; startBroadcast('SECRET IN BRASS', 0.30, [10, 3, 16]); }
+    const u = smooth(0, 4.3, cyc);
+    targetYaw = lerp(0.18, -0.06, u); targetPitch = lerp(0.55, 0.51, u);
+    targetDist = baseD * lerp(1.00, 0.94, u); targetLook.set(lerp(0.20, 0.12, u), 0.50, -0.08);
+  } else if (cyc < 9.0) {
+    if (demoStage !== 1) { demoStage = 1; xrayOpen = true; startBroadcast('ENIGMA CIPHER', 0.34, [4, 12, 7]); }
+    const u = smooth(4.3, 9.0, cyc);
+    targetYaw = lerp(-0.06, 0.12, u); targetPitch = lerp(0.56, 0.64, u);
+    targetDist = xrayD * lerp(1.02, 0.94, u); targetLook.set(lerp(0.08, -0.10, u), lerp(0.50, 0.54, u), lerp(-0.10, -0.16, u));
+  } else {
+    if (demoStage !== 2) { demoStage = 2; lampMode = 1; xrayOpen = true; triggerDecrypt(0.32); }
+    const u = smooth(9.0, 14.0, cyc);
+    targetYaw = lerp(0.12, -0.16, u); targetPitch = lerp(0.62, 0.54, u);
+    targetDist = baseD * lerp(0.94, 0.99, u); targetLook.set(lerp(0.02, 0.22, u), 0.50, lerp(-0.12, -0.04, u));
+  }
+}
+
+// --- Main Render Loop ---
+let lastT = performance.now(), elapsed = 0, readyFired = false;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastT) * 0.001));
+  lastT = now; elapsed += dt; hintTimer += dt;
+  updateDemo(elapsed);
+
+  if (typeQueue.length > 0) {
+    typeQueueTimer -= dt;
+    if (typeQueueTimer <= 0) { pressLetter(typeQueue.shift(), false); typeQueueTimer = typeQueueCadence; }
+  }
+  updateMorse(dt);
+
+  // Smooth in-place X-Ray glass dissolve (clean unobstructed rotor cutaway, zero teal slab!)
+  xrayT = lerp(xrayT, xrayOpen ? 1 : 0, clamp(dt * 6.5, 0, 1));
+  hoodMat.opacity = lerp(0.98, 0.06, xrayT); hoodMat.depthWrite = xrayT < 0.25;
+  hoodBrassMat.opacity = lerp(1.0, 0.16, xrayT); hoodBrassMat.depthWrite = xrayT < 0.25;
+  hoodGlassMat.opacity = lerp(0.11, 0.0, xrayT); inspectGlass.visible = xrayT < 0.85;
+  reflBodyMat.opacity = lerp(1.0, 0.20, xrayT); reflBodyMat.depthWrite = xrayT < 0.28;
+  for (const m of rotorShellMats) {
+    if (m.userData.isInternalWire) m.opacity = xrayT * 0.52;
+    else { m.opacity = lerp(1.0, 0.28, xrayT); m.depthWrite = xrayT < 0.35; }
+  }
+
+  // Smooth Atmosphere Shift (Emerald Banker's Lamp <-> Midnight Signal Room)
+  lampT = lerp(lampT, lampMode, clamp(dt * 4.5, 0, 1));
+  scene.background.lerpColors(bgEmerald, bgSignal, lampT);
+  scene.fog.color.copy(scene.background);
+  bankerSpot.intensity = lerp(16.5, 3.8, lampT);
+  bankerSpot.color.setHex(0xffd088).lerp(new THREE.Color(0xff9448), lampT);
+  emeraldGlow.intensity = lerp(1.15, 0.24, lampT);
+  emeraldShadeMat.emissiveIntensity = lerp(0.92, 0.22, lampT);
+  shadeInnerMat.emissiveIntensity = lerp(1.25, 0.30, lampT);
+  edisonMat.color.setRGB(lerp(1.9, 0.65, lampT), lerp(1.45, 0.42, lampT), lerp(0.72, 0.18, lampT));
+  rimLight.intensity = lerp(0.68, 1.55, lampT);
+  rimLight.color.setHex(0x98bee8).lerp(new THREE.Color(0x529eff), lampT);
+  hemiLight.intensity = lerp(0.48, 0.28, lampT);
+  gradePass.uniforms.uMood.value = lampT; gradePass.uniforms.uTime.value = elapsed;
+  jarGlassMat.uniforms.uMood.value = lampT; jarGlassMat.uniforms.uSpark.value = sparkIntensity;
+
+  for (let i = 0; i < 3; i++) {
+    rotorVel[i] += (rotorTargetAngles[i] - rotorVisualAngles[i]) * 220 * dt;
+    rotorVel[i] *= Math.exp(-18 * dt);
+    rotorVisualAngles[i] += rotorVel[i] * dt;
+    rotorMeshes[i].rotation.x = rotorVisualAngles[i];
+  }
+
+  let maxLamp = 0;
+  for (let i = 0; i < 26; i++) {
+    if (keyTarget[i] > 0) keyTarget[i] = Math.max(0, keyTarget[i] - dt * 5.8);
+    keyDepress[i] = lerp(keyDepress[i], keyTarget[i], clamp(dt * 28, 0, 1));
+    keyMeshes[i].position.y = keyLocalPos[i].y - keyDepress[i] * 0.068;
+    if (lampGlow[i] > 0.001) {
+      lampGlow[i] = Math.max(0, lampGlow[i] - dt * 1.4);
+      const g = clamp(lampGlow[i], 0, 1.25);
+      lampMats[i].emissiveIntensity = 0.07 + g * g * 2.65;
+      if (g > maxLamp) maxLamp = g;
+    } else lampMats[i].emissiveIntensity = 0.07;
+  }
+  activeLampLight.intensity = maxLamp * maxLamp * 3.1;
+
+  if (signalAge < 2.2 && fwdCurve && bwdCurve) {
+    signalAge += dt;
+    const vis = lerp(0.42, 1.0, xrayT);
+    const fEnv = smooth(0, 0.05, signalAge) * (1 - smooth(0.85, 1.95, signalAge));
+    const bEnv = smooth(0.08, 0.15, signalAge) * (1 - smooth(0.95, 2.05, signalAge));
+    fwdTube.mat.opacity = fEnv * 0.94 * vis;
+    bwdTube.mat.opacity = bEnv * 0.96 * vis;
+    const fu = clamp(signalAge / 0.24, 0, 1);
+    if (fu < 1) { fwdCurve.getPoint(fu, fwdOrb.position); fwdOrbMat.opacity = Math.sin(fu * PI); } else fwdOrbMat.opacity = 0;
+    const bu = clamp((signalAge - 0.15) / 0.24, 0, 1);
+    if (bu > 0 && bu < 1) { bwdCurve.getPoint(bu, bwdOrb.position); bwdOrbMat.opacity = Math.sin(bu * PI); } else bwdOrbMat.opacity = 0;
+    const nVis = xrayT > 0.25 && fEnv > 0.1;
+    fwdNodes.forEach(m => m.visible = nVis); bwdNodes.forEach(m => m.visible = nVis && bEnv > 0.1);
+  } else {
+    fwdTube.mat.opacity = bwdTube.mat.opacity = fwdOrbMat.opacity = bwdOrbMat.opacity = 0;
+    fwdNodes.forEach(m => m.visible = false); bwdNodes.forEach(m => m.visible = false);
+  }
+
+  morseKeyPivot.rotation.x = lerp(morseKeyPivot.rotation.x, sparkIntensity > 0.2 ? 0.18 : 0, clamp(dt * 32, 0, 1));
+  if (sparkIntensity > 0.06) {
+    const j = 0.036 + sparkIntensity * 0.036;
+    updateArcRibbon(arcCore, j * 0.65, elapsed * 65, 0.15);
+    updateArcRibbon(arcHalo1, j * 1.05, elapsed * 51 + 2.1, 0.75);
+    updateArcRibbon(arcHalo2, j * 1.25, elapsed * 77 + 4.4, 0.45);
+    arcCore.mat.opacity = sparkIntensity * 0.98;
+    arcHalo1.mat.opacity = sparkIntensity * 0.74;
+    arcHalo2.mat.opacity = sparkIntensity * 0.58;
+    sparkHotMat.opacity = sparkIntensity * 0.92;
+    sparkLight.intensity = sparkIntensity * (2.4 + Math.random() * 1.2);
+    for (let k = 0; k < 2; k++) {
+      const idx = Math.floor(Math.random() * SPARK_N);
+      if (sparkPartLife[idx] <= 0) {
+        sparkPartLife[idx] = 0.18 + Math.random() * 0.22;
+        sparkPartPos[idx * 3] = lerp(SPARK_X0, SPARK_X1, Math.random());
+        sparkPartPos[idx * 3 + 1] = SPARK_Y + (Math.random() - 0.5) * 0.03;
+        sparkPartPos[idx * 3 + 2] = SPARK_Z + (Math.random() - 0.5) * 0.03;
+        sparkPartVel[idx * 3] = (Math.random() - 0.5) * 0.65;
+        sparkPartVel[idx * 3 + 1] = 0.25 + Math.random() * 0.6;
+        sparkPartVel[idx * 3 + 2] = (Math.random() - 0.5) * 0.65;
+      }
+    }
+  } else {
+    arcCore.mat.opacity = arcHalo1.mat.opacity = arcHalo2.mat.opacity = sparkHotMat.opacity = sparkLight.intensity = 0;
+  }
+  for (let i = 0; i < SPARK_N; i++) {
+    if (sparkPartLife[i] > 0) {
+      sparkPartLife[i] -= dt;
+      sparkPartPos[i * 3] += sparkPartVel[i * 3] * dt;
+      sparkPartPos[i * 3 + 1] += sparkPartVel[i * 3 + 1] * dt;
+      sparkPartPos[i * 3 + 2] += sparkPartVel[i * 3 + 2] * dt;
+      sparkPartVel[i * 3 + 1] -= 1.8 * dt;
+    } else sparkPartPos[i * 3 + 1] = -99;
+  }
+  sparkPartGeo.attributes.position.needsUpdate = true;
+
+  camYaw = lerp(camYaw, targetYaw, clamp(dt * 6.5, 0, 1));
+  camPitch = lerp(camPitch, targetPitch, clamp(dt * 6.5, 0, 1));
+  camDist = lerp(camDist, targetDist, clamp(dt * 6.0, 0, 1));
+  camLook.lerp(targetLook, clamp(dt * 6.0, 0, 1));
+  camShake = Math.max(0, camShake - dt * 0.09);
+  const cp = Math.cos(camPitch);
+  camera.position.set(
+    camLook.x + Math.sin(camYaw) * cp * camDist + (Math.random() - 0.5) * camShake,
+    camLook.y + Math.sin(camPitch) * camDist + (Math.random() - 0.5) * camShake,
+    camLook.z + Math.cos(camYaw) * cp * camDist
+  );
+  camera.lookAt(camLook);
+
+  composer.render();
+  drawHud(elapsed);
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (!readyFired) { readyFired = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
