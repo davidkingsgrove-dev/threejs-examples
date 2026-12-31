@@ -133,3 +133,9 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 110 | glass-mind | Glass Mind: 3D Transformer | Live 3-layer 4-head causal Transformer in smoked obsidian & gold: traceable multi-head Bézier attention arcs, custom prompt input & live Temperature probability spires | M | shipped (2026-12-30) |
 | 111 | coral-nca | Self-Healing Coral 3D | 18.3 KB 32³ volumetric GPU Neural Cellular Automata (256×128 atlas): surgical laser ablation, live microscopic stem-cell bead regeneration across Coral, Medusa, Gyroid & Symbiote | M | shipped (2026-12-30) |
 | 112 | terracotta-tide | Terracotta Tide: Amalfi | Cozy sunlit Mediterranean coastal builder: 9×9 constraint-solved cottages, auto-carved Roman lantern archways over paths, rotating lighthouse beams, sailboats & 4 moods | M | shipped (2026-12-30) |
+
+### 2026-12-30 Sci-Fi Showcase Quartet (Low-Memory AI + Procedural Sci-Fi Series)
+| 117 | aegis-orbital | Aegis Orbital | Orbital bastion defense over a Rayleigh-lit twilight exoplanet: 12-slot geodesic hex-shield ripple shader, autonomous AI fighter/gunship swarm combat, gimbaled railguns & EMP shockwave | M | shipped (2026-12-30) |
+| 118 | dyson-trench | Dyson Trench | High-speed procedural Dyson megastructure trench run plunging toward a caged star: brutalist armor plating, plasma barrier gates, sweep-to-lock homing missile salvos & Fresnel barrel-roll deflection | M | shipped (2026-12-30) |
+| 119 | exo-drop | Exo-Drop | Seamless 180 km orbit-to-surface atmospheric re-entry across 4 seeded exoplanets: bow-shock plasma flames, cloud punch-through, GPU canyon terrain, hyperdrive planet warp & 3D holographic cockpit | M | shipped (2026-12-30) |
+| 120 | neural-biome | Neural Biome | Obsidian sci-fi containment cathedral housing a levitating faceted Alien Tesseract surrounded by 1,400 O(N) spatial-hash Particle-Life nano-agents firing 5.2k live synaptic axons + clickable 5×5 DNA matrix | S–M | shipped (2026-12-30) |
