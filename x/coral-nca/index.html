@@ -1,0 +1,893 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Self-Healing Coral</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#03060f;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const { PI, sin, cos, abs, atan2, hypot, min, max, floor, round, random } = Math;
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let autoDemo = DEMO;
+
+const hashSeed = s => { let h = 2166136261 >>> 0; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0) / 4294967295; };
+const SEED = hashSeed(qs.get('seed') || 'reef-01');
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+const V3 = THREE.Vector3;
+
+// ---------- Renderer & Safe FBO Probing ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+const PRMAX = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+let PR = PRMAX, prUps = 0;
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+const hasHalf = !!(gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'));
+const hasFloat = !!(gl.getExtension('EXT_color_buffer_float') && gl.getExtension('OES_texture_float_linear'));
+gl.getExtension('OES_texture_half_float_linear');
+
+function pickRTType() {
+  for (const t of [...(hasHalf ? [THREE.HalfFloatType] : []), ...(hasFloat ? [THREE.FloatType] : []), THREE.UnsignedByteType]) {
+    const rt = new THREE.WebGLRenderTarget(8, 8, { type: t, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, stencilBuffer: false });
+    renderer.setRenderTarget(rt);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    renderer.setRenderTarget(null); rt.dispose();
+    if (ok) return t;
+  }
+  return THREE.UnsignedByteType;
+}
+const SIM_TYPE = pickRTType();
+
+// Packed 32x32x32 3D volume in a tiny 256x128 (8x4 Z-slice atlas) RGBA ping-pong FBO (~260 KB VRAM)
+const makeSimRT = () => new THREE.WebGLRenderTarget(256, 128, {
+  type: SIM_TYPE, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+  wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping, depthBuffer: false, stencilBuffer: false, generateMipmaps: false
+});
+let volA = makeSimRT(), volB = makeSimRT();
+
+const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const simScene = new THREE.Scene(), viewScene = new THREE.Scene(), hudScene = new THREE.Scene();
+const simQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), null);
+simScene.add(simQuad);
+
+const composerRT = new THREE.WebGLRenderTarget(max(1, floor(innerWidth * PR)), max(1, floor(innerHeight * PR)), { type: hasHalf ? THREE.HalfFloatType : THREE.UnsignedByteType });
+const composer = new EffectComposer(renderer, composerRT);
+composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(viewScene, orthoCam));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.24, 1.06);
+composer.addPass(bloomPass);
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `precision highp float;uniform sampler2D tDiffuse;uniform float uTime,uFade;varying vec2 vUv;
+float h12(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+void main(){
+  vec3 c=max(texture2D(tDiffuse,vUv).rgb,vec3(0.));
+  float m=max(max(c.r,c.g),c.b),tm=(1.16*m)/(1.+.76*m);
+  c=clamp(mix(m>1e-5?c*(tm/m):c,vec3(tm),smoothstep(2.1,5.4,m)*.18),0.,1.);
+  c=mix(c,c*c*(3.-2.*c),.18);
+  float lum=dot(c,vec3(.2126,.7152,.0722));
+  c=mix(vec3(lum),c,1.14);
+  vec2 d=vUv-.5;c*=clamp(1.-dot(d,d)*.56,.42,1.);
+  c=clamp(c+(h12(gl_FragCoord.xy+fract(uTime)*197.3)-.5)*(.0018+.009*sqrt(max(lum,0.))),0.,1.)*uFade;
+  gl_FragColor=vec4(c,1.);
+}`
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- Species & Shared GLSL3 DNA ----------
+const SPECIES = [
+  { name: 'CORAL',    sub: 'BIOLUMINESCENT REEF ROSETTE', core: [0, -0.22, 0], accent: '#3ef4e8' },
+  { name: 'MEDUSA',   sub: 'ABYSSAL 6-LOBE CROWN BELL',   core: [0,  0.22, 0], accent: '#4de4ff' },
+  { name: 'GYROID',   sub: 'POROUS GLASS-SPONGE LATTICE', core: [0,  0.00, 0], accent: '#44f5a8' },
+  { name: 'SYMBIOTE', sub: 'LENIA MULTI-LOBE ORBIUM',     core: [0,  0.00, 0], accent: '#ff74cc' }
+];
+const ORG_C = new V3(0, 0.14, 0), ORG_S = 1.24;
+const VERT3 = `out vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`;
+
+const DNA_GLSL = `
+float smin(float a,float b,float k){float h=clamp(.5+.5*(b-a)/max(k,1e-4),0.,1.);return mix(b,a,h)-k*h*(1.-h);}
+float smax(float a,float b,float k){return -smin(-a,-b,k);}
+float dSeg(vec3 p,vec3 a,vec3 b){vec3 pa=p-a,ba=b-a;return length(pa-ba*clamp(dot(pa,ba)/max(dot(ba,ba),1e-5),0.,1.));}
+mat2 rot2(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
+float speciesDNA(vec3 p,int sp,float sd){
+  p.xz=rot2(sd*6.2831853)*p.xz;float d=10.;
+  if(sp==0){
+    d=length((p-vec3(0.,-.34,0.))*vec3(1.,1.18,1.))-.33;
+    d=smin(d,dSeg(p,vec3(0.,-.34,0.),vec3(0.,.42,0.))-.165,.13);
+    d=smin(d,length(p-vec3(0.,.52,0.))-.20,.10);
+    for(int k=0;k<5;k++){
+      float fk=float(k),a=fk*1.25663706+.18,hv=.08*sin(fk*2.3+sd*6.2831853);
+      vec2 dr=vec2(cos(a),sin(a)),pp=vec2(-dr.y,dr.x);
+      vec3 p0=vec3(dr.x*.10,-.28,dr.y*.10),p1=vec3(dr.x*.52,-.02+hv*.4,dr.y*.52),p2=vec3(dr.x*.62,.46+hv,dr.y*.62);
+      d=smin(d,dSeg(p,p0,p1)-.155,.12);d=smin(d,dSeg(p,p1,p2)-.138,.11);d=smin(d,length(p-p2)-.165,.09);
+      d=smin(d,dSeg(p,mix(p0,p1,.72),vec3(dr.x*.58+pp.x*.25,.24-hv*.5,dr.y*.58+pp.y*.25))-.125,.10);
+      d=smin(d,length(p-vec3(dr.x*.48,-.44,dr.y*.48))-.165,.11);
+    }
+    d+=.024*sin(p.x*10.5)*sin(p.y*10.5)*sin(p.z*10.5);
+  }else if(sp==1){
+    float a=atan(p.z,p.x),rx=length(p.xz),sc=.052*cos(a*6.);
+    float dO=length((p-vec3(0.,.10,0.))*vec3(1.,1.15,1.))-(.69+sc);
+    float dI=length((p-vec3(0.,-.02,0.))*vec3(1.,1.12,1.))-(.49+sc*.65);
+    d=smin(smax(smax(dO,-dI,.05),-(p.y-(-.03+.045*cos(a*6.))),.05),length(vec2(rx-(.62+sc),p.y-(.01+.04*cos(a*6.))))-.115,.08);
+    d=smin(d,dSeg(p,vec3(0.,.48,0.),vec3(0.,-.58,0.))-.145,.12);
+    for(int k=0;k<6;k++){
+      float a0=float(k)*1.04719755;vec2 u=vec2(cos(a0),sin(a0)),v=vec2(cos(a0+.34),sin(a0+.34));
+      vec3 q0=vec3(u.x*.24,.16,u.y*.24),q1=vec3(u.x*.35,-.22,u.y*.35),q2=vec3(v.x*.42,-.64,v.y*.42);
+      d=smin(d,dSeg(p,q0,q1)-.115,.09);d=smin(d,dSeg(p,q1,q2)-.105,.08);
+    }
+  }else if(sp==2){
+    float dE=length(p*vec3(1.02,.90,1.02))-.78;vec3 g=p*4.85;
+    float gy=sin(g.x)*cos(g.y)+sin(g.y)*cos(g.z)+sin(g.z)*cos(g.x);
+    d=smin(smax(dE,(abs(gy)-.48)/4.85,.075),length(p)-.20,.11);
+    d=smin(d,smax(dE-.02,length(vec2(length(p.xz)-.70,p.y))-.105,.06),.10);
+  }else{
+    d=length(p)-.29;vec3 q1=p,q2=p;q1.yz=rot2(.42)*q1.yz;q2.xy=rot2(-.98)*q2.xy;
+    d=smin(d,length(vec2(length(q1.xz)-.58,q1.y))-.142,.12);
+    d=smin(d,length(vec2(length(q2.xz)-.54,q2.y))-.132,.12);
+    d=smin(d,dSeg(p,vec3(-.62,0.,0.),vec3(.62,0.,0.))-.115,.10);
+    d=smin(d,dSeg(p,vec3(0.,-.60,0.),vec3(0.,.60,0.))-.115,.10);
+    d=smin(d,dSeg(p,vec3(0.,0.,-.60),vec3(0.,0.,.60))-.115,.10);
+    for(int k=0;k<6;k++){float a=float(k)*1.04719755;d=smin(d,length(p-vec3(cos(a)*.64,sin(a*2.)*.24,sin(a)*.64))-.145,.09);}
+  }
+  return smoothstep(.095,-.105,d);
+}`;
+
+// ---------- Shader 1: Single-Cell Spore Seed ----------
+const initMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3, vertexShader: VERT3,
+  uniforms: { uCore: { value: new V3(0, -0.22, 0) }, uRad: { value: 0.22 } },
+  fragmentShader: `precision highp float;in vec2 vUv;out vec4 oC;uniform vec3 uCore;uniform float uRad;
+void main(){
+  vec2 fc=floor(gl_FragCoord.xy);float tx=floor(fc.x/32.),ty=floor(fc.y/32.);
+  vec3 p=((vec3(fc.x-tx*32.,fc.y-ty*32.,ty*8.+tx)+.5)/32.)*2.-1.;
+  float r=smoothstep(uRad+.08,uRad*.35,length(p-uCore));
+  oC=vec4(r,r,r,r*.12);
+}`
+});
+
+// ---------- Shader 2: True 3D 18-Neighbor Continuous NCA / Lenia Update ----------
+const simMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3, vertexShader: VERT3,
+  uniforms: {
+    uPrev: { value: null }, uTime: { value: 0 }, uSpecies: { value: 0 }, uSeed: { value: SEED },
+    uPulse: { value: 0 }, uPulseR: { value: 0 }, uBrushMode: { value: 0 },
+    uBrushA: { value: new V3() }, uBrushB: { value: new V3() }, uBrushRad: { value: 0.28 }, uWarmup: { value: 0 }
+  },
+  fragmentShader: `precision highp float;in vec2 vUv;out vec4 oC;
+uniform sampler2D uPrev;uniform float uTime,uSeed,uPulse,uPulseR,uBrushRad,uWarmup;
+uniform int uSpecies,uBrushMode;uniform vec3 uBrushA,uBrushB;
+${DNA_GLSL}
+vec4 fV(vec3 v){
+  float inB=step(0.,v.x)*step(v.x,31.)*step(0.,v.y)*step(v.y,31.)*step(0.,v.z)*step(v.z,31.);
+  vec3 c=clamp(v,vec3(0.),vec3(31.));float ty=floor(c.z*.125),tx=c.z-ty*8.;
+  return textureLod(uPrev,vec2((tx*32.+c.x+.5)/256.,(ty*32.+c.y+.5)/128.),0.)*inB;
+}
+void main(){
+  vec2 fc=floor(gl_FragCoord.xy);float tx=floor(fc.x/32.),ty=floor(fc.y/32.);
+  vec3 idx=vec3(fc.x-tx*32.,fc.y-ty*32.,ty*8.+tx),p=((idx+.5)/32.)*2.-1.;
+  vec4 cur=fV(idx);
+  vec4 f0=fV(idx+vec3(1,0,0)),f1=fV(idx+vec3(-1,0,0)),f2=fV(idx+vec3(0,1,0)),f3=fV(idx+vec3(0,-1,0)),f4=fV(idx+vec3(0,0,1)),f5=fV(idx+vec3(0,0,-1));
+  vec4 eS=fV(idx+vec3(1,1,0))+fV(idx+vec3(-1,1,0))+fV(idx+vec3(1,-1,0))+fV(idx+vec3(-1,-1,0))+fV(idx+vec3(1,0,1))+fV(idx+vec3(-1,0,1))+fV(idx+vec3(1,0,-1))+fV(idx+vec3(-1,0,-1))+fV(idx+vec3(0,1,1))+fV(idx+vec3(0,-1,1))+fV(idx+vec3(0,1,-1))+fV(idx+vec3(0,-1,-1));
+  vec4 nb=(f0+f1+f2+f3+f4+f5+.5*eS)/12.;
+  float maxFR=max(max(max(f0.r,f1.r),max(f2.r,f3.r)),max(f4.r,f5.r));
+  float liveNb=max(maxFR,(eS.r/12.)*1.65),dna=speciesDNA(p,uSpecies,uSeed);
+
+  float pSh=uPulse*exp(-pow((length(p)-uPulseR)*5.2,2.));
+  float gN=clamp(max(mix(cur.g,nb.g,.38)*.94,cur.r*.88)+pSh*.65,0.,1.);
+
+  // Strictly local growth: severed gaps stay empty until surviving wound neighbors crawl outward!
+  float gate=smoothstep(.14,.44,max(liveNb,cur.r));
+  float ecto=smoothstep(.45,.88,cur.g)*exp(-pow((nb.r-.46)/.32,2.))*smoothstep(.20,.55,cur.r)*.82;
+  float tgt=max(dna*gate,ecto),rN=cur.r;
+  if(tgt>cur.r){
+    float spd=(uWarmup>.5?.26:(.058+.040*nb.g))*(1.+1.35*uPulse);
+    rN=clamp(cur.r+(tgt-cur.r)*spd+.008*sin(p.x*19.+uTime*2.4)*cos(p.y*17.-uTime*1.9)*sin(p.z*21.)*gate*dna,0.,1.);
+  }else rN=mix(cur.r,tgt,uWarmup>.5?.24:(dna<.05?.018:.058));
+
+  float mit=clamp(max(0.,rN-cur.r)*22.,0.,1.)*smoothstep(.04,.34,rN);
+  float bN=clamp(max(mit,max(cur.b*.89,nb.b*.40))+pSh*smoothstep(.22,.58,rN)*.52,0.,1.);
+  if(uWarmup>.5)bN*=.10;
+  float aN=rN>.36?(mix(cur.a,nb.a,.05)+(uWarmup>.5?.18:.011)*(1.-mit*.82)):cur.a*.80;
+  aN=clamp(aN*(1.-mit*.38),0.,1.);
+
+  if(uBrushMode==1){
+    float ds=dSeg(p,uBrushA,uBrushB),cut=smoothstep(uBrushRad+.04,uBrushRad*.58,ds),rim=smoothstep(uBrushRad+.18,uBrushRad+.02,ds)*(1.-cut);
+    rN*=(1.-cut);gN*=(1.-cut*.95);aN*=(1.-cut)*(1.-rim*.58);
+    bN=mix(bN,1.,rim*smoothstep(.18,.45,cur.r)*.94)*(1.-cut);
+  }else if(uBrushMode==2){
+    float inj=smoothstep(uBrushRad+.04,uBrushRad*.25,length(p-uBrushA));
+    rN=max(rN,inj*.96);gN=max(gN,inj);bN=max(bN,inj);aN=mix(aN,.05,inj);
+  }
+  oC=clamp(vec4(rN,gN,bN,aN),0.,1.);
+}`
+});
+
+// ---------- Shader 3: Volumetric + Iso-Surface Bioluminescent Raymarcher ----------
+const RENDER_FRAG = `precision highp float;in vec2 vUv;out vec4 oC;
+#define ZERO (min(int(uTime*0.),0))
+uniform sampler2D uVol;uniform vec2 uRes;uniform float uTime,uTanHalfFov,uPulse,uPulseR,uIntegrity;
+uniform int uSpecies,uLaserMode;uniform vec3 uCamPos,uCamFwd,uCamRight,uCamUp,uLaserA,uLaserB,uLaserHit;
+const vec3 OC=vec3(0.,.14,0.);const float OS=1.24,SY=-1.16,SH=.18,SR=2.02,ISO=.44;
+
+vec4 sSlice(vec2 gxy,float zi){float z=clamp(zi,0.,31.),ty=floor(z*.125),tx=z-ty*8.;vec2 c=clamp(gxy,vec2(0.),vec2(31.))+.5;return textureLod(uVol,vec2((tx*32.+c.x)/256.,(ty*32.+c.y)/128.),0.);}
+vec4 sVol(vec3 wp){
+  vec3 q=(wp-OC)/OS;q.x+=.015*sin(uTime*1.45+q.y*3.2+q.x*2.1);q.z+=.013*cos(uTime*1.25+q.y*2.8);
+  vec3 a=abs(q),g=(q*.5+.5)*32.-.5;float z0=floor(g.z),fz=clamp(g.z-z0,0.,1.);
+  return mix(sSlice(g.xy,z0),sSlice(g.xy,z0+1.),fz)*(1.-smoothstep(.88,.99,max(a.x,max(a.y,a.z))));
+}
+// Procedural 3D corallite polyp cups, calcareous rims & species-specific striated micro-relief
+vec3 coralMicro(vec3 w,int sp){
+  vec3 wp=w-OC;
+  vec3 q=wp*10.5+vec3(sin(wp.y*7.2+wp.z*5.1),sin(wp.z*6.8-wp.x*5.4),sin(wp.x*7.1+wp.y*5.3))*.24;
+  float dCup=length(fract(q)-.5);
+  float cupH=-smoothstep(.30,.09,dCup)*.55+exp(-pow((dCup-.30)*11.5,2.))*.36;
+  float cav=smoothstep(.07,.32,dCup);
+  vec3 p=wp*16.;float fl=sin(p.x)*cos(p.y)+sin(p.y)*cos(p.z)+sin(p.z)*cos(p.x);
+  float rib=0.;vec3 res=vec3(0.);
+  if(sp==0){
+    float an=atan(wp.z,wp.x);
+    rib=.55*sin(an*16.+wp.y*11.)+.45*fl;
+    res=vec3(cupH*.78+rib*.28,mix(.34,1.,cav),exp(-pow((dCup-.30)*11.,2.)));
+  }else if(sp==1){
+    float an=atan(wp.z,wp.x),r6=pow(.5+.5*cos(an*6.),3.),r18=sin(an*18.)*.5+.5;
+    float rings=sin(length(wp.xz)*28.-wp.y*14.)*.35;
+    res=vec3(r6*.55+r18*.24+rings*.22+cupH*.22,mix(.52,1.,r18*.6+.4),r6*.85+r18*.22);
+  }else if(sp==2){
+    float hc=length(fract(wp*13.5+fl*.14)-.5);
+    float pore=-smoothstep(.28,.08,hc)*.65+exp(-pow((hc-.28)*12.,2.))*.38;
+    res=vec3(pore*.82+fl*.24,mix(.30,1.,smoothstep(.08,.30,hc)),exp(-pow((hc-.28)*11.,2.)));
+  }else{
+    float vac=length(fract(wp*9.+sin(wp.yzx*5.+uTime*.6)*.22)-.5);
+    res=vec3(-smoothstep(.32,.10,vac)*.48+fl*.32,mix(.42,1.,smoothstep(.08,.32,vac)),exp(-pow((vac-.31)*10.,2.)));
+  }
+  return res;
+}
+vec3 volN(vec3 w,int sp){
+  const float e=.042;vec2 k=vec2(1.,-1.);
+  vec3 g=k.xyy*sVol(w+k.xyy*e).r+k.yyx*sVol(w+k.yyx*e).r+k.yxy*sVol(w+k.yxy*e).r+k.xxx*sVol(w+k.xxx*e).r;
+  float m0=coralMicro(w,sp).x;
+  vec3 mg=vec3(coralMicro(w+vec3(.012,0,0),sp).x-m0,coralMicro(w+vec3(0,.012,0),sp).x-m0,coralMicro(w+vec3(0,0,.012),sp).x-m0);
+  return normalize(normalize(-g+vec3(0.,1e-5,0.))-mg*.26);
+}
+// Rich deep linear jewel palettes (calibrated for OutputPass sRGB encoding — zero pale pastel washout!)
+void pal(int sp,out vec3 cD,out vec3 cB,out vec3 cS,out vec3 cM){
+  if(sp==0){cD=vec3(.004,.072,.125);cB=vec3(.78,.042,.024);cS=vec3(.96,.16,.028);cM=vec3(.04,.88,1.);}
+  else if(sp==1){cD=vec3(.008,.020,.26);cB=vec3(.16,.028,.68);cS=vec3(.30,.07,.95);cM=vec3(.05,.86,1.);}
+  else if(sp==2){cD=vec3(.004,.080,.052);cB=vec3(.016,.50,.22);cS=vec3(.06,.84,.36);cM=vec3(1.,.56,.04);}
+  else{cD=vec3(.048,.005,.095);cB=vec3(.66,.026,.28);cS=vec3(.94,.10,.50);cM=vec3(.06,.88,1.);}
+}
+vec2 iBox(vec3 ro,vec3 rd,vec3 lo,vec3 hi){vec3 iv=1./(rd+vec3(1e-6)),a=(lo-ro)*iv,b=(hi-ro)*iv,mn=min(a,b),mx=max(a,b);return vec2(max(max(mn.x,mn.y),mn.z),min(min(mx.x,mx.y),mx.z));}
+vec2 rSeg(vec3 ro,vec3 rd,vec3 a,vec3 b){
+  vec3 v=b-a,w=ro-a;float A=dot(rd,rd),B=dot(rd,v),C=dot(v,v),D=dot(rd,w),E=dot(v,w);
+  float tc=clamp((A*E-B*D)/max(A*C-B*B,1e-5),0.,1.),sc=max((B*tc-D)/max(A,1e-5),0.);
+  return vec2(length((ro+rd*sc)-(a+v*tc)),sc);
+}
+float stSh(vec3 p,vec3 L){
+  vec2 b=iBox(p,L,OC-vec3(OS),OC+vec3(OS));float occ=0.;
+  if(b.y>max(b.x,0.)){float t0=max(b.x,.02),dt=(b.y-t0)/14.;for(int i=ZERO;i<14;i++)occ+=smoothstep(.24,.65,sVol(p+L*(t0+(float(i)+.5)*dt)).r)*dt*1.15;}
+  return clamp(1.-occ*.74,.20,1.);
+}
+// Deep velvety obsidian-indigo dark-field microscopy backdrop (#030812 zenith -> #081624 center)
+vec3 bgCol(vec3 rd,vec3 cD,vec3 cM){
+  vec3 c=mix(vec3(.00025,.00095,.0034),vec3(.00095,.0042,.0125),smoothstep(.12,.86,clamp(rd.y*.5+.5,0.,1.)));
+  c+=mix(cD,cM,.24)*pow(max(dot(rd,normalize(OC-uCamPos)),0.),6.)*.024;
+  vec3 p=rd*19.+vec3(0.,-uTime*.18,uTime*.06),id=floor(p),fr=fract(p)-.5;
+  vec3 h=fract(sin(vec3(dot(id,vec3(127.1,311.7,74.7)),dot(id,vec3(269.5,183.3,246.1)),dot(id,vec3(113.5,271.9,124.6))))*43758.5453)-.5;
+  float mt=smoothstep(.080,.014,length(fr-h*.55))*smoothstep(.30,.95,fract(h.x*19.3+h.y*7.1));
+  return c+mix(vec3(.12,.55,.88),cM,.45)*mt*.22*(.55+.45*sin(uTime*2.1+h.z*14.));
+}
+vec3 shadeOrg(vec3 wp,vec3 rd,vec4 v,vec3 cD,vec3 cB,vec3 cS,vec3 cM){
+  vec3 N=volN(wp,uSpecies),V=-rd,L1=normalize(vec3(-.42,.84,.36)),L2=normalize(vec3(.78,.32,-.54));
+  vec3 mic=coralMicro(wp,uSpecies);
+  float cavAO=mic.y,rimHi=mic.z;
+  float ndv=clamp(dot(N,V),0.,1.),fres=pow(max(1.-ndv,1e-4),3.4);
+  float dO1=sVol(wp+N*.14).r,dO2=sVol(wp+N*.28).r;
+  float ao=clamp(1.-dO1*1.40-dO2*.65,.18,1.)*cavAO;
+  float thin=clamp(1.-.55*(sVol(wp+L1*.16).r+sVol(wp+L1*.34).r),.08,1.);
+  float bt=clamp(1.-sVol(wp+rd*.24).r*.95,.10,1.);
+  float rad=clamp(length(wp-OC)/1.02,0.,1.),age=clamp(v.a,0.,1.),mit=clamp(v.b,0.,1.);
+
+  // Deep teal/sapphire/jade inner core transitioning to vivid saturated outer lobes & calcareous rims
+  float outerMix=smoothstep(.26,.82,rad)*(.55+.45*smoothstep(-.25,.55,(wp.y-OC.y)));
+  vec3 base=mix(cD,cB,clamp(outerMix*.88+(1.-age)*.24,0.,1.));
+  base=mix(base,mix(cB,cS,.45),rimHi*.34);
+  float wr=clamp((dot(N,L1)+.32)/1.32,0.,1.);
+  vec3 col=base*(.16+.84*wr)*ao;
+  col+=cS*(thin*(.20+.46*wr)*.46+bt*pow(clamp(dot(V,-L1)*.5+.5,1e-4,1.),2.2)*.20)*(.55+.45*cavAO);
+  // Crisp cyan bioluminescent radial canals on Medusa bell + subtle rim iridescence on all species
+  if(uSpecies==1)col+=cM*rimHi*.34*(.4+.6*fres);
+  col+=mix(cM,cS,.30)*(max(dot(N,L2),0.)*.28+fres*.56)*ao;
+  col+=vec3(.92,.97,1.)*pow(max(dot(N,normalize(L1+V)),1e-4),88.)*.62*ao+cM*pow(max(dot(N,normalize(L2+V)),1e-4),42.)*.22*ao;
+  col+=base*(.06+.09*(.5+.5*sin(uTime*2.2-rad*4.2)))*(.35+.65*fres);
+
+  // Crisp microscopic Voronoi/cellular glowing cyan-gold dividing stem-cell beads (clamped <= 1.48 HDR!)
+  vec3 bp=wp*15.5+vec3(0.,-uTime*.35,0.),bid=floor(bp);
+  vec3 bOff=fract(sin(vec3(dot(bid,vec3(127.1,311.7,74.7)),dot(bid,vec3(269.5,183.3,246.1)),dot(bid,vec3(113.5,271.9,124.6))))*43758.5453)-.5;
+  float bDist=length(fract(bp)-.5-bOff*.34);
+  float beadCore=smoothstep(.31,.08,bDist);
+  float beadGap=smoothstep(.38,.26,bDist);
+  float cellTint=fract(bOff.x*13.7+bOff.y*7.3+bOff.z*5.1);
+  vec3 beadCol=mix(vec3(1.,.58,.06),cM,smoothstep(.25,.75,cellTint));
+  float mf=smoothstep(.16,.76,mit);
+  vec3 mitEmit=beadCol*(.22*beadGap+1.18*beadCore)*pow(max(mf,1e-4),1.25);
+  col=mix(col,col*.52,mf*.45)+min(mitEmit,vec3(1.45));
+  col+=min(mix(cM,vec3(1.,.68,.12),.5)*smoothstep(.34,.05,age)*smoothstep(.42,.78,v.r)*(.10+.22*beadCore),vec3(.45));
+  return col;
+}
+vec3 stRefl(vec3 ro,vec3 rd,vec3 cD,vec3 cB,vec3 cM){
+  vec2 b=iBox(ro,rd,OC-vec3(OS),OC+vec3(OS));vec3 acc=vec3(0.);
+  if(b.y>max(b.x,0.)){
+    float t0=max(b.x,.02),dt=(b.y-t0)/14.,tr=1.;
+    for(int i=ZERO;i<14;i++){vec4 v=sVol(ro+rd*(t0+(float(i)+.5)*dt));float d=smoothstep(.28,.65,v.r);acc+=tr*(mix(cB,cD,v.a*.55)*.78+cM*pow(max(v.b,1e-4),1.35)*1.25)*d*.36;tr*=1.-d*.32;}
+  }
+  return acc;
+}
+void main(){
+  vec2 ps=(gl_FragCoord.xy-.5*uRes)/uRes.y;
+  vec3 ro=uCamPos,rd=normalize(uCamFwd+(uCamRight*ps.x+uCamUp*ps.y)*uTanHalfFov*2.),L1=normalize(vec3(-.42,.84,.36));
+  vec3 cD,cB,cS,cM;pal(uSpecies,cD,cB,cS,cM);
+  vec3 col=bgCol(rd,cD,cM);float cT=100.,sT=100.;
+
+  // 1A Machined Obsidian Optical Stage Side Skirt
+  float qa=dot(rd.xz,rd.xz),qb=2.*dot(ro.xz,rd.xz),qc=dot(ro.xz,ro.xz)-SR*SR,ds=qb*qb-4.*qa*qc;
+  if(ds>0.&&qa>1e-5){float ts=(-qb-sqrt(ds))/(2.*qa);if(ts>0.&&ts<24.){vec3 sp=ro+rd*ts;if(sp.y<=SY&&sp.y>=SY-SH){sT=ts;cT=ts;float nl=max(dot(normalize(vec3(sp.x,0.,sp.z)),L1),0.);col=vec3(.003,.005,.010)*(.45+.85*nl)+vec3(.64,.46,.22)*smoothstep(SY-.032,SY,sp.y)*(.35+.55*nl);}}}
+
+  // 1B Anodized Obsidian Optical Microscope Stage
+  if(rd.y<-.001){
+    float tp=(SY-ro.y)/rd.y;
+    if(tp>0.&&tp<sT){
+      vec3 hp=ro+rd*tp;float rx=length(hp.xz),dm=smoothstep(SR+.02,SR-.015,rx);
+      if(dm>.002){
+        sT=tp;cT=tp;float sh=stSh(hp+vec3(0,.02,0),L1),an=atan(hp.z,hp.x);
+        vec3 pl=mix(vec3(.0032,.0052,.0105)+sin(rx*95.)*.0014,vec3(.0016,.0030,.0070),smoothstep(1.38,1.32,rx)*.55);
+        float r1=exp(-pow((rx-.68)*58.,2.)),r2=exp(-pow((rx-1.32)*52.,2.)),r3=exp(-pow((rx-1.94)*48.,2.));
+        float tk=smoothstep(.92,.99,cos(an*24.))*smoothstep(1.18,1.24,rx)*smoothstep(1.38,1.32,rx);
+        float ch=(exp(-abs(hp.x)*80.)+exp(-abs(hp.z)*80.))*smoothstep(1.32,1.18,rx)*smoothstep(.22,.38,rx);
+        vec3 sc=pl*(.45+.55*sh)+mix(vec3(.68,.48,.22),cM,.52)*(r1*.26+r2*.38+tk*.40+ch*.14)*(.55+.45*sh)+vec3(.70,.50,.24)*r3*.54;
+        sc+=stRefl(hp+vec3(0,.02,0),reflect(rd,vec3(0,1,0)),cD,cB,cM)*(.42+.52*pow(max(1.-clamp(-rd.y,0.,1.),1e-4),3.))*smoothstep(SR,.9,rx);
+        sc+=mix(cB,cM,.38)*exp(-rx*rx*1.25)*(.12+.16*uIntegrity)*sh;
+        if(uPulse>.01)sc+=cM*exp(-pow((rx-uPulseR*1.45)*9.,2.))*uPulse*.48;
+        col=mix(col,sc,dm);
+      }
+    }
+  }
+
+  // 2 Raymarch 32^3 Living NCA Volume
+  vec2 bx=iBox(ro,rd,OC-vec3(OS),OC+vec3(OS));vec3 vH=vec3(0.);
+  if(bx.y>max(bx.x,0.)){
+    float t=max(bx.x,.02),tE=min(bx.y,sT),pT=t;bool hit=false;vec3 hP=vec3(0.);vec4 hV=vec4(0.);
+    for(int i=ZERO;i<96;i++){
+      if(t>tE)break;
+      vec4 v=sVol(ro+rd*t);float d=v.r;
+      vH+=mix(cS,cM,clamp(v.b*1.3,0.,1.))*(v.b*.68+v.g*.08)*smoothstep(.04,.44,d+v.b*.35)*.0085;
+      if(d>=ISO){
+        float lo=pT,hi=t;for(int b=ZERO;b<5;b++){float md=.5*(lo+hi);if(sVol(ro+rd*md).r>=ISO)hi=md;else lo=md;}
+        hP=ro+rd*hi;hV=sVol(hP);cT=hi;hit=true;break;
+      }
+      pT=t;t+=d>.12?.019:.036;
+    }
+    if(hit)col=shadeOrg(hP,rd,hV,cD,cB,cS,cM);
+    col+=min(vH*(hit?.34:.68),vec3(.42));
+  }
+
+  // 3) Visible 3D Surgical Laser Beam (SLICE) or Golden Stem-Cell Beacon (SEED)
+  if(uLaserMode==1){
+    vec2 ld=rSeg(ro,rd,uLaserA,uLaserB);
+    if(ld.y<cT+.38)col+=(vec3(1.,.92,.95)*exp(-ld.x*110.)*2.65+vec3(1.,.16,.42)*exp(-ld.x*26.)*1.18+vec3(.95,.08,.32)*exp(-ld.x*7.5)*.28)*(.90+.10*sin(uTime*52.));
+    vec3 th=uLaserHit-ro;float pr=dot(th,rd);
+    if(pr>0.&&pr<cT+.55){float d2=length(th-rd*pr);col+=mix(vec3(1.,.32,.48),vec3(1.,.90,.55),exp(-d2*32.))*(exp(-d2*22.)*1.50+exp(-d2*6.5)*.44);}
+  }else if(uLaserMode==2){
+    vec3 th=uLaserHit-ro;float pr=dot(th,rd);
+    if(pr>0.&&pr<cT+.55){float d2=length(th-rd*pr);col+=vec3(.35,.98,1.)*exp(-pow((d2-.18)*28.,2.))*.95+vec3(1.,.88,.42)*exp(-d2*20.)*1.35;}
+  }
+  oC=vec4(col,1.);
+}`;
+
+const viewU = {
+  uVol: { value: volA.texture }, uRes: { value: new THREE.Vector2(innerWidth * PR, innerHeight * PR) },
+  uTime: { value: 0 }, uTanHalfFov: { value: Math.tan((40 * PI) / 360) },
+  uPulse: { value: 0 }, uPulseR: { value: 0 }, uIntegrity: { value: 0.99 }, uSpecies: { value: 0 }, uLaserMode: { value: 0 },
+  uCamPos: { value: new V3() }, uCamFwd: { value: new V3() }, uCamRight: { value: new V3() }, uCamUp: { value: new V3() },
+  uLaserA: { value: new V3() }, uLaserB: { value: new V3() }, uLaserHit: { value: new V3() }
+};
+viewScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT3, fragmentShader: RENDER_FRAG, uniforms: viewU, depthTest: false, depthWrite: false })
+));
+
+// ---------- Zero-Stall 16^3 Synchronized JS Integrity & Mitosis Mirror ----------
+const MN = 16, M3 = MN * MN * MN, mDNA = new Float32Array(M3);
+let mAlive = new Float32Array(M3), mNext = new Float32Array(M3), mSum = 1;
+const smin = (a, b, k) => { const h = clamp(0.5 + 0.5 * (b - a) / k, 0, 1); return b + (a - b) * h - k * h * (1 - h); };
+const smax = (a, b, k) => -smin(-a, -b, k);
+const dSeg = (px, py, pz, ax, ay, az, bx, by, bz) => {
+  const pax = px - ax, pay = py - ay, paz = pz - az, bax = bx - ax, bay = by - ay, baz = bz - az;
+  const h = clamp((pax * bax + pay * bay + paz * baz) / max(bax * bax + bay * bay + baz * baz, 1e-5), 0, 1);
+  return hypot(pax - bax * h, pay - bay * h, paz - baz * h);
+};
+
+function evalDNAJS(xi, y, zi, sp) {
+  const ca = cos(SEED * PI * 2), sa = sin(SEED * PI * 2), x = ca * xi - sa * zi, z = sa * xi + ca * zi;
+  let d = 10;
+  if (sp === 0) {
+    d = hypot(x, (y + 0.34) * 1.18, z) - 0.33;
+    d = smin(d, dSeg(x, y, z, 0, -0.34, 0, 0, 0.42, 0) - 0.165, 0.13);
+    d = smin(d, hypot(x, y - 0.52, z) - 0.20, 0.10);
+    for (let k = 0; k < 5; k++) {
+      const a = k * 1.25663706 + 0.18, dx = cos(a), dz = sin(a), px = -dz, pz = dx, hv = 0.08 * sin(k * 2.3 + SEED * PI * 2);
+      const p0x = dx * 0.10, p0y = -0.28, p0z = dz * 0.10, p1x = dx * 0.52, p1y = -0.02 + hv * 0.4, p1z = dz * 0.52, p2x = dx * 0.62, p2y = 0.46 + hv, p2z = dz * 0.62;
+      d = smin(d, dSeg(x, y, z, p0x, p0y, p0z, p1x, p1y, p1z) - 0.155, 0.12);
+      d = smin(d, dSeg(x, y, z, p1x, p1y, p1z, p2x, p2y, p2z) - 0.138, 0.11);
+      d = smin(d, hypot(x - p2x, y - p2y, z - p2z) - 0.165, 0.09);
+      d = smin(d, dSeg(x, y, z, lerp(p0x, p1x, 0.72), lerp(p0y, p1y, 0.72), lerp(p0z, p1z, 0.72), dx * 0.58 + px * 0.25, 0.24 - hv * 0.5, dz * 0.58 + pz * 0.25) - 0.125, 0.10);
+      d = smin(d, hypot(x - dx * 0.48, y + 0.44, z - dz * 0.48) - 0.165, 0.11);
+    }
+    d += 0.024 * sin(x * 10.5) * sin(y * 10.5) * sin(z * 10.5);
+  } else if (sp === 1) {
+    const a = atan2(z, x), rx = hypot(x, z), sc = 0.052 * cos(a * 6);
+    d = smin(smax(smax(hypot(x, (y - 0.10) * 1.15, z) - (0.69 + sc), -(hypot(x, (y + 0.02) * 1.12, z) - (0.49 + sc * 0.65)), 0.05), -(y - (-0.03 + 0.045 * cos(a * 6))), 0.05), hypot(rx - (0.62 + sc), y - (0.01 + 0.04 * cos(a * 6))) - 0.115, 0.08);
+    d = smin(d, dSeg(x, y, z, 0, 0.48, 0, 0, -0.58, 0) - 0.145, 0.12);
+    for (let k = 0; k < 6; k++) {
+      const a0 = k * 1.04719755, c0 = cos(a0), s0 = sin(a0), c1 = cos(a0 + 0.34), s1 = sin(a0 + 0.34);
+      d = smin(d, dSeg(x, y, z, c0 * 0.24, 0.16, s0 * 0.24, c0 * 0.35, -0.22, s0 * 0.35) - 0.115, 0.09);
+      d = smin(d, dSeg(x, y, z, c0 * 0.35, -0.22, s0 * 0.35, c1 * 0.42, -0.64, s1 * 0.42) - 0.105, 0.08);
+    }
+  } else if (sp === 2) {
+    const dE = hypot(x * 1.02, y * 0.90, z * 1.02) - 0.78, gx = x * 4.85, gy = y * 4.85, gz = z * 4.85;
+    d = smin(smax(dE, (abs(sin(gx) * cos(gy) + sin(gy) * cos(gz) + sin(gz) * cos(gx)) - 0.48) / 4.85, 0.075), hypot(x, y, z) - 0.20, 0.11);
+    d = smin(d, smax(dE - 0.02, hypot(hypot(x, z) - 0.70, y) - 0.105, 0.06), 0.10);
+  } else {
+    d = hypot(x, y, z) - 0.29;
+    const c1 = cos(0.42), s1 = sin(0.42), c2 = cos(-0.98), s2 = sin(-0.98);
+    d = smin(d, hypot(hypot(x, s1 * y + c1 * z) - 0.58, c1 * y - s1 * z) - 0.142, 0.12);
+    d = smin(d, hypot(hypot(c2 * x - s2 * y, z) - 0.54, s2 * x + c2 * y) - 0.132, 0.12);
+    d = smin(d, dSeg(x, y, z, -0.62, 0, 0, 0.62, 0, 0) - 0.115, 0.10);
+    d = smin(d, dSeg(x, y, z, 0, -0.60, 0, 0, 0.60, 0) - 0.115, 0.10);
+    d = smin(d, dSeg(x, y, z, 0, 0, -0.60, 0, 0, 0.60) - 0.115, 0.10);
+    for (let k = 0; k < 6; k++) { const a = k * 1.04719755; d = smin(d, hypot(x - cos(a) * 0.64, y - sin(a * 2) * 0.24, z - sin(a) * 0.64) - 0.145, 0.09); }
+  }
+  return smoothstep(0.095, -0.105, d);
+}
+
+function rebuildMirror(sp, fill = true) {
+  let sum = 0, i = 0;
+  for (let z = 0; z < MN; z++) for (let y = 0; y < MN; y++) for (let x = 0; x < MN; x++) {
+    const v = evalDNAJS(((x + 0.5) / MN) * 2 - 1, ((y + 0.5) / MN) * 2 - 1, ((z + 0.5) / MN) * 2 - 1, sp);
+    mDNA[i] = v; if (fill) mAlive[i] = v; sum += v; i++;
+  }
+  mSum = max(sum, 1);
+}
+
+function resetMirrorCell(sp) {
+  rebuildMirror(sp, false);
+  const [cx, cy, cz] = SPECIES[sp].core;
+  let i = 0;
+  for (let z = 0; z < MN; z++) for (let y = 0; y < MN; y++) for (let x = 0; x < MN; x++)
+    mAlive[i++] = smoothstep(0.28, 0.07, hypot(((x + 0.5) / MN) * 2 - 1 - cx, ((y + 0.5) / MN) * 2 - 1 - cy, ((z + 0.5) / MN) * 2 - 1 - cz));
+}
+
+let integrity = 0.99, dispInt = 0.99, mitAct = 0, wasWounded = false;
+
+function stepMirror(bMode, ax, ay, az, bx, by, bz, rad, pBoost) {
+  let aS = 0, dS = 0; const spd = 0.034 * (1 + 1.35 * pBoost), NN = MN * MN;
+  for (let z = 0; z < MN; z++) {
+    const pz = ((z + 0.5) / MN) * 2 - 1, zO = z * NN;
+    for (let y = 0; y < MN; y++) {
+      const py = ((y + 0.5) / MN) * 2 - 1, yzO = zO + y * MN;
+      for (let x = 0; x < MN; x++) {
+        const i = yzO + x, cur = mAlive[i];
+        let mx = cur;
+        if (x > 0 && mAlive[i - 1] > mx) mx = mAlive[i - 1];
+        if (x < MN - 1 && mAlive[i + 1] > mx) mx = mAlive[i + 1];
+        if (y > 0 && mAlive[i - MN] > mx) mx = mAlive[i - MN];
+        if (y < MN - 1 && mAlive[i + MN] > mx) mx = mAlive[i + MN];
+        if (z > 0 && mAlive[i - NN] > mx) mx = mAlive[i - NN];
+        if (z < MN - 1 && mAlive[i + NN] > mx) mx = mAlive[i + NN];
+        const tgt = mDNA[i] * smoothstep(0.14, 0.44, mx);
+        let nx = tgt > cur ? (dS += (tgt - cur) * spd, cur + (tgt - cur) * spd) : cur + (tgt - cur) * 0.055;
+        if (bMode === 1) {
+          const ds = dSeg(((x + 0.5) / MN) * 2 - 1, py, pz, ax, ay, az, bx, by, bz);
+          if (ds < rad + 0.04) nx *= 1 - smoothstep(rad + 0.04, rad * 0.58, ds);
+        } else if (bMode === 2) {
+          const ds = hypot(((x + 0.5) / MN) * 2 - 1 - ax, py - ay, pz - az);
+          if (ds < rad + 0.04) nx = max(nx, smoothstep(rad + 0.04, rad * 0.25, ds) * 0.96);
+        }
+        mNext[i] = nx; aS += min(nx, mDNA[i]);
+      }
+    }
+  }
+  const tmp = mAlive; mAlive = mNext; mNext = tmp;
+  integrity = clamp(aS / mSum, 0, 1); mitAct = clamp((dS / mSum) * 48, 0, 1);
+}
+
+function raycastMirror(ro, rd, out) {
+  const iX = 1 / (rd.x || 1e-6), iY = 1 / (rd.y || 1e-6), iZ = 1 / (rd.z || 1e-6);
+  const t0x = (ORG_C.x - ORG_S - ro.x) * iX, t1x = (ORG_C.x + ORG_S - ro.x) * iX;
+  const t0y = (ORG_C.y - ORG_S - ro.y) * iY, t1y = (ORG_C.y + ORG_S - ro.y) * iY;
+  const t0z = (ORG_C.z - ORG_S - ro.z) * iZ, t1z = (ORG_C.z + ORG_S - ro.z) * iZ;
+  const tN = max(min(t0x, t1x), min(t0y, t1y), min(t0z, t1z), 0.1), tF = min(max(t0x, t1x), max(t0y, t1y), max(t0z, t1z));
+  if (tF > tN) {
+    const dt = (tF - tN) / 44;
+    for (let i = 0; i <= 44; i++) {
+      const t = tN + i * dt, wx = ro.x + rd.x * t, wy = ro.y + rd.y * t, wz = ro.z + rd.z * t;
+      const gx = floor(((wx - ORG_C.x) / ORG_S * 0.5 + 0.5) * MN), gy = floor(((wy - ORG_C.y) / ORG_S * 0.5 + 0.5) * MN), gz = floor(((wz - ORG_C.z) / ORG_S * 0.5 + 0.5) * MN);
+      if (gx >= 0 && gx < MN && gy >= 0 && gy < MN && gz >= 0 && gz < MN && mAlive[gz * MN * MN + gy * MN + gx] > 0.36) { out.set(wx, wy, wz); return true; }
+    }
+  }
+  const dn = rd.dot(camFwd), tPl = abs(dn) > 1e-4 ? ORG_C.clone().sub(ro).dot(camFwd) / dn : 3.8;
+  out.copy(ro).addScaledVector(rd, clamp(tPl, 1, 9)); return false;
+}
+
+// ---------- GPU Sim Helpers & State ----------
+let spIdx = 0, tool = 'slice', pulseE = 0, pulseR = 0;
+let camAz = 0.42, camEl = 0.28, camDist = 4.15, tAz = camAz, tEl = camEl, tDist = camDist;
+let shake = 0, bMode = 0, bRad = 0.30, emptyT = 0;
+const lHit = new V3(0, 0.14, 0), lA = new V3(), lB = new V3(), bLocA = new V3(), bLocB = new V3();
+
+function runSim(m, ax, ay, az, bx, by, bz, r, warm = false) {
+  const u = simMat.uniforms;
+  u.uPrev.value = volA.texture; u.uSpecies.value = spIdx; u.uPulse.value = pulseE; u.uPulseR.value = pulseR;
+  u.uBrushMode.value = m; u.uBrushA.value.set(ax, ay, az); u.uBrushB.value.set(bx, by, bz); u.uBrushRad.value = r; u.uWarmup.value = warm ? 1 : 0;
+  simQuad.material = simMat; renderer.setRenderTarget(volB); renderer.render(simScene, orthoCam); renderer.setRenderTarget(null);
+  const t = volA; volA = volB; volB = t; viewU.uVol.value = volA.texture;
+}
+
+function seedCore(sp, r = 0.22) {
+  initMat.uniforms.uCore.value.set(...SPECIES[sp].core); initMat.uniforms.uRad.value = r;
+  simQuad.material = initMat;
+  renderer.setRenderTarget(volA); renderer.render(simScene, orthoCam);
+  renderer.setRenderTarget(volB); renderer.render(simScene, orthoCam);
+  renderer.setRenderTarget(null); viewU.uVol.value = volA.texture;
+}
+
+function initFull(sp, steps = 86) {
+  spIdx = sp; viewU.uSpecies.value = sp; pulseE = 0; seedCore(sp, 0.24);
+  for (let i = 0; i < steps; i++) runSim(0, 0, 0, 0, 0, 0, 0, 0.24, true);
+  for (let i = 0; i < 2; i++) runSim(0, 0, 0, 0, 0, 0, 0, 0.24, false);
+  rebuildMirror(sp, true); integrity = dispInt = 0.99; wasWounded = false;
+}
+
+function startOneCell(sp) {
+  spIdx = sp; viewU.uSpecies.value = sp; seedCore(sp, 0.22); resetMirrorCell(sp);
+  pulseE = 0.85; pulseR = 0.06; integrity = 0.04; wasWounded = true; playPulseSfx(true);
+}
+
+// ---------- Synthesized Bio-Microscopy WebAudio (User-Gesture Gated) ----------
+let actx = null, mGain = null, sizGain = null, sizFilt = null, audOn = false, muted = false, nextChime = 0;
+const SCALE = [293.66, 329.63, 369.99, 440, 493.88, 587.33, 659.25, 739.99, 880];
+
+function initAudio() {
+  if (audOn || DEMO) return; audOn = true;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    actx = new AC(); mGain = actx.createGain(); mGain.gain.value = muted ? 0 : 0.36; mGain.connect(actx.destination);
+    [73.42, 110, 146.83].forEach((f, i) => {
+      const o = actx.createOscillator(), g = actx.createGain(), lp = actx.createBiquadFilter();
+      o.type = i === 1 ? 'triangle' : 'sine'; o.frequency.value = f; lp.type = 'lowpass'; lp.frequency.value = 260;
+      g.gain.value = i === 2 ? 0.032 : 0.055; o.connect(lp); lp.connect(g); g.connect(mGain); o.start();
+    });
+    const nb = actx.createBuffer(1, actx.sampleRate * 1.5, actx.sampleRate), ch = nb.getChannelData(0);
+    for (let i = 0; i < ch.length; i++) ch[i] = random() * 2 - 1;
+    const ns = actx.createBufferSource(); ns.buffer = nb; ns.loop = true;
+    sizFilt = actx.createBiquadFilter(); sizFilt.type = 'bandpass'; sizFilt.frequency.value = 2400; sizFilt.Q.value = 3.2;
+    sizGain = actx.createGain(); sizGain.gain.value = 0.0001;
+    ns.connect(sizFilt); sizFilt.connect(sizGain); sizGain.connect(mGain); ns.start();
+  } catch (_) {}
+}
+
+function tone(f0, f1, dur, vol, type = 'sine', dly = 0) {
+  if (!actx || muted || actx.state !== 'running') return;
+  const t = actx.currentTime + dly, o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.7);
+  g.gain.setValueAtTime(0.0008, t); g.gain.linearRampToValueAtTime(vol, t + 0.018); g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+  o.connect(g); g.connect(mGain); o.start(t); o.stop(t + dur + 0.04);
+}
+const playChime = k => { const f = SCALE[floor(random() * SCALE.length)]; tone(f, f * 1.006, 0.50, 0.055 * clamp(k, 0.25, 1)); };
+const playPulseSfx = b => (b ? [293.66, 440, 587.33, 739.99] : [220, 329.63, 440]).forEach((f, i) => tone(f, f, 0.85, 0.062, 'triangle', i * 0.045));
+
+// ---------- Post-Bloom Crisp CanvasTexture HUD ----------
+const hCan = document.createElement('canvas'), hCtx = hCan.getContext('2d');
+const hudMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(hCan), transparent: true, depthTest: false, depthWrite: false }));
+hudScene.add(hudMesh);
+let hW = 1, hH = 1, hBtns = [], hintT = 0;
+const F_UI = '"Segoe UI",system-ui,sans-serif', F_MO = 'ui-monospace,Consolas,monospace';
+
+function resizeHud() {
+  hW = max(1, floor(innerWidth * PR)); hH = max(1, floor(innerHeight * PR));
+  hCan.width = hW; hCan.height = hH; hudMesh.material.map.dispose();
+  const nt = new THREE.CanvasTexture(hCan); nt.colorSpace = THREE.SRGBColorSpace; nt.minFilter = THREE.LinearFilter;
+  hudMesh.material.map = nt; hudMesh.material.needsUpdate = true;
+}
+function rRect(c, x, y, w, h, r) {
+  c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+
+function drawHud(el) {
+  const c = hCtx, W = hW, H = hH, s = PR, cmp = innerWidth < 680;
+  c.clearRect(0, 0, W, H); hBtns = [];
+  const a = clamp((el - 0.08) / 0.55, 0, 1), sp = SPECIES[spIdx];
+  const pX = (cmp ? 14 : 26) * s, pY = (cmp ? 16 : 22) * s;
+
+  // Top-Left Title & Active Species Subtitle
+  c.save(); c.globalAlpha = a; c.textAlign = 'left'; c.textBaseline = 'top';
+  c.shadowColor = 'rgba(0,4,14,.85)'; c.shadowBlur = 10 * s;
+  c.font = `600 ${(cmp ? 12.6 : 19.5) * s}px ${F_UI}`; c.fillStyle = 'rgba(242,248,255,.95)';
+  c.fillText(cmp ? 'SELF-HEALING CORAL' : 'S E L F - H E A L I N G   C O R A L', pX, pY);
+  c.font = `600 ${(cmp ? 9.0 : 10.8) * s}px ${F_MO}`; c.fillStyle = sp.accent;
+  c.fillText(`0${spIdx + 1} ${sp.name}  ·  ${cmp ? sp.sub.split(' ').slice(0, 2).join(' ') : sp.sub}`, pX, pY + (cmp ? 18 : 26) * s);
+
+  const hf = DEMO ? clamp(1 - (el - 10.5) / 2.5, 0.25, 0.82) : clamp(1 - (hintT - 8.5) / 2.5, 0, 0.82);
+  if (hf > 0.02) {
+    c.globalAlpha = a * hf; c.font = `400 ${(cmp ? 9.4 : 11.2) * s}px ${F_UI}`; c.fillStyle = 'rgba(186,210,232,.78)';
+    c.fillText(cmp ? 'Drag to slice coral · 2-finger orbit/zoom · Tap 1-CELL' : 'Left-drag to slice with laser · Right-drag orbit · S seed · Space pulse · N 1-cell · 1–4 species · M mute', pX, pY + (cmp ? 33 : 44) * s);
+  }
+  c.restore();
+
+  // Top-Right CELL INTEGRITY Pill
+  c.save(); c.globalAlpha = a;
+  const pct = clamp(round(dispInt * 100), 0, 99), sl = bMode === 1, hl = !sl && (pct < 96 || mitAct > 0.14);
+  const stTxt = sl ? 'EXCISING' : (hl ? 'REGENERATING' : 'INTACT'), stCol = sl ? '#ff5274' : (hl ? '#ffd15c' : '#44f2c8');
+  const pw = (cmp ? 130 : 188) * s, ph = (cmp ? 42 : 48) * s, px = W - pX - pw, py = (cmp ? 14 : 20) * s;
+  rRect(c, px, py, pw, ph, 12 * s); c.fillStyle = 'rgba(6,12,24,.80)'; c.fill();
+  c.lineWidth = s; c.strokeStyle = sl ? 'rgba(255,82,116,.68)' : (hl ? 'rgba(255,209,92,.60)' : 'rgba(92,215,220,.38)'); c.stroke();
+  c.textBaseline = 'top'; c.textAlign = 'left'; c.font = `700 ${(cmp ? 12.8 : 16.5) * s}px ${F_MO}`; c.fillStyle = 'rgba(246,252,255,.96)';
+  c.fillText(`${pct}%`, px + (cmp ? 10 : 14) * s, py + (cmp ? 7 : 8) * s);
+  c.textAlign = 'right'; c.font = `700 ${(cmp ? 8.0 : 9.6) * s}px ${F_MO}`; c.fillStyle = stCol;
+  c.fillText(stTxt, px + pw - (cmp ? 10 : 14) * s, py + (cmp ? 10 : 12) * s);
+  const bx = px + (cmp ? 10 : 14) * s, by = py + ph - (cmp ? 11 : 12) * s, bw = pw - (cmp ? 20 : 28) * s, bh = (cmp ? 4.5 : 5) * s;
+  rRect(c, bx, by, bw, bh, bh * 0.5); c.fillStyle = 'rgba(130,165,205,.22)'; c.fill();
+  rRect(c, bx, by, max(bh, bw * clamp(dispInt, 0.02, 1)), bh, bh * 0.5);
+  c.fillStyle = stCol; c.shadowColor = stCol; c.shadowBlur = 8 * s; c.fill();
+  c.restore();
+
+  // Bottom Clickable Pills
+  const row = (items, yP, cH, fP, pP, gP) => {
+    c.save(); c.globalAlpha = a; c.font = `600 ${fP * s}px ${F_MO}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    const ws = items.map(it => c.measureText(it.l).width + pP * 2 * s);
+    let cx = (W - (ws.reduce((u, v) => u + v, 0) + gP * s * (items.length - 1))) * 0.5, hp = cH * s;
+    items.forEach((it, i) => {
+      const cw = ws[i]; rRect(c, cx, yP, cw, hp, hp * 0.5);
+      c.fillStyle = it.a ? (it.d ? 'rgba(255,62,108,.34)' : 'rgba(54,212,224,.28)') : 'rgba(7,13,25,.80)';
+      c.strokeStyle = it.a ? (it.d ? 'rgba(255,118,148,.88)' : 'rgba(110,244,255,.85)') : 'rgba(130,168,208,.30)';
+      c.fill(); c.lineWidth = s; c.stroke();
+      c.fillStyle = it.a ? 'rgba(248,254,255,.98)' : 'rgba(198,218,238,.86)';
+      c.fillText(it.l, cx + cw * 0.5, yP + hp * 0.52);
+      hBtns.push({ id: it.id, x: cx / s, y: yP / s, w: cw / s, h: hp / s });
+      cx += cw + gP * s;
+    });
+    c.restore();
+  };
+  const spP = SPECIES.map((o, i) => ({ id: 'sp' + i, l: `${i + 1} ${o.name}`, a: i === spIdx }));
+  if (cmp) {
+    row(spP, H - 72 * s, 26, 9.2, 8.5, 5);
+    row([{ id: 'tT', l: tool.toUpperCase(), a: true, d: tool === 'slice' }, { id: 'one', l: '1-CELL' }, { id: 'pls', l: 'PULSE' }, { id: 'mut', l: muted ? 'MUTED' : 'AUDIO', a: !muted && audOn }], H - 38 * s, 27, 9.6, 11, 6);
+  } else {
+    row([...spP, { id: 'tSl', l: 'SLICE', a: tool === 'slice', d: true }, { id: 'tSd', l: 'SEED', a: tool === 'seed' }, { id: 'tOr', l: 'ORBIT', a: tool === 'orbit' }, { id: 'one', l: '1-CELL' }, { id: 'pls', l: 'PULSE' }, { id: 'mut', l: muted ? 'MUTED' : 'AUDIO', a: !muted && audOn }, { id: 'rst', l: 'RESET' }], H - 46 * s, 28, 10.2, 11, 7);
+  }
+  hudMesh.material.map.needsUpdate = true;
+}
+
+// ---------- Controls & Surgical Laser Positioning ----------
+function action(id) {
+  autoDemo = false; initAudio(); if (actx && actx.state === 'suspended') actx.resume();
+  if (id.startsWith('sp')) { initFull(+id.slice(2), 86); pulseE = 0.24; pulseR = 0.08; playPulseSfx(false); }
+  else if (id === 'tSl') tool = 'slice';
+  else if (id === 'tSd') tool = 'seed';
+  else if (id === 'tOr') tool = 'orbit';
+  else if (id === 'tT') tool = tool === 'slice' ? 'seed' : (tool === 'seed' ? 'orbit' : 'slice');
+  else if (id === 'one') startOneCell(spIdx);
+  else if (id === 'pls') { pulseE = 1; pulseR = 0.04; playPulseSfx(true); }
+  else if (id === 'mut') { muted = !muted; if (mGain && actx) mGain.gain.setTargetAtTime(muted ? 0 : 0.36, actx.currentTime, 0.05); }
+  else if (id === 'rst') { tAz = 0.42; tEl = 0.28; tDist = 4.15; tool = 'slice'; initFull(spIdx, 86); playPulseSfx(false); }
+}
+
+function setBeam(wHit, rad) {
+  lHit.copy(wHit);
+  lA.copy(camPos).addScaledVector(camRight, 1.38).addScaledVector(camUp, 0.94).addScaledVector(camFwd, 0.55);
+  lB.copy(lHit).addScaledVector(lHit.clone().sub(lA).normalize(), 0.92);
+  bLocA.copy(lHit).addScaledVector(camFwd, -0.58).sub(ORG_C).divideScalar(ORG_S);
+  bLocB.copy(lHit).addScaledVector(camFwd,  0.58).sub(ORG_C).divideScalar(ORG_S);
+  bRad = rad;
+}
+
+function ptrBrush(cx, cy, m) {
+  const px = (cx - 0.5 * innerWidth) / innerHeight, py = (0.5 * innerHeight - cy) / innerHeight;
+  const rd = camFwd.clone().addScaledVector(camRight, px * viewU.uTanHalfFov.value * 2).addScaledVector(camUp, py * viewU.uTanHalfFov.value * 2).normalize();
+  const h = new V3(); raycastMirror(camPos, rd, h);
+  if (m === 1) setBeam(h, 0.30);
+  else if (m === 2) { lHit.copy(h); bLocA.copy(h).sub(ORG_C).divideScalar(ORG_S); bLocB.copy(bLocA); bRad = 0.23; }
+}
+
+const ptrs = new Map(); let dragRole = null, pinchD = 0;
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio(); if (actx && actx.state === 'suspended') actx.resume();
+  const r = renderer.domElement.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  for (const b of hBtns) if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) { action(b.id); return; }
+  autoDemo = false; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { renderer.domElement.setPointerCapture(e.pointerId); } catch (_) {}
+  if (ptrs.size === 2) { dragRole = 'orbit'; bMode = 0; const p = [...ptrs.values()]; pinchD = hypot(p[0].x - p[1].x, p[0].y - p[1].y); return; }
+  if (e.button === 2 || e.button === 1 || e.shiftKey || tool === 'orbit') { dragRole = 'orbit'; bMode = 0; }
+  else if (tool === 'seed') { dragRole = 'seed'; bMode = 2; ptrBrush(e.clientX, e.clientY, 2); tone(340, 780, 0.18, 0.11); }
+  else { dragRole = 'slice'; bMode = 1; ptrBrush(e.clientX, e.clientY, 1); }
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const pv = ptrs.get(e.pointerId), dx = e.clientX - pv.x, dy = e.clientY - pv.y;
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) {
+    const p = [...ptrs.values()], d = hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+    if (pinchD > 0) tDist = clamp(tDist * (pinchD / max(d, 1)), 2.55, 6.2);
+    pinchD = d; tAz -= dx * 0.0045; tEl = clamp(tEl + dy * 0.004, -0.18, 1.18); return;
+  }
+  if (dragRole === 'orbit') { tAz -= dx * 0.0068; tEl = clamp(tEl + dy * 0.0056, -0.18, 1.18); }
+  else if (dragRole === 'slice') { bMode = 1; ptrBrush(e.clientX, e.clientY, 1); }
+  else if (dragRole === 'seed') { bMode = 2; ptrBrush(e.clientX, e.clientY, 2); }
+});
+const endP = e => { ptrs.delete(e.pointerId); if (!ptrs.size) { dragRole = null; bMode = 0; } };
+renderer.domElement.addEventListener('pointerup', endP);
+renderer.domElement.addEventListener('pointercancel', endP);
+renderer.domElement.addEventListener('wheel', e => { e.preventDefault(); autoDemo = false; tDist = clamp(tDist * (1 + e.deltaY * 0.001), 2.55, 6.2); }, { passive: false });
+
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k >= '1' && k <= '4') action('sp' + (+k - 1));
+  else if (k === 'x') action('tSl');
+  else if (k === 's') action(tool === 'seed' ? 'tSl' : 'tSd');
+  else if (k === 'o') action('tOr');
+  else if (k === 'n') action('one');
+  else if (k === ' ') { e.preventDefault(); action('pls'); }
+  else if (k === 'm') action('mut');
+  else if (k === 'r') action('rst');
+});
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setPixelRatio(PR); renderer.setSize(w, h); composer.setPixelRatio(PR); composer.setSize(w, h);
+  bloomPass.resolution.set(w, h); viewU.uRes.value.set(w * PR, h * PR);
+  viewU.uTanHalfFov.value = Math.tan(((w < h ? 52 : 39) * PI) / 360);
+  resizeHud();
+}
+addEventListener('resize', onResize);
+
+// ---------- ?demo Attract Mode Choreography (0..5.2s CORAL, 5.2..8.6s MEDUSA, 8.6..12.0s GYROID, 12.0..15.4s SYMBIOTE) ----------
+let demoAct = 0; const dHit = new V3();
+function updateDemo(t) {
+  if (!autoDemo) return;
+  const lt = t % 15.4;
+  tAz = 0.38 + t * 0.26; tEl = 0.24 + sin(t * 0.55) * 0.11; tDist = lerp(4.12, 3.82, 0.5 + 0.5 * sin(t * 0.45));
+  bMode = 0;
+  if (lt < 5.2) {
+    if (demoAct !== 1) { demoAct = 1; initFull(0, 86); }
+    if (lt >= 1.15 && lt <= 2.55) {
+      const u = (lt - 1.15) / 1.40; bMode = 1;
+      dHit.copy(ORG_C).addScaledVector(camRight, lerp(0.18, 0.62, sin(u * PI * 0.85))).addScaledVector(camUp, lerp(0.66, -0.34, u)).addScaledVector(camFwd, -0.08);
+      setBeam(dHit, 0.40);
+    }
+  } else if (lt < 8.6) {
+    if (demoAct !== 2) { demoAct = 2; initFull(1, 86); }
+    if (lt >= 5.85 && lt <= 6.85) {
+      const u = (lt - 5.85) / 1.00; bMode = 1;
+      dHit.copy(ORG_C).addScaledVector(camRight, lerp(-0.54, 0.32, u)).addScaledVector(camUp, lerp(0.42, 0.54, sin(u * PI))).addScaledVector(camFwd, -0.10);
+      setBeam(dHit, 0.35);
+    }
+  } else if (lt < 12.0) {
+    if (demoAct !== 3) { demoAct = 3; initFull(2, 86); }
+    if (lt >= 9.25 && lt <= 10.25) {
+      const u = (lt - 9.25) / 1.00; bMode = 1;
+      dHit.copy(ORG_C).addScaledVector(camRight, lerp(0.52, -0.18, u)).addScaledVector(camUp, lerp(0.38, -0.26, u)).addScaledVector(camFwd, -0.10);
+      setBeam(dHit, 0.35);
+    }
+  } else {
+    if (demoAct !== 4) { demoAct = 4; initFull(3, 86); }
+    if (lt >= 12.65 && lt <= 13.65) {
+      const u = (lt - 12.65) / 1.00; bMode = 1;
+      dHit.copy(ORG_C).addScaledVector(camRight, lerp(-0.48, 0.44, u)).addScaledVector(camUp, lerp(0.28, -0.24, u)).addScaledVector(camFwd, -0.10);
+      setBeam(dHit, 0.34);
+    }
+  }
+}
+
+// ---------- Warm-Start & Main Loop (Fixed 45 Hz NCA + 60 FPS Raymarch) ----------
+const camPos = new V3(), camFwd = new V3(), camRight = new V3(), camUp = new V3();
+onResize();
+initFull(0, 86);
+
+let lastT = performance.now(), startT = lastT, simAcc = 0, fCnt = 0, fAcc = 0, ready = false;
+const SIM_DT = 1 / 45;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastT) / 1000, 0.001, 0.05); lastT = now;
+  const el = (now - startT) / 1000; hintT += dt;
+
+  fCnt++; fAcc += dt;
+  if (fAcc >= 0.85) {
+    const fps = fCnt / fAcc;
+    if (el > 3) {
+      if (fps < 46 && PR > 0.72) { PR = max(0.72, +(PR * 0.82).toFixed(2)); onResize(); }
+      else if (fps > 57 && PR < PRMAX && prUps < 2) { PR = min(PRMAX, +(PR * 1.14).toFixed(2)); prUps++; onResize(); }
+    }
+    fCnt = 0; fAcc = 0;
+  }
+
+  camAz = lerp(camAz, tAz, clamp(dt * 6, 0, 1));
+  camEl = lerp(camEl, tEl, clamp(dt * 6, 0, 1));
+  camDist = lerp(camDist, tDist, clamp(dt * 6, 0, 1));
+  shake = lerp(shake, bMode === 1 ? 0.014 : 0, clamp(dt * 12, 0, 1));
+
+  const d = camDist * (innerWidth < innerHeight ? 1.34 : 1);
+  camPos.set(cos(camEl) * sin(camAz) * d + sin(el * 43) * shake, ORG_C.y + sin(camEl) * d + cos(el * 37) * shake, cos(camEl) * cos(camAz) * d);
+  camFwd.subVectors(ORG_C, camPos).normalize();
+  camRight.crossVectors(camFwd, new V3(0, 1, 0)).normalize();
+  camUp.crossVectors(camRight, camFwd).normalize();
+
+  updateDemo(el);
+  if (pulseE > 0.002) { pulseE = max(0, pulseE - dt * 0.58); pulseR += dt * 1.25; }
+
+  simAcc = min(simAcc + dt, SIM_DT * 3);
+  simMat.uniforms.uTime.value = el;
+  while (simAcc >= SIM_DT) {
+    simAcc -= SIM_DT;
+    runSim(bMode, bLocA.x, bLocA.y, bLocA.z, bLocB.x, bLocB.y, bLocB.z, bRad, false);
+    stepMirror(bMode, bLocA.x, bLocA.y, bLocA.z, bLocB.x, bLocB.y, bLocB.z, bRad, pulseE);
+  }
+
+  if (integrity < 0.025 && bMode === 0) { if ((emptyT += dt) > 0.65) { emptyT = 0; startOneCell(spIdx); } } else emptyT = 0;
+  dispInt = lerp(dispInt, integrity, clamp(dt * 8.5, 0, 1));
+  if (dispInt < 0.86) wasWounded = true;
+  if (wasWounded && dispInt >= 0.965 && bMode === 0) { wasWounded = false; playPulseSfx(true); }
+
+  if (actx && actx.state === 'running' && !muted) {
+    const tA = actx.currentTime;
+    if (sizGain) { sizGain.gain.setTargetAtTime(bMode === 1 ? 0.14 : 0.0001, tA, 0.03); sizFilt.frequency.setTargetAtTime(2100 + sin(el * 29) * 550, tA, 0.02); }
+    if (mitAct > 0.08 && tA >= nextChime) { playChime(mitAct); nextChime = tA + lerp(0.42, 0.13, clamp(mitAct, 0, 1)); }
+  }
+
+  viewU.uTime.value = el; viewU.uPulse.value = pulseE; viewU.uPulseR.value = pulseR; viewU.uIntegrity.value = dispInt;
+  viewU.uSpecies.value = spIdx; viewU.uLaserMode.value = bMode;
+  viewU.uCamPos.value.copy(camPos); viewU.uCamFwd.value.copy(camFwd); viewU.uCamRight.value.copy(camRight); viewU.uCamUp.value.copy(camUp);
+  viewU.uLaserA.value.copy(lA); viewU.uLaserB.value.copy(lB); viewU.uLaserHit.value.copy(lHit);
+
+  gradePass.uniforms.uTime.value = el;
+  gradePass.uniforms.uFade.value = clamp(el / (DEMO ? 0.35 : 0.75), 0, 1);
+
+  renderer.clear();
+  composer.render();
+  drawHud(el);
+  renderer.clearDepth();
+  renderer.render(hudScene, orthoCam);
+
+  if (!ready) { ready = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

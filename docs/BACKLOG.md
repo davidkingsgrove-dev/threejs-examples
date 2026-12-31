@@ -100,7 +100,7 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 85 | ferrofluid-lab | Ferrofluid Studio | 14 KB raymarched SDF magnetic liquid metal: conformal 3D Rosensweig spikes, necking orbiting droplets, thin-film bismuth, dual-pole & mic FFT | S–M | shipped (2026-12-30) |
 | 86 | neural-creatures | Genesis Pool | Live 3D neuroevolution: 32 articulated bioluminescent Fresnel swimmers with real 9→8→3 recurrent neural brains, 3D sightlines & live Neural Cortex HUD | M | shipped (2026-12-30) |
 | 87 | transformer-mind | Glass Mind | Live 3D Transformer inference visualizer (Bycroft-inspired): type prompts to watch tokens, Q·K·V attention arcs, layers & temperature probability spires | M | wip (2026-12-30) |
-| 88 | kinetic-orchestra | Kinetic Polyphony | Procedural 3D marble-and-pendulum Euclidean rhythm music machine with physical bounces, WebAudio chimes & live chord evolution | S–M | queued (2026-12-30, main chat) |
+| 88 | kinetic-orchestra | Kinetic Polyphony | Procedural 3D marble-and-pendulum Euclidean rhythm music machine with physical bounces, WebAudio chimes & live chord evolution | S–M | shipped (2026-12-30) |
 
 ### 2026-12-30 Atelier Beauté Series (Luxury Beauty + Low-Memory Three.js)
 | 89 | parfum-atelier | Maison Lumière | Bespoke crystal parfum atelier: 3 procedural crystal flacons, sloshing Beer-Lambert elixir, 2D chromatic caustics, press-to-spray gossamer mist & petals, accord composer & `?monogram=` gold crest engraving | M | shipped (2026-12-30) |
@@ -126,3 +126,6 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 107 | diffusion-sculpt | Latent Dreamer | 131k GPU flow-matching 3D diffusion sculpture: scrub Step 50→0 denoising across 5 manifolds (Torii, Crane, Nautilus, Astrolabe, Helix), live local Gaussian noise brush & CFG guidance | M | shipped (2026-12-30) |
 | 108 | poincare-vault | Hyperbolic Escher | Pure-GLSL unified constant-curvature raymarcher ($\kappa \in [-1,+1]$): Coxeter `{4,3,5}` hyperbolic cathedral, `S³` closed universe, hovering Poincaré Crystal Orb (`P`), geodesic light waves & 3 palettes | M | shipped (2026-12-30) |
 | 109 | fractal-reliquary | Fractal Reliquary | 15.9 KB pure-GLSL 3D fractal gallery: Gilded Mandelbulb, 4D Quaternion Julia, Mandelbox Reliquary & Apollonian Crystal with analytical laser cross-section slice & 3 mineral palettes | S–M | shipped (2026-12-30) |
+| 110 | glass-mind | Glass Mind: 3D Transformer | Live 3-layer 4-head causal Transformer in smoked obsidian & gold: traceable multi-head Bézier attention arcs, custom prompt input & live Temperature probability spires | M | shipped (2026-12-30) |
+| 111 | coral-nca | Self-Healing Coral 3D | 18.3 KB 32³ volumetric GPU Neural Cellular Automata (256×128 atlas): surgical laser ablation, live microscopic stem-cell bead regeneration across Coral, Medusa, Gyroid & Symbiote | M | shipped (2026-12-30) |
+| 112 | terracotta-tide | Terracotta Tide: Amalfi | Cozy sunlit Mediterranean coastal builder: 9×9 constraint-solved cottages, auto-carved Roman lantern archways over paths, rotating lighthouse beams, sailboats & 4 moods | M | shipped (2026-12-30) |
