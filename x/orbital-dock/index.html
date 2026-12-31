@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Docking Protocol — 6-DOF Orbital Rendezvous</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;overflow:hidden;background:#010308;touch-action:none;user-select:none;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+let curDpr = Math.min(devicePixelRatio || 1, matchMedia('(pointer:coarse)').matches ? 1.5 : 2);
+renderer.setPixelRatio(curDpr); renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x010308);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.2, 1200);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.44; pmrem.dispose();
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.30, 0.04, 1.04);
+if (bloomPass.bloomFactors) bloomPass.bloomFactors = [1.0, 0.55, 0.22, 0.08, 0.03];
+composer.addPass(bloomPass);
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uDockFlash: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uDockFlash; varying vec2 vUv;
+    void main(){
+      vec2 p = vUv - 0.5; float r2 = dot(p, p);
+      vec3 col = max(texture2D(tDiffuse, vUv).rgb, 0.0);
+      col += vec3(0.10, 0.45, 0.32) * uDockFlash * smoothstep(0.05, 0.65, r2);
+      col *= (1.0 - smoothstep(0.22, 0.80, r2) * 0.40);
+      float lum = dot(col, vec3(0.299, 0.587, 0.114));
+      float g = fract(sin(dot(vUv * vec2(1280.,720.) + fract(uTime)*97., vec2(12.9898,78.233)))*43758.5453) - 0.5;
+      col += g * (0.003 + 0.010 * sqrt(clamp(lum, 0.0, 1.0)));
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// --- Post-Bloom Canvas HUD ---
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+let hudTex = null;
+const hudMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+function resizeHud() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  hudCanvas.width = Math.max(1, Math.floor(innerWidth * d)); hudCanvas.height = Math.max(1, Math.floor(innerHeight * d));
+  hudCtx.setTransform(d, 0, 0, d, 0, 0);
+  if (hudTex) hudTex.dispose();
+  hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+  hudMat.map = hudTex; hudMat.needsUpdate = true;
+}
+resizeHud();
+
+// --- Hard-Sci-Fi Orbital Sunlight + Blue Earthshine Bounce ---
+const SUN_DIR = new THREE.Vector3(0.82, 0.36, 0.44).normalize();
+const sunLight = new THREE.DirectionalLight(0xfff5e8, 2.05);
+sunLight.position.copy(SUN_DIR).multiplyScalar(220); scene.add(sunLight);
+const earthBounce = new THREE.DirectionalLight(0x4698ff, 1.15);
+earthBounce.position.set(-45, -75, 55); scene.add(earthBounce);
+scene.add(new THREE.HemisphereLight(0x20324c, 0x1e4478, 0.42));
+
+// Deep-Space Starfield
+{
+  const N = 2200, pos = new Float32Array(N*3), sz = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const th = Math.random() * 6.283, ph = Math.acos(2 * Math.random() - 1), R = 420 + Math.random() * 200;
+    pos[i*3] = Math.sin(ph)*Math.cos(th)*R; pos[i*3+1] = Math.cos(ph)*R; pos[i*3+2] = Math.sin(ph)*Math.sin(th)*R;
+    sz[i] = 1.0 + Math.pow(Math.random(), 5) * 2.6;
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aSize', new THREE.BufferAttribute(sz, 1));
+  scene.add(new THREE.Points(g, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uPr: { value: curDpr } },
+    vertexShader: `attribute float aSize; uniform float uPr; void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; gl_PointSize=aSize*uPr*(320.0/max(-mv.z,100.0)); }`,
+    fragmentShader: `void main(){ vec2 p=gl_PointCoord-0.5; float r2=dot(p,p)*4.0; if(r2>1.0)discard; float a=exp(-r2*3.4); gl_FragColor=vec4(vec3(0.86,0.92,1.0)*a, a); }`
+  })));
+}
+
+// --- 1. Curved Blue-Marble Earth Limb Below in Low Earth Orbit ---
+const earthGroup = new THREE.Group();
+earthGroup.position.set(-140, -235, -185);
+scene.add(earthGroup);
+const EARTH_R = 230;
+const earthMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: SUN_DIR }, uTime: { value: 0 } },
+  vertexShader: `varying vec3 vObj, vN, vW; void main(){ vObj=normalize(position); vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `uniform vec3 uSun; uniform float uTime; varying vec3 vObj, vN, vW;
+    float h(vec3 p){ p=fract(p*0.3183+0.1); p*=17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+    float n(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.-2.*f);
+      return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),
+                 mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1,1,1)),f.x),f.y),f.z); }
+    float fbm(vec3 p){ float v=0., a=0.5; for(int i=0;i<5;i++){ v+=a*n(p); p=p*2.03+vec3(1.7,4.2,2.9); a*=0.5; } return v; }
+    void main(){
+      vec3 N=normalize(vN), V=normalize(cameraPosition-vW), L=normalize(uSun);
+      float ndl = dot(N, L), ndv = max(dot(N, V), 0.0);
+      vec3 sp = vObj; float rot = uTime * 0.004; sp.xz = mat2(cos(rot),-sin(rot),sin(rot),cos(rot))*sp.xz;
+      float cont = fbm(sp * 3.8 + vec3(2.1, 0.8, 1.4));
+      float land = smoothstep(0.50, 0.56, cont);
+      vec3 ocean = vec3(0.012, 0.068, 0.175), ground = mix(vec3(0.055, 0.12, 0.065), vec3(0.24, 0.19, 0.12), smoothstep(0.54, 0.78, cont));
+      float clouds = smoothstep(0.47, 0.76, fbm(sp * 5.6 + vec3(uTime*0.008,0,0) + fbm(sp*3.0)*0.9));
+      float day = smoothstep(-0.08, 0.36, ndl);
+      float twi = exp(-pow((ndl + 0.02) * 7.0, 2.0));
+      vec3 col = mix(mix(ocean, ground, land), vec3(0.62, 0.68, 0.76), clouds * 0.72) * (day * vec3(0.95, 0.93, 0.90) + twi * vec3(0.32, 0.12, 0.04));
+      float fres = pow(1.0 - ndv, 3.8);
+      col += mix(vec3(0.10, 0.42, 0.95), vec3(0.32, 0.78, 1.15), day) * fres * (0.22 + 0.92 * smoothstep(-0.22, 0.35, ndl));
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+earthGroup.add(new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, 64, 48), earthMat));
+const earthHalo = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.042, 48, 36), new THREE.ShaderMaterial({
+  side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uSun: { value: SUN_DIR } },
+  vertexShader: `varying vec3 vN, vW; void main(){ vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `uniform vec3 uSun; varying vec3 vN, vW; void main(){
+    vec3 N=normalize(vN), V=normalize(cameraPosition-vW);
+    float rim = pow(clamp(dot(-N, V), 0.0, 1.0), 4.8);
+    float sun = smoothstep(-0.3, 0.5, dot(N, normalize(uSun)));
+    gl_FragColor = vec4(vec3(0.24, 0.68, 1.18) * rim * (0.18 + 0.85 * sun), clamp(rim * 0.88, 0.0, 0.88));
+  }`
+}));
+earthGroup.add(earthHalo);
+
+// --- 2. Spinning Centrifuge Orbital Station (Endurance / ISS Hard-Sci-Fi Architecture) ---
+const station = new THREE.Group();
+scene.add(station);
+
+const matWhite = new THREE.MeshStandardMaterial({ color: 0x8e99a8, metalness: 0.26, roughness: 0.52 });
+const matDark  = new THREE.MeshStandardMaterial({ color: 0x222c3a, metalness: 0.78, roughness: 0.36 });
+const matMetal = new THREE.MeshStandardMaterial({ color: 0x6c7d94, metalness: 0.84, roughness: 0.28 });
+const matGold  = new THREE.MeshStandardMaterial({ color: 0xd0962c, metalness: 0.86, roughness: 0.24 });
+const matSolar = new THREE.MeshStandardMaterial({ color: 0x0b264e, emissive: 0x061630, emissiveIntensity: 0.35, metalness: 0.85, roughness: 0.18 });
+const matCollarGlow = new THREE.MeshStandardMaterial({ color: 0xffaa28, emissive: 0xff8814, emissiveIntensity: 1.6, roughness: 0.2 });
+
+{
+  // Central docking hub + beveled International Docking Adapter (facing +Z!)
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.5, 4.2, 12), matWhite);
+  hub.rotation.x = Math.PI * 0.5; hub.position.z = -1.6; station.add(hub);
+  const adapter = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.95, 1.6, 16), matDark);
+  adapter.rotation.x = Math.PI * 0.5; adapter.position.z = 1.2; station.add(adapter);
+  const collarRing = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.10, 10, 32), matCollarGlow);
+  collarRing.position.z = 2.02; station.add(collarRing);
+  // Illuminated recessed airlock hatch details (so close-up COAS Dock-Cam looks crisp!)
+  const innerRing1 = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.045, 8, 28), matMetal);
+  innerRing1.position.z = 2.01; station.add(innerRing1);
+  const innerRing2 = new THREE.Mesh(new THREE.TorusGeometry(0.58, 0.035, 8, 24), new THREE.MeshBasicMaterial({ color: 0x42e8ff }));
+  innerRing2.position.z = 2.02; station.add(innerRing2);
+  const hatchCrossH = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.045, 0.04), new THREE.MeshBasicMaterial({ color: 0x38ff98 }));
+  hatchCrossH.position.z = 2.03; station.add(hatchCrossH);
+  const hatchCrossV = new THREE.Mesh(new THREE.BoxGeometry(0.045, 1.9, 0.04), new THREE.MeshBasicMaterial({ color: 0x38ff98 }));
+  hatchCrossV.position.z = 2.03; station.add(hatchCrossV);
+  // Crisp Top-Dead-Center (12 o'clock) orientation guide fin on the rotating collar (crucial for matching roll!)
+  const topMarker = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.95, 0.32), new THREE.MeshBasicMaterial({ color: 0x38ff98 }));
+  topMarker.position.set(0, 1.95, 2.02); station.add(topMarker);
+  // 4 Docking Petals
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI * 0.5 + Math.PI * 0.25;
+    const pet = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.72, 0.45), matMetal);
+    pet.position.set(Math.cos(a) * 1.32, Math.sin(a) * 1.32, 2.1); pet.rotation.z = a; station.add(pet);
+  }
+  // Aft reactor spine & giant twin gold-trimmed solar array wings
+  const spine = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.35, 12.0, 10), matDark);
+  spine.rotation.x = Math.PI * 0.5; spine.position.z = -9.2; station.add(spine);
+  for (const s of [-1, 1]) {
+    const truss = new THREE.Mesh(new THREE.BoxGeometry(22, 0.42, 0.55), matMetal);
+    truss.position.set(s * 12, 0, -11.5); station.add(truss);
+    for (let p = 0; p < 2; p++) {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(8.8, 3.8, 0.08), matSolar);
+      panel.position.set(s * (7.2 + p * 9.8), 2.3, -11.5); station.add(panel);
+      const panelB = panel.clone(); panelB.position.y = -2.3; station.add(panelB);
+    }
+  }
+  // Outer Centrifuge Ring (12 Endurance-style modular habitat pods + 4 radial transfer spokes!)
+  const ringR = 11.2;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const mod = new THREE.Mesh(new THREE.BoxGeometry(2.6, 4.4, 2.8), i % 2 ? matWhite : matDark);
+    mod.position.set(Math.cos(a) * ringR, Math.sin(a) * ringR, -1.8);
+    mod.rotation.z = a;
+    station.add(mod);
+    // Warm lit cabin porthole strip facing +Z
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.6, 0.12), new THREE.MeshBasicMaterial({ color: i % 3 === 0 ? 0x48dcff : 0xffbe55 }));
+    win.position.set(Math.cos(a) * ringR, Math.sin(a) * ringR, -0.36); win.rotation.z = a; station.add(win);
+  }
+  const ringTube = new THREE.Mesh(new THREE.TorusGeometry(ringR, 0.62, 10, 48), matMetal);
+  ringTube.position.z = -1.8; station.add(ringTube);
+  const goldTrim = new THREE.Mesh(new THREE.TorusGeometry(ringR - 1.5, 0.14, 8, 48), matGold);
+  goldTrim.position.z = -1.8; station.add(goldTrim);
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI * 0.5;
+    const spk = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, ringR - 2.0, 8), matWhite);
+    spk.position.set(Math.cos(a) * (ringR * 0.5), Math.sin(a) * (ringR * 0.5), -1.8);
+    spk.rotation.z = a + Math.PI * 0.5;
+    station.add(spk);
+  }
+}
+
+// Translucent 3D Holographic Docking Corridor projecting out along +Z from the airlock!
+const corridorGroup = new THREE.Group(); station.add(corridorGroup);
+const corrMat = new THREE.MeshBasicMaterial({ color: 0x38e8ff, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending, depthWrite: false });
+for (let i = 0; i < 6; i++) {
+  const z = 4.2 + i * 3.8;
+  const r = 1.62 + i * 0.36;
+  const rg = new THREE.Mesh(new THREE.TorusGeometry(r, 0.022, 6, 40), corrMat);
+  rg.position.z = z; corridorGroup.add(rg);
+  // 12 o'clock alignment tick on every holographic gate!
+  const tk = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.06), new THREE.MeshBasicMaterial({ color: 0x38ff98, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending }));
+  tk.position.set(0, r + 0.22, z); corridorGroup.add(tk);
+}
+
+// --- 3. Sculpted Player Spacecraft (Crew Dragon / Ranger Orbital Shuttle + Live Cold-Gas RCS Plumes) ---
+const craft = new THREE.Group();
+scene.add(craft);
+{
+  // Tapered capsule body (nose pointing -Z toward station airlock!)
+  const nose = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.55, 2.2, 16), matWhite);
+  nose.rotation.x = Math.PI * 0.5; nose.position.z = -0.3; craft.add(nose);
+  const dockTip = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.10, 8, 24), matMetal);
+  dockTip.position.z = -1.42; craft.add(dockTip);
+  const goldCollar = new THREE.Mesh(new THREE.TorusGeometry(1.56, 0.09, 8, 24), matGold);
+  goldCollar.position.z = 0.82; craft.add(goldCollar);
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.62, 2.0, 16), matDark);
+  trunk.rotation.x = Math.PI * 0.5; trunk.position.z = 1.8; craft.add(trunk);
+  // Aft engine shroud, gold MLI thermal rim & twin sculpted orbital thruster bells!
+  const aftRim = new THREE.Mesh(new THREE.TorusGeometry(1.54, 0.11, 8, 24), matMetal);
+  aftRim.position.z = 2.82; craft.add(aftRim);
+  const thrGlowMat = new THREE.MeshBasicMaterial({ color: 0x3ce0ff });
+  for (const s of [-1, 1]) {
+    const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.44, 0.65, 12), matMetal);
+    bell.rotation.x = Math.PI * 0.5; bell.position.set(s * 0.58, -0.1, 3.02); craft.add(bell);
+    const core = new THREE.Mesh(new THREE.CircleGeometry(0.30, 12), thrGlowMat);
+    core.position.set(s * 0.58, -0.1, 3.36); craft.add(core);
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.12, 1.55), matWhite);
+    fin.position.set(s * 2.05, -0.12, 1.5); craft.add(fin);
+    const rcsPod = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.55), matGold);
+    rcsPod.position.set(s * 1.62, 0.52, 2.2); craft.add(rcsPod);
+  }
+  const topMark = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.42, 1.45), new THREE.MeshBasicMaterial({ color: 0x38ff98 }));
+  topMark.position.set(0, 1.56, -0.1); craft.add(topMark);
+}
+// Live Cold-Gas RCS Thruster Puffs (instanced expanding mist particles!)
+const MAX_RCS = 180;
+const rcsPos = new Float32Array(MAX_RCS * 3), rcsVel = new Float32Array(MAX_RCS * 3), rcsLife = new Float32Array(MAX_RCS), rcsSz = new Float32Array(MAX_RCS);
+const rcsGeo = new THREE.BufferGeometry();
+rcsGeo.setAttribute('position', new THREE.BufferAttribute(rcsPos, 3));
+rcsGeo.setAttribute('aSize', new THREE.BufferAttribute(rcsSz, 1));
+const rcsMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uPr: { value: curDpr } },
+  vertexShader: `attribute float aSize; uniform float uPr; void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; gl_PointSize=min(aSize*uPr*(160.0/max(-mv.z,3.0)), 28.0*uPr); }`,
+  fragmentShader: `void main(){ vec2 p=gl_PointCoord-0.5; float r2=dot(p,p)*4.0; if(r2>1.0)discard; float a=exp(-r2*2.6)*0.55; gl_FragColor=vec4(vec3(0.65,0.92,1.15)*a, a); }`
+});
+const rcsPts = new THREE.Points(rcsGeo, rcsMat); rcsPts.frustumCulled = false; scene.add(rcsPts);
+let rcsCur = 0;
+function emitRcs(localOff, localDir) {
+  const wp = localOff.clone().applyMatrix4(craft.matrixWorld);
+  const wd = localDir.clone().transformDirection(craft.matrixWorld);
+  for (let k = 0; k < 2; k++) {
+    const i = rcsCur; rcsCur = (rcsCur + 1) % MAX_RCS;
+    rcsPos[i*3] = wp.x; rcsPos[i*3+1] = wp.y; rcsPos[i*3+2] = wp.z;
+    rcsVel[i*3] = wd.x * 7.5 + (Math.random() - 0.5) * 1.4;
+    rcsVel[i*3+1] = wd.y * 7.5 + (Math.random() - 0.5) * 1.4;
+    rcsVel[i*3+2] = wd.z * 7.5 + (Math.random() - 0.5) * 1.4;
+    rcsLife[i] = 0.42; rcsSz[i] = 1.6;
+  }
+}
+
+// --- WebAudio Synthesized RCS Gas Hiss + Orbital Hum + Lock-In Clunk ---
+let audioCtx = null, masterGain = null, rcsGain = null, muted = false;
+function initAudio() {
+  if (audioCtx || DEMO) return;
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  audioCtx = new AC();
+  masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.24; masterGain.connect(audioCtx.destination);
+  // Subtle cabin hum
+  const lp = audioCtx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 180;
+  const hg = audioCtx.createGain(); hg.gain.value = 0.14; lp.connect(hg); hg.connect(masterGain);
+  [55, 110].forEach(f => { const o = audioCtx.createOscillator(); o.type = 'sine'; o.frequency.value = f; o.connect(lp); o.start(); });
+  // Cold-gas RCS thruster hiss channel
+  const buf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
+  const d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const ns = audioCtx.createBufferSource(); ns.buffer = buf; ns.loop = true;
+  const bp = audioCtx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2600; bp.Q.value = 1.2;
+  rcsGain = audioCtx.createGain(); rcsGain.gain.value = 0.0001;
+  ns.connect(bp); bp.connect(rcsGain); rcsGain.connect(masterGain); ns.start();
+}
+function playDockChime() {
+  if (!audioCtx || muted) return;
+  const now = audioCtx.currentTime;
+  [392, 523.25, 659.25, 783.99].forEach((f, i) => {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.16, now + i * 0.08); g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + 0.4);
+    o.connect(g); g.connect(masterGain); o.start(now + i * 0.08); o.stop(now + i * 0.08 + 0.42);
+  });
+}
+
+// --- Simulation State & Controls ---
+const state = {
+  pos: new THREE.Vector3(4.2, -2.6, 26.5),
+  vel: new THREE.Vector3(0, 0, 0),
+  roll: 0.45, rollVel: 0,
+  stationRoll: 0, stationSpin: 0.24,
+  interstellar: false, sas: true, autoDock: DEMO,
+  camMode: 0, // 0=Chase, 1=COAS Dock Cam
+  fuel: 100, docked: false, dockFlash: 0,
+  elapsed: 0, hintAlpha: 1, bannerText: '', bannerAge: 99
+};
+function showBanner(t) { state.bannerText = t; state.bannerAge = 0; }
+function resetMission(spinHard = false) {
+  state.interstellar = spinHard;
+  state.stationSpin = spinHard ? 0.68 : 0.22;
+  state.pos.set(spinHard ? 5.2 : 4.2, spinHard ? -3.0 : -2.2, 26.0);
+  state.vel.set(0, 0, 0);
+  state.roll = spinHard ? 0.9 : 0.4; state.rollVel = 0;
+  state.fuel = 100; state.docked = false; state.dockFlash = 0;
+  state.autoDock = DEMO;
+  showBanner(spinHard ? 'INTERSTELLAR SPIN  ·  MATCH 0.68 RAD/S ROLL!' : 'FINAL APPROACH  ·  ALIGN GREEN MARKERS');
+}
+resetMission(false);
+
+const keys = {};
+let hudButtons = [], dragDown = false, px = 0, py = 0;
+function handleHudClick(x, y) {
+  for (const b of hudButtons) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { initAudio(); b.action(); return true; }
+  return false;
+}
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio(); if (handleHudClick(e.clientX, e.clientY)) return;
+  dragDown = true; px = e.clientX; py = e.clientY;
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!dragDown || state.docked) return;
+  const dx = e.clientX - px, dy = e.clientY - py; px = e.clientX; py = e.clientY;
+  state.autoDock = false;
+  state.vel.x += dx * 0.014; state.vel.y -= dy * 0.014;
+});
+window.addEventListener('pointerup', () => { dragDown = false; });
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault(); if (state.docked) return;
+  state.autoDock = false; state.vel.z += Math.sign(e.deltaY) * 0.45;
+}, { passive: false });
+window.addEventListener('keydown', e => {
+  initAudio(); const k = e.key.toLowerCase(); keys[k] = true;
+  if (['w','a','s','d','q','e','z','x'].includes(k)) state.autoDock = false;
+  if (k === ' ') { e.preventDefault(); state.autoDock = !state.autoDock; showBanner(state.autoDock ? 'AUTOPILOT RENDEZVOUS  ·  ENGAGED' : 'MANUAL 6-DOF RCS CONTROL'); }
+  else if (k === 'c') state.camMode = (state.camMode + 1) % 2;
+  else if (k === 'f') { state.sas = !state.sas; showBanner(state.sas ? 'RCS SAS DAMPER  ·  ON' : 'FREE NEWTONIAN DRIFT'); }
+  else if (k === 'i') resetMission(!state.interstellar);
+  else if (k === 'r') resetMission(state.interstellar);
+  else if (k === 'm') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.24; }
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); resizeHud();
+});
+
+// Shortest signed angle difference
+const angleDiff = (a, b) => { let d = (a - b) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+
+// --- Simulation Step ---
+let demoSpun = false, demoCamSwitched = false;
+function stepSim(dt, t) {
+  state.elapsed += dt; state.bannerAge += dt;
+  if (state.elapsed > 7.5 && !DEMO) state.hintAlpha = Math.max(0, state.hintAlpha - dt * 0.45);
+  state.dockFlash = Math.max(0, state.dockFlash - dt * 1.4);
+
+  if (DEMO) {
+    if (!demoSpun && t > 2.2) { demoSpun = true; state.stationSpin = 0.52; showBanner('INTERSTELLAR MATCH-SPIN  ·  AUTO-DOCK'); }
+    if (!demoCamSwitched && t > 6.4) { demoCamSwitched = true; state.camMode = 1; }
+    if (state.camMode === 1 && (state.docked || state.pos.z < 5.6)) state.camMode = 0;
+  }
+
+  state.stationRoll += state.stationSpin * dt;
+  station.rotation.z = state.stationRoll;
+  earthMat.uniforms.uTime.value = t;
+
+  let firingRcs = false;
+  if (state.docked) {
+    // Locked solidly onto spinning centrifuge airlock!
+    state.pos.set(0, 0, 3.55);
+    state.roll = state.stationRoll;
+    state.vel.set(0, 0, 0);
+  } else {
+    let ax = 0, ay = 0, az = 0, ar = 0;
+    if (state.autoDock) {
+      // Silky PID orbital rendezvous controller (align lateral + match spin, then glide in!)
+      const dRoll = angleDiff(state.stationRoll, state.roll);
+      ar = clamp(dRoll * 4.2 + (state.stationSpin - state.rollVel) * 4.8, -2.5, 2.5);
+      ax = clamp(-state.pos.x * 1.35 - state.vel.x * 2.1, -3.5, 3.5);
+      ay = clamp(-state.pos.y * 1.35 - state.vel.y * 2.1, -3.5, 3.5);
+      const latErr = Math.hypot(state.pos.x, state.pos.y);
+      const targetVz = latErr < 1.2 ? -clamp((state.pos.z - 3.3) * 0.45, 0.7, 3.2) : -1.1;
+      az = clamp((targetVz - state.vel.z) * 2.4, -3.5, 3.5);
+    } else {
+      const th = 3.6;
+      if (keys['w']) az -= th; if (keys['s']) az += th;
+      if (keys['a']) ax -= th; if (keys['d']) ax += th;
+      if (keys['e'] || keys['arrowup']) ay += th; if (keys['q'] || keys['arrowdown']) ay -= th;
+      if (keys['z'] || keys['arrowleft']) ar += 2.0; if (keys['x'] || keys['arrowright']) ar -= 2.0;
+      if (state.sas && Math.abs(ax) < 0.01) ax = -state.vel.x * 1.1;
+      if (state.sas && Math.abs(ay) < 0.01) ay = -state.vel.y * 1.1;
+      if (state.sas && Math.abs(az) < 0.01) az = -state.vel.z * 0.85;
+      if (state.sas && Math.abs(ar) < 0.01) ar = -state.rollVel * 1.6;
+    }
+
+    if (state.fuel > 0) {
+      state.vel.x += ax * dt; state.vel.y += ay * dt; state.vel.z += az * dt;
+      state.rollVel += ar * dt;
+      const thrustMag = Math.abs(ax) + Math.abs(ay) + Math.abs(az) + Math.abs(ar);
+      if (thrustMag > 0.25) {
+        firingRcs = true;
+        if (!DEMO) state.fuel = Math.max(0, state.fuel - thrustMag * dt * 0.45);
+        if (Math.abs(ax) > 0.35) emitRcs(new THREE.Vector3(-Math.sign(ax) * 1.5, 0, 1.4), new THREE.Vector3(-Math.sign(ax), 0, 0));
+        if (Math.abs(ay) > 0.35) emitRcs(new THREE.Vector3(0, -Math.sign(ay) * 1.5, 1.4), new THREE.Vector3(0, -Math.sign(ay), 0));
+        if (Math.abs(az) > 0.35) emitRcs(new THREE.Vector3(0, 0, az < 0 ? 2.6 : -1.2), new THREE.Vector3(0, 0, az < 0 ? 1 : -1));
+        if (Math.abs(ar) > 0.25) emitRcs(new THREE.Vector3(1.5, 0, 0.8), new THREE.Vector3(0, -Math.sign(ar), 0));
+      }
+    }
+    state.pos.addScaledVector(state.vel, dt);
+    state.pos.x = clamp(state.pos.x, -16, 16);
+    state.pos.y = clamp(state.pos.y, -14, 14);
+    state.pos.z = clamp(state.pos.z, 3.55, 42);
+    state.roll += state.rollVel * dt;
+
+    // Soft-Capture Docking Check at airlock contact plane (z <= 3.72)!
+    const latErr = Math.hypot(state.pos.x, state.pos.y);
+    const rollErr = Math.abs(angleDiff(state.stationRoll, state.roll));
+    const aligned = latErr < 0.85 && rollErr < 0.28;
+    matCollarGlow.color.setHex(aligned ? 0x32ff96 : 0xffaa28);
+    matCollarGlow.emissive.setHex(aligned ? 0x22e884 : 0xff8814);
+    corrMat.color.setHex(aligned ? 0x38ff9c : 0x38e8ff);
+
+    if (state.pos.z <= 3.75 && latErr < 0.95 && rollErr < 0.34 && state.vel.length() < 3.6) {
+      state.docked = true; state.dockFlash = 1.0;
+      playDockChime();
+      showBanner('HARD CAPTURE CONFIRMED  ·  AIRLOCK PRESSURIZED');
+    } else if (state.pos.z <= 3.60 && (latErr >= 0.95 || rollErr >= 0.34)) {
+      state.vel.z = Math.max(1.2, Math.abs(state.vel.z) * 0.65);
+      showBanner('COLLAR BOUNCE  ·  ALIGN CROSSHAIR & MATCH ROLL');
+    }
+  }
+
+  craft.position.copy(state.pos);
+  craft.rotation.z = state.roll;
+
+  // RCS Mist Particle Integration
+  for (let i = 0; i < MAX_RCS; i++) {
+    if (rcsLife[i] > 0) {
+      rcsLife[i] -= dt;
+      rcsPos[i*3] += rcsVel[i*3]*dt; rcsPos[i*3+1] += rcsVel[i*3+1]*dt; rcsPos[i*3+2] += rcsVel[i*3+2]*dt;
+      rcsSz[i] = rcsLife[i] > 0 ? 1.5 + (0.42 - rcsLife[i]) * 5.5 : 0;
+    }
+  }
+  rcsGeo.attributes.position.needsUpdate = true; rcsGeo.attributes.aSize.needsUpdate = true;
+  if (rcsGain && audioCtx) rcsGain.gain.setTargetAtTime(firingRcs ? 0.14 : 0.0001, audioCtx.currentTime, 0.04);
+
+  // Camera: Chase vs COAS Docking Port Camera (pulls back into triumphant exterior lock view when docked!)
+  if (state.camMode === 0 || state.docked) {
+    craft.visible = true;
+    const camOff = state.docked
+      ? new THREE.Vector3(9.5, 4.8, 14.5)
+      : new THREE.Vector3(4.2, 2.9, 10.6).applyAxisAngle(new THREE.Vector3(0, 0, 1), state.roll * 0.28);
+    camera.position.lerp(state.pos.clone().add(camOff), Math.min(1, dt * 5.2));
+    camera.lookAt(state.pos.x * 0.35, state.pos.y * 0.35, Math.min(state.pos.z - 8, 1.5));
+  } else {
+    craft.visible = false;
+    camera.position.set(state.pos.x, state.pos.y, state.pos.z - 1.35);
+    camera.rotation.set(0, 0, state.roll);
+  }
+  gradePass.uniforms.uTime.value = t; gradePass.uniforms.uDockFlash.value = state.dockFlash;
+}
+
+// --- Post-Bloom SpaceX/ISS Alignment Telemetry HUD ---
+function drawHud(fpsNow) {
+  const w = innerWidth, h = innerHeight, mobile = w < 640;
+  hudCtx.clearRect(0, 0, w, h); hudButtons = [];
+  const scR = mobile ? 225 : 330;
+  const sc = hudCtx.createRadialGradient(0, 0, 12, 0, 0, scR);
+  sc.addColorStop(0, 'rgba(2,5,12,0.74)'); sc.addColorStop(0.55, 'rgba(2,5,12,0.34)'); sc.addColorStop(1, 'rgba(2,5,12,0)');
+  hudCtx.fillStyle = sc; hudCtx.fillRect(0, 0, scR, scR);
+
+  const rangeM = Math.max(0, state.pos.z - 3.55);
+  const rollDeg = Math.round(angleDiff(state.stationRoll, state.roll) * 180 / Math.PI);
+  const aligned = Math.hypot(state.pos.x, state.pos.y) < 0.85 && Math.abs(rollDeg) < 16;
+
+  // COAS Docking Reticle in Dock-Cam Mode
+  if (state.camMode === 1 && !state.docked) {
+    const cx = w * 0.5, cy = h * 0.5, r = mobile ? 46 : 64;
+    hudCtx.strokeStyle = aligned ? '#38ff9c' : 'rgba(90,224,255,0.72)';
+    hudCtx.lineWidth = 1.5;
+    hudCtx.beginPath(); hudCtx.arc(cx, cy, r, 0, Math.PI * 2); hudCtx.stroke();
+    hudCtx.beginPath();
+    hudCtx.moveTo(cx - r - 14, cy); hudCtx.lineTo(cx - 10, cy); hudCtx.moveTo(cx + 10, cy); hudCtx.lineTo(cx + r + 14, cy);
+    hudCtx.moveTo(cx, cy - r - 14); hudCtx.lineTo(cx, cy - 10); hudCtx.moveTo(cx, cy + 10); hudCtx.lineTo(cx, cy + r + 14);
+    hudCtx.stroke();
+    // Lateral offset pip
+    const px = clamp(-state.pos.x * 8, -r, r), py = clamp(state.pos.y * 8, -r, r);
+    hudCtx.fillStyle = aligned ? '#38ff9c' : '#ffae38';
+    hudCtx.beginPath(); hudCtx.arc(cx + px, cy + py, 5, 0, Math.PI * 2); hudCtx.fill();
+  }
+
+  const pad = mobile ? 14 : 22;
+  hudCtx.textAlign = 'left'; hudCtx.textBaseline = 'top';
+  hudCtx.fillStyle = '#eff7ff'; hudCtx.font = `600 ${mobile ? 14.5 : 22}px system-ui,-apple-system,Segoe UI,sans-serif`;
+  hudCtx.fillText(mobile ? 'DOCKING PROTOCOL' : 'D O C K I N G   P R O T O C O L', pad, pad);
+  hudCtx.fillStyle = state.docked ? '#3effa2' : (state.interstellar ? '#ffaa44' : 'rgba(130,218,255,0.86)');
+  hudCtx.font = `600 ${mobile ? 9.0 : 11}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(state.docked ? 'HARD CAPTURE · AIRLOCK LOCKED' : `6-DOF RCS RENDEZVOUS · ${state.interstellar ? 'INTERSTELLAR SPIN' : 'ISS ORBIT'}`, pad, pad + (mobile ? 20 : 28));
+
+  const barY = pad + (mobile ? 37 : 48), barW = mobile ? 140 : 204;
+  hudCtx.fillStyle = 'rgba(255,255,255,0.12)'; hudCtx.fillRect(pad, barY, barW, 5);
+  hudCtx.fillStyle = aligned || state.docked ? '#38ff9c' : '#4ee4ff';
+  hudCtx.fillRect(pad, barY, barW * clamp(1 - rangeM / 25, 0.04, 1), 5);
+  hudCtx.fillStyle = '#d6eeff'; hudCtx.font = `600 ${mobile ? 9.8 : 11.5}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`RANGE ${rangeM.toFixed(1)}M  ·  RCS ${Math.round(state.fuel)}%`, pad, barY + 11);
+
+  const trW = mobile ? 124 : 186, trX = w - pad - trW;
+  hudCtx.fillStyle = 'rgba(4,9,18,0.68)'; hudCtx.strokeStyle = aligned || state.docked ? 'rgba(56,255,156,0.52)' : 'rgba(85,205,255,0.34)'; hudCtx.lineWidth = 1;
+  hudCtx.beginPath(); hudCtx.roundRect(trX, pad, trW, mobile ? 56 : 62, 8); hudCtx.fill(); hudCtx.stroke();
+  hudCtx.textAlign = 'right';
+  hudCtx.fillStyle = aligned ? '#38ff9c' : '#ffba52'; hudCtx.font = `600 ${mobile ? 10 : 11.5}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`ΔX ${state.pos.x.toFixed(1)}  ΔY ${state.pos.y.toFixed(1)}`, w - pad - 10, pad + 10);
+  hudCtx.fillStyle = Math.abs(rollDeg) < 16 ? '#38ff9c' : '#5ce8ff';
+  hudCtx.fillText(`ROLL Δ ${rollDeg > 0 ? '+' : ''}${rollDeg}°`, w - pad - 10, pad + (mobile ? 25 : 27));
+  hudCtx.fillStyle = 'rgba(195,220,245,0.8)';
+  hudCtx.fillText(`ΔV ${state.vel.length().toFixed(1)} M/S · ${Math.round(fpsNow)}FPS`, w - pad - 10, pad + (mobile ? 40 : 44));
+
+  if (state.bannerAge < 2.8) {
+    const ba = state.bannerAge < 0.2 ? state.bannerAge / 0.2 : clamp(1 - (state.bannerAge - 2.1) / 0.7, 0, 1);
+    hudCtx.save(); hudCtx.globalAlpha = ba;
+    hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle';
+    hudCtx.font = `600 ${mobile ? 10 : 12}px ui-monospace,Consolas,monospace`;
+    const tw = hudCtx.measureText(state.bannerText).width + 26;
+    const by = mobile ? pad + 84 : pad + 20;
+    hudCtx.fillStyle = 'rgba(4,10,20,0.78)'; hudCtx.strokeStyle = state.docked ? 'rgba(56,255,156,0.6)' : 'rgba(85,220,255,0.5)';
+    hudCtx.beginPath(); hudCtx.roundRect(w * 0.5 - tw * 0.5, by - 13, tw, 26, 13); hudCtx.fill(); hudCtx.stroke();
+    hudCtx.fillStyle = '#e8f7ff'; hudCtx.fillText(state.bannerText, w * 0.5, by);
+    hudCtx.restore();
+  }
+
+  const chips = [
+    { label: state.autoDock ? 'AUTO-DOCK ON' : 'AUTO-DOCK', accent: true, action: () => { if (state.docked) resetMission(state.interstellar); else state.autoDock = !state.autoDock; } },
+    { label: state.interstellar ? 'SPIN: HARD' : 'INTERSTELLAR', active: state.interstellar, action: () => resetMission(!state.interstellar) },
+    { label: state.camMode === 0 ? 'CAM CHASE' : 'CAM DOCK', active: state.camMode === 1, action: () => { state.camMode = (state.camMode + 1) % 2; } },
+    { label: state.sas ? 'SAS ON' : 'FREE DRIFT', active: state.sas, action: () => { state.sas = !state.sas; } },
+    { label: 'RESET', active: false, action: () => resetMission(state.interstellar) }
+  ];
+  const fontSz = mobile ? 9.2 : 10.8;
+  hudCtx.font = `600 ${fontSz}px ui-monospace,Consolas,monospace`;
+  const chH = mobile ? 27 : 30, gap = mobile ? 5 : 7;
+  const widths = chips.map(c => hudCtx.measureText(c.label).width + (mobile ? 11 : 17));
+  const totW = widths.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
+  const cy = h - pad - chH;
+  const drawChip = (x, y, cw, ch, c) => {
+    hudCtx.fillStyle = c.active ? 'rgba(24,130,188,0.56)' : (c.accent ? 'rgba(24,158,118,0.54)' : 'rgba(6,11,22,0.72)');
+    hudCtx.strokeStyle = c.accent ? '#58ffba' : (c.active ? '#64eeff' : 'rgba(110,198,255,0.32)');
+    hudCtx.lineWidth = c.active || c.accent ? 1.4 : 1;
+    hudCtx.beginPath(); hudCtx.roundRect(x, y, cw, ch, 7); hudCtx.fill(); hudCtx.stroke();
+    hudCtx.fillStyle = '#f2faff'; hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle';
+    hudCtx.fillText(c.label, x + cw * 0.5, y + ch * 0.5 + 0.5);
+    hudButtons.push({ x, y, w: cw, h: ch, action: c.action });
+  };
+  let hintY = cy - 10;
+  if (totW > w - 18) {
+    const r1 = chips.slice(0, 3), r2 = chips.slice(3);
+    [r1, r2].forEach((row, rIdx) => {
+      const rw = row.map(c => hudCtx.measureText(c.label).width + 12);
+      const rt = rw.reduce((a, b) => a + b, 0) + gap * (row.length - 1);
+      let rx = (w - rt) * 0.5, ry = cy - (1 - rIdx) * (chH + 6);
+      row.forEach((c, i) => { drawChip(rx, ry, rw[i], chH, c); rx += rw[i] + gap; });
+    });
+    hintY = cy - chH - 14;
+  } else {
+    let cx = (w - totW) * 0.5;
+    chips.forEach((c, i) => { drawChip(cx, cy, widths[i], chH, c); cx += widths[i] + gap; });
+  }
+
+  if (state.hintAlpha > 0.02) {
+    hudCtx.save(); hudCtx.globalAlpha = state.hintAlpha * 0.90;
+    hudCtx.shadowColor = 'rgba(0,4,12,0.95)'; hudCtx.shadowBlur = 6;
+    hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'bottom';
+    hudCtx.fillStyle = '#dceeff'; hudCtx.font = `500 ${mobile ? 9.8 : 11.5}px system-ui,-apple-system,Segoe UI,sans-serif`;
+    hudCtx.fillText(mobile ? 'Drag to translate RCS · Tap Auto-Dock or Interstellar Spin · Toggle Dock Cam' : 'WASD/QE translate · Z/X roll · Scroll forward/back · Space Auto-Dock · I Interstellar Spin · C Dock Cam · M Mute · R Reset', w * 0.5, hintY);
+    hudCtx.restore();
+  }
+  hudTex.needsUpdate = true;
+}
+
+renderer.compile(scene, camera);
+let lastT = performance.now(), startT = lastT, fpsSmooth = 60, lowFrames = 0, readyFired = false;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastT) * 0.001, 0.05); lastT = now;
+  const t = (now - startT) * 0.001;
+  if (dt > 0) fpsSmooth = fpsSmooth * 0.92 + (1 / dt) * 0.08;
+  if (t > 3.0 && fpsSmooth < 45 && curDpr > 1.0) { lowFrames++; if (lowFrames > 30) { curDpr = Math.max(1.0, curDpr * 0.8); renderer.setPixelRatio(curDpr); composer.setPixelRatio(curDpr); rcsMat.uniforms.uPr.value = curDpr; lowFrames = 0; } } else lowFrames = 0;
+  stepSim(dt, t);
+  composer.render();
+  drawHud(fpsSmooth);
+  renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!readyFired) { readyFired = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
