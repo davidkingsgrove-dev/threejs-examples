@@ -70,3 +70,18 @@
 - Add optional **double-tether wall-slingshots** or moving sky-airship grapple anchors in Sector 3+.
 - Add a **Daily Seed Leaderboard / Ghost Scarf Replay** using the existing `?seed=` deterministic PRNG.
 - Add interactive **thermal updraft columns** rising through gaps in the cloud sea for risk-reward low-altitude speedlines.
+
+### Polish Pass 3 — Mobile Controls, Safety & Sky-Ace Juice (`2026-12-31`, `29.08 KB` gz, `94,228` B raw)
+- **P0 Fixes**:
+  - Split multi-touch mobile controls via tracked `pointerId`s (`STEER` drag on left half without latching; `GRAPPLE`/`RELEASE!` hold on right half independently), keeping desktop mouse click-drag & keyboard intact (`e.pointerType !== 'mouse'` safe for hybrid laptops).
+  - Eliminated cold-`M` wind pop (`windGain` initializes at `0.0001`; cold `M` toggles `muted` without instantiating `AudioContext`; clicking an uninitialized mute chip starts audio unmuted with no first-click inversion; added `cancelScheduledValues(now)` before all `setTargetAtTime` ramps, `arpTimer` catch-up clamp, and `visibilitychange` suspend/resume).
+  - Disabled hidden `R↻` hitbox during `title`, guarded `Space`/action start on `title` with `wasTitle` so frame 0 never prematurely latches, gated `takeControl()` away from mute/pause/modifier keys, added `e.repeat` guards on toggle/reset/start keys, ignored `Ctrl`/`Meta`/`Alt` combos, added `P`/`Esc` Pause with overlay (`RESUME`/`RESTART`), `window.blur` & `pointercancel` input clearing, `envRoom.dispose()` + `pmrem.dispose()`, and `renderer.clearDepth()` before HUD render.
+- **Mobile (`390×844` DPR 2) & Desktop (`1280×720`) UX**:
+  - Added `viewport-fit=cover`, `overscroll-behavior:none`, `canvas{display:block;width:100%;height:100%;touch-action:none;}`, and a CSS safe-area probe div (`#sa`) for Dynamic Island, notch, and home-bar HUD margins.
+  - Replaced portrait `0.61×` HUD scaling with CSS-pixel layout (`hx.setTransform(hudDpr,0,0,hudDpr,0,0)`): score/sector pill reads `>= 10px` CSS with zero overflow (`"SECTOR 1 · AZURE ARCHIPELAGO"`), top-right `M`/`R`/`II` hit targets are `44×44` non-overlapping, tension gauge clears both touch pads (`gaugeAbove`) and home bar, and hints/end-run card are touch-aware (`IS_TOUCH`).
+  - Disposes `hudTex` on canvas resize, caps mobile 3D DPR `<= 1.5` with `samples: isMob ? 0 : 4`, syncs `composer.setPixelRatio(PR)`, and guards adaptive DPR accumulation against pause/tab-switch spikes.
+- **Graphics & Homage**:
+  - Added pooled **Prandtl–Glauert Mach Vapor Cone** ring (GLSL rim/band shader with safe non-reversed `smoothstep`) + sonic thump SFX on crossing `90+ KT` (re-armed below `80 KT`) and `×5`/`×8` combos.
+  - Added crisp double-burst **cloth-snap SFX** on apex flip release and *Porco Rosso* / *Laputa* / *AoT* ODM milestone callouts (`"CLOUD ACE!"`, `"SKYHOOK VIRTUOSO"`, `"ODYSSEY OF THE WIND"`).
+- **Preserved**: 3D sphere-constrained pendulum swing physics, 4 Sky-Sectors, curved torus-arc ring shatters, zero-alloc 10-segment pool, `HalfFloatType`+MSAA composer (desktop `4`), diegetic apex arc + braided cyan-to-gold tether + crimson scarf, `?demo` autopilot, `three@0.188.0` import map, `<link rel="icon" href="data:,">`, `window.__ready = true`.
+- **Verification**: `node --check` passed (`exit 0`); gzip `29,782` B (`<= 30,310` B); contract checks green; HUD layout math verified across `390×844`, `360×740`, `844×390`, and `1280×720`. (Note: 16 pre-existing reversed `smoothstep` calls in earlier shaders left untouched to preserve verified look; new Mach cone uses safe `1.-smoothstep(...)`.)
