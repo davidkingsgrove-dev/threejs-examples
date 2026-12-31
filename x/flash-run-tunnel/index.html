@@ -2,16 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Run — 3D Space Tunnel</title>
 <link rel="icon" href="data:,">
 <style>
-  html,body{margin:0;height:100%;overflow:hidden;background:#050712;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:system-ui,-apple-system,sans-serif}
-  canvas{display:block;width:100%;height:100%}
+  html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:#050712;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:system-ui,-apple-system,sans-serif}
+  canvas{display:block;width:100%;height:100%;touch-action:none}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
 <body>
+<div id="sa" style="position:fixed;inset:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);pointer-events:none;visibility:hidden"></div>
 <script type="module">
 import * as THREE from 'three';
 import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
@@ -22,6 +23,7 @@ import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 
 // ---------- constants & helpers
 const DEMO = new URLSearchParams(location.search).has('demo');
+let demoActive = DEMO;
 const PI = Math.PI, TAU = PI * 2;
 const abs = Math.abs, sin = Math.sin, cos = Math.cos, min = Math.min, max = Math.max, floor = Math.floor;
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -40,7 +42,8 @@ const T_EMPTY = 0, T_SOLID = 1, T_CRUMBLE = 2, T_CHEV_R = 3, T_CHEV_L = 4;
 
 // ---------- renderer, scene, camera, post
 const renderer = new THREE.WebGLRenderer({powerPreference: 'high-performance', antialias: false});
-let DPR = min(devicePixelRatio || 1, 2);
+const isMobBoot = matchMedia('(pointer: coarse)').matches || min(innerWidth, innerHeight) < 640;
+let DPR = min(devicePixelRatio || 1, isMobBoot ? 1.5 : 2);
 renderer.setPixelRatio(DPR);
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -68,8 +71,9 @@ scene.add(rimLight);
 const runnerLight = new THREE.PointLight(0x2ad8ff, 4.2, 11, 2.0);
 scene.add(runnerLight);
 
-// Bloom + OutputPass (high threshold = selective jewel bloom on visor, cracks, sparks & edge strips only)
-const composer = new EffectComposer(renderer);
+// Bloom + OutputPass (explicit HalfFloat MSAA render target for crisp edges; 0 samples on mobile)
+const composerRT = new THREE.WebGLRenderTarget(1, 1, {type: THREE.HalfFloatType, samples: isMobBoot ? 0 : 4});
+const composer = new EffectComposer(renderer, composerRT);
 composer.setPixelRatio(DPR);
 composer.setSize(innerWidth, innerHeight);
 composer.addPass(new RenderPass(scene, camera));
@@ -403,6 +407,29 @@ function spawnFaceBurst(face, u, h, z, count, hex, spread = 4.2, upVel = 3.2) {
   }
 }
 
+// Subtle landing / flip shock rings on deck surface
+const shockGeo = new THREE.RingGeometry(0.18, 0.30, 24);
+shockGeo.rotateX(-PI / 2);
+const shockRings = Array.from({length: 4}, () => {
+  const m = new THREE.Mesh(shockGeo, new THREE.MeshBasicMaterial({color: 0x62eeff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false, toneMapped: false}));
+  m.visible = false;
+  fxLayer.add(m);
+  return {mesh: m, life: 0, max: 0.28, maxS: 1.9};
+});
+let shockIdx = 0;
+function spawnShockRing(face, lu, lz, hex, maxS = 1.9) {
+  const sr = shockRings[shockIdx]; shockIdx = (shockIdx + 1) % shockRings.length;
+  const b = faceBasis(face);
+  const [sx, sy] = faceToLocalXY(face, lu, 0.045);
+  sr.mesh.position.set(sx, sy, lz);
+  sr.mesh.rotation.z = b.angle;
+  sr.mesh.material.color.setHex(hex);
+  sr.mesh.material.opacity = 0.78;
+  sr.mesh.scale.setScalar(0.35);
+  sr.mesh.visible = true;
+  sr.life = 0.28; sr.max = 0.28; sr.maxS = maxS;
+}
+
 // ---------- Tunnel Geometry State
 let sides = 4, cols = 4, tileW = 1.50, faceW = 6.00, apothem = 3.00, stepAngle = PI / 2;
 const basisCache = [];
@@ -672,7 +699,6 @@ function createTileObject(f, r, c, type) {
   g.add(slab);
 
   // glowing edge strip along front edge + subtle side accents for crisp readability
-  const stripColor = isCrum ? 0xff9f2e : 0x22d3ee;
   const eFront = new THREE.Mesh(sides === 4 ? edgeGeoSq : edgeGeoOct, isCrum ? crumbleStripMat : edgeStripMat);
   eFront.position.set(0, 0.008, TILE_LEN * 0.45);
   g.add(eFront);
@@ -730,7 +756,12 @@ function buildStageGeometry(stage) {
 
 // Stage Finish Warp Gate Arch
 function buildFinishGate(rowIdx, accentHex) {
-  while (gateGroup.children.length) gateGroup.remove(gateGroup.children[0]);
+  while (gateGroup.children.length) {
+    const ch = gateGroup.children[0];
+    gateGroup.remove(ch);
+    if (ch.geometry) ch.geometry.dispose();
+    if (ch.material) ch.material.dispose();
+  }
   if (rowIdx < 0) { gateGroup.visible = false; return; }
   gateGroup.visible = true;
   gateGroup.position.set(0, 0, -(rowIdx + 0.5) * TILE_LEN);
@@ -759,8 +790,24 @@ function setAccentColor(hex) {
   chevronMat.color.copy(c).lerp(new THREE.Color(0xffffff), 0.35);
 }
 
-// ---------- Infinite Mode Procedural Generator
+// ---------- Infinite Mode Procedural Generator & 2008 Homage Lore
 const INF_BIOMES = ['#22d3ee', '#fb923c', '#a78bfa', '#34d399', '#f472b6'];
+const STAGE_LORE = [
+  'GRAVITY IS OPTIONAL',
+  'WALLS ARE FLOORS',
+  "DON'T LOOK DOWN",
+  'SPIN THE CORRIDOR',
+  'HOLD YOUR NERVE',
+  'EIGHT SIDES, ZERO BRAKES',
+  'OUTRUN THE COLLAPSE',
+  'COOLMATH SECTOR 8'
+];
+const MILESTONES = [
+  [100, '100m · GRAVITY IS OPTIONAL', '#22d3ee'],
+  [250, "250m · DON'T LOOK DOWN", '#a78bfa'],
+  [500, '500m · SKATER LEGEND', '#fb923c'],
+  [1000, '1000m · COOLMATH SECTOR 8', '#facc15']
+];
 function spawnInfChunk() {
   const r0 = maxGenRow + 1;
   const f = infPlanFace;
@@ -888,7 +935,7 @@ function pruneOldInfTiles() {
 // ---------- Game State
 let mode = DEMO ? 'infinite' : 'level'; // 'level' | 'infinite'
 let levelIdx = 0; // 0..7
-let state = 'title'; // 'title' | 'run' | 'respawn' | 'clear' | 'gameover' | 'victory'
+let state = 'title', prevState = 'run'; // 'title' | 'run' | 'respawn' | 'clear' | 'gameover' | 'victory' | 'paused'
 let bestDist = 0;
 try { bestDist = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) {}
 
@@ -896,25 +943,41 @@ try { bestDist = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) {}
 let floorFace = 0, u = 0, h = 0, vu = 0, vh = 0, rz = -1.2;
 let grounded = true, coyoteT = 0, jumpBufT = 0, jumpHeld = false, jumpHoldT = 0, flipCdT = 0;
 let baseSpeed = 13.6, runDist = 0, stageProgress = 0, deaths = 0, totalTime = 0;
-let stateTimer = 0, newBest = false;
+let stateTimer = 0, newBest = false, nextMilestoneIdx = 0;
 
 // Visual spring camera & roll state
 let tunnelRoll = 0, tunnelRollTarget = 0, tunnelRollVel = 0;
-let camShake = 0, camBank = 0, hitFlash = 0, fovCurr = 64, animPhase = 0;
+let camShake = 0, camBank = 0, hitFlash = 0, fovCurr = 64, fovKick = 0, animPhase = 0;
 let cueText = '', cueCol = '#22d3ee', cueTimer = 0;
 let hintTimer = DEMO ? 4.2 : 6.5, crumblesTriggered = 0, flipsCount = 0, lastRespawnMs = 0, fallStartMs = 0;
 
 // Input flags
 const keys = {left: false, right: false, jump: false};
-const touchState = {left: false, right: false, jump: false, active: false};
+const touchState = {left: false, right: false, jump: false};
 let prevJumpPressed = false;
 let isTouchDevice = matchMedia('(pointer: coarse)').matches;
+
+function endDemo() {
+  if (!demoActive) return;
+  demoActive = false;
+  hintTimer = 5.0;
+  hudDirty = true;
+}
+
+function clearInputs() {
+  keys.left = keys.right = keys.jump = false;
+  activePointers.clear();
+  touchState.left = touchState.right = touchState.jump = false;
+  prevJumpPressed = false;
+  hudDirty = true;
+}
 
 function resetRunnerAtStart() {
   floorFace = 0; u = 0; h = 0; vu = 0; vh = 0; rz = -1.2;
   grounded = true; coyoteT = 0; jumpBufT = 0; jumpHoldT = 0; flipCdT = 0;
   tunnelRoll = 0; tunnelRollTarget = 0; tunnelRollVel = 0;
-  camShake = 0; camBank = 0; animPhase = 0; cueTimer = 0;
+  camShake = 0; camBank = 0; fovKick = 0; animPhase = 0; cueTimer = 0;
+  for (const sr of shockRings) { sr.life = 0; sr.mesh.visible = false; }
   syncRunnerTransform(0);
 }
 
@@ -927,8 +990,9 @@ function loadLevel(idx, keepDeaths = false) {
   runDist = 0; stageProgress = 0; newBest = false;
   buildStageGeometry(st);
   resetRunnerAtStart();
-  state = DEMO ? 'run' : (state === 'title' ? 'title' : 'run');
+  state = demoActive ? 'run' : (state === 'title' ? 'title' : 'run');
   if (state === 'run') hintTimer = min(hintTimer, 4.5);
+  applyAudioGains();
   hudDirty = true;
 }
 
@@ -940,22 +1004,45 @@ function startInfinite(playNow = true) {
   buildFinishGate(-1, INF_BIOMES[0]);
   setAccentColor(INF_BIOMES[0]);
   maxGenRow = -1; infPlanFace = 0; infChunkIdx = 0;
-  runDist = 0; stageProgress = 0; newBest = false; baseSpeed = 13.8;
+  runDist = 0; stageProgress = 0; newBest = false; baseSpeed = 13.8; nextMilestoneIdx = 0;
   crumblesTriggered = 0; flipsCount = 0;
   for (let i = 0; i < 6; i++) spawnInfChunk();
   resetRunnerAtStart();
   state = playNow ? 'run' : 'title';
+  applyAudioGains();
   hudDirty = true;
 }
 
+function togglePause() {
+  if (state === 'run' || state === 'respawn') {
+    prevState = state;
+    state = 'paused';
+    clearInputs();
+    applyAudioGains();
+    hudDirty = true;
+  } else if (state === 'paused') {
+    state = prevState;
+    lastTime = performance.now();
+    acc = 0;
+    if (audioCtx && !audioMuted && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    if (audioCtx) nextBeat = max(nextBeat, audioCtx.currentTime + 0.04);
+    applyAudioGains();
+    hudDirty = true;
+  }
+}
+
 function startPlay() {
+  endDemo();
   initAudio();
   if (state === 'title') {
     state = 'run';
     hintTimer = 5.0;
+    applyAudioGains();
     hudDirty = true;
   } else if (state === 'gameover' || state === 'victory') {
     restartCurrent();
+  } else if (state === 'paused') {
+    togglePause();
   }
 }
 
@@ -966,11 +1053,13 @@ function restartCurrent() {
   } else {
     startInfinite(true);
   }
+  applyAudioGains();
   hudDirty = true;
 }
 
-function triggerCue(txt, col) {
-  cueText = txt; cueCol = col; cueTimer = 0.72;
+function triggerCue(txt, col, dur = 0.72) {
+  cueText = txt; cueCol = col; cueTimer = dur;
+  hudDirty = true;
 }
 
 // ---------- Tile Lookup & Collision Helpers
@@ -1008,7 +1097,7 @@ function stepCrumbleTile(t, dt) {
     t.t = 0;
     crumblesTriggered++;
     triggerCue('CRUMBLE!', '#ff9f2e');
-    playSfx('crumble');
+    playSfx('crumble', colCenterU(t.c) / faceW);
     spawnFaceBurst(t.f, colCenterU(t.c), 0, -(t.r + 0.5) * TILE_LEN, 8, 0xffaa33, 2.2, 2.5);
   }
 }
@@ -1037,7 +1126,7 @@ function updateTiles(dt) {
         fallingTiles.push(t);
         spawnFaceBurst(t.f, colCenterU(t.c), 0, -(t.r + 0.5) * TILE_LEN, 12, 0xff9f2e, 3.2, 2.2);
         camShake = max(camShake, 0.14);
-        playSfx('detach');
+        playSfx('detach', colCenterU(t.c) / faceW);
       }
     }
   }
@@ -1064,8 +1153,6 @@ function tryWallFlip(dir, prevU) {
   const bCur = faceBasis(floorFace), bAdj = faceBasis(adj);
   const px = bCur.nx * (apothem - h) + bCur.rx * u;
   const py = bCur.ny * (apothem - h) + bCur.ry * u;
-  const vx = bCur.ux * vh + bCur.rx * vu;
-  const vy = bCur.uy * vh + bCur.ry * vyCompZero(bCur);
   // actual velocity vector in tunnel cross-section
   const worldVx = bCur.rx * vu + bCur.ux * vh;
   const worldVy = bCur.ry * vu + bCur.uy * vh;
@@ -1111,21 +1198,21 @@ function tryWallFlip(dir, prevU) {
   triggerCue(`${deg}° FLIP`, '#3df4ff');
   camShake = max(camShake, 0.24);
   camBank = dir * 0.14;
-  playSfx('flip');
+  fovKick = max(fovKick, 6.5);
+  playSfx('flip', u / faceW);
   spawnFaceBurst(floorFace, u, 0.08, rz, 14, 0x3ef2ff, 3.0, 3.6);
+  spawnShockRing(floorFace, u, rz, 0x3ef2ff, 2.3);
   stepCrumbleTile(sup, 0);
   return true;
 }
-function vyCompZero() { return 0; }
 
 // ---------- Autopilot for ?demo mode (real inputs, zero teleport!)
-let aiSteer = 0, aiJump = false, aiFlipBias = 0;
+let aiSteer = 0, aiJump = false;
 function updateAutopilot(dt) {
   aiSteer = 0; aiJump = false;
   const speed = baseSpeed;
   const rNow = rowAtZ(rz);
   // Look ahead for upcoming solid ground / mandatory wall flips
-  const lookAheadR = rNow + 5;
   const aheadCenter = getTileAt(floorFace, rNow + 2, colAtU(u));
   const ahead1 = findSupportingTile(floorFace, u, rz - speed * 0.12, 0.30, 0.25);
   const ahead2 = findSupportingTile(floorFace, u, rz - speed * 0.24, 0.35, 0.25);
@@ -1219,7 +1306,7 @@ function triggerVoidFall() {
     stateTimer = RESPAWN_DUR;
     fallStartMs = performance.now();
     hudDirty = true;
-  } else if (DEMO) {
+  } else if (demoActive) {
     // Failsafe in demo mode so video never freezes
     startInfinite(true);
   } else {
@@ -1230,19 +1317,28 @@ function triggerVoidFall() {
       newBest = true;
       try { localStorage.setItem(BEST_KEY, String(bestDist)); } catch (e) {}
     }
+    applyAudioGains();
     hudDirty = true;
   }
 }
 
 function stepPhysics(dt) {
+  if (state === 'paused') return;
   totalTime += dt;
-  if (hintTimer > 0 && state === 'run') hintTimer = max(0, hintTimer - dt);
-  if (cueTimer > 0) cueTimer = max(0, cueTimer - dt);
+  if (hintTimer > 0 && state === 'run') {
+    hintTimer = max(0, hintTimer - dt);
+    hudDirty = true;
+  }
+  if (cueTimer > 0) {
+    cueTimer = max(0, cueTimer - dt);
+    hudDirty = true;
+  }
   if (flipCdT > 0) flipCdT = max(0, flipCdT - dt);
 
   if (state === 'respawn') {
     stateTimer -= dt;
-    // keep runner visibly falling into space briefly before crisp reset
+    // keep tumbling crumble tiles & runner fall visibly animating during respawn!
+    updateTiles(dt);
     h -= 12 * dt;
     if (stateTimer <= 0) {
       lastRespawnMs = Math.round(performance.now() - fallStartMs);
@@ -1256,6 +1352,7 @@ function stepPhysics(dt) {
 
   if (state === 'clear') {
     stateTimer -= dt;
+    updateTiles(dt);
     rz -= baseSpeed * 0.7 * dt;
     if (stateTimer <= 0) {
       if (levelIdx + 1 < STAGES.length) {
@@ -1263,6 +1360,7 @@ function stepPhysics(dt) {
         state = 'run';
       } else {
         state = 'victory';
+        applyAudioGains();
       }
       hudDirty = true;
     }
@@ -1271,13 +1369,14 @@ function stepPhysics(dt) {
 
   if (state !== 'run') {
     if (state === 'title') animPhase += dt * 4.5;
+    if (state === 'gameover') updateTiles(dt);
     return;
   }
 
-  if (DEMO) updateAutopilot(dt);
-  const inLeft = DEMO ? aiSteer < 0 : (keys.left || touchState.left);
-  const inRight = DEMO ? aiSteer > 0 : (keys.right || touchState.right);
-  const inJump = DEMO ? aiJump : (keys.jump || touchState.jump);
+  if (demoActive) updateAutopilot(dt);
+  const inLeft = demoActive ? aiSteer < 0 : (keys.left || touchState.left);
+  const inRight = demoActive ? aiSteer > 0 : (keys.right || touchState.right);
+  const inJump = demoActive ? aiJump : (keys.jump || touchState.jump);
 
   const jumpEdge = inJump && !prevJumpPressed;
   prevJumpPressed = inJump;
@@ -1320,7 +1419,7 @@ function stepPhysics(dt) {
     coyoteT = 0;
     jumpBufT = 0;
     jumpHoldT = 0;
-    playSfx('jump');
+    playSfx('jump', u / faceW);
     spawnFaceBurst(floorFace, u, 0.05, rz, 10, 0x62eeff, 2.4, 2.2);
   }
 
@@ -1343,8 +1442,10 @@ function stepPhysics(dt) {
         grounded = true;
         if (impact > 4.5) {
           camShake = max(camShake, min(0.18, impact * 0.014));
-          playSfx('land');
+          playSfx('land', u / faceW);
+          const lHex = sup.type === T_CRUMBLE ? 0xffaa33 : 0x62eeff;
           spawnFaceBurst(floorFace, u, 0.04, rz, 8, sup.type === T_CRUMBLE ? 0xffaa33 : 0xa5f3fc, 2.5, 1.8);
+          spawnShockRing(floorFace, u, rz, lHex, 1.85);
         }
         stepCrumbleTile(sup, dt);
       }
@@ -1394,6 +1495,11 @@ function stepPhysics(dt) {
     const needRow = rowAtZ(rz) + 34;
     while (maxGenRow < needRow) spawnInfChunk();
     pruneOldInfTiles();
+    if (nextMilestoneIdx < MILESTONES.length && runDist >= MILESTONES[nextMilestoneIdx][0]) {
+      const [, txt, col] = MILESTONES[nextMilestoneIdx++];
+      triggerCue(txt, col, 1.35);
+      playSfx('milestone');
+    }
     if (floor(runDist) > bestDist) hudDirty = true;
   } else {
     const st = STAGES[levelIdx];
@@ -1403,9 +1509,10 @@ function stepPhysics(dt) {
       playSfx('clear');
       hitFlash = 0.55;
       camShake = 0.3;
-      triggerCue(levelIdx + 1 < STAGES.length ? `STAGE ${levelIdx + 1} CLEAR!` : 'ALL 8 CLEARED!', '#34d399');
+      triggerCue(levelIdx + 1 < STAGES.length ? `STAGE ${levelIdx + 1} CLEAR!` : 'ALL 8 CLEARED!', '#34d399', 0.95);
       state = 'clear';
       stateTimer = 0.95;
+      applyAudioGains();
       hudDirty = true;
     }
   }
@@ -1491,9 +1598,12 @@ function syncRunnerTransform(dt) {
   // Dynamic camera: sleek chase angle behind & slightly above floor
   camShake *= Math.exp(-dt * 8);
   camBank *= Math.exp(-dt * 6);
+  fovKick *= Math.exp(-dt * 7.5);
   hitFlash *= Math.exp(-dt * 5.5);
+  if (hitFlash > 0.01) hudDirty = true;
+  else if (hitFlash > 0) { hitFlash = 0; hudDirty = true; }
   const asp = camera.aspect, port = asp < 1;
-  const fovTarget = (port ? 76 : 64) + clamp((baseSpeed - 13.5) * 1.2, 0, 10);
+  const fovTarget = (port ? 76 : 64) + clamp((baseSpeed - 13.5) * 1.2, 0, 10) + fovKick;
   fovCurr = lerp(fovCurr, fovTarget, min(1, dt * 4));
   if (abs(camera.fov - fovCurr) > 0.02) { camera.fov = fovCurr; camera.updateProjectionMatrix(); }
 
@@ -1544,76 +1654,169 @@ function syncRunnerTransform(dt) {
   }
   sparkMesh.instanceMatrix.needsUpdate = true;
 
+  // Update shock rings
+  for (const sr of shockRings) {
+    if (sr.life <= 0) continue;
+    sr.life = max(0, sr.life - dt);
+    const t = 1 - sr.life / sr.max;
+    sr.mesh.scale.setScalar(lerp(0.35, sr.maxS, 1 - (1 - t) * (1 - t)));
+    sr.mesh.material.opacity = (1 - t) * 0.72;
+    if (sr.life <= 0) sr.mesh.visible = false;
+  }
+
   // Spin finish gate gently
-  if (gateGroup.visible) gateGroup.children[1].rotation.z += dt * 1.4;
+  if (gateGroup.visible && gateGroup.children[1]) gateGroup.children[1].rotation.z += dt * 1.4;
 }
 
-// ---------- Procedural WebAudio Synthwave Arcade Loop + SFX (gesture-gated)
-let audioCtx = null, audioMuted = false, musicGain = null, sfxGain = null, musicTimer = null, beatIdx = 0;
+// ---------- Procedural WebAudio Synthwave Lookahead Scheduler + Stereo SFX
+let audioCtx = null, audioMuted = false, musicGain = null, sfxGain = null, beatIdx = 0, nextBeat = 0;
+const STEP_DUR = 0.114; // ~132 BPM 16th-note synthwave pulse
+const BASS_NOTES = [55, 55, 65.41, 73.42, 49, 49, 65.41, 82.41]; // A1 C2 D2 G1
+const ARP_NOTES = [220, 261.6, 329.6, 392, 440, 392, 329.6, 261.6];
+
+function applyAudioGains() {
+  if (!audioCtx || !musicGain || !sfxGain) return;
+  const now = audioCtx.currentTime;
+  const mTarget = (audioMuted || state !== 'run') ? 0 : 0.14;
+  const sTarget = audioMuted ? 0 : 0.28;
+  musicGain.gain.cancelScheduledValues(now);
+  musicGain.gain.setTargetAtTime(mTarget, now, 0.025);
+  sfxGain.gain.cancelScheduledValues(now);
+  sfxGain.gain.setTargetAtTime(sTarget, now, 0.02);
+}
+
 function initAudio() {
-  if (DEMO || audioCtx) return;
+  if (demoActive) return;
+  if (audioCtx) {
+    if (!audioMuted && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+      nextBeat = max(nextBeat, audioCtx.currentTime + 0.04);
+    }
+    return;
+  }
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AC();
-    musicGain = audioCtx.createGain(); musicGain.gain.value = audioMuted ? 0 : 0.14;
-    sfxGain = audioCtx.createGain(); sfxGain.gain.value = audioMuted ? 0 : 0.28;
+    musicGain = audioCtx.createGain();
+    musicGain.gain.setValueAtTime((audioMuted || state !== 'run') ? 0 : 0.14, audioCtx.currentTime);
+    sfxGain = audioCtx.createGain();
+    sfxGain.gain.setValueAtTime(audioMuted ? 0 : 0.28, audioCtx.currentTime);
     musicGain.connect(audioCtx.destination);
     sfxGain.connect(audioCtx.destination);
-    startSynthLoop();
+    nextBeat = audioCtx.currentTime + 0.04;
+    if (!audioMuted && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
   } catch (e) {}
 }
+
 function toggleMute() {
   audioMuted = !audioMuted;
-  if (musicGain) musicGain.gain.value = audioMuted ? 0 : 0.14;
-  if (sfxGain) sfxGain.gain.value = audioMuted ? 0 : 0.28;
+  if (audioCtx) {
+    if (!audioMuted && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+      nextBeat = max(nextBeat, audioCtx.currentTime + 0.04);
+    }
+    applyAudioGains();
+  }
   hudDirty = true;
 }
-function playTone(freq, freqEnd, dur, type, gainNode, vol = 0.25) {
+
+function playToneAt(freq, freqEnd, dur, type, gainNode, vol = 0.25, t = audioCtx.currentTime, pan = 0) {
   if (!audioCtx || audioMuted || audioCtx.state !== 'running') return;
-  const now = audioCtx.currentTime;
   const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
-  osc.type = type; osc.frequency.setValueAtTime(freq, now);
-  if (freqEnd !== freq) osc.frequency.exponentialRampToValueAtTime(max(20, freqEnd), now + dur);
-  g.gain.setValueAtTime(vol, now);
-  g.gain.exponentialRampToValueAtTime(0.001, now + dur);
-  osc.connect(g); g.connect(gainNode);
-  osc.start(now); osc.stop(now + dur + 0.02);
-}
-function playSfx(kind) {
-  if (!audioCtx || audioMuted) return;
-  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-  if (kind === 'jump') playTone(260, 560, 0.14, 'triangle', sfxGain, 0.35);
-  else if (kind === 'land') playTone(120, 52, 0.08, 'sine', sfxGain, 0.28);
-  else if (kind === 'flip') {
-    playTone(190, 520, 0.19, 'sawtooth', sfxGain, 0.16);
-    playTone(392, 587, 0.22, 'triangle', sfxGain, 0.20);
-  } else if (kind === 'crumble') {
-    playTone(210, 95, 0.12, 'square', sfxGain, 0.12);
-  } else if (kind === 'detach') {
-    playTone(140, 48, 0.20, 'sawtooth', sfxGain, 0.15);
-  } else if (kind === 'void') {
-    playTone(340, 55, 0.38, 'sawtooth', sfxGain, 0.22);
-  } else if (kind === 'clear') {
-    [523.25, 659.25, 783.99, 1046.5].forEach((n, i) => setTimeout(() => playTone(n, n * 1.01, 0.22, 'triangle', sfxGain, 0.25), i * 65));
+  osc.type = type; osc.frequency.setValueAtTime(freq, t);
+  if (freqEnd !== freq) osc.frequency.exponentialRampToValueAtTime(max(20, freqEnd), t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  osc.connect(g);
+  if (pan && audioCtx.createStereoPanner) {
+    const p = audioCtx.createStereoPanner();
+    p.pan.setValueAtTime(clamp(pan * 1.6, -0.85, 0.85), t);
+    g.connect(p); p.connect(gainNode);
+    osc.onended = () => { g.disconnect(); p.disconnect(); };
+  } else {
+    g.connect(gainNode);
+    osc.onended = () => g.disconnect();
   }
-}
-function startSynthLoop() {
-  if (musicTimer) return;
-  const bassNotes = [55, 55, 65.41, 73.42, 49, 49, 65.41, 82.41]; // A1 C2 D2 G1
-  const arpNotes = [220, 261.6, 329.6, 392, 440, 392, 329.6, 261.6];
-  musicTimer = setInterval(() => {
-    if (!audioCtx || audioMuted || state !== 'run' || audioCtx.state !== 'running') return;
-    const i = beatIdx++;
-    if (i % 2 === 0) playTone(bassNotes[(i >> 1) % bassNotes.length], bassNotes[(i >> 1) % bassNotes.length] * 0.98, 0.18, 'sawtooth', musicGain, 0.22);
-    if (i % 4 === 0) playTone(135, 38, 0.11, 'sine', musicGain, 0.45); // kick
-    playTone(arpNotes[i % arpNotes.length] * (i % 16 >= 8 ? 1.122 : 1), arpNotes[i % arpNotes.length], 0.09, 'triangle', musicGain, 0.12);
-  }, 114); // ~132 BPM 8th-note synthwave pulse!
+  osc.start(t); osc.stop(t + dur + 0.02);
 }
 
+function playSfx(kind, pan = 0) {
+  if (!audioCtx || audioMuted) return;
+  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  if (audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  if (kind === 'jump') playToneAt(260, 560, 0.14, 'triangle', sfxGain, 0.35, now, pan);
+  else if (kind === 'land') playToneAt(120, 52, 0.08, 'sine', sfxGain, 0.28, now, pan);
+  else if (kind === 'flip') {
+    playToneAt(190, 520, 0.19, 'sawtooth', sfxGain, 0.16, now, pan);
+    playToneAt(392, 587, 0.22, 'triangle', sfxGain, 0.20, now, pan);
+  } else if (kind === 'crumble') {
+    playToneAt(210, 95, 0.12, 'square', sfxGain, 0.12, now, pan);
+  } else if (kind === 'detach') {
+    playToneAt(140, 48, 0.20, 'sawtooth', sfxGain, 0.15, now, pan);
+  } else if (kind === 'void') {
+    playToneAt(340, 55, 0.38, 'sawtooth', sfxGain, 0.22, now, 0);
+  } else if (kind === 'clear' || kind === 'milestone') {
+    const notes = kind === 'clear' ? [523.25, 659.25, 783.99, 1046.5] : [440, 554.37, 659.25, 880];
+    notes.forEach((n, i) => playToneAt(n, n * 1.01, 0.20, 'triangle', sfxGain, kind === 'clear' ? 0.25 : 0.18, now + i * 0.065, 0));
+  }
+}
+
+function stepAudioScheduler() {
+  if (!audioCtx || audioMuted || state !== 'run' || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  if (nextBeat < now - 0.12) nextBeat = now + 0.04;
+  while (nextBeat < now + 0.12) {
+    const i = beatIdx++;
+    const t = nextBeat;
+    if (i % 2 === 0) {
+      const bf = BASS_NOTES[(i >> 1) % BASS_NOTES.length];
+      playToneAt(bf, bf * 0.98, 0.18, 'sawtooth', musicGain, 0.22, t);
+    }
+    if (i % 4 === 0) playToneAt(135, 38, 0.11, 'sine', musicGain, 0.45, t);
+    const af = ARP_NOTES[i % ARP_NOTES.length];
+    playToneAt(af * (i % 16 >= 8 ? 1.122 : 1), af, 0.09, 'triangle', musicGain, 0.12, t);
+    nextBeat += STEP_DUR;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearInputs();
+    if (state === 'run' && !demoActive) {
+      prevState = state;
+      state = 'paused';
+      applyAudioGains();
+    }
+    if (audioCtx && audioCtx.state === 'running') audioCtx.suspend().catch(() => {});
+    hudDirty = true;
+  } else {
+    lastTime = performance.now();
+    acc = 0;
+    if (audioCtx && !audioMuted && state !== 'paused' && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+      nextBeat = audioCtx.currentTime + 0.04;
+    }
+    applyAudioGains();
+    hudDirty = true;
+  }
+});
+
 // ---------- CanvasTexture HUD Overlay (crisp in BOTH browser & H.264 video capture!)
+const saEl = document.getElementById('sa');
+let safeT = 0, safeR = 0, safeB = 0, safeL = 0;
+function readSafeInsets() {
+  if (!saEl) return;
+  const cs = getComputedStyle(saEl);
+  safeT = parseFloat(cs.paddingTop) || 0;
+  safeR = parseFloat(cs.paddingRight) || 0;
+  safeB = parseFloat(cs.paddingBottom) || 0;
+  safeL = parseFloat(cs.paddingLeft) || 0;
+}
+
 const hudCanvas = document.createElement('canvas');
 const hudCtx = hudCanvas.getContext('2d');
-const hudTex = new THREE.CanvasTexture(hudCanvas);
+let hudTex = new THREE.CanvasTexture(hudCanvas);
 hudTex.minFilter = THREE.LinearFilter;
 hudTex.magFilter = THREE.LinearFilter;
 hudTex.colorSpace = THREE.SRGBColorSpace;
@@ -1621,20 +1824,33 @@ const hudScene = new THREE.Scene();
 const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 const hudQuad = new THREE.Mesh(
   new THREE.PlaneGeometry(2, 2),
-  new THREE.MeshBasicMaterial({map: hudTex, transparent: true, depthTest: false, depthWrite: false})
+  new THREE.MeshBasicMaterial({map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false})
 );
 hudScene.add(hudQuad);
 
 let hudW = 1280, hudH = 720, hudDirty = true, hudBtns = [];
+let lastHudDist = -1, lastHudPct = -1, lastHudSpd = '';
 function resize() {
   const w = innerWidth, h = innerHeight;
+  const mobNow = matchMedia('(pointer: coarse)').matches || min(w, h) < 640;
+  DPR = min(devicePixelRatio || 1, mobNow ? 1.5 : 2);
+  readSafeInsets();
   camera.aspect = w / h; camera.updateProjectionMatrix();
   renderer.setPixelRatio(DPR); renderer.setSize(w, h);
   composer.setPixelRatio(DPR); composer.setSize(w, h);
   hudW = w; hudH = h;
-  const hp = min(devicePixelRatio || 1, 1.5);
-  hudCanvas.width = max(1, (w * hp) | 0);
-  hudCanvas.height = max(1, (h * hp) | 0);
+  const hp = min(devicePixelRatio || 1, 2);
+  const cw = max(1, (w * hp) | 0), ch = max(1, (h * hp) | 0);
+  if (hudCanvas.width !== cw || hudCanvas.height !== ch) {
+    hudCanvas.width = cw;
+    hudCanvas.height = ch;
+    hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.minFilter = THREE.LinearFilter;
+    hudTex.magFilter = THREE.LinearFilter;
+    hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudQuad.material.map = hudTex;
+  }
   hudCtx.setTransform(hp, 0, 0, hp, 0, 0);
   hudDirty = true;
 }
@@ -1667,150 +1883,241 @@ function drawHud() {
   vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(3,4,14,0.46)');
   c.fillStyle = vg; c.fillRect(0, 0, w, h);
 
-  const pad = port ? 12 : 18;
+  const pad = port ? 10 : 18;
+  const left = max(pad, safeL + (port ? 6 : 10));
+  const right = w - max(pad, safeR + (port ? 6 : 10));
+  const top = max(pad, safeT + (port ? 6 : 10));
+  const botPad = max(18, safeB + 12);
   const accent = mode === 'level' ? STAGES[levelIdx].accent : INF_BIOMES[floor(runDist / 220) % INF_BIOMES.length];
+  const canPause = state === 'run' || state === 'respawn' || state === 'paused';
+  const distI = floor(runDist), pct = Math.round(stageProgress * 100);
+  lastHudDist = distI; lastHudPct = pct; lastHudSpd = baseSpeed.toFixed(1);
+  const distTxt = `${distI}m`;
+  const bestTxt = `BEST ${max(bestDist, mode === 'infinite' ? distI : bestDist)}m`;
 
   // Subtle dark frosted top bar backing for crisp readability over bright nebulae/planets
-  const tb = c.createLinearGradient(0, 0, 0, port ? 72 : 96);
-  tb.addColorStop(0, 'rgba(4,7,18,0.62)'); tb.addColorStop(1, 'rgba(4,7,18,0)');
-  c.fillStyle = tb; c.fillRect(0, 0, w, port ? 72 : 96);
+  const barH = top + (port ? 114 : 96);
+  const tb = c.createLinearGradient(0, 0, 0, barH);
+  tb.addColorStop(0, 'rgba(4,7,18,0.68)'); tb.addColorStop(1, 'rgba(4,7,18,0)');
+  c.fillStyle = tb; c.fillRect(0, 0, w, barH);
 
-  // Top-left: RUN title + mode badge + stage name + toggle
-  c.textAlign = 'left'; c.textBaseline = 'middle';
-  c.font = `900 ${port ? 20 : 26}px system-ui,-apple-system,sans-serif`;
-  c.fillStyle = '#f8fafc';
-  c.fillText('R U N', pad, pad + (port ? 12 : 14));
+  if (port) {
+    // 2-row portrait header (zero overlap at >= 1000m, all interactive hit targets >= 44×44 CSS px)
+    c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.font = '900 18px system-ui,-apple-system,sans-serif';
+    c.fillStyle = '#f8fafc';
+    c.fillText('R U N', left, top + 22);
 
-  const badgeX = pad + (port ? 72 : 92);
-  const modeLabel = mode === 'level' ? `LVL ${levelIdx + 1}/8` : 'INF';
-  drawPill(c, badgeX, pad, port ? 68 : 80, port ? 24 : 28, 'rgba(8,14,32,0.78)', accent, modeLabel, accent, `800 ${port ? 11 : 13}px system-ui,sans-serif`, null);
+    const mX = right - 44;
+    drawPill(c, mX, top, 44, 44, 'rgba(15,23,42,0.78)', 'rgba(148,163,184,0.48)', audioMuted ? '🔇' : '🔊', audioMuted ? '#f87171' : '#e2e8f0', '700 18px system-ui,sans-serif', 'mute');
+    const rX = mX - 50;
+    drawPill(c, rX, top, 44, 44, 'rgba(15,23,42,0.78)', 'rgba(148,163,184,0.48)', '↺', '#e2e8f0', '800 20px system-ui,sans-serif', 'restart');
+    const pX = rX - 50;
+    if (canPause) {
+      drawPill(c, pX, top, 44, 44, state === 'paused' ? 'rgba(34,211,238,0.32)' : 'rgba(15,23,42,0.78)', state === 'paused' ? '#22d3ee' : 'rgba(148,163,184,0.48)', state === 'paused' ? '▶' : '❚❚', '#e2e8f0', '800 14px system-ui,sans-serif', 'pause');
+    }
 
-  // Mode toggle pill directly next to badge!
-  const togLabel = mode === 'level' ? 'INFINITE ⇄' : 'LEVELS ⇄';
-  drawPill(c, badgeX + (port ? 74 : 88), pad, port ? 78 : 92, port ? 24 : 28, 'rgba(15,23,42,0.72)', 'rgba(148,163,184,0.55)', togLabel, '#e2e8f0', `700 ${port ? 10 : 11}px system-ui,sans-serif`, 'toggleMode');
+    // Distance / Progress cleanly between wordmark & right icon group
+    c.textAlign = 'right';
+    const statRight = (canPause ? pX : rX) - 10;
+    if (mode === 'infinite') {
+      c.font = '900 22px system-ui,sans-serif';
+      c.fillStyle = '#f8fafc';
+      c.fillText(distTxt, statRight, top + 22, max(60, statRight - (left + 64)));
+    } else {
+      c.font = '800 18px system-ui,sans-serif';
+      c.fillStyle = accent;
+      c.fillText(`${pct}%`, statRight, top + 16);
+      const bw = min(92, max(54, statRight - (left + 68))), bx = statRight - bw, by = top + 30;
+      roundRectPath(c, bx, by, bw, 6, 3);
+      c.fillStyle = 'rgba(15,23,42,0.82)'; c.fill();
+      roundRectPath(c, bx, by, bw * stageProgress, 6, 3);
+      c.fillStyle = accent; c.fill();
+    }
 
-  // Stage subtitle & compact stage skip dots (Level mode)
-  if (mode === 'level') {
-    c.font = `700 ${port ? 10 : 11}px system-ui,sans-serif`;
-    c.fillStyle = 'rgba(226,232,240,0.75)';
-    c.textAlign = 'left';
-    c.fillText(`${STAGES[levelIdx].name} · ${sides}-SIDED${deaths ? ` · ${deaths} FALLS` : ''}`, pad, pad + (port ? 38 : 44));
-    // stage quick-select pills
-    if (!port) {
+    // Row 2: Mode toggle pill (108×44) + Level skip ◀/▶ (44×44) or Best/Speed
+    const y2 = top + 50;
+    const togTxt = mode === 'level' ? `LVL ${levelIdx + 1}/8 ⇄` : 'INF ⇄';
+    drawPill(c, left, y2, 108, 44, 'rgba(8,14,32,0.82)', accent, togTxt, accent, '800 12px system-ui,sans-serif', 'toggleMode');
+
+    if (mode === 'level') {
+      drawPill(c, left + 114, y2, 44, 44, 'rgba(15,23,42,0.78)', 'rgba(148,163,184,0.48)', '◀', '#e2e8f0', '900 16px system-ui,sans-serif', 'prevLvl');
+      drawPill(c, left + 164, y2, 44, 44, 'rgba(15,23,42,0.78)', 'rgba(148,163,184,0.48)', '▶', '#e2e8f0', '900 16px system-ui,sans-serif', 'nextLvl');
+      const maxInfoW = max(72, right - (left + 216));
+      c.textAlign = 'right';
+      c.font = '800 11px system-ui,sans-serif';
+      c.fillStyle = '#f1f5f9';
+      c.fillText(STAGES[levelIdx].name, right, y2 + 15, maxInfoW);
+      c.font = '700 10px system-ui,sans-serif';
+      c.fillStyle = 'rgba(203,213,225,0.78)';
+      c.fillText(`${sides}-SIDED${deaths ? ` · ${deaths}F` : ''}`, right, y2 + 31, maxInfoW);
+    } else {
+      const maxInfoW = max(90, right - (left + 118));
+      c.textAlign = 'right';
+      c.font = '800 12px system-ui,sans-serif';
+      c.fillStyle = '#facc15';
+      c.fillText(bestTxt, right, y2 + 15, maxInfoW);
+      c.font = '700 10px system-ui,sans-serif';
+      c.fillStyle = 'rgba(203,213,225,0.76)';
+      c.fillText(`${lastHudSpd} m/s · ${sides}-SIDED`, right, y2 + 31, maxInfoW);
+    }
+  } else {
+    // Desktop header
+    c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.font = '900 26px system-ui,-apple-system,sans-serif';
+    c.fillStyle = '#f8fafc';
+    c.fillText('R U N', left, top + 14);
+
+    const badgeX = left + 92;
+    const modeLabel = mode === 'level' ? `LVL ${levelIdx + 1}/8` : 'INF';
+    drawPill(c, badgeX, top, 80, 28, 'rgba(8,14,32,0.78)', accent, modeLabel, accent, '800 13px system-ui,sans-serif', null);
+    drawPill(c, badgeX + 88, top, 96, 28, 'rgba(15,23,42,0.72)', 'rgba(148,163,184,0.55)', mode === 'level' ? 'INFINITE ⇄' : 'LEVELS ⇄', '#e2e8f0', '700 11px system-ui,sans-serif', 'toggleMode');
+
+    if (mode === 'level') {
+      c.font = '700 11px system-ui,sans-serif';
+      c.fillStyle = 'rgba(226,232,240,0.8)';
+      c.textAlign = 'left';
+      c.fillText(`${STAGES[levelIdx].name} · ${sides}-SIDED · ${STAGE_LORE[levelIdx]}${deaths ? ` · ${deaths} FALLS` : ''}`, left, top + 44);
       for (let i = 0; i < STAGES.length; i++) {
-        const bx = pad + i * 24, by = pad + 56;
+        const bx = left + i * 24, by = top + 56;
         const active = i === levelIdx;
         drawPill(c, bx, by, 20, 18, active ? accent : 'rgba(15,23,42,0.68)', active ? '#fff' : 'rgba(148,163,184,0.35)', String(i + 1), active ? '#040814' : '#cbd5e1', '800 10px system-ui,sans-serif', `lvl_${i}`);
       }
+    } else {
+      c.font = '700 11px system-ui,sans-serif';
+      c.fillStyle = 'rgba(226,232,240,0.76)';
+      c.textAlign = 'left';
+      c.fillText(`ENDLESS TUNNEL · ${lastHudSpd} m/s · GRAVITY IS OPTIONAL`, left, top + 44);
     }
-  } else {
-    c.font = `700 ${port ? 10 : 11}px system-ui,sans-serif`;
-    c.fillStyle = 'rgba(226,232,240,0.72)';
-    c.textAlign = 'left';
-    c.fillText(`ENDLESS TUNNEL · ${baseSpeed.toFixed(1)} m/s`, pad, pad + (port ? 38 : 44));
+
+    const mLabel = audioMuted ? 'MUTED' : (audioCtx ? 'M·SFX' : 'SOUND');
+    const mBtnX = right - 62;
+    drawPill(c, mBtnX, top, 62, 28, 'rgba(15,23,42,0.72)', 'rgba(148,163,184,0.45)', mLabel, audioMuted ? '#f87171' : '#e2e8f0', '700 10px system-ui,sans-serif', 'mute');
+    const rBtnX = mBtnX - 48;
+    drawPill(c, rBtnX, top, 42, 28, 'rgba(15,23,42,0.72)', 'rgba(148,163,184,0.45)', '↺ R', '#e2e8f0', '700 11px system-ui,sans-serif', 'restart');
+    const pBtnX = rBtnX - 48;
+    if (canPause) {
+      drawPill(c, pBtnX, top, 42, 28, state === 'paused' ? 'rgba(34,211,238,0.30)' : 'rgba(15,23,42,0.72)', state === 'paused' ? '#22d3ee' : 'rgba(148,163,184,0.45)', state === 'paused' ? '▶' : '❚❚', '#e2e8f0', '800 11px system-ui,sans-serif', 'pause');
+    }
+
+    c.textAlign = 'right';
+    const statRight = pBtnX - 12;
+    if (mode === 'infinite') {
+      c.font = '900 26px system-ui,sans-serif';
+      c.fillStyle = '#f8fafc';
+      c.fillText(distTxt, statRight, top + 14);
+      c.font = '700 11px system-ui,sans-serif';
+      c.fillStyle = '#facc15';
+      c.fillText(bestTxt, right, top + 44);
+    } else {
+      c.font = '800 18px system-ui,sans-serif';
+      c.fillStyle = accent;
+      c.fillText(`${pct}%`, statRight, top + 14);
+      const bw = 136, bx = right - bw, by = top + 38;
+      roundRectPath(c, bx, by, bw, 7, 3.5);
+      c.fillStyle = 'rgba(15,23,42,0.8)'; c.fill();
+      roundRectPath(c, bx, by, bw * stageProgress, 7, 3.5);
+      c.fillStyle = accent; c.fill();
+    }
   }
 
-  // Top-right: Distance / Best (or Stage % Progress) + Mute + Restart
-  const rightX = w - pad;
-  const distTxt = `${floor(runDist)}m`;
-  const bestTxt = `BEST ${max(bestDist, mode === 'infinite' ? floor(runDist) : bestDist)}m`;
-
-  const mBtnX = rightX - (port ? 32 : 52);
-  drawPill(c, mBtnX, pad, port ? 32 : 52, port ? 24 : 28, 'rgba(15,23,42,0.72)', 'rgba(148,163,184,0.45)', port ? (audioMuted ? '🔇' : '🔊') : (audioMuted ? 'MUTED' : 'M·SFX'), audioMuted ? '#f87171' : '#e2e8f0', `700 ${port ? 12 : 10}px system-ui,sans-serif`, 'mute');
-  const rBtnX = mBtnX - (port ? 36 : 44);
-  drawPill(c, rBtnX, pad, port ? 30 : 38, port ? 24 : 28, 'rgba(15,23,42,0.72)', 'rgba(148,163,184,0.45)', '↺ R', '#e2e8f0', `700 ${port ? 10 : 11}px system-ui,sans-serif`, 'restart');
-
-  c.textAlign = 'right';
-  if (mode === 'infinite') {
-    c.font = `900 ${port ? 20 : 26}px system-ui,sans-serif`;
-    c.fillStyle = '#f8fafc';
-    c.fillText(distTxt, rBtnX - 12, pad + (port ? 12 : 14));
-    c.font = `700 ${port ? 10 : 11}px system-ui,sans-serif`;
-    c.fillStyle = '#facc15';
-    c.fillText(bestTxt, rightX, pad + (port ? 38 : 44));
-  } else {
-    const pct = Math.round(stageProgress * 100);
-    c.font = `800 ${port ? 14 : 18}px system-ui,sans-serif`;
-    c.fillStyle = accent;
-    c.fillText(`${pct}%`, rBtnX - 12, pad + (port ? 12 : 14));
-    const bw = port ? 96 : 136, bx = rightX - bw, by = pad + (port ? 34 : 38);
-    roundRectPath(c, bx, by, bw, 7, 3.5);
-    c.fillStyle = 'rgba(15,23,42,0.8)'; c.fill();
-    roundRectPath(c, bx, by, bw * stageProgress, 7, 3.5);
-    c.fillStyle = accent; c.fill();
-  }
-
-  // Flip / Crumble / Stage Clear dynamic pulse cue
+  // Flip / Crumble / Milestone / Stage Clear dynamic pulse cue
   if (cueTimer > 0) {
     const alpha = clamp(cueTimer / 0.35, 0, 1);
+    const cueSz = cueText.length > 14 ? (port ? 13 : 18) : (port ? 18 : 22);
     c.save();
     c.globalAlpha = alpha;
-    c.font = `900 ${port ? 18 : 22}px system-ui,sans-serif`;
+    c.font = `900 ${cueSz}px system-ui,sans-serif`;
     c.textAlign = 'center';
     c.fillStyle = cueCol;
     c.shadowColor = cueCol; c.shadowBlur = 14;
-    c.fillText(cueText, w * 0.5, port ? 108 : 90);
+    c.fillText(cueText, w * 0.5, port ? top + 124 : top + 90, w - 28);
     c.restore();
   }
 
   // Non-blocking Title overlay (hidden in ?demo!)
-  if (state === 'title' && !DEMO) {
-    const cy = h * (port ? 0.36 : 0.33);
+  if (state === 'title' && !demoActive) {
+    const cy = port ? clamp(h * 0.36, top + 204, h - botPad - 178) : max(h * 0.33, top + 104);
+    const cw = port ? min(340, w - 24) : 432;
     c.save();
-    roundRectPath(c, w * 0.5 - (port ? 162 : 204), cy - 84, port ? 324 : 408, 174, 18);
-    c.fillStyle = 'rgba(5,9,22,0.78)'; c.fill();
+    roundRectPath(c, w * 0.5 - cw * 0.5, cy - 88, cw, 186, 18);
+    c.fillStyle = 'rgba(5,9,22,0.80)'; c.fill();
     c.strokeStyle = 'rgba(56,232,255,0.55)'; c.lineWidth = 1.5; c.stroke();
     c.textAlign = 'center';
     c.font = `900 ${port ? 40 : 52}px system-ui,sans-serif`;
     c.fillStyle = '#f8fafc';
-    c.fillText('R U N', w * 0.5, cy - 36);
+    c.fillText('R U N', w * 0.5, cy - 42);
     c.font = `600 ${port ? 10 : 12}px system-ui,sans-serif`;
+    c.fillStyle = '#cbd5e1';
+    c.fillText(port ? 'GRAVITY IS OPTIONAL · 8 STAGES + INFINITE' : 'SPACE TUNNEL · GRAVITY IS OPTIONAL · 8 STAGES + INFINITE', w * 0.5, cy - 2, cw - 24);
+    c.font = '600 10px system-ui,sans-serif';
     c.fillStyle = '#94a3b8';
-    c.fillText(port ? '90° GRAVITY-FLIP · 8 STAGES + INFINITE' : 'SPACE TUNNEL · 90° GRAVITY-FLIP · 8 STAGES + INFINITE', w * 0.5, cy + 4);
-    drawPill(c, w * 0.5 - 128, cy + 28, 120, 40, '#22d3ee', '#fff', 'PLAY LEVELS', '#040814', '800 13px system-ui,sans-serif', 'playLevels');
-    drawPill(c, w * 0.5 + 8, cy + 28, 120, 40, 'rgba(251,146,60,0.92)', '#fff', 'INFINITE', '#040814', '800 13px system-ui,sans-serif', 'playInfinite');
+    c.fillText('HOMAGE TO RUN (2008) · JOSEPH CLOUTIER', w * 0.5, cy + 16, cw - 24);
+    drawPill(c, w * 0.5 - 140, cy + 36, 134, 44, '#22d3ee', '#fff', 'PLAY LEVELS', '#040814', '800 13px system-ui,sans-serif', 'playLevels');
+    drawPill(c, w * 0.5 + 6, cy + 36, 134, 44, 'rgba(251,146,60,0.92)', '#fff', 'INFINITE', '#040814', '800 13px system-ui,sans-serif', 'playInfinite');
     c.restore();
   }
 
+  // Paused overlay card
+  if (state === 'paused' && !demoActive) {
+    const cy = port ? clamp(h * 0.42, top + 204, h - botPad - 170) : h * 0.42;
+    const cw = min(320, w - 32);
+    roundRectPath(c, w * 0.5 - cw * 0.5, cy - 76, cw, 160, 18);
+    c.fillStyle = 'rgba(5,9,22,0.88)'; c.fill();
+    c.strokeStyle = '#22d3ee'; c.lineWidth = 2; c.stroke();
+    c.textAlign = 'center';
+    c.font = '900 28px system-ui,sans-serif';
+    c.fillStyle = '#f8fafc';
+    c.fillText('PAUSED', w * 0.5, cy - 34);
+    c.font = '700 12px system-ui,sans-serif';
+    c.fillStyle = '#94a3b8';
+    c.fillText(mode === 'level' ? `${STAGES[levelIdx].name} · ${pct}%` : `INFINITE · ${distTxt}`, w * 0.5, cy - 4);
+    drawPill(c, w * 0.5 - 130, cy + 20, 124, 44, '#22d3ee', '#fff', 'RESUME', '#040814', '800 13px system-ui,sans-serif', 'resume');
+    drawPill(c, w * 0.5 + 6, cy + 20, 124, 44, 'rgba(30,41,59,0.9)', '#94a3b8', 'RESTART', '#e2e8f0', '800 13px system-ui,sans-serif', 'restart');
+  }
+
   // Infinite Run-Over / Best Card or Victory Card
-  if ((state === 'gameover' || state === 'victory') && !DEMO) {
-    const cy = h * 0.42;
+  if ((state === 'gameover' || state === 'victory') && !demoActive) {
+    const cy = port ? clamp(h * 0.42, top + 210, h - botPad - 180) : max(h * 0.42, top + 106);
+    const cw = min(340, w - 24);
     const isWin = state === 'victory';
-    roundRectPath(c, w * 0.5 - 165, cy - 88, 330, 184, 18);
+    roundRectPath(c, w * 0.5 - cw * 0.5, cy - 90, cw, 192, 18);
     c.fillStyle = 'rgba(6,10,24,0.88)'; c.fill();
     c.strokeStyle = isWin ? '#34d399' : '#fb7185'; c.lineWidth = 2; c.stroke();
     c.textAlign = 'center';
-    c.font = '900 30px system-ui,sans-serif';
+    c.font = '900 28px system-ui,sans-serif';
     c.fillStyle = isWin ? '#34d399' : '#fb7185';
-    c.fillText(isWin ? 'TUNNEL CLEARED!' : 'RUN OVER', w * 0.5, cy - 42);
+    c.fillText(isWin ? 'TUNNEL CLEARED!' : 'RUN OVER', w * 0.5, cy - 44);
     c.font = '800 22px system-ui,sans-serif';
     c.fillStyle = '#f8fafc';
-    c.fillText(isWin ? `8/8 STAGES · ${deaths} FALLS` : `${floor(runDist)}m`, w * 0.5, cy - 4);
-    c.font = '700 13px system-ui,sans-serif';
+    c.fillText(isWin ? `8/8 STAGES · ${deaths} FALLS` : distTxt, w * 0.5, cy - 6);
+    c.font = '700 12px system-ui,sans-serif';
     c.fillStyle = newBest ? '#facc15' : '#94a3b8';
-    c.fillText(isWin ? 'TRY INFINITE MODE NEXT!' : (newBest ? `★ NEW BEST: ${bestDist}m ★` : `BEST: ${bestDist}m`), w * 0.5, cy + 24);
-    drawPill(c, w * 0.5 - 130, cy + 44, 124, 38, '#22d3ee', '#fff', 'AGAIN [R]', '#040814', '800 13px system-ui,sans-serif', 'restart');
-    drawPill(c, w * 0.5 + 6, cy + 44, 124, 38, 'rgba(30,41,59,0.9)', '#94a3b8', isWin ? 'INFINITE' : 'LEVELS', '#e2e8f0', '800 13px system-ui,sans-serif', isWin ? 'playInfinite' : 'playLevels');
+    c.fillText(isWin ? 'COOLMATH SECTOR 8 CONQUERED!' : (newBest ? `★ NEW BEST: ${bestDist}m ★` : `BEST: ${bestDist}m`), w * 0.5, cy + 22);
+    drawPill(c, w * 0.5 - 138, cy + 44, 132, 44, '#22d3ee', '#fff', 'AGAIN [R]', '#040814', '800 13px system-ui,sans-serif', 'restart');
+    drawPill(c, w * 0.5 + 6, cy + 44, 132, 44, 'rgba(30,41,59,0.9)', '#94a3b8', isWin ? 'INFINITE' : 'LEVELS', '#e2e8f0', '800 13px system-ui,sans-serif', isWin ? 'playInfinite' : 'playLevels');
   }
 
   // Fading 1-line controls hint near bottom inside sleek frosted dark pill
-  if (hintTimer > 0 && state !== 'title' && !(port || isTouchDevice)) {
-    const txt = 'A / D / ← → steer · SPACE / W / ↑ hold for higher jump · N/P stage · R restart · M mute';
+  if (hintTimer > 0 && state !== 'title' && state !== 'paused' && !(port || isTouchDevice)) {
+    const txt = 'A / D / ← → steer · SPACE / W / ↑ hold jump · N/P stage · ESC pause · R restart · M mute';
     c.save();
     c.globalAlpha = clamp(hintTimer / 1.5, 0, 1) * 0.92;
     c.font = '600 12px system-ui,sans-serif';
     const tw = c.measureText(txt).width + 28;
-    roundRectPath(c, w * 0.5 - tw * 0.5, h - 36, tw, 24, 12);
+    const hy = h - max(24, safeB + 18);
+    roundRectPath(c, w * 0.5 - tw * 0.5, hy - 12, tw, 24, 12);
     c.fillStyle = 'rgba(4,8,20,0.76)'; c.fill();
     c.strokeStyle = 'rgba(148,163,184,0.28)'; c.lineWidth = 1; c.stroke();
     c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#e2e8f0';
-    c.fillText(txt, w * 0.5, h - 24);
+    c.fillText(txt, w * 0.5, hy);
     c.restore();
   }
 
-  // Mobile Touch Controls (◀ / ▶ / JUMP) drawn crisply on canvas on narrow/touch viewports!
+  // Mobile Touch Controls (◀ / ▶ / JUMP) drawn crisply clear of home bar
   if (port || isTouchDevice) {
-    const bw = 76, bh = 68, by = h - bh - 20;
+    const bw = 76, bh = 68, by = h - bh - botPad;
+    const bl = max(14, safeL + 10), br = max(14, safeR + 10);
     const drawTouchBtn = (x, y, bw2, bh2, label, active) => {
       roundRectPath(c, x, y, bw2, bh2, 16);
       c.fillStyle = active ? 'rgba(34,211,238,0.45)' : 'rgba(8,14,32,0.62)';
@@ -1821,12 +2128,12 @@ function drawHud() {
       c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillText(label, x + bw2 * 0.5, y + bh2 * 0.5);
     };
-    drawTouchBtn(14, by, bw, bh, '◀', touchState.left);
-    drawTouchBtn(14 + bw + 12, by, bw, bh, '▶', touchState.right);
-    drawTouchBtn(w - 118 - 14, by, 118, bh, 'JUMP', touchState.jump);
-    hudBtns.push({id: 'touchL', x: 14, y: by, w: bw, h: bh});
-    hudBtns.push({id: 'touchR', x: 14 + bw + 12, y: by, w: bw, h: bh});
-    hudBtns.push({id: 'touchJ', x: w - 132, y: by, w: 118, h: bh});
+    drawTouchBtn(bl, by, bw, bh, '◀', touchState.left);
+    drawTouchBtn(bl + bw + 12, by, bw, bh, '▶', touchState.right);
+    drawTouchBtn(w - 118 - br, by, 118, bh, 'JUMP', touchState.jump);
+    hudBtns.push({id: 'touchL', x: bl, y: by, w: bw, h: bh});
+    hudBtns.push({id: 'touchR', x: bl + bw + 12, y: by, w: bw, h: bh});
+    hudBtns.push({id: 'touchJ', x: w - 118 - br, y: by, w: 118, h: bh});
   }
 
   hudTex.needsUpdate = true;
@@ -1835,13 +2142,29 @@ function drawHud() {
 
 // ---------- Input Handling (Keyboard + Mouse + Multi-Touch)
 function handleHudClick(id) {
+  if (id === 'mute') {
+    if (!demoActive && !audioCtx && !audioMuted) initAudio();
+    else if (!demoActive && audioMuted) { audioMuted = false; initAudio(); applyAudioGains(); }
+    else toggleMute();
+    hudDirty = true;
+    return;
+  }
+  if (id === 'pause' || id === 'resume') { togglePause(); return; }
+  endDemo();
+  initAudio();
   if (id === 'toggleMode') {
     if (mode === 'level') startInfinite(true); else { loadLevel(levelIdx, false); state = 'run'; }
   } else if (id === 'playLevels') { loadLevel(0, false); state = 'run'; }
   else if (id === 'playInfinite') { startInfinite(true); }
-  else if (id === 'restart') { restartCurrent(); }
-  else if (id === 'mute') { toggleMute(); }
+  else if (id === 'prevLvl') {
+    if (mode !== 'level') { loadLevel(0, false); state = 'run'; }
+    else { loadLevel((levelIdx + STAGES.length - 1) % STAGES.length, false); state = 'run'; }
+  } else if (id === 'nextLvl') {
+    if (mode !== 'level') { loadLevel(0, false); state = 'run'; }
+    else { loadLevel((levelIdx + 1) % STAGES.length, false); state = 'run'; }
+  } else if (id === 'restart') { restartCurrent(); }
   else if (id.startsWith('lvl_')) { loadLevel(Number(id.slice(4)), false); state = 'run'; }
+  applyAudioGains();
   hudDirty = true;
 }
 
@@ -1854,24 +2177,45 @@ function hitBtn(px, py) {
 }
 
 addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.code;
   if (k.startsWith('Arrow') || k === 'Space') e.preventDefault();
-  initAudio();
-  if (k === 'KeyM' && !e.repeat) { toggleMute(); return; }
-  if (k === 'KeyR' && !e.repeat) { restartCurrent(); return; }
-  if (k === 'KeyN' && !e.repeat) {
-    if (mode !== 'level') { loadLevel(0, false); state = 'run'; }
-    else { loadLevel((levelIdx + 1) % STAGES.length, false); state = 'run'; }
+  if (k === 'KeyM') { if (!e.repeat) toggleMute(); return; }
+  if (k === 'Escape') {
+    if (!e.repeat && (state === 'run' || state === 'respawn' || state === 'paused')) togglePause();
     return;
   }
-  if (k === 'KeyP' && !e.repeat) {
-    if (mode !== 'level') { loadLevel(0, false); state = 'run'; }
-    else { loadLevel((levelIdx + STAGES.length - 1) % STAGES.length, false); state = 'run'; }
+  if (k === 'KeyR') { if (!e.repeat) { endDemo(); initAudio(); restartCurrent(); } return; }
+  if (k === 'KeyN') {
+    if (!e.repeat) {
+      endDemo(); initAudio();
+      if (mode !== 'level') { loadLevel(0, false); state = 'run'; }
+      else { loadLevel((levelIdx + 1) % STAGES.length, false); state = 'run'; }
+      applyAudioGains();
+    }
     return;
   }
-  if (k === 'ArrowLeft' || k === 'KeyA') { keys.left = true; if (state === 'title') startPlay(); }
-  if (k === 'ArrowRight' || k === 'KeyD') { keys.right = true; if (state === 'title') startPlay(); }
+  if (k === 'KeyP') {
+    if (!e.repeat) {
+      endDemo(); initAudio();
+      if (mode !== 'level') { loadLevel(0, false); state = 'run'; }
+      else { loadLevel((levelIdx + STAGES.length - 1) % STAGES.length, false); state = 'run'; }
+      applyAudioGains();
+    }
+    return;
+  }
+  if (k === 'Enter') {
+    if (!e.repeat && (state === 'title' || state === 'gameover' || state === 'victory' || state === 'paused')) startPlay();
+    return;
+  }
+  if (k === 'ArrowLeft' || k === 'KeyA') { endDemo(); initAudio(); keys.left = true; if (state === 'title') startPlay(); }
+  if (k === 'ArrowRight' || k === 'KeyD') { endDemo(); initAudio(); keys.right = true; if (state === 'title') startPlay(); }
   if (k === 'Space' || k === 'ArrowUp' || k === 'KeyW') {
+    if (state === 'paused') {
+      if (!e.repeat) { prevJumpPressed = true; togglePause(); }
+      return;
+    }
+    endDemo(); initAudio();
     keys.jump = true;
     if (state === 'title' || state === 'gameover' || state === 'victory') startPlay();
   }
@@ -1882,47 +2226,51 @@ addEventListener('keyup', (e) => {
   if (k === 'ArrowRight' || k === 'KeyD') keys.right = false;
   if (k === 'Space' || k === 'ArrowUp' || k === 'KeyW') keys.jump = false;
 });
+addEventListener('blur', clearInputs);
 
 const activePointers = new Map();
 function syncTouchButtons() {
   let l = false, r = false, j = false;
   for (const p of activePointers.values()) {
-    if (p.btn === 'touchL') l = true;
-    else if (p.btn === 'touchR') r = true;
+    if (p.btn === 'touchL' || p.swipeDir < 0) l = true;
+    else if (p.btn === 'touchR' || p.swipeDir > 0) r = true;
     else if (p.btn === 'touchJ' || p.btn === 'tapJump') j = true;
   }
   touchState.left = l; touchState.right = r; touchState.jump = j;
 }
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  initAudio();
   if (e.pointerType === 'touch') { isTouchDevice = true; hudDirty = true; }
   const b = hitBtn(e.clientX, e.clientY);
   if (b && b.startsWith('touch')) {
+    endDemo(); initAudio();
     if (state === 'title') startPlay();
-    activePointers.set(e.pointerId, {btn: b, x0: e.clientX, y0: e.clientY});
+    activePointers.set(e.pointerId, {btn: b, x0: e.clientX, y0: e.clientY, swipeDir: 0});
     syncTouchButtons(); hudDirty = true; return;
   }
   if (b) { handleHudClick(b); return; }
+  endDemo(); initAudio();
   if (state === 'title' || state === 'gameover' || state === 'victory') { startPlay(); return; }
-  // tapping open canvas triggers holdable jump, dragging horizontally steers!
-  activePointers.set(e.pointerId, {btn: 'tapJump', x0: e.clientX, y0: e.clientY});
+  if (state === 'paused') { togglePause(); return; }
+  // tapping open canvas triggers holdable jump; horizontal drag > 22px cancels tapJump & steers!
+  activePointers.set(e.pointerId, {btn: 'tapJump', x0: e.clientX, y0: e.clientY, swipeDir: 0});
   syncTouchButtons();
 });
 addEventListener('pointermove', (e) => {
   const p = activePointers.get(e.pointerId);
-  if (!p || p.btn === 'touchL' || p.btn === 'touchR' || p.btn === 'touchJ') return;
+  if (!p || (p.btn !== 'tapJump' && p.btn !== 'swipe')) return;
   const dx = e.clientX - p.x0;
-  if (abs(dx) > 26) {
-    touchState.left = dx < 0;
-    touchState.right = dx > 0;
+  if (p.btn === 'tapJump' && abs(dx) > 22) {
+    p.btn = 'swipe';
+    p.swipeDir = dx < 0 ? -1 : 1;
+    syncTouchButtons();
+  } else if (p.btn === 'swipe') {
+    const nd = abs(dx) < 10 ? 0 : (dx < 0 ? -1 : 1);
+    if (nd !== p.swipeDir) { p.swipeDir = nd; syncTouchButtons(); }
   }
 });
 function endPtr(e) {
-  const p = activePointers.get(e.pointerId);
-  if (!p) return;
-  activePointers.delete(e.pointerId);
-  if (p.btn === 'tapJump') { touchState.left = false; touchState.right = false; }
+  if (!activePointers.delete(e.pointerId)) return;
   syncTouchButtons(); hudDirty = true;
 }
 addEventListener('pointerup', endPtr);
@@ -1965,14 +2313,22 @@ renderer.setAnimationLoop(() => {
   const now = performance.now();
   const rawDt = min((now - lastTime) / 1000, 0.05);
   lastTime = now;
-  acc += rawDt;
-  while (acc >= FIXED_DT) {
-    stepPhysics(FIXED_DT);
-    acc -= FIXED_DT;
+  if (state !== 'paused') {
+    acc += rawDt;
+    while (acc >= FIXED_DT) {
+      stepPhysics(FIXED_DT);
+      acc -= FIXED_DT;
+    }
+    syncRunnerTransform(rawDt);
   }
-  syncRunnerTransform(rawDt);
+  stepAudioScheduler();
+  if (state === 'run') {
+    if (mode === 'infinite' && (floor(runDist) !== lastHudDist || baseSpeed.toFixed(1) !== lastHudSpd)) hudDirty = true;
+    else if (mode === 'level' && Math.round(stageProgress * 100) !== lastHudPct) hudDirty = true;
+  }
   composer.render();
-  drawHud();
+  if (hudDirty) drawHud();
+  renderer.clearDepth();
   renderer.render(hudScene, hudCam);
   if (firstFrame) {
     firstFrame = false;

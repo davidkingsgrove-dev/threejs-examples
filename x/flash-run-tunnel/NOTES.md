@@ -76,3 +76,22 @@ Non-`?demo` Playwright audit (`channel: 'chrome'`, GPU flags, real keyboard/mous
 - Optional `?seed=` shareable Infinite Mode tracks and per-stage best-fall/time badges stored in `localStorage`.
 - Procedural seamless 4-sided ↔ 8-sided tunnel warp transitions inside Infinite Mode every 400m.
 - Subtle stereo WebAudio panning synced to `u / faceW`.
+
+## Polish Log — 2026-12-31 (Audit & Mobile/Desktop Hardening)
+- **Strict invariants preserved**: 4-sided (Stages 1–5 + Infinite) & 8-sided (Stages 6–8) tunnel, variable jump height (`> 2×`), 90°/45° `tryWallFlip`, orange `T_CRUMBLE` (`0.32s`) detach/restore, 8 stages + Infinite (`flashRunTunnelBest`), `<0.5s` respawn (`0.36s`), `N`/`P` stage skip (`P` strictly Prev Stage), `window.__state` exact schema, `?demo` showcase chunks & poster framing.
+- **P0 fixes**:
+  - Added `let demoActive = DEMO;` with `endDemo()` on real gameplay gestures (never Mute or modifier keys) so `?demo` yields cleanly and unlocks audio after takeover.
+  - Replaced `setInterval(..., 114)` synth loop and `setTimeout` clear arpeggio with a main-loop WebAudio lookahead scheduler (`STEP_DUR = 0.114`, catch-up clamp `nextBeat < now - 0.12`), `cancelScheduledValues(now)` before `setTargetAtTime`, cold-`M` (no cold `AudioContext`), first-click unmute on uninitialized `SOUND` chip, and `visibilitychange` auto-pause + `audioCtx.suspend()/resume()`.
+  - Fixed open-canvas horizontal swipe forcing continuous jump by switching `tapJump` to `'swipe'` once `abs(dx) > 22` (with `<10px` center deadzone).
+  - Called `updateTiles(dt)` inside `respawn` (plus `clear`/`gameover`) so tumbling amber tiles don't freeze mid-air.
+  - Added `Esc` Pause (`PAUSED` card with `RESUME`/`RESTART`, keeping `P` strictly Prev Stage), `e.repeat` + `ctrl/meta/alt` modifier guards, and `window.blur` / `pointercancel` input cleanup.
+  - Removed dead `vyCompZero()` and unused locals (`aiFlipBias`, `lookAheadR`, `stripColor`, `touchState.active`), disposed old `buildFinishGate()` geometries/materials on stage load, wired `if (hudDirty) drawHud()` with clean `hitFlash` zeroing and per-frame distance/%/speed dirty tracking.
+- **Mobile (`390×844` DPR 2) & desktop (`1280×720`) UX**:
+  - Added `viewport-fit=cover`, `overscroll-behavior:none`, `canvas{touch-action:none}`, safe-area probe `#sa` feeding header, cards, hint pill, and bottom `◀ ▶ JUMP` touch buttons (clear of home indicator).
+  - Rebuilt portrait header into a 2-row layout (zero overlap at `>= 1000m`, all interactive targets `>= 44×44` CSS px including compact `44px` `◀`/`▶` stage-skip buttons in Level Mode and `44px` modal pills).
+  - Disposed and recreated `hudTex` on `hudCanvas` resize, set `toneMapped: false` on HUD quad, added `renderer.clearDepth()` before HUD pass, capped mobile 3D `DPR <= 1.5` (`HUD DPR <= 2`).
+- **Graphics & 2008 homage**:
+  - Explicit `THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: isMobBoot ? 0 : 4 })` in `EffectComposer` (no `bloomPass` size overwrite).
+  - Added pooled deck shock rings on landings/flips, brief `fovKick` on 90°/45° flips, and stereo-panned SFX (`u / faceW`).
+  - Added Joseph Cloutier / Kongregate & Coolmath (2008) lore subtitles (`GRAVITY IS OPTIONAL`, `DON'T LOOK DOWN`, `EIGHT SIDES, ZERO BRAKES`, `COOLMATH SECTOR 8`) and Infinite milestones (`100m`/`250m`/`500m`/`1000m`, `SKATER LEGEND`, `COOLMATH SECTOR 8`).
+- **Verification**: `node --check` exit 0; raw `97,575 B`, gzip `28,832 B` (`28.16 KB` ≤ `30,310 B`); exact `three@0.188.0` import map, `touch-action:none`, `window.__ready = true`, 0 stray GLSL directives, 0 duplicate functions, 0 HUD hit-rect overlaps/OOB across `390×844` (0 & notched `47/34`), `360×640`, `640×360`, and `1280×720`.
