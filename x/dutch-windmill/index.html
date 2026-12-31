@@ -1,0 +1,738 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Polder Windmill</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1a2b3d;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:Georgia,"Times New Roman",serif}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 1658;
+let rngS = seedVal | 0;
+const rand = () => {
+  rngS = (rngS + 0x6D2B79F5) | 0;
+  let t = Math.imul(rngS ^ (rngS >>> 15), 1 | rngS);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const PI = Math.PI, TAU = PI * 2;
+const min = Math.min, max = Math.max, sin = Math.sin, cos = Math.cos;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// ---------- Vermeer / Rembrandt Dutch Lighting Moods ----------
+const MOODS = [
+  {
+    name: 'DELFT MORNING', skyTop: [0.16, 0.44, 0.80], skyHor: [0.80, 0.90, 0.98],
+    sunCol: '#fff4da', sunInt: 2.55, sunPos: [14, 17, 12],
+    hemiSky: '#a8d4ff', hemiGnd: '#6d7c50', hemiInt: 1.15,
+    waterDeep: [0.06, 0.28, 0.44], waterShallow: [0.16, 0.48, 0.54],
+    fog: '#9cc4dc', lampGlow: 0.25, cloudCol: '#ffffff', exp: 1.04
+  },
+  {
+    name: 'GOLDEN HOUR', skyTop: [0.16, 0.26, 0.54], skyHor: [0.98, 0.66, 0.42],
+    sunCol: '#ffc67c', sunInt: 2.75, sunPos: [-16, 8.5, 11],
+    hemiSky: '#98bce8', hemiGnd: '#685038', hemiInt: 1.12,
+    waterDeep: [0.05, 0.16, 0.30], waterShallow: [0.22, 0.38, 0.40],
+    fog: '#c48f6e', lampGlow: 1.35, cloudCol: '#ffd8b0', exp: 1.06
+  },
+  {
+    name: 'NORTH SEA SQUALL', skyTop: [0.07, 0.11, 0.18], skyHor: [0.34, 0.42, 0.52],
+    sunCol: '#c6dcf4', sunInt: 1.35, sunPos: [-10, 14, 8],
+    hemiSky: '#6a829e', hemiGnd: '#2f3a2c', hemiInt: 0.95,
+    waterDeep: [0.03, 0.10, 0.16], waterShallow: [0.09, 0.22, 0.26],
+    fog: '#465466', lampGlow: 2.15, cloudCol: '#6c7c92', exp: 1.04
+  }
+];
+const WINDS = [
+  { name: 'CALM', spd: 0.38 },
+  { name: 'BREEZE', spd: 1.05 },
+  { name: 'GALE', spd: 2.15 }
+];
+let moodIdx = 0, windIdx = 1, sailsFurled = false;
+
+// ---------- Renderer & Post-Processing ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+let PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(MOODS[moodIdx].fog, 0.012);
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 140);
+
+// Procedural Dutch sky PMREM for crisp wood, brick & wet waterwheel highlights
+{
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envSc = new THREE.Scene();
+  envSc.add(new THREE.Mesh(new THREE.SphereGeometry(10, 16, 12), new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    vertexShader: `varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `varying vec3 vP;void main(){
+      float y = clamp(vP.y, -1.0, 1.0);
+      vec3 c = y > 0.0 ? mix(vec3(0.95,0.88,0.78), vec3(0.28,0.56,0.92), pow(y,0.58))
+                       : mix(vec3(0.32,0.44,0.34), vec3(0.12,0.18,0.22), pow(-y,0.5));
+      gl_FragColor = vec4(c, 1.0);
+    }`
+  })));
+  scene.environment = pmrem.fromScene(envSc, 0.04).texture;
+  scene.environmentIntensity = 0.56;
+  pmrem.dispose();
+}
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.24, 0.20, 1.12);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+const sunLight = new THREE.DirectionalLight('#fff4da', 2.55);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 2; sunLight.shadow.camera.far = 52;
+sunLight.shadow.camera.left = -13; sunLight.shadow.camera.right = 13;
+sunLight.shadow.camera.top = 13; sunLight.shadow.camera.bottom = -13;
+sunLight.shadow.bias = -0.0005; sunLight.shadow.normalBias = 0.03;
+scene.add(sunLight);
+const hemiLight = new THREE.HemisphereLight('#a8d4ff', '#6d7c50', 1.15);
+scene.add(hemiLight);
+
+// ---------- Procedural Dutch Architectural Textures ----------
+function makeTex(size, fn, repX = 1, repY = 1) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  fn(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repX, repY);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+// Dutch kiln-fired red-ochre brickwork
+const brickTex = makeTex(256, (ctx, s) => {
+  ctx.fillStyle = '#c8bca6'; ctx.fillRect(0, 0, s, s);
+  const rows = 10, cols = 5, rh = s / rows, cw = s / cols;
+  let hs = 1409;
+  const pr = () => { hs = (Math.imul(hs, 1664525) + 1013904223) >>> 0; return hs / 4294967296; };
+  for (let r = 0; r < rows; r++) {
+    const off = (r % 2) * (cw * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const shade = 0.86 + pr() * 0.28;
+      ctx.fillStyle = `rgb(${Math.round(166 * shade)},${Math.round(76 * shade)},${Math.round(52 * shade)})`;
+      ctx.fillRect(c * cw + off + 2, r * rh + 2, cw - 4, rh - 4);
+    }
+  }
+}, 2, 1.5);
+
+// Woven Dutch Golden-Reed Thatching
+const thatchTex = makeTex(256, (ctx, s) => {
+  ctx.fillStyle = '#8e744c'; ctx.fillRect(0, 0, s, s);
+  let hs = 7731;
+  const pr = () => { hs = (Math.imul(hs, 1664525) + 1013904223) >>> 0; return hs / 4294967296; };
+  for (let i = 0; i < 1600; i++) {
+    const x = pr() * s, y = pr() * s, h = 14 + pr() * 28;
+    ctx.strokeStyle = i % 3 === 0 ? 'rgba(210,180,126,0.34)' : i % 3 === 1 ? 'rgba(66,50,30,0.32)' : 'rgba(130,104,68,0.28)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (pr() - 0.5) * 3, y + h); ctx.stroke();
+  }
+}, 3, 2);
+
+// Zaanse Schans classic forest-green painted timber clapboards
+const clapboardTex = makeTex(256, (ctx, s) => {
+  ctx.fillStyle = '#3c6e4e'; ctx.fillRect(0, 0, s, s);
+  for (let y = 0; y < s; y += 16) {
+    const g = ctx.createLinearGradient(0, y, 0, y + 16);
+    g.addColorStop(0, '#4c825e'); g.addColorStop(0.8, '#366446'); g.addColorStop(1, '#203d2a');
+    ctx.fillStyle = g; ctx.fillRect(0, y, s, 16);
+  }
+}, 2, 2);
+
+// Lush Dutch Polder Meadow Turf
+const turfTex = makeTex(256, (ctx, s) => {
+  ctx.fillStyle = '#5c8c40'; ctx.fillRect(0, 0, s, s);
+  let hs = 5021;
+  const pr = () => { hs = (Math.imul(hs, 1664525) + 1013904223) >>> 0; return hs / 4294967296; };
+  for (let i = 0; i < 2000; i++) {
+    ctx.fillStyle = pr() > 0.5 ? 'rgba(142,188,82,0.24)' : 'rgba(54,92,38,0.22)';
+    ctx.beginPath(); ctx.arc(pr() * s, pr() * s, 2 + pr() * 8, 0, TAU); ctx.fill();
+  }
+}, 3, 3);
+
+// ---------- Sky Dome + Animated Shimmering Canal Water ----------
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: {
+    uTop: { value: new THREE.Color(...MOODS[moodIdx].skyTop) },
+    uHor: { value: new THREE.Color(...MOODS[moodIdx].skyHor) },
+    uSunDir: { value: new THREE.Vector3(14, 17, 12).normalize() }
+  },
+  vertexShader: `varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    precision highp float; varying vec3 vP; uniform vec3 uTop, uHor, uSunDir;
+    void main(){
+      float h = clamp(vP.y, 0.0, 1.0);
+      vec3 c = mix(uHor, uTop, pow(h, 0.55));
+      float sd = max(dot(vP, normalize(uSunDir)), 0.0);
+      c += vec3(1.0, 0.78, 0.48) * pow(sd, 10.0) * 0.35 + vec3(1.2, 1.1, 0.9) * smoothstep(0.996, 0.9993, sd);
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(95, 28, 18), skyMat));
+
+const waterMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uDeep: { value: new THREE.Color(...MOODS[moodIdx].waterDeep) },
+    uShallow: { value: new THREE.Color(...MOODS[moodIdx].waterShallow) },
+    uSunDir: { value: new THREE.Vector3(14, 17, 12).normalize() },
+    uHor: { value: new THREE.Color(...MOODS[moodIdx].skyHor) }
+  },
+  vertexShader: `
+    uniform float uTime; varying vec3 vW;
+    void main(){
+      vec3 p = position;
+      p.y += sin(p.x * 0.9 + uTime * 1.6) * 0.025 + cos(p.z * 1.1 - uTime * 1.3) * 0.02;
+      vec4 w = modelMatrix * vec4(p, 1.0); vW = w.xyz;
+      gl_Position = projectionMatrix * viewMatrix * w;
+    }
+  `,
+  fragmentShader: `
+    precision highp float; varying vec3 vW;
+    uniform float uTime; uniform vec3 uDeep, uShallow, uSunDir, uHor;
+    void main(){
+      vec3 V = normalize(cameraPosition - vW);
+      vec2 p = vW.xz;
+      vec2 g = vec2(0.0);
+      vec2 d1 = vec2(0.94, 0.34); g += d1 * cos(dot(p, d1) * 1.8 + uTime * 1.9) * 0.036;
+      vec2 d2 = vec2(-0.58, 0.81); g += d2 * cos(dot(p, d2) * 2.9 - uTime * 2.2) * 0.026;
+      vec2 d3 = vec2(0.28, -0.96); g += d3 * cos(dot(p, d3) * 4.2 + uTime * 2.6) * 0.018;
+      vec3 N = normalize(vec3(g.x, 1.0, g.y));
+      float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);
+      float r = length(p);
+      vec3 base = mix(uShallow, uDeep, smoothstep(4.2, 16.0, r));
+      vec3 H = normalize(normalize(uSunDir) + V);
+      float glint = pow(max(dot(N, H), 0.0), 120.0) * 1.25;
+      // Subtle foaming ripples near canal banks & waterwheel
+      float wheelDist = length(p - vec2(2.6, 0.8));
+      float wheelFoam = smoothstep(1.3, 0.2, wheelDist) * (0.5 + 0.5 * sin(wheelDist * 14.0 - uTime * 7.0));
+      vec3 col = mix(base, uHor * 0.94, fres * 0.58) + vec3(1.15, 1.0, 0.82) * glint + vec3(0.92, 0.97, 1.0) * wheelFoam * 0.55;
+      gl_FragColor = vec4(mix(col, uHor, smoothstep(20.0, 74.0, r)), 1.0);
+    }
+  `
+});
+const waterGeo = new THREE.PlaneGeometry(160, 160, 96, 96); waterGeo.rotateX(-PI / 2);
+scene.add(new THREE.Mesh(waterGeo, waterMat));
+
+// ---------- Sculpted Dutch Polder Island, Brick Embankment & Canal Drawbridge ----------
+const brickMat = new THREE.MeshStandardMaterial({ map: brickTex, roughness: 0.82 });
+const thatchMat = new THREE.MeshStandardMaterial({ map: thatchTex, roughness: 0.90 });
+const greenWoodMat = new THREE.MeshStandardMaterial({ map: clapboardTex, roughness: 0.68 });
+const creamTrimMat = new THREE.MeshStandardMaterial({ color: '#f4eedc', roughness: 0.64 });
+const darkOakMat = new THREE.MeshStandardMaterial({ color: '#543822', roughness: 0.78 });
+const sailClothMat = new THREE.MeshStandardMaterial({ color: '#faf3e2', roughness: 0.78, side: THREE.DoubleSide });
+const turfMat = new THREE.MeshStandardMaterial({ map: turfTex, roughness: 0.90 });
+const windowMat = new THREE.MeshStandardMaterial({ color: '#384c60', roughness: 0.22, metalness: 0.14, emissive: '#ffbc54', emissiveIntensity: 0.25 });
+
+const island = new THREE.Group(); scene.add(island);
+
+// Main Mill Polder Mound (left/center) + Tulip Meadow Bank (right) separated by a scenic canal channel!
+const mainBank = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.72, 7.6), brickMat);
+mainBank.position.set(-1.2, 0.10, 0); mainBank.receiveShadow = true; mainBank.castShadow = true; island.add(mainBank);
+const mainTurf = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.16, 7.4), turfMat);
+mainTurf.position.set(-1.2, 0.50, 0); mainTurf.receiveShadow = true; island.add(mainTurf);
+
+// Brick Mill Mound Plinth
+const millMound = new THREE.Mesh(new THREE.CylinderGeometry(2.15, 2.55, 0.42, 8), brickMat);
+millMound.position.set(-0.6, 0.76, -0.35); millMound.receiveShadow = true; millMound.castShadow = true; island.add(millMound);
+
+// Tulip Field Opposite Canal Bank
+const tulipBank = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.64, 7.2), brickMat);
+tulipBank.position.set(5.1, 0.06, 0.1); tulipBank.receiveShadow = true; tulipBank.castShadow = true; island.add(tulipBank);
+const tulipTurf = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.16, 7.0), turfMat);
+tulipTurf.position.set(5.1, 0.42, 0.1); tulipTurf.receiveShadow = true; island.add(tulipTurf);
+
+// Classic White Dutch Wooden Canal Drawbridge (*Ophaalbrug*) spanning the water between Mill & Tulip Field!
+const bridge = new THREE.Group(); bridge.position.set(2.82, 0.52, -1.7);
+const deck = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.12, 1.35), darkOakMat);
+deck.castShadow = true; deck.receiveShadow = true; bridge.add(deck);
+for (const sideZ of [-0.62, 0.62]) {
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.08, 0.08), creamTrimMat);
+  rail.position.set(0, 0.46, sideZ); bridge.add(rail);
+  for (const px of [-0.68, 0, 0.68]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 0.08), creamTrimMat);
+    post.position.set(px, 0.24, sideZ); bridge.add(post);
+  }
+}
+// White overhead counterbalanced drawbridge gantry & diagonal balance beams
+for (const sideZ of [-0.62, 0.62]) {
+  const tall = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.72, 0.11), creamTrimMat);
+  tall.position.set(-0.68, 0.86, sideZ); tall.castShadow = true; bridge.add(tall);
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.10, 0.10), creamTrimMat);
+  beam.position.set(-0.48, 1.62, sideZ); beam.rotation.z = -0.18; beam.castShadow = true; bridge.add(beam);
+}
+const topCross = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 1.38), creamTrimMat);
+topCross.position.set(-0.68, 1.68, 0); bridge.add(topCross);
+island.add(bridge);
+
+// ---------- Authentic Octagonal Dutch Smock Windmill (Brick Base + Timber Stage + Thatched Body + Turning Cap & Sails) ----------
+const mill = new THREE.Group(); mill.position.set(-0.6, 0.96, -0.35); island.add(mill);
+
+// Lower octagonal red-brick base
+const lowerOct = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.78, 1.65, 8), brickMat);
+lowerOct.position.y = 0.82; lowerOct.castShadow = true; lowerOct.receiveShadow = true; mill.add(lowerOct);
+
+// Wrap-around wooden gallery deck (*stelling*) with crisp white railings
+const stageDeck = new THREE.Mesh(new THREE.CylinderGeometry(2.05, 2.05, 0.10, 8), darkOakMat);
+stageDeck.position.y = 1.64; stageDeck.castShadow = true; stageDeck.receiveShadow = true; mill.add(stageDeck);
+for (let i = 0; i < 8; i++) {
+  const a0 = (i / 8) * TAU + PI / 8, a1 = ((i + 1) / 8) * TAU + PI / 8;
+  const x0 = cos(a0) * 1.94, z0 = sin(a0) * 1.94;
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.48, 0.07), creamTrimMat);
+  post.position.set(x0, 1.88, z0); mill.add(post);
+  const mx = (x0 + cos(a1) * 1.94) * 0.5, mz = (z0 + sin(a1) * 1.94) * 0.5;
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.06, 0.06), creamTrimMat);
+  rail.position.set(mx, 2.08, mz); rail.rotation.y = -((a0 + a1) * 0.5) + PI * 0.5; mill.add(rail);
+  // Diagonal under-brace struts supporting the gallery
+  const strut = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.88, 0.07), creamTrimMat);
+  strut.position.set(cos(a0) * 1.72, 1.32, sin(a0) * 1.72);
+  strut.rotation.z = cos(a0) * 0.48; strut.rotation.x = -sin(a0) * 0.48; mill.add(strut);
+}
+
+// Upper tapered octagonal thatched & Zaanse-green smock body
+const upperBody = new THREE.Mesh(new THREE.CylinderGeometry(1.02, 1.48, 2.55, 8), thatchMat);
+upperBody.position.y = 2.92; upperBody.castShadow = true; upperBody.receiveShadow = true; mill.add(upperBody);
+const greenGableBand = new THREE.Mesh(new THREE.CylinderGeometry(1.48, 1.54, 0.55, 8), greenWoodMat);
+greenGableBand.position.y = 1.94; greenGableBand.castShadow = true; mill.add(greenGableBand);
+
+// Glowing Mullioned Windows & Arched Doorway on the Mill
+for (const [ang, y] of [[0.35, 0.85], [1.92, 0.85], [3.5, 0.85], [1.15, 2.75], [2.72, 2.75], [4.3, 2.75], [5.85, 2.75]]) {
+  const rad = y < 1.5 ? 1.62 : 1.24;
+  const wf = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.54, 0.08), creamTrimMat);
+  wf.position.set(cos(ang) * rad, y, sin(ang) * rad); wf.rotation.y = -ang + PI * 0.5; mill.add(wf);
+  const wg = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.44, 0.10), windowMat);
+  wg.position.copy(wf.position); wg.rotation.copy(wf.rotation); mill.add(wg);
+}
+
+// Rotating Thatched Boat-Cap + Tailpole + 4 Iconic Dutch Lattice Canvas Sails!
+const capGroup = new THREE.Group(); capGroup.position.y = 4.22; mill.add(capGroup);
+const capDome = new THREE.Mesh(new THREE.SphereGeometry(1.12, 12, 10, 0, TAU, 0, PI * 0.56), thatchMat);
+capDome.scale.set(1.02, 0.92, 1.18); capDome.castShadow = true; capGroup.add(capDome);
+const capRim = new THREE.Mesh(new THREE.TorusGeometry(1.06, 0.07, 8, 16), creamTrimMat);
+capRim.rotation.x = PI / 2; capRim.position.y = 0.04; capGroup.add(capRim);
+// Traditional wooden tailpole bracing at the back of the cap
+const tailPole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 3.2, 8), creamTrimMat);
+tailPole.position.set(0, -1.05, -1.65); tailPole.rotation.x = 0.56; tailPole.castShadow = true; capGroup.add(tailPole);
+
+// Rotating Windmill Sail Hub (tilted upward 10° like authentic Dutch mills!)
+const hubTilt = new THREE.Group(); hubTilt.position.set(0, 0.42, 1.24); hubTilt.rotation.x = -0.16; capGroup.add(hubTilt);
+const sailHub = new THREE.Group(); hubTilt.add(sailHub);
+const hubCap = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.52, 12), darkOakMat);
+hubCap.rotation.x = PI / 2; sailHub.add(hubCap);
+
+const sailCloths = [];
+for (let i = 0; i < 4; i++) {
+  const arm = new THREE.Group(); arm.rotation.z = (i / 4) * TAU + 0.35;
+  // Main oak sail stock
+  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.11, 3.45, 0.09), darkOakMat);
+  stock.position.y = 1.72; stock.castShadow = true; arm.add(stock);
+  // Crisp white leading windboard & wooden lattice crossbars
+  const lead = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.75, 0.03), creamTrimMat);
+  lead.position.set(-0.14, 1.98, 0.02); arm.add(lead);
+  const railOuter = new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.75, 0.05), darkOakMat);
+  railOuter.position.set(0.66, 1.98, 0.02); arm.add(railOuter);
+  for (let r = 0; r < 11; r++) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.04, 0.04), darkOakMat);
+    bar.position.set(0.32, 0.68 + r * 0.265, 0.02); arm.add(bar);
+  }
+  // Billowing cream canvas sail cloth (scales smoothly when user toggles furled/unfurled!)
+  const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 2.66, 4, 8), sailClothMat);
+  cloth.position.set(0.34, 1.98, 0.055); cloth.rotation.y = -0.14; cloth.castShadow = true;
+  arm.add(cloth); sailCloths.push(cloth);
+  sailHub.add(arm);
+}
+
+// External Scooping Wooden Waterwheel in Brick Sluice alongside the Canal!
+const wheelGroup = new THREE.Group(); wheelGroup.position.set(2.26, 0.54, 0.72); island.add(wheelGroup);
+const wheelRim1 = new THREE.Mesh(new THREE.TorusGeometry(0.84, 0.055, 8, 24), darkOakMat);
+wheelRim1.rotation.y = PI / 2; wheelRim1.position.x = -0.18; wheelGroup.add(wheelRim1);
+const wheelRim2 = wheelRim1.clone(); wheelRim2.position.x = 0.18; wheelGroup.add(wheelRim2);
+for (let i = 0; i < 12; i++) {
+  const a = (i / 12) * TAU;
+  const paddle = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.06, 0.26), darkOakMat);
+  paddle.position.set(0, sin(a) * 0.84, cos(a) * 0.84); paddle.rotation.x = -a; paddle.castShadow = true; wheelGroup.add(paddle);
+}
+const wheelAxle = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.10, 0.9, 10), darkOakMat);
+wheelAxle.rotation.z = PI / 2; wheelGroup.add(wheelAxle);
+
+// ---------- 720 Instanced Colorful Dutch Tulips Swaying in Striated Rows! ----------
+const TULIP_N = 720;
+const tulipStemGeo = new THREE.CylinderGeometry(0.014, 0.018, 0.30, 5); tulipStemGeo.translate(0, 0.15, 0);
+const tulipBudGeo = new THREE.SphereGeometry(0.058, 7, 6); tulipBudGeo.scale(0.85, 1.35, 0.85); tulipBudGeo.translate(0, 0.32, 0);
+const stemInst = new THREE.InstancedMesh(tulipStemGeo, new THREE.MeshStandardMaterial({ color: '#3b7c38', roughness: 0.82 }), TULIP_N);
+const budInst = new THREE.InstancedMesh(tulipBudGeo, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.56 }), TULIP_N);
+budInst.castShadow = false; stemInst.receiveShadow = true;
+const TULIP_PAL = ['#e83844', '#f6c838', '#e66498', '#f8f2e4', '#d442a8', '#f47832'];
+const tulipData = [];
+const dum = new THREE.Object3D(), tCol = new THREE.Color();
+let ti = 0;
+// 6 vibrant color stripes across the opposite canal bank + 2 cozy tulip beds beside the mill!
+for (let stripe = 0; stripe < 6; stripe++) {
+  const zBase = -2.9 + stripe * 1.15;
+  tCol.set(TULIP_PAL[stripe]);
+  for (let k = 0; k < 96 && ti < TULIP_N; k++) {
+    const x = 3.82 + (k % 16) * 0.165 + (rand() - 0.5) * 0.06;
+    const z = zBase + Math.floor(k / 16) * 0.16 + (rand() - 0.5) * 0.06;
+    tulipData.push({ x, y: 0.50, z, ph: rand() * TAU, sc: 0.85 + rand() * 0.32 });
+    budInst.setColorAt(ti, tCol); ti++;
+  }
+}
+while (ti < TULIP_N) {
+  const x = -4.2 + rand() * 2.1, z = 1.6 + rand() * 1.85;
+  tCol.set(TULIP_PAL[Math.floor((x + 4.2) * 2.2) % TULIP_PAL.length]);
+  tulipData.push({ x, y: 0.58, z, ph: rand() * TAU, sc: 0.85 + rand() * 0.30 });
+  budInst.setColorAt(ti, tCol); ti++;
+}
+budInst.instanceColor.needsUpdate = true;
+island.add(stemInst); island.add(budInst);
+
+// Cozy Puffy Dutch Cumulus Clouds + Drifting Canal Skiff + Waterwheel Spray Droplets
+const cloudMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.92 });
+const clouds = [];
+for (let i = 0; i < 6; i++) {
+  const cg = new THREE.Group();
+  for (let p = 0; p < 5; p++) {
+    const b = new THREE.Mesh(new THREE.IcosahedronGeometry(0.9 + (p % 3) * 0.45, 1), cloudMat);
+    b.position.set((p - 2) * 0.72, sin(p * 1.2) * 0.35, (p % 2) * 0.35);
+    b.scale.set(1.25, 0.72, 0.95); cg.add(b);
+  }
+  const a = (i / 6) * TAU, r = 30 + (i % 2) * 8;
+  cg.position.set(cos(a) * r, 11.2 + (i % 3) * 1.8, sin(a) * r);
+  scene.add(cg); clouds.push({ grp: cg, a, r, spd: 0.014 + (i % 3) * 0.005 });
+}
+
+// Wooden Canal Skiff gently bobbing in the canal (walnut hull + warm teak deck)
+const skiff = new THREE.Group();
+const skHull = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.18, 0.24, 8), darkOakMat);
+skHull.scale.set(0.85, 1, 2.5); skHull.position.y = 0.09; skHull.castShadow = true; skiff.add(skHull);
+const skTrim = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.25, 0.06, 8), new THREE.MeshStandardMaterial({ color: '#b47c44', roughness: 0.72 }));
+skTrim.scale.set(0.85, 1, 2.5); skTrim.position.y = 0.19; skiff.add(skTrim);
+skiff.position.set(2.85, 0.02, 2.65); skiff.rotation.y = 0.12; scene.add(skiff);
+
+// Waterwheel Splash Spray Particles
+const SPLASH_N = 48;
+const splPos = new Float32Array(SPLASH_N * 3), splVel = new Float32Array(SPLASH_N * 3), splLife = new Float32Array(SPLASH_N);
+const splGeo = new THREE.BufferGeometry(); splGeo.setAttribute('position', new THREE.BufferAttribute(splPos, 3));
+scene.add(new THREE.Points(splGeo, new THREE.PointsMaterial({ color: '#e6f7ff', size: 0.08, transparent: true, opacity: 0.78 })));
+
+// ---------- WebAudio: Gentle Canal Waterwheel + Wooden Mill Creak + Breeze ----------
+let actx = null, masterGain = null, windGain = null, windFilter = null, muted = false;
+function initAudio() {
+  if (actx || DEMO) return;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = actx.createGain(); masterGain.gain.value = muted ? 0 : 0.30; masterGain.connect(actx.destination);
+    const len = actx.sampleRate * 3, buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.24;
+    const src = actx.createBufferSource(); src.buffer = buf; src.loop = true;
+    windFilter = actx.createBiquadFilter(); windFilter.type = 'bandpass'; windFilter.frequency.value = 340; windFilter.Q.value = 1.2;
+    windGain = actx.createGain(); windGain.gain.value = 0.20;
+    src.connect(windFilter); windFilter.connect(windGain); windGain.connect(masterGain); src.start();
+  } catch (_) {}
+}
+function playWoodClack() {
+  if (!actx || muted || actx.state !== 'running') return;
+  const now = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(160, now); o.frequency.exponentialRampToValueAtTime(84, now + 0.07);
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(0.07, now + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.11);
+}
+function toggleMute() { muted = !muted; if (masterGain && actx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.30, actx.currentTime, 0.05); }
+
+function applyMood(idx) {
+  moodIdx = idx % MOODS.length;
+  const m = MOODS[moodIdx];
+  skyMat.uniforms.uTop.value.setRGB(...m.skyTop); skyMat.uniforms.uHor.value.setRGB(...m.skyHor);
+  skyMat.uniforms.uSunDir.value.set(...m.sunPos).normalize();
+  waterMat.uniforms.uDeep.value.setRGB(...m.waterDeep); waterMat.uniforms.uShallow.value.setRGB(...m.waterShallow);
+  waterMat.uniforms.uSunDir.value.set(...m.sunPos).normalize(); waterMat.uniforms.uHor.value.setRGB(...m.skyHor);
+  sunLight.color.set(m.sunCol); sunLight.intensity = m.sunInt; sunLight.position.set(...m.sunPos);
+  hemiLight.color.set(m.hemiSky); hemiLight.groundColor.set(m.hemiGnd); hemiLight.intensity = m.hemiInt;
+  scene.fog.color.set(m.fog);
+  renderer.toneMappingExposure = m.exp;
+  windowMat.emissiveIntensity = m.lampGlow;
+  cloudMat.color.set(m.cloudCol);
+}
+
+// ---------- Post-Bloom Frosted CanvasTexture HUD ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudScene = new THREE.Scene(), orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })));
+
+let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [];
+function resizeHUD() {
+  hudDpr = min(devicePixelRatio || 1, 2); hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = max(1, Math.round(hudW * hudDpr)); hudCanvas.height = max(1, Math.round(hudH * hudDpr));
+  hudTex.needsUpdate = true;
+}
+function rrect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+let hintAlpha = 1.0, elapsedReal = 0, rpmCur = 0;
+function drawHUD() {
+  const ctx = hudCtx;
+  ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+  ctx.clearRect(0, 0, hudW, hudH);
+  const mobile = hudW < 640, pad = mobile ? 14 : 22;
+
+  ctx.save();
+  const titleTxt = 'P O L D E R   W I N D M I L L';
+  const sub = `${MOODS[moodIdx].name}  ·  WIND: ${WINDS[windIdx].name}  ·  ${sailsFurled ? 'FURLED' : `${Math.round(rpmCur)} RPM`}`;
+  ctx.font = `600 ${mobile ? 15.5 : 20}px Georgia,"Times New Roman",serif`;
+  const titleW = ctx.measureText(titleTxt).width;
+  ctx.font = `500 ${mobile ? 9.5 : 11}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const subW = ctx.measureText(sub).width;
+  const plateW = max(titleW, subW) + 28, plateH = mobile ? 46 : 54;
+  rrect(ctx, pad - 8, pad - 6, plateW, plateH, 12);
+  ctx.fillStyle = 'rgba(14,22,30,0.64)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(248,236,208,0.28)'; ctx.lineWidth = 1; ctx.stroke();
+
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = `600 ${mobile ? 15.5 : 20}px Georgia,"Times New Roman",serif`;
+  ctx.fillStyle = 'rgba(255,250,240,0.98)';
+  ctx.fillText(titleTxt, pad + 4, pad + 2);
+  ctx.font = `500 ${mobile ? 9.5 : 11}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(248,224,180,0.92)';
+  ctx.fillText(sub, pad + 4, pad + (mobile ? 23 : 28));
+  ctx.restore();
+
+  uiButtons = [];
+  const chips = [
+    ...WINDS.map((w, i) => ({ id: 'w' + i, label: w.name, active: windIdx === i })),
+    { id: 'sails', label: sailsFurled ? 'UNFURL' : 'SAILS', active: !sailsFurled },
+    { id: 'mood', label: 'T MOOD', active: false },
+    { id: 'sound', label: muted ? 'MUTED' : 'SOUND', active: !muted && !!actx }
+  ];
+  ctx.save();
+  ctx.font = `600 ${mobile ? 9.0 : 11}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const chH = mobile ? 26 : 30, gap = mobile ? 5 : 8, pxPad = mobile ? 9 : 13;
+  const rW = chips.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
+  let cx = (hudW - (rW.reduce((s, w) => s + w, 0) + gap * (chips.length - 1))) * 0.5, cy = hudH - pad - chH;
+  chips.forEach((c, i) => {
+    const w = rW[i];
+    rrect(ctx, cx, cy, w, chH, chH * 0.5);
+    ctx.fillStyle = c.active ? 'rgba(206,124,52,0.92)' : 'rgba(14,22,30,0.82)'; ctx.fill();
+    ctx.strokeStyle = c.active ? 'rgba(255,238,200,0.94)' : 'rgba(235,216,184,0.38)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = c.active ? '#ffffff' : 'rgba(246,238,224,0.94)';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(c.label, cx + w * 0.5, cy + chH * 0.5 + 0.5);
+    uiButtons.push({ id: c.id, x: cx, y: cy, w, h: chH });
+    cx += w + gap;
+  });
+
+  if (hintAlpha > 0.02) {
+    const hintY = cy - 16;
+    ctx.font = `400 ${mobile ? 9.5 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const msg = mobile ? 'Drag to orbit · Tap CALM/BREEZE/GALE or SAILS · MOOD changes sky'
+                       : 'Drag to orbit · 1–3 dials wind force · S furls canvas sails · T changes Vermeer sky mood';
+    const tw = ctx.measureText(msg).width + 20;
+    rrect(ctx, (hudW - tw) * 0.5, hintY - 10, tw, 20, 10);
+    ctx.fillStyle = `rgba(14,22,30,${0.72 * hintAlpha})`; ctx.fill();
+    ctx.fillStyle = `rgba(252,244,228,${0.94 * hintAlpha})`;
+    ctx.fillText(msg, hudW * 0.5, hintY);
+  }
+  ctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+// ---------- Camera & Controls ----------
+let camAz = 0.56, camEl = 0.30, camDist = 18.8, tgtAz = 0.56, tgtEl = 0.30, tgtDist = 18.8;
+function fitDist() {
+  const aspect = innerWidth / max(1, innerHeight);
+  camera.fov = aspect < 0.85 ? 46 : 38;
+  camera.aspect = aspect; camera.updateProjectionMatrix();
+  return aspect < 0.85 ? 25.5 : 18.8;
+}
+tgtDist = camDist = fitDist();
+
+function handleChip(id) {
+  initAudio();
+  if (id.startsWith('w')) { windIdx = parseInt(id.slice(1), 10); playWoodClack(); }
+  else if (id === 'sails') { sailsFurled = !sailsFurled; playWoodClack(); }
+  else if (id === 'mood') applyMood(moodIdx + 1);
+  else if (id === 'sound') toggleMute();
+}
+
+let ptrDown = false, ptrMoved = false, downX = 0, downY = 0, lastX = 0, lastY = 0;
+const activePointers = new Map(); let pinchDist0 = 0;
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()];
+    pinchDist0 = Math.hypot(a.x - b.x, a.y - b.y); ptrMoved = true; return;
+  }
+  ptrDown = true; ptrMoved = false; downX = lastX = e.clientX; downY = lastY = e.clientY;
+});
+window.addEventListener('pointermove', e => {
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDist0 > 0) tgtDist = clamp(tgtDist * (pinchDist0 / max(10, d)), 8.5, 28.0);
+    pinchDist0 = d; return;
+  }
+  if (!ptrDown) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
+  if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) ptrMoved = true;
+  tgtAz -= dx * 0.0068; tgtEl = clamp(tgtEl + dy * 0.0052, 0.14, 1.18);
+});
+window.addEventListener('pointerup', e => {
+  activePointers.delete(e.pointerId);
+  if (ptrDown && !ptrMoved) {
+    for (const b of uiButtons) {
+      if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) { handleChip(b.id); break; }
+    }
+  }
+  if (activePointers.size === 0) ptrDown = false;
+});
+window.addEventListener('pointercancel', e => { activePointers.delete(e.pointerId); ptrDown = false; });
+renderer.domElement.addEventListener('wheel', e => { e.preventDefault(); tgtDist = clamp(tgtDist * (1 + e.deltaY * 0.0009), 8.5, 28.0); }, { passive: false });
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === '1') handleChip('w0'); else if (k === '2') handleChip('w1'); else if (k === '3') handleChip('w2');
+  else if (k === 's') handleChip('sails'); else if (k === 't') handleChip('mood'); else if (k === 'm') handleChip('sound');
+  else if (k === 'r') { windIdx = 1; sailsFurled = false; applyMood(0); tgtDist = fitDist(); tgtAz = 0.58; tgtEl = 0.34; }
+});
+window.addEventListener('resize', () => {
+  PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight); bloomPass.setSize(innerWidth, innerHeight);
+  tgtDist = fitDist(); resizeHUD();
+});
+
+resizeHUD();
+applyMood(0);
+let lastNow = performance.now(), frameCount = 0, sailSpin = 0, sailScaleX = 1.0;
+let demoM1 = false, demoM2 = false;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastNow) * 0.001, 0.001, 0.05);
+  lastNow = now; elapsedReal += dt;
+  if (elapsedReal > (DEMO ? 3.8 : 7.5)) hintAlpha = max(0, hintAlpha - dt * 0.65);
+
+  if (DEMO) {
+    tgtAz = 0.42 + elapsedReal * 0.14;
+    tgtEl = 0.28 + 0.06 * sin(elapsedReal * 0.38);
+    tgtDist = 18.4 - 0.8 * sin(elapsedReal * 0.32);
+    if (!demoM1 && elapsedReal > 6.4) { demoM1 = true; windIdx = 2; applyMood(1); }
+    if (!demoM2 && elapsedReal > 10.6) { demoM2 = true; applyMood(2); }
+  }
+
+  // Smooth sail unfurl/furl & torque inertia
+  sailScaleX = lerp(sailScaleX, sailsFurled ? 0.16 : 1.0, min(1, dt * 5.0));
+  for (const c of sailCloths) { c.scale.x = sailScaleX; c.position.x = 0.08 + sailScaleX * 0.26; }
+  const targetOmega = WINDS[windIdx].spd * (sailsFurled ? 0.14 : 1.0);
+  sailSpin = lerp(sailSpin, targetOmega, min(1, dt * 2.2));
+  rpmCur = (sailSpin / TAU) * 60;
+  sailHub.rotation.z -= sailSpin * dt;
+  wheelGroup.rotation.x += sailSpin * 1.45 * dt;
+  capGroup.rotation.y = 0.38 + sin(elapsedReal * 0.18) * 0.14;
+
+  // Dynamic wind sound modulation
+  if (windFilter && windGain && actx) {
+    windFilter.frequency.setTargetAtTime(220 + sailSpin * 260, actx.currentTime, 0.15);
+    windGain.gain.setTargetAtTime(0.08 + sailSpin * 0.12, actx.currentTime, 0.15);
+  }
+
+  // Swaying tulip rows in directional breeze
+  const windAmp = 0.06 + sailSpin * 0.12;
+  for (let i = 0; i < tulipData.length; i++) {
+    const td = tulipData[i];
+    const sw = sin(elapsedReal * (2.2 + sailSpin * 1.4) + td.x * 0.8 + td.ph) * windAmp;
+    dum.position.set(td.x, td.y, td.z);
+    dum.rotation.set(sw * 0.5, td.ph, sw);
+    dum.scale.setScalar(td.sc); dum.updateMatrix();
+    stemInst.setMatrixAt(i, dum.matrix); budInst.setMatrixAt(i, dum.matrix);
+  }
+  stemInst.instanceMatrix.needsUpdate = true; budInst.instanceMatrix.needsUpdate = true;
+
+  // Waterwheel splash droplets
+  const spAttr = splGeo.attributes.position;
+  for (let i = 0; i < SPLASH_N; i++) {
+    splLife[i] -= dt;
+    if (splLife[i] <= 0 && sailSpin > 0.25) {
+      splLife[i] = 0.45 + rand() * 0.45;
+      splPos[i * 3] = 2.26 + (rand() - 0.5) * 0.38;
+      splPos[i * 3 + 1] = 0.12 + rand() * 0.35;
+      splPos[i * 3 + 2] = 0.72 + (rand() - 0.5) * 0.55;
+      splVel[i * 3] = (rand() - 0.3) * 0.4;
+      splVel[i * 3 + 1] = 0.8 + sailSpin * 0.75 + rand() * 0.6;
+      splVel[i * 3 + 2] = 0.4 + sailSpin * 0.55;
+    } else if (splLife[i] > 0) {
+      splVel[i * 3 + 1] -= 4.8 * dt;
+      splPos[i * 3] += splVel[i * 3] * dt;
+      splPos[i * 3 + 1] = max(0.02, splPos[i * 3 + 1] + splVel[i * 3 + 1] * dt);
+      splPos[i * 3 + 2] += splVel[i * 3 + 2] * dt;
+    } else splPos[i * 3 + 1] = -99;
+  }
+  spAttr.needsUpdate = true;
+
+  // Drift clouds & bobbing canal skiff
+  for (const c of clouds) {
+    c.a += c.spd * (0.5 + sailSpin * 0.5) * dt;
+    c.grp.position.x = cos(c.a) * c.r; c.grp.position.z = sin(c.a) * c.r;
+  }
+  skiff.position.y = 0.02 + sin(elapsedReal * 1.7) * 0.035;
+  skiff.rotation.z = sin(elapsedReal * 1.9) * 0.06;
+
+  camAz = lerp(camAz, tgtAz, min(1, dt * 6.0));
+  camEl = lerp(camEl, tgtEl, min(1, dt * 6.0));
+  camDist = lerp(camDist, tgtDist, min(1, dt * 6.0));
+  camera.position.set(0.8 + sin(camAz) * cos(camEl) * camDist, sin(camEl) * camDist + 2.45, cos(camAz) * cos(camEl) * camDist);
+  camera.lookAt(0.8, 2.75, -0.2);
+
+  waterMat.uniforms.uTime.value = elapsedReal;
+  composer.render();
+
+  drawHUD();
+  const prevAuto = renderer.autoClear;
+  renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, orthoCam);
+  renderer.autoClear = prevAuto;
+
+  frameCount++;
+  if (frameCount === 2) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
