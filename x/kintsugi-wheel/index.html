@@ -1,0 +1,1347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Kintsugi Wheel</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#120d0a;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// ---------- Seeded PRNG & Helpers ----------
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let autoDemo = DEMO;
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 2407;
+let rng = seedVal | 0;
+const rand = () => {
+  rng = (rng + 0x6D2B79F5) | 0;
+  let t = Math.imul(rng ^ (rng >>> 15), 1 | rng);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+const V2 = THREE.Vector2, V3 = THREE.Vector3;
+
+// ---------- Renderer, Shadows & Post-Processing ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+const PRMAX = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+let PR = PRMAX, ups = 0;
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x110c09);
+scene.fog = new THREE.FogExp2(0x130e0b, 0.032);
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.15, 60);
+
+const composerRT = new THREE.WebGLRenderTarget(
+  Math.max(1, Math.floor(innerWidth * PR)),
+  Math.max(1, Math.floor(innerHeight * PR)),
+  { type: THREE.HalfFloatType }
+);
+const composer = new EffectComposer(renderer, composerRT);
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+
+const bloomPass = new UnrealBloomPass(new V2(innerWidth, innerHeight), 0.24, 0.18, 1.04);
+composer.addPass(bloomPass);
+
+const GradeShader = {
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.0,1.0);}`,
+  fragmentShader: `precision highp float;
+uniform sampler2D tDiffuse;uniform float uTime,uFade;varying vec2 vUv;
+float h12(vec2 p){vec3 p3=fract(vec3(p.xyx)*0.1031);p3+=dot(p3,p3.yzx+33.33);return fract((p3.x+p3.y)*p3.z);}
+void main(){
+  vec3 c=max(texture2D(tDiffuse,vUv).rgb,vec3(0.0));
+  float m=max(max(c.r,c.g),c.b);
+  c=m>1e-5?c*((1.18*m)/(1.0+0.56*m)/m):c;
+  c=clamp(c,0.0,1.0);
+  c=mix(c,c*c*(3.0-2.0*c),0.16);
+  float lum=dot(c,vec3(0.2126,0.7152,0.0722));
+  c=mix(vec3(lum),c,1.12);
+  vec2 d=vUv-0.5;
+  c*=clamp(1.0-dot(d,d)*0.46,0.50,1.0);
+  c=clamp(c+(h12(gl_FragCoord.xy+fract(uTime)*137.3)-0.5)*(0.002+0.009*sqrt(max(lum,0.0))),0.0,1.0)*uFade;
+  gl_FragColor=vec4(c,1.0);
+}`
+};
+const gradePass = new ShaderPass(GradeShader);
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- Procedural Kyoto Studio PMREM Environment ----------
+{
+  const pmrem = new THREE.PMREMGenerator(renderer), envS = new THREE.Scene();
+  envS.background = new THREE.Color(0x18120e);
+  for (const [w, h, r, g, b, px, py, pz, rx, ry] of [
+    [10, 7, 2.6, 2.35, 2.0, -6, 6.5, 4.5, 0.5, 0.7],
+    [8, 3.2, 1.4, 0.92, 0.52, 7.5, 2.2, 4.0, 0, -0.95],
+    [7, 5, 0.75, 0.95, 1.25, 3.2, 5.2, -7.5, 0.3, -0.3],
+    [14, 14, 0.28, 0.18, 0.12, 0, -5, 0, -Math.PI * 0.5, 0]
+  ]) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), side: THREE.DoubleSide }));
+    m.position.set(px, py, pz); m.rotation.set(rx, ry, 0); envS.add(m);
+  }
+  scene.environment = pmrem.fromScene(envS, 0.04).texture;
+  pmrem.dispose();
+}
+
+// ---------- Lighting ----------
+scene.add(new THREE.HemisphereLight(0xdcc8b2, 0x2b1a12, 0.58));
+const keyLight = new THREE.DirectionalLight(0xffe6c6, 2.55);
+keyLight.position.set(-4.8, 7.6, 4.6);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+Object.assign(keyLight.shadow.camera, { near: 1.5, far: 20, left: -5.2, right: 5.2, top: 5.2, bottom: -4.2 });
+keyLight.shadow.bias = -0.0005; keyLight.shadow.normalBias = 0.025; keyLight.shadow.radius = 2.6;
+scene.add(keyLight);
+
+const fillLight = new THREE.DirectionalLight(0xd88c52, 0.72); fillLight.position.set(5.4, 2.4, 3.8); scene.add(fillLight);
+const rimLight = new THREE.DirectionalLight(0x88a8cc, 0.95); rimLight.position.set(2.4, 4.6, -5.8); scene.add(rimLight);
+const kilnLight = new THREE.PointLight(0xff7a22, 0, 12, 1.5); kilnLight.position.set(0, 1.8, 0.25); scene.add(kilnLight);
+const lanternLight = new THREE.PointLight(0xffaa52, 1.25, 8.5, 1.7); lanternLight.position.set(4.15, 1.05, -2.15); scene.add(lanternLight);
+
+// ---------- Procedural Workshop Textures ----------
+function mkCanvasTex(w, h, fn, repX = 1, repY = 1) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  fn(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  if (repX > 1 || repY > 1) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repX, repY); }
+  return t;
+}
+const walnutTex = mkCanvasTex(512, 512, (g) => {
+  g.fillStyle = '#2d1a10'; g.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y++) {
+    const t = clamp(Math.floor(42 + (Math.sin(y * 0.08) * 12 + Math.sin(y * 0.29) * 5 + Math.cos(y * 0.024) * 18) * 0.65), 18, 72);
+    g.fillStyle = `rgb(${t + 18},${Math.floor(t * 0.64)},${Math.floor(t * 0.38)})`;
+    g.fillRect(0, y, 512, 1);
+  }
+  for (let i = 0; i < 420; i++) {
+    g.fillStyle = i % 3 ? 'rgba(18,9,4,0.16)' : 'rgba(98,62,36,0.12)';
+    g.fillRect((i * 73) % 512, (i * 197) % 512, 48 + (i % 90), 1 + (i % 2));
+  }
+}, 2.2, 1.5);
+
+const brassBatTex = mkCanvasTex(512, 512, (g) => {
+  const rad = g.createRadialGradient(256, 256, 8, 256, 256, 256);
+  rad.addColorStop(0, '#a68248'); rad.addColorStop(0.45, '#b99352');
+  rad.addColorStop(0.84, '#926f39'); rad.addColorStop(1, '#584122');
+  g.fillStyle = rad; g.fillRect(0, 0, 512, 512);
+  for (let r = 6; r < 252; r += 2) {
+    const v = Math.sin(r * 1.7) * 0.5 + 0.5;
+    g.strokeStyle = v > 0.5 ? `rgba(246,216,144,${0.04 + v * 0.08})` : `rgba(42,28,12,${0.06 + (1 - v) * 0.09})`;
+    g.lineWidth = 1.2; g.beginPath(); g.arc(256, 256, r, 0, 6.283); g.stroke();
+  }
+  for (const gr of [54, 98, 142, 186, 224]) {
+    g.strokeStyle = 'rgba(28,18,8,0.68)'; g.lineWidth = 2.4; g.beginPath(); g.arc(256, 256, gr, 0, 6.283); g.stroke();
+    g.strokeStyle = 'rgba(255,228,162,0.28)'; g.lineWidth = 1.1; g.beginPath(); g.arc(256, 256, gr + 2, 0, 6.283); g.stroke();
+  }
+  for (let i = 0; i < 28; i++) {
+    const a = (i / 28) * 6.283, r = 62 + (i * 37) % 145;
+    g.strokeStyle = 'rgba(138,104,78,0.16)'; g.lineWidth = 5 + (i % 7);
+    g.beginPath(); g.arc(256, 256, r, a, a + 0.45 + (i % 4) * 0.14); g.stroke();
+  }
+});
+brassBatTex.anisotropy = 8;
+
+const panTex = mkCanvasTex(256, 256, (g) => {
+  g.fillStyle = '#1b1918'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 540; i++) {
+    g.fillStyle = i % 4 ? 'rgba(90,72,58,0.09)' : 'rgba(10,9,8,0.22)';
+    g.fillRect((i * 53) % 256, (i * 97) % 256, 16, 2);
+  }
+}, 4, 2);
+
+// ---------- Kyoto Ceramicist's Atelier Stage ----------
+const stageGroup = new THREE.Group();
+scene.add(stageGroup);
+const addMesh = (parent, geo, mat, x, y, z, cast = false, recv = false) => {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z); m.castShadow = cast; m.receiveShadow = recv;
+  parent.add(m); return m;
+};
+const lathePts = (arr) => arr.map(([x, y]) => new V2(x, y));
+
+// 1) Seamless 360-deg Charred Cedar (Shou Sugi Ban) Kyoto Atelier Enclosure + Refined Timber Wainscot Rail
+const cedarMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uKiln: { value: 0 }, uGoldGlow: { value: 0 } },
+  vertexShader: `varying vec2 vUv;varying vec3 vWorld;void main(){vUv=uv;vec4 wp=modelMatrix*vec4(position,1.0);vWorld=wp.xyz;gl_Position=projectionMatrix*viewMatrix*wp;}`,
+  fragmentShader: `precision highp float;
+uniform float uTime,uKiln,uGoldGlow;varying vec2 vUv;varying vec3 vWorld;
+float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(h21(i),h21(i+vec2(1.0,0.0)),f.x),mix(h21(i+vec2(0.0,1.0)),h21(i+vec2(1.0,1.0)),f.x),f.y);}
+void main(){
+  float theta=atan(vWorld.z,vWorld.x);
+  float plankU=(theta/6.2831853+0.5)*36.0;
+  float pid=mod(floor(plankU),36.0),pf=fract(plankU);
+  float seam=smoothstep(0.0,0.045,abs(pf-0.5)*2.0-0.91);
+  float gr=vn(vec2(pf*8.5+pid*3.7,vWorld.y*1.6))*0.65+vn(vec2(pf*24.0+pid*7.1,vWorld.y*4.8))*0.35;
+  vec3 cedar=mix(vec3(0.028,0.021,0.017),vec3(0.088,0.064,0.048),gr)*(0.74+0.26*h21(vec2(pid,9.1)))*(1.0-seam*0.52);
+
+  // Refined oiled-walnut horizontal wainscot rail + warm lower timber dado & soft bench-line shadow
+  float railD=abs(vWorld.y-3.42);
+  float railBand=smoothstep(0.11,0.055,railD);
+  float railBevel=smoothstep(0.045,0.0,abs(vWorld.y-3.49))*0.24;
+  vec3 railCol=vec3(0.11,0.072,0.046)*(0.85+0.30*gr)+vec3(0.18,0.12,0.06)*railBevel;
+  cedar=mix(cedar,railCol,railBand);
+  cedar*=mix(0.84,1.0,smoothstep(3.30,3.55,vWorld.y))*(0.55+0.45*smoothstep(0.0,0.75,vWorld.y));
+
+  // Continuous warm Kyoto raking skylight shaft wrapping cleanly across the studio wall
+  vec3 wallDir=normalize(vec3(vWorld.x,0.0,vWorld.z));
+  float skySide=smoothstep(-0.55,0.75,dot(wallDir,normalize(vec3(-0.72,0.0,-0.69))));
+  float diag=dot(wallDir,normalize(vec3(0.68,0.0,-0.73)))*3.2-(vWorld.y-3.8)*0.48;
+  float beam=(exp(-diag*diag*0.18)+exp(-(diag-1.5)*(diag-1.5)*0.58)*0.40)*skySide*smoothstep(-0.4,5.4,vWorld.y);
+  float sideFill=smoothstep(-0.2,0.9,dot(wallDir,normalize(vec3(-0.96,0.0,0.28))))*smoothstep(-0.2,4.8,vWorld.y)*0.24;
+  vec3 skyWarm=vec3(0.34,0.23,0.14)*(beam+sideFill);
+
+  // Warm lantern glow & dynamic kiln / molten gold atelier bounce
+  float dLan=length(vWorld-vec3(4.15,1.35,-2.15));
+  float dPot=length(vWorld.xz)*0.22+abs(vWorld.y-2.1)*0.32;
+  vec3 col=cedar*(0.76+beam*1.40)+skyWarm*(0.45+0.55*gr)
+          +vec3(0.38,0.18,0.05)*exp(-dLan*dLan*0.032)
+          +vec3(0.95,0.36,0.08)*uKiln*exp(-dPot*dPot*0.22)*0.55
+          +vec3(0.82,0.58,0.16)*uGoldGlow*exp(-dPot*dPot*0.24)*0.30;
+  float topAO=smoothstep(9.5,5.8,vWorld.y);
+  gl_FragColor=vec4(col*(0.44+0.56*topAO),1.0);
+}`,
+  side: THREE.BackSide
+});
+addMesh(stageGroup, new THREE.CylinderGeometry(11.4, 11.4, 16, 48, 1, true), cedarMat, 0, 5.2, 0);
+
+// 2) Seamless Full-Studio Hand-Rubbed Walnut Workbench (meets charred cedar enclosure cleanly all 360 deg!)
+walnutTex.repeat.set(3.4, 3.4);
+addMesh(stageGroup, new THREE.CylinderGeometry(11.5, 11.5, 0.62, 64), new THREE.MeshStandardMaterial({ map: walnutTex, roughness: 0.42, metalness: 0.04 }), 0, -0.31, 0, false, true);
+
+// 3) Dark Cast-Iron Splash Pan & Wet Slip Trough
+const panGeo = new THREE.LatheGeometry(lathePts([[0,0.02],[2.74,0.02],[2.94,0.12],[3.06,0.52],[3.03,0.62],[2.92,0.63],[2.86,0.54],[2.75,0.18],[2.58,0.12],[0,0.12]]), 72);
+addMesh(stageGroup, panGeo, new THREE.MeshStandardMaterial({ map: panTex, color: 0x262321, roughness: 0.44, metalness: 0.56 }), 0, 0, 0, true, true);
+const slipPool = addMesh(stageGroup, new THREE.RingGeometry(2.56, 2.86, 64), new THREE.MeshStandardMaterial({ color: 0x3b2c22, roughness: 0.14, metalness: 0.12 }), 0, 0.16, 0, false, true);
+slipPool.rotation.x = -Math.PI * 0.5;
+
+// 4) Brushed Cast-Iron & Machined Brass Kick-Wheel Flywheel (r = 2.65)
+const WHEEL_TOP_Y = 0.40;
+const wheelGroup = new THREE.Group();
+stageGroup.add(wheelGroup);
+const ironMat = new THREE.MeshStandardMaterial({ color: 0x2d2c2d, roughness: 0.36, metalness: 0.80 });
+const brassMat = new THREE.MeshStandardMaterial({ color: 0xc29c58, roughness: 0.24, metalness: 0.88 });
+const brassBatMat = new THREE.MeshStandardMaterial({ map: brassBatTex, roughness: 0.25, metalness: 0.84 });
+
+addMesh(wheelGroup, new THREE.LatheGeometry(lathePts([[0.28,0.12],[2.56,0.12],[2.65,0.18],[2.65,0.33],[2.57,0.37],[2.46,0.37],[2.46,0.40],[0,0.40]]), 72), ironMat, 0, 0, 0, true, true);
+const brassRing = addMesh(wheelGroup, new THREE.TorusGeometry(2.54, 0.048, 12, 72), brassMat, 0, 0.36, 0, false, true);
+brassRing.rotation.x = Math.PI * 0.5;
+addMesh(wheelGroup, new THREE.CylinderGeometry(2.45, 2.45, 0.025, 72), brassBatMat, 0, WHEEL_TOP_Y - 0.011, 0, false, true);
+
+const pinGeo = new THREE.CylinderGeometry(0.042, 0.048, 0.036, 12);
+for (let i = 0; i < 2; i++) {
+  const a = i * Math.PI + 0.4;
+  addMesh(wheelGroup, pinGeo, brassMat, Math.cos(a) * 2.08, WHEEL_TOP_Y + 0.014, Math.sin(a) * 2.08, true);
+}
+const notchGeo = new THREE.BoxGeometry(0.07, 0.08, 0.14);
+for (let i = 0; i < 12; i++) {
+  const a = (i / 12) * Math.PI * 2;
+  const n = addMesh(wheelGroup, notchGeo, brassMat, Math.cos(a) * 2.61, 0.255, Math.sin(a) * 2.61);
+  n.rotation.y = -a;
+}
+
+// 5) Grounded Atelier Props (Slip Bowl + Sponge, Wooden Ribs, Ceramic Lantern)
+const bowlGroup = new THREE.Group(); bowlGroup.position.set(3.88, 0, 1.05); stageGroup.add(bowlGroup);
+addMesh(bowlGroup, new THREE.LatheGeometry(lathePts([[0,0],[0.46,0],[0.66,0.24],[0.68,0.46],[0.62,0.48],[0.57,0.25],[0.40,0.08],[0,0.08]]), 32), new THREE.MeshStandardMaterial({ color: 0x2a2320, roughness: 0.34, metalness: 0.12 }), 0, 0, 0, true, true);
+const slipWater = addMesh(bowlGroup, new THREE.CircleGeometry(0.59, 32), new THREE.MeshStandardMaterial({ color: 0x6f5b48, roughness: 0.09, metalness: 0.18 }), 0, 0.36, 0);
+slipWater.rotation.x = -Math.PI * 0.5;
+const sponge = addMesh(bowlGroup, new THREE.DodecahedronGeometry(0.18, 1), new THREE.MeshStandardMaterial({ color: 0x9b7444, roughness: 0.92 }), 0.42, 0.45, -0.22, true);
+sponge.scale.set(1.15, 0.68, 0.92);
+
+const cypressMat = new THREE.MeshStandardMaterial({ color: 0xb28858, roughness: 0.58, metalness: 0.02 });
+const rib1 = addMesh(stageGroup, new THREE.CylinderGeometry(0.32, 0.32, 0.045, 20, 1, false, 0, Math.PI * 1.15), cypressMat, -3.75, 0.024, 1.38, true);
+rib1.rotation.y = 0.55; rib1.scale.set(1.25, 1, 0.72);
+for (let i = 0; i < 2; i++) {
+  const tg = addMesh(stageGroup, new THREE.CylinderGeometry(0.032, 0.032, 0.42, 10), cypressMat, -3.55 - i * 0.55, 0.032, 0.72 + i * 0.25, true);
+  tg.rotation.set(0, 0.4 + i * 0.7, Math.PI * 0.5);
+}
+
+const lanternGroup = new THREE.Group(); lanternGroup.position.set(4.15, 0, -2.15); stageGroup.add(lanternGroup);
+addMesh(lanternGroup, new THREE.CylinderGeometry(0.28, 0.36, 0.72, 20), new THREE.MeshStandardMaterial({ color: 0x261e1a, roughness: 0.68 }), 0, 0.36, 0, true);
+addMesh(lanternGroup, new THREE.CylinderGeometry(0.22, 0.25, 0.56, 18), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.22, 0.78, 0.36) }), 0, 0.88, 0);
+addMesh(lanternGroup, new THREE.ConeGeometry(0.38, 0.22, 20), new THREE.MeshStandardMaterial({ color: 0x1c1512, roughness: 0.62 }), 0, 1.24, 0);
+
+// ---------- Vessel Silhouettes & Glazes ----------
+const GLAZES = [
+  { name: 'CELADON JADE',   short: 'CELADON',    dot: '#72b09a' },
+  { name: 'INDIGO TENMOKU', short: 'TENMOKU',    dot: '#325a8f' },
+  { name: 'TERRACOTTA ASH', short: 'TERRACOTTA', dot: '#c26942' },
+  { name: 'IVORY SHINO',    short: 'SHINO',      dot: '#e6d9c2' }
+];
+const PRESET_NAMES = ['AMPHORA', 'TEA BOWL', 'SAKE FLASK', 'LOTUS VASE'];
+const RINGS = 48, SEGS = 64, WALL_BASE = 0.145, WALL_RIM = 0.098;
+
+function samplePreset(idx, out) {
+  let h = 2.45;
+  for (let i = 0; i < RINGS; i++) {
+    const t = i / (RINGS - 1);
+    let r = 0.9;
+    if (idx === 0) { h = 2.62; r = 0.74 + 0.58 * Math.sin(Math.pow(t, 0.82) * Math.PI * 0.92) - 0.36 * Math.exp(-(((t - 0.82) / 0.13) ** 2)) + 0.18 * Math.pow(smoothstep(0.84, 1, t), 1.6); }
+    else if (idx === 1) { h = 1.48; r = 0.76 + 0.68 * Math.pow(Math.sin(t * Math.PI * 0.58), 0.78) - 0.06 * smoothstep(0.86, 1, t); }
+    else if (idx === 2) { h = 2.86; r = 0.66 + 0.52 * Math.sin(Math.pow(t, 0.70) * Math.PI) * (1 - smoothstep(0.55, 0.85, t)) - 0.30 * smoothstep(0.52, 0.86, t) + 0.16 * smoothstep(0.88, 1, t); }
+    else { h = 2.52; r = 0.68 + 0.42 * Math.sin(t * Math.PI * 1.15) - 0.18 * Math.exp(-(((t - 0.68) / 0.15) ** 2)) + 0.54 * Math.pow(smoothstep(0.68, 1, t), 1.85); }
+    out[i] = clamp(r, 0.34, 1.88);
+  }
+  return h;
+}
+
+const radii = new Float32Array(RINGS), targetRadii = new Float32Array(RINGS), tempRadii = new Float32Array(RINGS), grooves = new Float32Array(RINGS);
+let vesselH = 2.45, targetVesselH = 2.45, baseVolume = 2.2, presetIdx = 0, morphing = false, wobbleAmp = 0, wobblePhase = 0;
+
+function computeClayVolume() {
+  let vol = 0, dy = vesselH / (RINGS - 1);
+  for (let i = 0; i < RINGS; i++) vol += radii[i] * dy;
+  return vol;
+}
+function initClayCylinder() {
+  vesselH = targetVesselH = 2.05;
+  for (let i = 0; i < RINGS; i++) {
+    const t = i / (RINGS - 1);
+    radii[i] = targetRadii[i] = 0.96 + 0.12 * Math.sin(t * Math.PI) - 0.04 * t;
+    grooves[i] = Math.sin(t * 28) * 0.14;
+  }
+  baseVolume = computeClayVolume(); morphing = false; wobbleAmp = 0.032;
+}
+function initMidThrowVase() {
+  samplePreset(0, radii);
+  for (let i = 0; i < RINGS; i++) {
+    const t = i / (RINGS - 1);
+    radii[i] = targetRadii[i] = clamp(radii[i] + 0.24 * Math.exp(-(((t - 0.80) / 0.18) ** 2)) - 0.10 * Math.exp(-(((t - 0.45) / 0.22) ** 2)), 0.36, 1.85);
+    grooves[i] = Math.sin(t * 36) * 0.22;
+  }
+  vesselH = targetVesselH = 2.38; baseVolume = computeClayVolume(); morphing = false; wobbleAmp = 0.015;
+}
+
+// ---------- Shared Ceramic / Clay / Kiln PBR Shader ----------
+const CERAMIC_VERT = `attribute vec4 aExtra;
+varying vec3 vWorld,vNorm,vUp;varying vec2 vUv;varying vec4 vExtra;
+void main(){
+  vUv=uv;vExtra=aExtra;
+  vec4 wp=modelMatrix*vec4(position,1.0);vWorld=wp.xyz;
+  vNorm=normalize(mat3(modelMatrix)*normal);
+  vUp=normalize(mat3(modelMatrix)*vec3(0.0,1.0,0.0));
+  gl_Position=projectionMatrix*viewMatrix*wp;
+}`;
+
+const CERAMIC_FRAG = `precision highp float;
+uniform float uFired,uHeat,uTime,uBrushY,uBrushAct,uGoldFlow,uVesselH,uGlazeA,uGlazeB,uGlazeMix;
+varying vec3 vWorld,vNorm,vUp;varying vec2 vUv;varying vec4 vExtra;
+float h21(vec2 p){p=fract(p*vec2(234.34,435.345));p+=dot(p,p+34.23);return fract(p.x*p.y);}
+vec2 h22(vec2 p){return fract(vec2(262144.0,32768.0)*sin(dot(p,vec2(41.0,289.0))));}
+float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(h21(i),h21(i+vec2(1.0,0.0)),f.x),mix(h21(i+vec2(0.0,1.0)),h21(i+vec2(1.0,1.0)),f.x),f.y);}
+// Unified tileable Voronoi: returns vec2(sqrt(d1) radial droplet dist, sqrt(d2)-sqrt(d1) crazing edge dist)
+vec2 voro2(vec2 p,float wx){
+  vec2 n=floor(p),f=fract(p);float d1=8.0,d2=8.0;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+    vec2 g=vec2(float(x),float(y)),r=g+0.15+0.7*h22(vec2(mod(n.x+g.x+wx,wx),n.y+g.y))-f;
+    float d=dot(r,r);if(d<d1){d2=d1;d1=d;}else if(d<d2)d2=d;
+  }
+  float s1=sqrt(d1);
+  return vec2(s1,sqrt(d2)-s1);
+}
+float sNoise(vec2 p,float wx){
+  vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+  float x0=mod(i.x+wx,wx),x1=mod(i.x+1.0+wx,wx);
+  return mix(mix(h21(vec2(x0,i.y)),h21(vec2(x1,i.y)),f.x),mix(h21(vec2(x0,i.y+1.0)),h21(vec2(x1,i.y+1.0)),f.x),f.y);
+}
+float sFbm(vec2 p,float wx){
+  float s=0.0,a=0.5;
+  for(int i=0;i<3;i++){s+=a*sNoise(p,wx);p*=2.0;wx*=2.0;a*=0.5;}
+  return s;
+}
+vec4 evalGlaze(int gid,vec2 uv,float potY,float gr){
+  float drip=sFbm(vec2(uv.x*6.0,potY*1.15-0.4),6.0);
+  float rim=smoothstep(0.90,1.0,uv.y),foot=smoothstep(0.08,0.0,uv.y),pool=clamp(gr*0.5+0.5,0.0,1.0);
+  vec3 col;float rough;
+  if(gid==0){
+    float cr=smoothstep(0.048,0.0,voro2(vec2(uv.x*20.0,uv.y*13.0),20.0).y);
+    col=mix(vec3(0.16,0.36,0.30),vec3(0.46,0.67,0.58),clamp(0.28+0.45*uv.y+0.25*drip-0.16*pool,0.0,1.0));
+    col=mix(col,vec3(0.70,0.76,0.68),rim*0.55)*(1.0-cr*0.24);rough=0.10+cr*0.08;
+  }else if(gid==1){
+    float fur=sFbm(vec2(uv.x*28.0,potY*1.35),28.0)*0.65+sFbm(vec2(uv.x*12.0,potY*0.75),12.0)*0.35;
+    float dA=voro2(vec2(uv.x*24.0,potY*9.5),24.0).x,dB=voro2(vec2(uv.x*42.0+3.7,potY*16.5+1.3),42.0).x;
+    float spotRing=smoothstep(0.32,0.14,dA)*smoothstep(0.03,0.16,dA)*0.75+smoothstep(0.22,0.04,dB)*0.55;
+    float spotCore=smoothstep(0.15,0.02,dA)*0.65;
+    col=mix(vec3(0.022,0.036,0.072),vec3(0.075,0.19,0.40),clamp(fur*0.78+drip*0.22,0.0,1.0));
+    col=mix(col,vec3(0.22,0.46,0.74),clamp(spotRing*0.65+spotCore*0.35,0.0,0.85));
+    col=mix(col,vec3(0.50,0.23,0.10),clamp(rim*0.86+smoothstep(0.68,0.94,fur)*0.24,0.0,1.0));
+    rough=clamp(0.075+0.045*(1.0-spotRing),0.055,0.14);
+  }else if(gid==2){
+    float ashM=smoothstep(0.38,0.78,uv.y*0.85+drip*0.58-0.18),sp=smoothstep(0.72,0.92,sNoise(vec2(uv.x*36.0,potY*22.0),36.0));
+    col=mix(mix(vec3(0.28,0.13,0.08),vec3(0.56,0.25,0.14),clamp(0.35+0.5*drip+0.2*pool,0.0,1.0)),vec3(0.54,0.56,0.38),ashM*0.82)-vec3(0.09,0.06,0.05)*sp;
+    rough=mix(0.44,0.15,ashM);
+  }else{
+    float cr=smoothstep(0.048,0.0,voro2(vec2(uv.x*16.0,uv.y*10.0),16.0).y),ib=smoothstep(0.44,0.82,drip*0.68+(1.0-uv.y)*0.35+rim*0.45);
+    float ph=smoothstep(0.86,0.96,sNoise(vec2(uv.x*32.0,potY*18.0),32.0));
+    col=mix(mix(vec3(0.84,0.78,0.68),vec3(0.68,0.34,0.19),clamp(ib*0.55+rim*0.35,0.0,1.0)),vec3(0.30,0.18,0.12),cr*0.38+ph*0.55);
+    rough=0.15+cr*0.12+ph*0.24;
+  }
+  vec3 rawF=vec3(0.44,0.33,0.25)*(0.85+0.28*sNoise(vec2(uv.x*24.0,potY*14.0),24.0));
+  return vec4(mix(col,rawF,foot*0.88),mix(rough,0.78,foot*0.88));
+}
+float D_GGX(float ndh,float r){float a=r*r,a2=a*a,d=ndh*ndh*(a2-1.0)+1.0;return a2/max(3.14159265*d*d,1e-4);}
+void main(){
+  vec3 N=normalize(vNorm),V=normalize(cameraPosition-vWorld);
+  float ang=vUv.x*6.2831853,potY=vUv.y*uVesselH,mt=vExtra.y;
+  vec2 cyl=vec2(cos(ang),sin(ang));
+  float stria=sin(potY*175.0+vExtra.x*7.0);
+  vec3 upD=normalize(vUp),T_up=normalize(upD-N*dot(N,upD)+vec3(1e-4));
+  N=normalize(N+T_up*(stria*mix(0.058,0.022,uFired)*(1.0-step(0.7,mt))));
+
+  float cGr=ns(vec2(cyl.x*7.0+cyl.y*5.0,potY*14.0)),grog=smoothstep(0.78,0.96,ns(vec2(cyl.x*22.0-cyl.y*19.0,potY*32.0)));
+  vec3 clay=mix(vec3(0.32,0.20,0.14),vec3(0.50,0.34,0.24),clamp(0.45+0.30*stria+0.22*cGr,0.0,1.0))-vec3(0.08,0.06,0.05)*grog;
+  float rWet=smoothstep(0.82,1.0,vUv.y),bd=(vUv.y-uBrushY)/0.11,bBand=exp(-bd*bd)*uBrushAct;
+  clay*=(1.0-rWet*0.18-bBand*0.12);
+  float cRough=clamp(0.34-rWet*0.12-bBand*0.14,0.14,0.50);
+
+  vec4 gA=evalGlaze(int(uGlazeA+0.5),vUv,potY,vExtra.x),gB=evalGlaze(int(uGlazeB+0.5),vUv,potY,vExtra.x);
+  vec3 albedo=mix(clay,mix(gA.rgb,gB.rgb,uGlazeMix),uFired);
+  float rough=mix(cRough,mix(gA.a,gB.a,uGlazeMix),uFired);
+  if(mt>0.7){albedo=mix(vec3(0.68,0.62,0.54),vec3(0.82,0.76,0.68),ns(vec2(cyl.x*24.0+cyl.y*18.0,potY*28.0)));rough=0.86;}
+  float cavAO=mix(1.0,mix(0.28,0.94,smoothstep(0.05,0.92,vUv.y)),smoothstep(0.12,0.28,mt)*(1.0-step(0.7,mt)));
+
+  vec3 L1=normalize(vec3(-0.54,0.80,0.54)),L2=normalize(vec3(0.72,0.24,0.52)),L3=normalize(vec3(0.32,0.56,-0.80));
+  float ndv=clamp(dot(N,V),0.001,1.0),ndl1=max(dot(N,L1),0.0),ndl2=max(dot(N,L2),0.0),ndl3=max(dot(N,L3),0.0);
+  float wrap1=clamp((dot(N,L1)+0.32)/1.32,0.0,1.0),omt=clamp(1.0-ndv,0.0,1.0),fres=0.045+0.955*pow(omt,5.0);
+  vec3 diff=albedo*(vec3(0.14,0.12,0.11)+vec3(1.18,1.06,0.92)*mix(ndl1,wrap1,0.24)+vec3(0.38,0.25,0.16)*ndl2+vec3(0.24,0.30,0.38)*ndl3)*cavAO;
+
+  float s1=D_GGX(max(dot(N,normalize(L1+V)),0.0),rough)*ndl1;
+  float s2=D_GGX(max(dot(N,normalize(L2+V)),0.0),max(rough,0.18))*ndl2;
+  float s3=D_GGX(max(dot(N,normalize(L3+V)),0.0),max(rough,0.16))*ndl3;
+  float winR=smoothstep(0.55,0.92,dot(reflect(-V,N),normalize(vec3(-0.56,0.68,0.48))))*mix(0.25,0.95,uFired)*(1.0-step(0.7,mt));
+  vec3 spec=vec3(1.0,0.95,0.88)*(s1*0.42+winR*0.36)+vec3(0.95,0.68,0.42)*(s2*0.18)+vec3(0.72,0.86,1.0)*(s3*0.28+pow(omt,3.0)*(0.20+0.35*uFired)*0.32);
+  vec3 col=diff+spec*(0.22+0.78*fres)*mix(0.55,1.0,uFired)*(1.0-step(0.7,mt)*0.82)+vec3(0.52,0.34,0.16)*bBand*(1.0-uFired)*0.38;
+
+  if(uHeat>0.005){
+    float hw=clamp(uHeat*1.48-vUv.y*0.40,0.0,1.0);
+    vec3 glow=mix(mix(vec3(0.65,0.05,0.01),vec3(1.45,0.42,0.04),smoothstep(0.0,0.52,hw)),vec3(2.25,1.52,0.56),smoothstep(0.52,1.0,hw));
+    col+=glow*hw*hw*(0.92+0.08*sin(uTime*11.0+potY*4.5));
+  }
+  if(vExtra.z>0.01&&uGoldFlow>0.01){
+    float gf=smoothstep(0.0,0.18,uGoldFlow-vExtra.w);
+    col=mix(col,vec3(0.98,0.74,0.26)*(0.45+0.85*ndl1+0.7*s1),vExtra.z*gf*0.55);
+  }
+  gl_FragColor=vec4(col,1.0);
+}`;
+
+const ceramicMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uFired: { value: 0 }, uHeat: { value: 0 }, uTime: { value: 0 }, uBrushY: { value: 0.5 },
+    uBrushAct: { value: 0 }, uGoldFlow: { value: 0 }, uVesselH: { value: 2.45 },
+    uGlazeA: { value: 0 }, uGlazeB: { value: 0 }, uGlazeMix: { value: 0 }
+  },
+  vertexShader: CERAMIC_VERT, fragmentShader: CERAMIC_FRAG
+});
+
+// ---------- 24K Molten & Burnished Gold Kintsugi Seam Shader ----------
+const goldSeamMat = new THREE.ShaderMaterial({
+  uniforms: { uGoldFlow: { value: 0 }, uTime: { value: 0 } },
+  vertexShader: `attribute vec3 aSeam;varying vec3 vWorld,vNorm,vSeam;
+void main(){vSeam=aSeam;vec4 wp=modelMatrix*vec4(position,1.0);vWorld=wp.xyz;vNorm=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*wp;}`,
+  fragmentShader: `precision highp float;
+uniform float uGoldFlow,uTime;varying vec3 vWorld,vNorm,vSeam;
+float D_GGX(float ndh,float r){float a=r*r,a2=a*a,d=ndh*ndh*(a2-1.0)+1.0;return a2/max(3.14159265*d*d,1e-4);}
+void main(){
+  float front=uGoldFlow-vSeam.x-(vSeam.y-0.5)*0.08;
+  if(front<=0.0)discard;
+  vec3 N=normalize(vNorm),V=normalize(cameraPosition-vWorld);
+  float beat=sin(vWorld.x*58.0+vWorld.y*44.0+vWorld.z*52.0)*0.06;
+  N=normalize(N+vec3(beat,beat*0.6,-beat));
+  vec3 L1=normalize(vec3(-0.54,0.80,0.54)),L2=normalize(vec3(0.72,0.24,0.52)),L3=normalize(vec3(0.32,0.56,-0.80));
+  float ndv=clamp(dot(N,V),0.001,1.0);
+  vec3 F0=vec3(1.0,0.80,0.34),F=F0+(1.0-F0)*pow(clamp(1.0-ndv,0.0,1.0),5.0);
+  float s1=D_GGX(max(dot(N,normalize(L1+V)),0.0),0.16)*max(dot(N,L1),0.0);
+  float s2=D_GGX(max(dot(N,normalize(L2+V)),0.0),0.24)*max(dot(N,L2),0.0);
+  float s3=D_GGX(max(dot(N,normalize(L3+V)),0.0),0.22)*max(dot(N,L3),0.0);
+  vec3 R=reflect(-V,N);
+  vec3 env=mix(vec3(0.24,0.15,0.06),vec3(1.12,0.96,0.72),smoothstep(-0.2,0.85,R.y))+vec3(1.25,1.05,0.70)*smoothstep(0.45,0.92,dot(R,normalize(vec3(-0.52,0.68,0.50))));
+  vec3 gSolid=F*(env*0.82+vec3(1.35,1.15,0.82)*s1*0.45+vec3(1.0,0.72,0.36)*s2*0.35+vec3(0.82,0.92,1.05)*s3*0.32)+F0*(0.12+0.16*vSeam.z);
+  float molten=exp(-front*5.0),tipHot=exp(-front*18.0);
+  vec3 mCol=mix(vec3(1.85,0.88,0.14),vec3(2.85,2.25,1.05),tipHot)*(0.94+0.06*sin(uTime*14.0+vSeam.x*22.0));
+  gl_FragColor=vec4(mix(gSolid,mCol,clamp(molten*0.95,0.0,1.0)),1.0);
+}`,
+  side: THREE.DoubleSide
+});
+
+// ---------- Continuous Thick-Walled Hollow Vessel (48 rings x 64 segs, zero-GC in-place updates) ----------
+const potGroup = new THREE.Group(); potGroup.position.y = WHEEL_TOP_Y; stageGroup.add(potGroup);
+const LIP_N = 4, INNER_N = 22, PROF_N = RINGS + LIP_N + INNER_N + 2, COLS = SEGS + 1, VERT_N = PROF_N * COLS;
+const vPos = new Float32Array(VERT_N * 3), vNrm = new Float32Array(VERT_N * 3), vUv = new Float32Array(VERT_N * 2), vExt = new Float32Array(VERT_N * 4);
+const profR = new Float32Array(PROF_N), profY = new Float32Array(PROF_N), profU = new Float32Array(PROF_N), profG = new Float32Array(PROF_N), profM = new Float32Array(PROF_N), profNr = new Float32Array(PROF_N), profNy = new Float32Array(PROF_N);
+const cosA = new Float32Array(COLS), sinA = new Float32Array(COLS);
+for (let j = 0; j < COLS; j++) { const a = (j / SEGS) * Math.PI * 2; cosA[j] = Math.cos(a); sinA[j] = Math.sin(a); }
+
+const vIdx = new Uint32Array((PROF_N - 1) * SEGS * 6);
+for (let i = 0, p = 0; i < PROF_N - 1; i++) for (let j = 0; j < SEGS; j++) {
+  const a = i * COLS + j, b = a + 1, c = (i + 1) * COLS + j, d = c + 1;
+  vIdx[p++] = a; vIdx[p++] = d; vIdx[p++] = b; vIdx[p++] = a; vIdx[p++] = c; vIdx[p++] = d;
+}
+const vesselGeo = new THREE.BufferGeometry();
+vesselGeo.setIndex(new THREE.BufferAttribute(vIdx, 1));
+vesselGeo.setAttribute('position', new THREE.BufferAttribute(vPos, 3));
+vesselGeo.setAttribute('normal', new THREE.BufferAttribute(vNrm, 3));
+vesselGeo.setAttribute('uv', new THREE.BufferAttribute(vUv, 2));
+vesselGeo.setAttribute('aExtra', new THREE.BufferAttribute(vExt, 4));
+const vesselMesh = addMesh(potGroup, vesselGeo, ceramicMat, 0, 0, 0, true, true);
+
+function updateVesselGeometry() {
+  let k = 0;
+  profR[k] = 0; profY[k] = 0; profU[k] = 0; profG[k] = 0; profM[k] = 1; k++;
+  for (let i = 0; i < RINGS; i++) {
+    const t = i / (RINGS - 1);
+    profR[k] = radii[i]; profY[k] = t * vesselH; profU[k] = t; profG[k] = grooves[i]; profM[k] = i === 0 ? 0.85 : 0; k++;
+  }
+  const halfT = WALL_RIM * 0.5, lipC = Math.max(0.18, radii[RINGS - 1] - halfT);
+  for (let s = 1; s <= LIP_N; s++) {
+    const a = (s / (LIP_N + 1)) * Math.PI;
+    profR[k] = lipC + Math.cos(a) * halfT; profY[k] = vesselH + Math.sin(a) * halfT * 0.88; profU[k] = 1; profG[k] = 0; profM[k] = 0.05; k++;
+  }
+  for (let s = 0; s < INNER_N; s++) {
+    const f = s / (INNER_N - 1), oi = Math.round((1 - f) * (RINGS - 1)), t = oi / (RINGS - 1);
+    profR[k] = Math.max(0.14, radii[oi] - lerp(WALL_BASE, WALL_RIM, t)); profY[k] = lerp(vesselH, 0.19, f);
+    profU[k] = t; profG[k] = grooves[oi] * 0.5; profM[k] = 0.25; k++;
+  }
+  profR[k] = 0; profY[k] = 0.19; profU[k] = 0.08; profG[k] = 0; profM[k] = 0.25;
+
+  for (let i = 0; i < PROF_N; i++) {
+    if (i === 0) { profNr[i] = 0; profNy[i] = -1; continue; }
+    if (i === PROF_N - 1) { profNr[i] = 0; profNy[i] = 1; continue; }
+    const i0 = Math.max(1, i - 1), i1 = Math.min(PROF_N - 2, i + 1);
+    const dr = profR[i1] - profR[i0], dy = profY[i1] - profY[i0], inv = 1 / Math.max(Math.hypot(dr, dy), 1e-5);
+    profNr[i] = dy * inv; profNy[i] = -dr * inv;
+  }
+  for (let i = 0, p3 = 0, p2 = 0, p4 = 0; i < PROF_N; i++) {
+    const r = profR[i], y = profY[i], nr = profNr[i], ny = profNy[i], uV = profU[i], gr = profG[i], mt = profM[i];
+    const ws = wobbleAmp * uV * uV, wx = Math.cos(wobblePhase) * ws, wz = Math.sin(wobblePhase) * ws;
+    for (let j = 0; j < COLS; j++) {
+      const c = cosA[j], s = sinA[j];
+      vPos[p3] = r * c + wx; vPos[p3 + 1] = y; vPos[p3 + 2] = r * s + wz;
+      vNrm[p3] = nr * c; vNrm[p3 + 1] = ny; vNrm[p3 + 2] = nr * s; p3 += 3;
+      vUv[p2] = j / SEGS; vUv[p2 + 1] = uV; p2 += 2;
+      vExt[p4] = gr; vExt[p4 + 1] = mt; vExt[p4 + 2] = 0; vExt[p4 + 3] = uV; p4 += 4;
+    }
+  }
+  vesselGeo.attributes.position.needsUpdate = vesselGeo.attributes.normal.needsUpdate = vesselGeo.attributes.uv.needsUpdate = vesselGeo.attributes.aExtra.needsUpdate = true;
+  vesselGeo.computeBoundingSphere();
+}
+
+// ---------- Exact Watertight 3D Voronoi Shatter + Raised 24K Molten Gold Seams ----------
+const shardGroup = new THREE.Group(); potGroup.add(shardGroup);
+let shardItems = [], goldSeamMesh = null, crackSeed = 1;
+
+function disposeKintsugi() {
+  for (const s of shardItems) { s.mesh.geometry.dispose(); shardGroup.remove(s.mesh); }
+  shardItems = [];
+  if (goldSeamMesh) { goldSeamMesh.geometry.dispose(); potGroup.remove(goldSeamMesh); goldSeamMesh = null; }
+}
+const organicWarp = (x, y, z, ph) => [
+  x + 0.14 * (Math.sin(y * 3.9 + z * 2.7 + ph) * 0.65 + Math.cos(z * 6.4 - y * 2.1 + ph * 1.7) * 0.35),
+  y + 0.14 * (Math.sin(x * 3.5 - z * 3.1 + ph * 1.3) * 0.65 + Math.cos(x * 5.8 + z * 4.2) * 0.35),
+  z + 0.14 * (Math.cos(y * 4.1 - x * 2.8 + ph * 0.8) * 0.65 + Math.sin(x * 6.1 + y * 3.4 - ph) * 0.35)
+];
+function lerpCV(a, b, t) {
+  const nx = lerp(a.onx, b.onx, t), ny = lerp(a.ony, b.ony, t), nz = lerp(a.onz, b.onz, t), ol = 1 / Math.max(Math.hypot(nx, ny, nz), 1e-5);
+  const ix = lerp(a.inx, b.inx, t), iy = lerp(a.iny, b.iny, t), iz = lerp(a.inz, b.inz, t), il = 1 / Math.max(Math.hypot(ix, iy, iz), 1e-5);
+  return {
+    ox: lerp(a.ox, b.ox, t), oy: lerp(a.oy, b.oy, t), oz: lerp(a.oz, b.oz, t), onx: nx * ol, ony: ny * ol, onz: nz * ol,
+    ix: lerp(a.ix, b.ix, t), iy: lerp(a.iy, b.iy, t), iz: lerp(a.iz, b.iz, t), inx: ix * il, iny: iy * il, inz: iz * il,
+    qx: lerp(a.qx, b.qx, t), qy: lerp(a.qy, b.qy, t), qz: lerp(a.qz, b.qz, t), u: lerp(a.u, b.u, t), v: lerp(a.v, b.v, t), g: lerp(a.g, b.g, t)
+  };
+}
+function clipHalf(poly, mx, my, mz, nx, ny, nz, nid) {
+  const n = poly.length, out = [];
+  if (n < 3) return out;
+  for (let i = 0; i < n; i++) {
+    const cur = poly[i], A = cur.v, B = poly[(i + 1) % n].v;
+    const dA = (A.qx - mx) * nx + (A.qy - my) * ny + (A.qz - mz) * nz;
+    const dB = (B.qx - mx) * nx + (B.qy - my) * ny + (B.qz - mz) * nz;
+    if (dA <= 0) {
+      out.push({ v: A, outCut: cur.outCut });
+      if (dB > 0) out.push({ v: lerpCV(A, B, dA / (dA - dB)), outCut: nid });
+    } else if (dB <= 0) out.push({ v: lerpCV(A, B, dA / (dA - dB)), outCut: cur.outCut });
+  }
+  return out.length >= 3 ? out : [];
+}
+
+function buildKintsugiFracture() {
+  disposeKintsugi();
+  crackSeed++;
+  const ph = crackSeed * 2.17 + seedVal * 0.13, N_SHARDS = 14;
+  const sites = [{ x: 0, y: 0.06, z: 0, isBase: true }];
+  const tiers = [[4, 0.16, 0.36], [5, 0.42, 0.68], [4, 0.76, 0.96]];
+  let sIdx = 1;
+  tiers.forEach(([cnt, vMin, vMax], ti) => {
+    const baseAng = ph * (ti + 1) * 0.7 + ti * 0.62;
+    for (let c = 0; c < cnt; c++, sIdx++) {
+      const a = baseAng + ((c + 0.18 + 0.64 * (Math.sin(sIdx * 12.7 + ph) * 0.5 + 0.5)) / cnt) * 6.283185;
+      const v = lerp(vMin, vMax, Math.sin(sIdx * 7.3 + ph * 1.9) * 0.5 + 0.5);
+      const rr = radii[clamp(Math.round(v * (RINGS - 1)), 1, RINGS - 1)];
+      const q = organicWarp(Math.cos(a) * rr, v * vesselH, Math.sin(a) * rr, ph);
+      sites.push({ x: q[0], y: q[1], z: q[2], isBase: false });
+    }
+  });
+
+  const SV = 30, SU = 44, grid = new Array(SV);
+  for (let i = 0; i < SV; i++) {
+    const v = i / (SV - 1), rf = v * (RINGS - 1), r0 = Math.floor(rf), r1 = Math.min(RINGS - 1, r0 + 1), fr = rf - r0;
+    const ro = lerp(radii[r0], radii[r1], fr), gr = lerp(grooves[r0], grooves[r1], fr), y = v * vesselH;
+    const vm = Math.max(0, v - 1 / (SV - 1)), vp = Math.min(1, v + 1 / (SV - 1));
+    const dr = radii[Math.round(vp * (RINGS - 1))] - radii[Math.round(vm * (RINGS - 1))], dy = (vp - vm) * vesselH;
+    const nl = 1 / Math.max(Math.hypot(dr, dy), 1e-5), nr = dy * nl, ny = -dr * nl;
+    const wt = lerp(WALL_BASE, WALL_RIM, v), ri = Math.max(0.14, ro - wt), yi = Math.max(0.18, y - ny * wt * 0.45);
+    const row = new Array(SU + 1);
+    for (let j = 0; j <= SU; j++) {
+      const u = j / SU, a = u * 6.283185, ca = Math.cos(a), sa = Math.sin(a), ox = ro * ca, oz = ro * sa;
+      const q = organicWarp(ox, y, oz, ph);
+      row[j] = { ox, oy: y, oz, onx: nr * ca, ony: ny, onz: nr * sa, ix: ri * ca, iy: yi, iz: ri * sa, inx: -nr * ca, iny: -ny, inz: -nr * sa, qx: q[0], qy: q[1], qz: q[2], u, v, g: gr };
+    }
+    grid[i] = row;
+  }
+
+  const qB = organicWarp(0, 0, 0, ph);
+  const baseC = { ox: 0, oy: 0, oz: 0, onx: 0, ony: -1, onz: 0, ix: 0, iy: 0.18, iz: 0, inx: 0, iny: 1, inz: 0, qx: qB[0], qy: qB[1], qz: qB[2], u: 0.5, v: 0, g: 0 };
+  const srcTris = [];
+  for (let i = 0; i < SV - 1; i++) {
+    const isTop = i === SV - 2;
+    for (let j = 0; j < SU; j++) {
+      const A = grid[i][j], B = grid[i][j + 1], C = grid[i + 1][j + 1], D = grid[i + 1][j];
+      srcTris.push([{ v: A, outCut: -1 }, { v: C, outCut: -1 }, { v: B, outCut: -1 }]);
+      srcTris.push([{ v: A, outCut: -1 }, { v: D, outCut: isTop ? -2 : -1 }, { v: C, outCut: -1 }]);
+    }
+  }
+  const baseRing = grid[0].map(g0 => ({ ...g0, oy: 0, onx: 0, ony: -1, onz: 0, iy: 0.18, inx: 0, iny: 1, inz: 0, v: 0, g: 0 }));
+  for (let j = 0; j < SU; j++) srcTris.push([{ v: baseC, outCut: -1 }, { v: baseRing[j], outCut: -1 }, { v: baseRing[j + 1], outCut: -1 }]);
+
+  const sbs = Array.from({ length: N_SHARDS }, () => ({ pos: [], nrm: [], uv: [], ext: [], sx: 0, sy: 0, sz: 0, cnt: 0 }));
+  const gPos = [], gNrm = [], gSeam = [];
+  const pV = (sb, x, y, z, nx, ny, nz, u, v, g, mt, ed, sh) => {
+    sb.pos.push(x, y, z); sb.nrm.push(nx, ny, nz); sb.uv.push(u, v); sb.ext.push(g, mt, ed, sh);
+    sb.sx += x; sb.sy += y; sb.sz += z; sb.cnt++;
+  };
+  const pQuad = (sb, v0, v1, v2, v3) => { pV(sb, ...v0); pV(sb, ...v1); pV(sb, ...v2); pV(sb, ...v0); pV(sb, ...v2); pV(sb, ...v3); };
+  const emitG = (x, y, z, nx, ny, nz, vh, ss, cr) => { gPos.push(x, y, z); gNrm.push(nx, ny, nz); gSeam.push(vh, ss, cr); };
+  const gQuad = (a, b, c, d) => { emitG(...a); emitG(...b); emitG(...c); emitG(...a); emitG(...c); emitG(...d); };
+
+  const pushGold = (ax, ay, az, bx, by, bz, anx, any, anz, bnx, bny, bnz, va, vb, ss, ws) => {
+    const dx = bx - ax, dy = by - ay, dz = bz - az, len = Math.hypot(dx, dy, dz);
+    if (len < 1e-4) return;
+    const ext = Math.min(0.011, len * 0.25) / len;
+    const p0x = ax - dx * ext, p0y = ay - dy * ext, p0z = az - dz * ext, p1x = bx + dx * ext, p1y = by + dy * ext, p1z = bz + dz * ext;
+    let nx = anx + bnx, ny = any + bny, nz = anz + bnz, nl = 1 / Math.max(Math.hypot(nx, ny, nz), 1e-5);
+    nx *= nl; ny *= nl; nz *= nl;
+    let tx = dy * nz - dz * ny, ty = dz * nx - dx * nz, tz = dx * ny - dy * nx, tl = 1 / Math.max(Math.hypot(tx, ty, tz), 1e-5);
+    tx *= tl; ty *= tl; tz *= tl;
+    const w = (0.022 + 0.008 * ss) * ws, h = 0.016 * ws;
+    const ln = [nx - tx * 0.65, ny - ty * 0.65, nz - tz * 0.65], rn = [nx + tx * 0.65, ny + ty * 0.65, nz + tz * 0.65];
+    const ll = 1 / Math.max(Math.hypot(...ln), 1e-5), rl = 1 / Math.max(Math.hypot(...rn), 1e-5);
+    const L0 = [p0x - tx * w + nx * 0.002, p0y - ty * w + ny * 0.002, p0z - tz * w + nz * 0.002, ln[0] * ll, ln[1] * ll, ln[2] * ll, va, ss, 0.2];
+    const C0 = [p0x + nx * h, p0y + ny * h, p0z + nz * h, nx, ny, nz, va, ss, 1.0];
+    const R0 = [p0x + tx * w + nx * 0.002, p0y + ty * w + ny * 0.002, p0z + tz * w + nz * 0.002, rn[0] * rl, rn[1] * rl, rn[2] * rl, va, ss, 0.2];
+    const L1 = [p1x - tx * w + nx * 0.002, p1y - ty * w + ny * 0.002, p1z - tz * w + nz * 0.002, ln[0] * ll, ln[1] * ll, ln[2] * ll, vb, ss, 0.2];
+    const C1 = [p1x + nx * h, p1y + ny * h, p1z + nz * h, nx, ny, nz, vb, ss, 1.0];
+    const R1 = [p1x + tx * w + nx * 0.002, p1y + ty * w + ny * 0.002, p1z + tz * w + nz * 0.002, rn[0] * rl, rn[1] * rl, rn[2] * rl, vb, ss, 0.2];
+    gQuad(L0, C0, C1, L1); gQuad(C0, R0, R1, C1);
+  };
+
+  for (let ti = 0; ti < srcTris.length; ti++) {
+    const tri = srcTris[ti];
+    const cx = (tri[0].v.qx + tri[1].v.qx + tri[2].v.qx) / 3, cy = (tri[0].v.qy + tri[1].v.qy + tri[2].v.qy) / 3, cz = (tri[0].v.qz + tri[1].v.qz + tri[2].v.qz) / 3;
+    let minD2 = 1e9;
+    for (let k = 0; k < N_SHARDS; k++) { const s = sites[k], d2 = (cx - s.x) ** 2 + (cy - s.y) ** 2 + (cz - s.z) ** 2; if (d2 < minD2) minD2 = d2; }
+    const maxD2 = (Math.sqrt(minD2) + 0.85) ** 2;
+
+    for (let k = 0; k < N_SHARDS; k++) {
+      const sk = sites[k];
+      if ((cx - sk.x) ** 2 + (cy - sk.y) ** 2 + (cz - sk.z) ** 2 > maxD2) continue;
+      let poly = tri;
+      for (let m = 0; m < N_SHARDS; m++) {
+        if (m === k) continue;
+        const sm = sites[m];
+        poly = clipHalf(poly, 0.5 * (sk.x + sm.x), 0.5 * (sk.y + sm.y), 0.5 * (sk.z + sm.z), sm.x - sk.x, sm.y - sk.y, sm.z - sk.z, m);
+        if (poly.length < 3) break;
+      }
+      if (poly.length < 3) continue;
+
+      const sb = sbs[k], pn = poly.length, onC = new Uint8Array(pn);
+      for (let e = 0; e < pn; e++) if (poly[e].outCut >= 0) { onC[e] = 1; onC[(e + 1) % pn] = 1; }
+      const p0 = poly[0].v, e0 = onC[0];
+      for (let f = 1; f < pn - 1; f++) {
+        const p1 = poly[f].v, p2 = poly[f + 1].v, e1 = onC[f], e2 = onC[f + 1];
+        pV(sb, p0.ox, p0.oy, p0.oz, p0.onx, p0.ony, p0.onz, p0.u, p0.v, p0.g, 0, e0, p0.v);
+        pV(sb, p1.ox, p1.oy, p1.oz, p1.onx, p1.ony, p1.onz, p1.u, p1.v, p1.g, 0, e1, p1.v);
+        pV(sb, p2.ox, p2.oy, p2.oz, p2.onx, p2.ony, p2.onz, p2.u, p2.v, p2.g, 0, e2, p2.v);
+        pV(sb, p0.ix, p0.iy, p0.iz, p0.inx, p0.iny, p0.inz, p0.u, p0.v, p0.g, 0.25, e0, p0.v);
+        pV(sb, p2.ix, p2.iy, p2.iz, p2.inx, p2.iny, p2.inz, p2.u, p2.v, p2.g, 0.25, e2, p2.v);
+        pV(sb, p1.ix, p1.iy, p1.iz, p1.inx, p1.iny, p1.inz, p1.u, p1.v, p1.g, 0.25, e1, p1.v);
+      }
+      for (let e = 0; e < pn; e++) {
+        const tag = poly[e].outCut;
+        if (tag === -1) continue;
+        const A = poly[e].v, B = poly[(e + 1) % pn].v;
+        if ((B.ox - A.ox) ** 2 + (B.oy - A.oy) ** 2 + (B.oz - A.oz) ** 2 < 1e-8) continue;
+        if (tag === -2) {
+          const mA = [0.5 * (A.ox + A.ix), 0.5 * (A.oy + A.iy) + 0.042, 0.5 * (A.oz + A.iz), 0, 1, 0, A.u, 1, 0, 0.05, 0, 1];
+          const mB = [0.5 * (B.ox + B.ix), 0.5 * (B.oy + B.iy) + 0.042, 0.5 * (B.oz + B.iz), 0, 1, 0, B.u, 1, 0, 0.05, 0, 1];
+          pQuad(sb, [A.ox, A.oy, A.oz, A.onx, A.ony, A.onz, A.u, 1, 0, 0.05, 0, 1], mA, mB, [B.ox, B.oy, B.oz, B.onx, B.ony, B.onz, B.u, 1, 0, 0.05, 0, 1]);
+          pQuad(sb, mA, [A.ix, A.iy, A.iz, A.inx, A.iny, A.inz, A.u, 1, 0, 0.2, 0, 1], [B.ix, B.iy, B.iz, B.inx, B.iny, B.inz, B.u, 1, 0, 0.2, 0, 1], mB);
+        } else if (tag >= 0) {
+          const sm = sites[tag];
+          let fnx = sm.x - sk.x, fny = sm.y - sk.y, fnz = sm.z - sk.z, fl = 1 / Math.max(Math.hypot(fnx, fny, fnz), 1e-5);
+          fnx *= fl; fny *= fl; fnz *= fl;
+          pQuad(sb, [A.ox, A.oy, A.oz, fnx, fny, fnz, A.u, A.v, 0, 1, 1, A.v], [A.ix, A.iy, A.iz, fnx, fny, fnz, A.u, A.v, 0, 1, 1, A.v],
+                    [B.ix, B.iy, B.iz, fnx, fny, fnz, B.u, B.v, 0, 1, 1, B.v], [B.ox, B.oy, B.oz, fnx, fny, fnz, B.u, B.v, 0, 1, 1, B.v]);
+          if (k < tag) {
+            const ss = Math.sin(k * 17.3 + tag * 31.7 + ph) * 0.5 + 0.5;
+            pushGold(A.ox, A.oy, A.oz, B.ox, B.oy, B.oz, A.onx, A.ony, A.onz, B.onx, B.ony, B.onz, A.v, B.v, ss, 1.05);
+            pushGold(B.ix, B.iy, B.iz, A.ix, A.iy, A.iz, B.inx, B.iny, B.inz, A.inx, A.iny, A.inz, B.v, A.v, ss, 0.78);
+            if (A.v > 0.96 || B.v > 0.96) {
+              const P = A.v > B.v ? A : B;
+              pushGold(P.ox, P.oy + 0.015, P.oz, P.ix, P.iy + 0.015, P.iz, 0, 1, 0, 0, 1, 0, 1, 1, ss, 0.95);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (let k = 0; k < N_SHARDS; k++) {
+    const sb = sbs[k];
+    if (sb.cnt < 9) continue;
+    const cx = sb.sx / sb.cnt, cy = sb.sy / sb.cnt, cz = sb.sz / sb.cnt;
+    const pArr = new Float32Array(sb.pos.length);
+    for (let i = 0; i < sb.pos.length; i += 3) { pArr[i] = sb.pos[i] - cx; pArr[i + 1] = sb.pos[i + 1] - cy; pArr[i + 2] = sb.pos[i + 2] - cz; }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pArr, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(sb.nrm), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(sb.uv), 2));
+    geo.setAttribute('aExtra', new THREE.BufferAttribute(new Float32Array(sb.ext), 4));
+    const mesh = addMesh(shardGroup, geo, ceramicMat, cx, cy, cz, true, true);
+    const isBase = sites[k].isBase || cy < 0.25, rl = Math.max(Math.hypot(cx, cz), 0.15);
+    shardItems.push({
+      mesh, home: new V3(cx, cy, cz),
+      dir: isBase ? new V3(0, 0.02, 0) : new V3(cx / rl, 0.11 + (cy / vesselH) * 0.26, cz / rl).normalize(),
+      amp: isBase ? 0.03 : 0.48 + 0.34 * (Math.sin(k * 9.7 + ph) * 0.5 + 0.5),
+      rotAxis: new V3(Math.sin(k * 4.1 + ph), Math.cos(k * 2.9), Math.sin(k * 6.3 - ph)).normalize(),
+      rotAmp: isBase ? 0.03 : 0.24 + 0.30 * (Math.cos(k * 5.2 + ph) * 0.5 + 0.5),
+      delay: isBase ? 0 : 0.04 * (k % 5)
+    });
+  }
+  if (gPos.length) {
+    const gGeo = new THREE.BufferGeometry();
+    gGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(gPos), 3));
+    gGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(gNrm), 3));
+    gGeo.setAttribute('aSeam', new THREE.BufferAttribute(new Float32Array(gSeam), 3));
+    goldSeamMesh = addMesh(potGroup, gGeo, goldSeamMat, 0, 0, 0);
+  }
+}
+
+// ---------- GPU Particle Systems (Slip Droplets, Shatter Dust, Gold Sparks & Atelier Dust Motes) ----------
+const PART_N = 320, pPos = new Float32Array(PART_N * 3), pCol = new Float32Array(PART_N * 3), pSize = new Float32Array(PART_N), pAlpha = new Float32Array(PART_N), pLife = new Float32Array(PART_N), pMaxL = new Float32Array(PART_N), pGrav = new Float32Array(PART_N);
+const pVel = Array.from({ length: PART_N }, () => new V3());
+for (let i = 0; i < PART_N; i++) pPos[i * 3 + 1] = -99;
+const partGeo = new THREE.BufferGeometry();
+partGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+partGeo.setAttribute('aCol', new THREE.BufferAttribute(pCol, 3));
+partGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
+partGeo.setAttribute('aAlpha', new THREE.BufferAttribute(pAlpha, 1));
+const partMat = new THREE.ShaderMaterial({
+  uniforms: { uPr: { value: PR } },
+  vertexShader: `attribute vec3 aCol;attribute float aSize,aAlpha;uniform float uPr;varying vec3 vCol;varying float vAlpha;
+void main(){vCol=aCol;vAlpha=aAlpha;vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=clamp(aSize*uPr*(260.0/max(-mv.z,0.5)),1.5,42.0);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `precision highp float;varying vec3 vCol;varying float vAlpha;
+void main(){if(vAlpha<=0.004)discard;float r=length(gl_PointCoord-0.5);if(r>0.5)discard;gl_FragColor=vec4(vCol,smoothstep(0.5,0.08,r)*vAlpha);}`,
+  transparent: true, depthWrite: false
+});
+const partPoints = new THREE.Points(partGeo, partMat); partPoints.frustumCulled = false; scene.add(partPoints);
+
+let partCur = 0;
+function spawnPart(x, y, z, vx, vy, vz, r, g, b, sz, life, grav) {
+  const i = partCur; partCur = (partCur + 1) % PART_N;
+  pPos[i * 3] = x; pPos[i * 3 + 1] = y; pPos[i * 3 + 2] = z; pVel[i].set(vx, vy, vz);
+  pCol[i * 3] = r; pCol[i * 3 + 1] = g; pCol[i * 3 + 2] = b;
+  pSize[i] = sz; pLife[i] = pMaxL[i] = life; pGrav[i] = grav; pAlpha[i] = 1;
+}
+function emitSlipDroplets(vY, intensity) {
+  const rad = radii[clamp(Math.round(vY * (RINGS - 1)), 2, RINGS - 1)] + 0.03, wy = WHEEL_TOP_Y + vY * vesselH;
+  const cnt = clamp(Math.ceil(intensity * 5), 1, 6);
+  for (let k = 0; k < cnt; k++) {
+    const a = rand() * 6.283, ca = Math.cos(a), sa = Math.sin(a), tang = (1.6 + rand() * 1.4) * Math.max(wheelOmega, 1.4), out = 0.55 + rand() * 1.15;
+    spawnPart(ca * rad, wy + (rand() - 0.5) * 0.16, sa * rad, -sa * tang + ca * out, 0.45 + rand() * 1.25, ca * tang + sa * out, 0.66, 0.48, 0.34, 0.11 + rand() * 0.09, 0.55 + rand() * 0.45, 7.6);
+  }
+}
+function emitShatterBurst() {
+  for (let i = 0; i < 84; i++) {
+    const a = rand() * 6.283, v = 0.12 + rand() * 0.85, rad = radii[clamp(Math.round(v * (RINGS - 1)), 1, RINGS - 1)], spd = 1.4 + rand() * 2.6;
+    spawnPart(Math.cos(a) * rad, WHEEL_TOP_Y + v * vesselH, Math.sin(a) * rad, Math.cos(a) * spd, 0.6 + rand() * 1.8, Math.sin(a) * spd, 0.92, 0.87, 0.78, 0.08 + rand() * 0.09, 0.85 + rand() * 0.8, 3.2);
+  }
+}
+function emitGoldSpark(flowY, spread = 0.08) {
+  const v = clamp(flowY + (rand() - 0.5) * spread, 0.06, 0.96), rad = radii[clamp(Math.round(v * (RINGS - 1)), 1, RINGS - 1)] + 0.04, a = rand() * 6.283;
+  spawnPart(Math.cos(a) * rad, WHEEL_TOP_Y + v * vesselH, Math.sin(a) * rad, Math.cos(a) * (0.20 + rand() * 0.48), 0.42 + rand() * 1.15, Math.sin(a) * (0.20 + rand() * 0.48), 2.55, 1.82, 0.56, 0.10 + rand() * 0.08, 0.45 + rand() * 0.55, -0.32);
+}
+function emitKilnEmbers() {
+  const a = rand() * 6.283, r = 0.5 + rand() * 1.3;
+  spawnPart(Math.cos(a) * r, WHEEL_TOP_Y + rand() * vesselH * 0.85, Math.sin(a) * r, (rand() - 0.5) * 0.45, 0.9 + rand() * 1.5, (rand() - 0.5) * 0.45, 2.2, 0.92, 0.24, 0.09 + rand() * 0.07, 0.7 + rand() * 0.6, -0.6);
+}
+
+const MOTE_N = 64, motePos = new Float32Array(MOTE_N * 3), motePh = new Float32Array(MOTE_N);
+for (let i = 0; i < MOTE_N; i++) { motePos[i * 3] = (rand() - 0.5) * 7.8; motePos[i * 3 + 1] = 0.6 + rand() * 4.4; motePos[i * 3 + 2] = (rand() - 0.5) * 4.8 - 0.4; motePh[i] = rand() * 6.283; }
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+moteGeo.setAttribute('aPh', new THREE.BufferAttribute(motePh, 1));
+const moteMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uPr: { value: PR } },
+  vertexShader: `attribute float aPh;uniform float uTime,uPr;varying float vAl;
+void main(){vec3 p=position;p.x+=sin(uTime*0.24+aPh)*0.28;p.y+=cos(uTime*0.19+aPh*1.3)*0.22;vec4 mv=modelViewMatrix*vec4(p,1.0);gl_PointSize=clamp((0.065+0.03*sin(uTime+aPh))*uPr*(210.0/max(-mv.z,1.0)),1.5,9.0);vAl=0.16+0.14*sin(uTime*0.8+aPh*2.0);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `precision highp float;varying float vAl;
+void main(){float r=length(gl_PointCoord-0.5);if(r>0.5)discard;gl_FragColor=vec4(1.0,0.88,0.68,smoothstep(0.5,0.05,r)*vAl);}`,
+  transparent: true, depthWrite: false
+});
+scene.add(new THREE.Points(moteGeo, moteMat));
+
+// ---------- Procedural WebAudio (Post-Gesture, Silent in ?demo, M Mute) ----------
+let audioCtx = null, masterGain = null, wheelOsc = null, wheelGain = null, clayFilter = null, clayGain = null, noiseBuf = null;
+let audioStarted = false, muted = false;
+
+function initAudio() {
+  if (DEMO || audioStarted) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.34; masterGain.connect(audioCtx.destination);
+    noiseBuf = audioCtx.createBuffer(1, audioCtx.sampleRate * 2, audioCtx.sampleRate);
+    const nd = noiseBuf.getChannelData(0);
+    for (let i = 0, b0 = 0, b1 = 0, b2 = 0; i < nd.length; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + w * 0.029; b1 = 0.985 * b1 + w * 0.032; b2 = 0.950 * b2 + w * 0.048;
+      nd[i] = (b0 + b1 + b2 + w * 0.08) * 1.4;
+    }
+    wheelOsc = audioCtx.createOscillator(); wheelOsc.type = 'triangle'; wheelOsc.frequency.value = 58;
+    const wf = audioCtx.createBiquadFilter(); wf.type = 'lowpass'; wf.frequency.value = 135;
+    wheelGain = audioCtx.createGain(); wheelGain.gain.value = 0.04;
+    wheelOsc.connect(wf); wf.connect(wheelGain); wheelGain.connect(masterGain); wheelOsc.start();
+
+    const cs = audioCtx.createBufferSource(); cs.buffer = noiseBuf; cs.loop = true;
+    clayFilter = audioCtx.createBiquadFilter(); clayFilter.type = 'bandpass'; clayFilter.frequency.value = 680; clayFilter.Q.value = 2.4;
+    clayGain = audioCtx.createGain(); clayGain.gain.value = 0.0001;
+    cs.connect(clayFilter); clayFilter.connect(clayGain); clayGain.connect(masterGain); cs.start();
+    audioStarted = true;
+  } catch (_) {}
+}
+function sfxTone(type, f0, f1, dur, amp, delay = 0) {
+  if (!audioCtx || muted) return;
+  const t = audioCtx.currentTime + delay, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(amp, t + Math.min(0.008, dur * 0.15));
+  g.gain.exponentialRampToValueAtTime(0.0004, t + dur);
+  o.connect(g); g.connect(masterGain); o.start(t); o.stop(t + dur + 0.03);
+}
+const sfxClayThump = () => sfxTone('sine', 108, 40, 0.19, 0.24);
+function sfxKilnFire() {
+  if (!audioCtx || muted || !noiseBuf) return;
+  const t = audioCtx.currentTime, src = audioCtx.createBufferSource(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+  src.buffer = noiseBuf; src.loop = true; f.type = 'lowpass';
+  f.frequency.setValueAtTime(160, t); f.frequency.exponentialRampToValueAtTime(620, t + 0.9); f.frequency.exponentialRampToValueAtTime(180, t + 1.85);
+  g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.22, t + 0.7); g.gain.exponentialRampToValueAtTime(0.001, t + 1.9);
+  src.connect(f); f.connect(g); g.connect(masterGain); src.start(t); src.stop(t + 1.95);
+  for (let i = 0; i < 6; i++) sfxTone('sine', 2400 + Math.random() * 2600, 2400, 0.09, 0.045, 1.25 + i * 0.11 + Math.random() * 0.06);
+}
+function sfxPorcelainShatter() {
+  if (!audioCtx || muted || !noiseBuf) return;
+  const t = audioCtx.currentTime, src = audioCtx.createBufferSource(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+  src.buffer = noiseBuf; f.type = 'highpass'; f.frequency.value = 1800;
+  g.gain.setValueAtTime(0.26, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+  src.connect(f); f.connect(g); g.connect(masterGain); src.start(t); src.stop(t + 0.16);
+  [1940, 2680, 3420, 4180, 5120, 2990, 3890].forEach((fr, i) => sfxTone('triangle', fr, fr, 0.24, 0.06, i * 0.032 + Math.random() * 0.025));
+}
+const HIRAJOSHI = [293.66, 311.13, 392, 440, 466.16, 587.33, 622.25, 783.99, 880];
+function sfxKintsugiChord() {
+  [0, 2, 3, 5, 7, 8, 5, 3].forEach((ni, idx) => {
+    const f = HIRAJOSHI[ni], d = idx * 0.14;
+    sfxTone('triangle', f, f, 1.35, 0.095, d);
+    sfxTone('sine', f * 2, f * 2, 0.30, 0.035, d);
+  });
+}
+
+// ---------- Experience State Machine ----------
+let stage = 'throw', glazeIdx = 0, glazeFrom = 0, glazeMix = 1;
+let firedBlend = 0, heatLevel = 0, fireTimer = 0, pendingKintsugi = false;
+let kintsugiTimer = 0, goldFlow = 0, goldChordPlayed = false;
+let wheelAngle = 0, wheelOmega = 2.25, camShake = 0, sculptIntensity = 0, brushNormY = 0.52, brushActive = 0;
+
+function setGlaze(idx) {
+  const next = ((idx % GLAZES.length) + GLAZES.length) % GLAZES.length;
+  if (next === glazeIdx) return;
+  glazeFrom = glazeIdx; glazeIdx = next; glazeMix = 0;
+  ceramicMat.uniforms.uGlazeA.value = glazeFrom; ceramicMat.uniforms.uGlazeB.value = glazeIdx; ceramicMat.uniforms.uGlazeMix.value = 0;
+}
+function startFiring(autoK = false) {
+  if (stage === 'kintsugi') { disposeKintsugi(); vesselMesh.visible = true; goldFlow = 0; }
+  stage = 'firing'; fireTimer = 0; pendingKintsugi = autoK; morphing = false; sfxKilnFire();
+}
+function triggerKintsugi() {
+  if (stage === 'throw') { startFiring(true); fireTimer = 0.65; return; }
+  if (stage === 'firing') { pendingKintsugi = true; return; }
+  firedBlend = 1; heatLevel = 0; buildKintsugiFracture(); vesselMesh.visible = false;
+  stage = 'kintsugi'; kintsugiTimer = 0; goldFlow = 0; goldChordPlayed = false; camShake = 0.14;
+  emitShatterBurst(); sfxPorcelainShatter();
+}
+function switchToThrow(cyclePreset = false) {
+  if (stage !== 'throw') {
+    disposeKintsugi(); vesselMesh.visible = true; stage = 'throw';
+    firedBlend = heatLevel = goldFlow = 0; pendingKintsugi = false; sfxClayThump();
+    if (!cyclePreset) return;
+  }
+  if (cyclePreset) {
+    presetIdx = (presetIdx + 1) % PRESET_NAMES.length;
+    targetVesselH = samplePreset(presetIdx, targetRadii); morphing = true; wobbleAmp = 0.022; sfxClayThump();
+  }
+}
+function dropFreshClay() {
+  disposeKintsugi(); vesselMesh.visible = true; stage = 'throw';
+  firedBlend = heatLevel = goldFlow = 0; pendingKintsugi = false;
+  initClayCylinder(); updateVesselGeometry(); emitSlipDroplets(0.55, 1.5); sfxClayThump();
+}
+
+// ---------- Real-Time Tactile Sculpting Brush (Zero Allocations) ----------
+function applySculptBrush(vNormY, deltaR, deltaH, dt) {
+  morphing = false; brushNormY = clamp(vNormY, 0.05, 0.96); brushActive = 1;
+  for (let i = 1; i < RINGS; i++) {
+    const v = i / (RINGS - 1), d = (v - brushNormY) / 0.115, dr = deltaR * Math.exp(-d * d) * (i < 3 ? i * 0.25 : 1);
+    radii[i] = clamp(radii[i] + dr, 0.34, 1.88);
+    grooves[i] = clamp(grooves[i] * 0.94 + Math.sin(v * 68 + wheelAngle * 2) * Math.abs(dr) * 14, -1, 1);
+  }
+  radii[0] = clamp(lerp(radii[0], radii[1], 0.35), 0.56, 1.48);
+  for (let pass = 0; pass < 2; pass++) {
+    tempRadii[0] = radii[0]; tempRadii[RINGS - 1] = radii[RINGS - 1];
+    for (let i = 1; i < RINGS - 1; i++) tempRadii[i] = radii[i] * 0.84 + (radii[i - 1] + radii[i + 1]) * 0.08;
+    radii.set(tempRadii);
+  }
+  const volRatio = clamp(baseVolume / Math.max(computeClayVolume(), 0.6), 0.86, 1.18);
+  vesselH = targetVesselH = clamp(vesselH * lerp(1, volRatio, clamp(dt * 4.2, 0, 0.22)) + deltaH, 1.18, 3.12);
+  const speed = Math.abs(deltaR) * 28 + Math.abs(deltaH) * 16;
+  sculptIntensity = clamp(sculptIntensity + speed * 0.5, 0, 2.2);
+  wobbleAmp = clamp(wobbleAmp + speed * 0.008, 0, 0.042);
+  if (speed > 0.22 && rand() < clamp(speed * 0.55, 0.12, 0.85)) emitSlipDroplets(brushNormY, speed);
+  updateVesselGeometry();
+}
+
+// ---------- Aspect-Aware Camera Framing (1280x720 & 390x844 Mobile Safe) ----------
+let camAz = 0.24, camEl = 0.34, userZoom = 1, targetAz = camAz, targetEl = camEl, targetZoom = 1;
+const camTarget = new V3(0, 1.56, 0);
+function fitDist(zoom) {
+  const tanV = Math.tan(camera.fov * Math.PI / 360);
+  return Math.max(2.48 / tanV, 3.32 / Math.max(tanV * camera.aspect, 0.14)) * zoom;
+}
+
+// ---------- Post-Bloom Crisp CanvasTexture HUD ----------
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(hudCanvas), transparent: true, depthTest: false, depthWrite: false }));
+hudScene.add(hudMesh);
+let hudW = 1, hudH = 1, hudButtons = [], hintTimer = 0;
+
+function resizeHud() {
+  hudW = Math.max(1, Math.floor(innerWidth * PR)); hudH = Math.max(1, Math.floor(innerHeight * PR));
+  hudCanvas.width = hudW; hudCanvas.height = hudH;
+  hudMesh.material.map.dispose();
+  const nt = new THREE.CanvasTexture(hudCanvas); nt.colorSpace = THREE.SRGBColorSpace; nt.minFilter = THREE.LinearFilter;
+  hudMesh.material.map = nt; hudMesh.material.needsUpdate = true;
+}
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function getSubtitle() {
+  const gName = GLAZES[glazeIdx].name;
+  if (stage === 'throw') return `RAW STONEWARE CLAY  ·  ${PRESET_NAMES[presetIdx]}  ·  THROWING`;
+  if (stage === 'firing') return `${gName}  ·  KILN FIRING ${Math.round(lerp(220, 1140, Math.sin(clamp(fireTimer / 1.55, 0, 1) * Math.PI)))}°C`;
+  if (stage === 'glazed') return `${gName}  ·  KILN GLAZED`;
+  if (kintsugiTimer < 1.62) return `${gName}  ·  VORONOI FRACTURE`;
+  return goldFlow < 1.05 ? `${gName}  ·  24K MOLTEN GOLD JOINERY` : `${gName}  ·  KINTSUGI REPAIRED`;
+}
+
+function drawHud(elapsed) {
+  const ctx = hudCtx, W = hudW, H = hudH, s = PR, compact = innerWidth < 680;
+  ctx.clearRect(0, 0, W, H); hudButtons = [];
+  const alpha = clamp((elapsed - 0.05) / 0.45, 0, 1);
+
+  ctx.save(); ctx.globalAlpha = alpha;
+  const padX = (compact ? 14 : 24) * s, padY = (compact ? 14 : 20) * s;
+  const titleFont = `600 ${(compact ? 15 : 19.5) * s}px "Segoe UI",system-ui,sans-serif`;
+  const subFont = `500 ${(compact ? 9.2 : 10.6) * s}px ui-monospace,Consolas,monospace`;
+  const subText = getSubtitle();
+  ctx.font = titleFont; const tw1 = ctx.measureText('K I N T S U G I   W H E E L').width;
+  ctx.font = subFont; const tw2 = ctx.measureText(subText).width;
+  const boxW = Math.min(W - padX * 2, Math.max(tw1, tw2) + (compact ? 24 : 30) * s);
+  const boxH = (compact ? 46 : 52) * s;
+  roundRect(ctx, padX, padY, boxW, boxH, 14 * s);
+  ctx.fillStyle = 'rgba(9,8,7,0.62)'; ctx.fill();
+  ctx.lineWidth = s; ctx.strokeStyle = stage === 'kintsugi' ? 'rgba(248,206,124,0.45)' : 'rgba(212,188,156,0.26)'; ctx.stroke();
+
+  const tx = padX + (compact ? 12 : 15) * s;
+  ctx.font = titleFont; ctx.fillStyle = 'rgba(252,245,235,0.97)';
+  ctx.fillText('K I N T S U G I   W H E E L', tx, padY + (compact ? 20 : 23) * s);
+  ctx.font = subFont; ctx.fillStyle = stage === 'kintsugi' ? 'rgba(250,210,118,0.96)' : 'rgba(232,206,174,0.90)';
+  ctx.fillText(subText, tx, padY + (compact ? 35 : 40) * s);
+  ctx.restore();
+
+  if (!compact) {
+    ctx.save(); ctx.globalAlpha = alpha; ctx.font = `600 ${10 * s}px ui-monospace,Consolas,monospace`;
+    const ch = 26 * s, gap = 6 * s, ws = GLAZES.map(g => ctx.measureText(g.short).width + 32 * s);
+    let rx = W - 26 * s - ws.reduce((a, b) => a + b, 0) - gap * (GLAZES.length - 1), ry = 22 * s;
+    GLAZES.forEach((g, i) => {
+      const cw = ws[i], act = i === glazeIdx;
+      roundRect(ctx, rx, ry, cw, ch, 13 * s);
+      ctx.fillStyle = act ? 'rgba(202,148,64,0.34)' : 'rgba(18,13,10,0.78)'; ctx.fill();
+      ctx.lineWidth = s; ctx.strokeStyle = act ? 'rgba(248,206,124,0.92)' : 'rgba(204,182,152,0.30)'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(rx + 12 * s, ry + ch * 0.5, 4 * s, 0, 6.283); ctx.fillStyle = g.dot; ctx.fill();
+      ctx.fillStyle = act ? '#fff8ec' : 'rgba(228,214,196,0.86)'; ctx.textAlign = 'left';
+      ctx.fillText(g.short, rx + 21 * s, ry + ch * 0.65);
+      hudButtons.push({ id: 'glaze' + i, x: rx / s, y: ry / s, w: cw / s, h: ch / s });
+      rx += cw + gap;
+    });
+    ctx.restore();
+  }
+
+  const hintFade = DEMO ? clamp(1 - (elapsed - 6.8) / 2.4, 0, 0.82) : clamp(1 - (hintTimer - 8.5) / 2.6, 0, 0.84);
+  if (hintFade > 0.02) {
+    ctx.save(); ctx.globalAlpha = alpha * hintFade;
+    const hint = compact
+      ? 'Drag clay to sculpt · Drag backdrop to orbit · Tap FIRE or KINTSUGI'
+      : 'Drag clay IN/OUT/LIFT to sculpt · Drag backdrop to orbit · Space morph · F fire · K Kintsugi · 1–4 glazes · N clay · R reset · M mute';
+    ctx.font = `400 ${(compact ? 9.4 : 10.8) * s}px "Segoe UI",system-ui,sans-serif`;
+    const tw = ctx.measureText(hint).width + 24 * s, hh = 22 * s, hy = H - (compact ? 74 : 46) * s - hh - 10 * s;
+    roundRect(ctx, (W - tw) * 0.5, hy, tw, hh, 11 * s);
+    ctx.fillStyle = 'rgba(16,11,8,0.72)'; ctx.fill(); ctx.strokeStyle = 'rgba(218,192,158,0.22)'; ctx.lineWidth = s; ctx.stroke();
+    ctx.fillStyle = 'rgba(244,230,212,0.90)'; ctx.textAlign = 'center'; ctx.fillText(hint, W * 0.5, hy + hh * 0.68);
+    ctx.restore();
+  }
+
+  const pills = [
+    { id: 'throw', label: 'THROW / SHAPE', active: stage === 'throw' },
+    { id: 'fire', label: 'FIRE GLAZE', active: stage === 'firing' || stage === 'glazed' },
+    { id: 'kintsugi', label: 'KINTSUGI', active: stage === 'kintsugi', gold: true },
+    { id: 'glaze', label: compact ? GLAZES[glazeIdx].short : 'GLAZE' },
+    { id: 'newclay', label: 'NEW CLAY' },
+    { id: 'mute', label: muted ? 'MUTED' : 'AUDIO', active: !muted && audioStarted }
+  ];
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.font = `600 ${(compact ? 9.6 : 10.4) * s}px ui-monospace,Consolas,monospace`;
+  const gap = (compact ? 6 : 8) * s, chipH = (compact ? 29 : 30) * s;
+  const drawRow = (row, y) => {
+    const pad = (compact ? 9 : 13) * s;
+    const ws = row.map(p => Math.max(compact ? 104 * s : 72 * s, ctx.measureText(p.label).width + pad * 2));
+    let cx = (W - ws.reduce((a, b) => a + b, 0) - gap * (row.length - 1)) * 0.5;
+    row.forEach((p, idx) => {
+      const cw = ws[idx];
+      roundRect(ctx, cx, y, cw, chipH, chipH * 0.5);
+      ctx.fillStyle = p.active ? (p.gold ? 'rgba(206,152,46,0.48)' : 'rgba(182,108,54,0.44)') : 'rgba(18,13,10,0.82)'; ctx.fill();
+      ctx.lineWidth = s; ctx.strokeStyle = p.active ? (p.gold ? 'rgba(255,222,132,0.95)' : 'rgba(250,198,148,0.90)') : 'rgba(208,184,156,0.34)'; ctx.stroke();
+      ctx.fillStyle = p.active ? '#fffaf0' : 'rgba(240,226,208,0.92)'; ctx.textAlign = 'center';
+      ctx.fillText(p.label, cx + cw * 0.5, y + chipH * 0.65);
+      hudButtons.push({ id: p.id, x: cx / s, y: y / s, w: cw / s, h: chipH / s });
+      cx += cw + gap;
+    });
+  };
+  if (compact) { drawRow(pills.slice(0, 3), H - chipH * 2 - 22 * s); drawRow(pills.slice(3, 6), H - chipH - 14 * s); }
+  else drawRow(pills, H - chipH - 18 * s);
+  ctx.restore();
+  hudMesh.material.map.needsUpdate = true;
+}
+
+// ---------- Interactive Mouse, Touch & Keyboard Controls ----------
+const raycaster = new THREE.Raycaster(), ndc = new V2(), potPlane = new THREE.Plane(), hitPt = new V3(), pointers = new Map();
+let dragMode = 'none', sculptSide = 1, sculptV = 0.5, pinchDist = 0;
+
+function pickClayPoint(clientX, clientY) {
+  ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  if (vesselMesh.visible) {
+    const hits = raycaster.intersectObject(vesselMesh, false);
+    if (hits.length) {
+      const pt = hits[0].point;
+      return { hit: true, v: clamp((pt.y - WHEEL_TOP_Y) / vesselH, 0.04, 0.97), side: ndc.x >= new V3(0, pt.y, 0).project(camera).x ? 1 : -1 };
+    }
+  }
+  const cd = new V3().subVectors(camera.position, camTarget); cd.y = 0; cd.normalize();
+  potPlane.setFromNormalAndCoplanarPoint(cd, new V3(0, WHEEL_TOP_Y + vesselH * 0.5, 0));
+  if (raycaster.ray.intersectPlane(potPlane, hitPt)) {
+    const ly = hitPt.y - WHEEL_TOP_Y;
+    if (ly >= -0.15 && ly <= vesselH + 0.35 && Math.hypot(hitPt.x, hitPt.z) <= 2.15) {
+      return { hit: true, v: clamp(ly / vesselH, 0.04, 0.97), side: ndc.x >= new V3(0, hitPt.y, 0).project(camera).x ? 1 : -1 };
+    }
+  }
+  return { hit: false, v: 0.5, side: 1 };
+}
+
+function handleAction(id) {
+  autoDemo = false; initAudio();
+  if (id === 'throw') switchToThrow(stage === 'throw');
+  else if (id === 'fire') startFiring(false);
+  else if (id === 'kintsugi') triggerKintsugi();
+  else if (id === 'glaze') setGlaze(glazeIdx + 1);
+  else if (id.startsWith('glaze')) setGlaze(parseInt(id.slice(5), 10));
+  else if (id === 'newclay') dropFreshClay();
+  else if (id === 'mute') { muted = !muted; if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.34, audioCtx.currentTime, 0.06); }
+  else if (id === 'reset') {
+    seedVal = (seedVal + 137) % 99999; glazeIdx = glazeFrom = 0; glazeMix = 1;
+    ceramicMat.uniforms.uGlazeA.value = ceramicMat.uniforms.uGlazeB.value = 0; ceramicMat.uniforms.uGlazeMix.value = 1;
+    dropFreshClay(); targetAz = 0.24; targetEl = 0.34; targetZoom = 1;
+  }
+}
+
+const dom = renderer.domElement;
+dom.addEventListener('contextmenu', e => e.preventDefault());
+dom.addEventListener('pointerdown', e => {
+  initAudio(); if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  const r = dom.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  for (const b of hudButtons) if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) { handleAction(b.id); return; }
+  autoDemo = false; pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); dom.setPointerCapture(e.pointerId);
+  if (pointers.size === 2) {
+    dragMode = 'orbit'; const pts = [...pointers.values()];
+    pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y); return;
+  }
+  if (e.button === 2 || stage !== 'throw') { dragMode = 'orbit'; dom.style.cursor = 'grabbing'; }
+  else {
+    const pk = pickClayPoint(e.clientX, e.clientY);
+    if (pk.hit) { dragMode = 'sculpt'; sculptV = brushNormY = pk.v; sculptSide = pk.side; brushActive = 1; dom.style.cursor = 'ew-resize'; }
+    else { dragMode = 'orbit'; dom.style.cursor = 'grabbing'; }
+  }
+});
+dom.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) {
+    if (stage === 'throw') {
+      const pk = pickClayPoint(e.clientX, e.clientY); dom.style.cursor = pk.hit ? 'ew-resize' : 'grab';
+      if (pk.hit) { brushNormY = lerp(brushNormY, pk.v, 0.35); brushActive = Math.max(brushActive, 0.45); }
+    } else dom.style.cursor = 'grab';
+    return;
+  }
+  const prev = pointers.get(e.pointerId), dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const pts = [...pointers.values()], d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    if (pinchDist > 0) targetZoom = clamp(targetZoom * (pinchDist / Math.max(d, 1)), 0.62, 1.48);
+    pinchDist = d; return;
+  }
+  if (dragMode === 'sculpt' && stage === 'throw') {
+    const pk = pickClayPoint(e.clientX, e.clientY);
+    sculptV = pk.hit ? lerp(sculptV, pk.v, 0.45) : clamp(sculptV - dy / Math.max(innerHeight * 0.42, 120), 0.04, 0.96);
+    applySculptBrush(sculptV, dx * sculptSide * 0.0052, -dy * 0.0026, 0.016);
+  } else if (dragMode === 'orbit') {
+    targetAz -= dx * 0.0062; targetEl = clamp(targetEl + dy * 0.0046, 0.09, 1.02);
+  }
+});
+const endPtr = e => { pointers.delete(e.pointerId); if (!pointers.size) { dragMode = 'none'; dom.style.cursor = 'grab'; } };
+dom.addEventListener('pointerup', endPtr);
+dom.addEventListener('pointercancel', endPtr);
+dom.addEventListener('wheel', e => { e.preventDefault(); autoDemo = false; targetZoom = clamp(targetZoom * (1 + e.deltaY * 0.001), 0.62, 1.48); }, { passive: false });
+
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === '1') handleAction('glaze0');
+  else if (k === '2') handleAction('glaze1');
+  else if (k === '3') handleAction('glaze2');
+  else if (k === '4') handleAction('glaze3');
+  else if (k === 'f') handleAction('fire');
+  else if (k === 'k') handleAction('kintsugi');
+  else if (k === 'n') handleAction('newclay');
+  else if (k === 'r') handleAction('reset');
+  else if (k === 'm') handleAction('mute');
+  else if (k === ' ') { e.preventDefault(); handleAction('throw'); }
+});
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h; camera.fov = w < h ? 45 : 38; camera.updateProjectionMatrix();
+  renderer.setPixelRatio(PR); renderer.setSize(w, h);
+  composer.setPixelRatio(PR); composer.setSize(w, h);
+  bloomPass.resolution.set(w, h);
+  partMat.uniforms.uPr.value = moteMat.uniforms.uPr.value = PR;
+  resizeHud();
+}
+addEventListener('resize', onResize);
+
+initMidThrowVase(); updateVesselGeometry(); onResize();
+
+// ---------- ?demo Attract Choreography (0..1.95s Throw -> 1.95..3.5s Celadon Fire -> 3.55..7.5s Kintsugi w/ 6.0s Molten Gold Poster -> 8.0..12s+ Indigo Tenmoku) ----------
+let demoStep = 0;
+function updateDemo(t, dt) {
+  if (!autoDemo) return;
+  const cyc = t % 13.5;
+  if (t > 13.5 && cyc < 0.2 && demoStep !== 0) {
+    demoStep = 0; setGlaze(0); disposeKintsugi(); vesselMesh.visible = true;
+    stage = 'throw'; firedBlend = heatLevel = goldFlow = 0; initMidThrowVase(); updateVesselGeometry();
+  }
+  targetAz = 0.20 + cyc * 0.14;
+  targetEl = 0.34 + 0.05 * Math.sin(cyc * 0.55);
+  targetZoom = cyc > 3.8 && cyc < 8.4 ? 0.93 : 0.98;
+  if (cyc < 1.95 && stage === 'throw') {
+    const p = cyc / 1.95;
+    if (p < 0.45) applySculptBrush(lerp(0.32, 0.50, p / 0.45), 0.25 * dt, 0.05 * dt, dt);
+    else if (p < 0.82) applySculptBrush(lerp(0.72, 0.84, (p - 0.45) / 0.37), -0.50 * dt, 0.19 * dt, dt);
+    else applySculptBrush(0.95, 0.36 * dt, 0.05 * dt, dt);
+  }
+  if (cyc >= 1.95 && demoStep < 1) { demoStep = 1; setGlaze(0); startFiring(false); }
+  if (cyc >= 3.55 && demoStep < 2) { demoStep = 2; triggerKintsugi(); }
+  if (cyc >= 8.0 && demoStep < 3) { demoStep = 3; setGlaze(1); }
+}
+
+// ---------- Main Loop ----------
+let lastT = performance.now(), startT = lastT, fpsFrames = 0, fpsAccum = 0, readySet = false;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastT) / 1000, 0.001, 0.045), elapsed = (now - startT) / 1000;
+  lastT = now; hintTimer += dt;
+
+  if ((fpsAccum += dt, ++fpsFrames, fpsAccum >= 0.9)) {
+    const fps = fpsFrames / fpsAccum;
+    if (elapsed > 3.0) {
+      if (fps < 48 && PR > 0.75) { PR = Math.max(0.75, +(PR * 0.84).toFixed(2)); onResize(); }
+      else if (fps > 57 && PR < PRMAX && ups < 2) { PR = Math.min(PRMAX, +(PR * 1.15).toFixed(2)); ups++; onResize(); }
+    }
+    fpsFrames = fpsAccum = 0;
+  }
+
+  updateDemo(elapsed, dt);
+  if (glazeMix < 1) { glazeMix = Math.min(1, glazeMix + dt * 1.55); ceramicMat.uniforms.uGlazeMix.value = smoothstep(0, 1, glazeMix); }
+
+  if (morphing && stage === 'throw') {
+    let maxD = 0, ml = clamp(dt * 5.2, 0, 1);
+    for (let i = 0; i < RINGS; i++) { radii[i] = lerp(radii[i], targetRadii[i], ml); maxD = Math.max(maxD, Math.abs(radii[i] - targetRadii[i])); }
+    vesselH = lerp(vesselH, targetVesselH, ml);
+    if (maxD > 0.02 && rand() < 0.35) emitSlipDroplets(0.35 + rand() * 0.55, 0.7);
+    updateVesselGeometry();
+    if (maxD < 0.004) { morphing = false; baseVolume = computeClayVolume(); }
+  }
+
+  let targetOmega = 2.25;
+  if (stage === 'throw') {
+    targetOmega = 2.35; firedBlend = Math.max(0, firedBlend - dt * 2.5); heatLevel = Math.max(0, heatLevel - dt * 2.5);
+    if (wobbleAmp > 0.0004) { wobbleAmp = Math.max(0, wobbleAmp - dt * 0.018); wobblePhase += dt * 7.2; updateVesselGeometry(); }
+  } else if (stage === 'firing') {
+    targetOmega = 0.78; fireTimer += dt; const p = clamp(fireTimer / 1.55, 0, 1);
+    heatLevel = Math.sin(p * Math.PI); firedBlend = smoothstep(0.42, 0.84, p);
+    if (p > 0.12 && p < 0.78 && rand() < 0.55) emitKilnEmbers();
+    if (fireTimer >= 1.55) { heatLevel = 0; firedBlend = 1; stage = 'glazed'; if (pendingKintsugi) { pendingKintsugi = false; triggerKintsugi(); } }
+  } else if (stage === 'glazed') {
+    targetOmega = 0.62; firedBlend = 1; heatLevel = Math.max(0, heatLevel - dt * 3);
+  } else if (stage === 'kintsugi') {
+    kintsugiTimer += dt;
+    let sep = 0;
+    if (kintsugiTimer < 0.72) { sep = 1 - Math.pow(1 - kintsugiTimer / 0.72, 3); targetOmega = 0.28; }
+    else if (kintsugiTimer < 1.18) { sep = 1 + Math.sin((kintsugiTimer - 0.72) * 3.4) * 0.035; targetOmega = 0.24; }
+    else if (kintsugiTimer < 1.92) { const u = (kintsugiTimer - 1.18) / 0.74; sep = 1 - u * u * (3 - 2 * u); targetOmega = lerp(0.24, 0.56, u); }
+    else { sep = 0; targetOmega = 0.58; }
+
+    for (const s of shardItems) {
+      const hb = clamp(s.home.y / Math.max(vesselH, 0.5), 0, 1);
+      const lSep = kintsugiTimer < 1.18
+        ? clamp(sep * (1 + s.delay * 0.52) - s.delay * 0.18, 0, 1.04)
+        : clamp(sep * (1.12 + hb * 0.25) - (1 - hb) * 0.22, 0, 1);
+      s.mesh.position.copy(s.home).addScaledVector(s.dir, s.amp * lSep);
+      if (lSep > 0.15) s.mesh.position.y += Math.sin(elapsed * 2.8 + s.delay * 18) * 0.024 * lSep;
+      s.mesh.quaternion.setFromAxisAngle(s.rotAxis, s.rotAmp * lSep);
+    }
+    // Weave warm glowing molten-gold micro-sparks between converging fractured bisque rims!
+    if (kintsugiTimer > 0.96 && kintsugiTimer < 1.95 && rand() < 0.72) {
+      emitGoldSpark(0.18 + rand() * 0.72, 0.24);
+    }
+    if (kintsugiTimer >= 1.58) {
+      if (!goldChordPlayed) { goldChordPlayed = true; sfxKintsugiChord(); }
+      const gp = clamp((kintsugiTimer - 1.58) / 1.58, 0, 1);
+      goldFlow = lerp(0, 1.32, gp * gp * (3 - 2 * gp));
+      if (goldFlow > 0.02 && goldFlow < 1.08 && rand() < 0.80) emitGoldSpark(goldFlow * 0.92, 0.09);
+    }
+  }
+
+  wheelOmega = lerp(wheelOmega, targetOmega, clamp(dt * 4, 0, 1));
+  wheelAngle += wheelOmega * dt;
+  wheelGroup.rotation.y = potGroup.rotation.y = wheelAngle;
+
+  brushActive = Math.max(0, brushActive - dt * 2.8);
+  sculptIntensity = Math.max(0, sculptIntensity - dt * 4.5);
+  if (audioCtx && audioStarted) {
+    const t = audioCtx.currentTime;
+    wheelOsc.frequency.setTargetAtTime(44 + wheelOmega * 11, t, 0.08);
+    wheelGain.gain.setTargetAtTime(0.015 + wheelOmega * 0.014, t, 0.08);
+    clayGain.gain.setTargetAtTime(stage === 'throw' ? clamp(sculptIntensity * 0.14, 0.0001, 0.22) : 0.0001, t, 0.04);
+    clayFilter.frequency.setTargetAtTime(480 + brushNormY * 720, t, 0.05);
+  }
+
+  let pMoved = false;
+  for (let i = 0; i < PART_N; i++) if (pLife[i] > 0) {
+    pMoved = true; pLife[i] -= dt; pVel[i].y -= pGrav[i] * dt;
+    pPos[i * 3] += pVel[i].x * dt; pPos[i * 3 + 1] += pVel[i].y * dt; pPos[i * 3 + 2] += pVel[i].z * dt;
+    const f = clamp(pLife[i] / pMaxL[i], 0, 1); pAlpha[i] = f * f;
+    if (pPos[i * 3 + 1] < 0.15 || pLife[i] <= 0) { pLife[i] = pAlpha[i] = 0; pPos[i * 3 + 1] = -99; }
+  }
+  if (pMoved) partGeo.attributes.position.needsUpdate = partGeo.attributes.aCol.needsUpdate = partGeo.attributes.aSize.needsUpdate = partGeo.attributes.aAlpha.needsUpdate = true;
+
+  const activeGoldGlow = stage === 'kintsugi' ? clamp(Math.sin(clamp(goldFlow / 1.15, 0, 1) * Math.PI), 0, 1) : 0;
+  ceramicMat.uniforms.uFired.value = firedBlend; ceramicMat.uniforms.uHeat.value = heatLevel; ceramicMat.uniforms.uTime.value = elapsed;
+  ceramicMat.uniforms.uBrushY.value = brushNormY; ceramicMat.uniforms.uBrushAct.value = brushActive; ceramicMat.uniforms.uGoldFlow.value = goldFlow;
+  ceramicMat.uniforms.uVesselH.value = vesselH; goldSeamMat.uniforms.uGoldFlow.value = goldFlow; goldSeamMat.uniforms.uTime.value = elapsed;
+  cedarMat.uniforms.uTime.value = elapsed; cedarMat.uniforms.uKiln.value = heatLevel; cedarMat.uniforms.uGoldGlow.value = activeGoldGlow;
+  moteMat.uniforms.uTime.value = elapsed; gradePass.uniforms.uTime.value = elapsed; gradePass.uniforms.uFade.value = clamp(elapsed / (DEMO ? 0.25 : 0.65), 0, 1);
+
+  if (heatLevel > 0.01) { kilnLight.color.setRGB(1, 0.45 + 0.3 * heatLevel, 0.12); kilnLight.intensity = heatLevel * 9.5; }
+  else if (activeGoldGlow > 0.01) { kilnLight.color.setRGB(1, 0.78, 0.26); kilnLight.intensity = activeGoldGlow * 4.2; }
+  else kilnLight.intensity = 0;
+  lanternLight.intensity = 1.2 + 0.14 * Math.sin(elapsed * 4.7) + 0.06 * Math.sin(elapsed * 11.3);
+
+  camAz = lerp(camAz, targetAz, clamp(dt * 4.6, 0, 1));
+  camEl = lerp(camEl, targetEl, clamp(dt * 4.6, 0, 1));
+  userZoom = lerp(userZoom, targetZoom, clamp(dt * 4.6, 0, 1));
+  camShake = Math.max(0, camShake - dt * 0.42);
+  const dist = fitDist(userZoom);
+  camTarget.y = lerp(camTarget.y, WHEEL_TOP_Y + vesselH * 0.48, clamp(dt * 3, 0, 1));
+  camera.position.set(
+    camTarget.x + Math.cos(camEl) * Math.sin(camAz) * dist + Math.sin(elapsed * 58) * camShake * 0.35,
+    camTarget.y + Math.sin(camEl) * dist + Math.cos(elapsed * 71) * camShake * 0.35,
+    camTarget.z + Math.cos(camEl) * Math.cos(camAz) * dist
+  );
+  camera.lookAt(camTarget);
+
+  renderer.clear();
+  composer.render();
+  drawHud(elapsed);
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+  if (!readySet) { readySet = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
