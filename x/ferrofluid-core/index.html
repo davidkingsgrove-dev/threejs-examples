@@ -1,0 +1,795 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Ferrofluid Core</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#06070b;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- Seeded PRNG & Math ----------
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 5150;
+let rngS = seedVal | 0;
+const rand = () => {
+  rngS = (rngS + 0x6D2B79F5) | 0;
+  let t = Math.imul(rngS ^ (rngS >>> 15), 1 | rngS);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const PI = Math.PI, TAU = PI * 2;
+const min = Math.min, max = Math.max, sin = Math.sin, cos = Math.cos, abs = Math.abs, sqrt = Math.sqrt;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// ---------- Modes & Liquid-Metal Finishes ----------
+const MODES = ['DIPOLE', 'QUADRUPOLE', 'HALBACH', 'EM PULSE'];
+const FINISHES = [
+  { name: 'OBSIDIAN OIL', base: [0.015, 0.018, 0.026], spec: [0.95, 0.98, 1.05], irid: 0.42, phase: 0.0, metal: 1.0 },
+  { name: 'BISMUTH',      base: [0.025, 0.020, 0.038], spec: [1.05, 0.95, 1.10], irid: 1.15, phase: 1.4, metal: 1.0 },
+  { name: 'MERCURY',      base: [0.22,  0.25,  0.30],  spec: [1.18, 1.22, 1.28], irid: 0.14, phase: 0.5, metal: 1.0 },
+  { name: 'MOLTEN GOLD',  base: [0.06,  0.035, 0.010], spec: [1.32, 0.96, 0.36], irid: 0.28, phase: 2.3, metal: 1.0 }
+];
+let modeIdx = 0, finIdx = 0;
+
+// ---------- Renderer, Studio Environment & Post-Processing ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+let PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#06080e');
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+scene.environment = envRT.texture;
+scene.environmentIntensity = 0.72;
+pmrem.dispose();
+
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 80);
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.24, 0.14, 1.20);
+composer.addPass(bloomPass);
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    precision highp float; varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uTime;
+    void main(){
+      vec3 c=texture2D(tDiffuse,vUv).rgb;
+      vec2 p=vUv*2.-1.;
+      float vig=1.-dot(p*vec2(0.40,0.48),p*vec2(0.40,0.48));
+      c*=clamp(vig+0.20,0.38,1.03);
+      float n=fract(sin(dot(gl_FragCoord.xy+uTime*17.,vec2(12.9898,78.233)))*43758.5453)-0.5;
+      float l=dot(c,vec3(0.299,0.587,0.114));
+      c+=n*(0.003+0.009*sqrt(max(l,0.)));
+      gl_FragColor=vec4(max(c,0.),1.);
+    }
+  `
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// Photographic Studio Lights
+const keyL = new THREE.DirectionalLight('#fff1dc', 2.4); keyL.position.set(5, 8, 5); scene.add(keyL);
+const rimL = new THREE.DirectionalLight('#55b8ff', 1.6); rimL.position.set(-7, 4, -5); scene.add(rimL);
+const magL = new THREE.DirectionalLight('#d862ff', 0.9); magL.position.set(2, 3, -7); scene.add(magL);
+scene.add(new THREE.AmbientLight('#141c2c', 0.6));
+
+// Seamless Dark Photographic Studio Cyclorama & Honed Slate Bench
+const bgDome = new THREE.Mesh(
+  new THREE.SphereGeometry(42, 24, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    vertexShader: `varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `
+      precision highp float; varying vec3 vP;
+      void main(){
+        float h=clamp(vP.y*0.5+0.5,0.,1.);
+        vec3 bot=vec3(0.012,0.015,0.024);
+        vec3 mid=vec3(0.024,0.032,0.052);
+        vec3 top=vec3(0.009,0.012,0.022);
+        vec3 c=mix(bot,mid,smoothstep(0.25,0.52,h));
+        c=mix(c,top,smoothstep(0.56,0.92,h));
+        gl_FragColor=vec4(c,1.);
+      }
+    `
+  })
+);
+scene.add(bgDome);
+
+const benchMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  vertexShader: `varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `
+    precision highp float; varying vec3 vW;
+    void main(){
+      float r=length(vW.xz);
+      float grain=fract(sin(dot(floor(vW.xz*56.),vec2(12.7,31.4)))*43758.5)*0.009;
+      vec3 base=vec3(0.016,0.020,0.030)+grain;
+      float under=1.-smoothstep(3.1,4.6,r);
+      float rimGlow=exp(-pow((r-3.7)*1.1,2.))*0.065;
+      vec3 col=base*mix(1.,0.35,under)+vec3(0.42,0.68,0.95)*rimGlow;
+      float a=smoothstep(16.0,3.8,r);
+      gl_FragColor=vec4(col,a);
+    }
+  `
+});
+const benchMesh = new THREE.Mesh(new THREE.PlaneGeometry(34, 34), benchMat);
+benchMesh.rotation.x = -PI / 2; benchMesh.position.y = -0.34;
+scene.add(benchMesh);
+
+// ---------- Precision Machined Brass & Obsidian Faraday Dish Vessel ----------
+const DISH_R = 3.15;
+const vesselGroup = new THREE.Group();
+scene.add(vesselGroup);
+
+const brassMat = new THREE.MeshStandardMaterial({ color: '#c4964c', roughness: 0.34, metalness: 0.88 });
+const darkMetalMat = new THREE.MeshStandardMaterial({ color: '#141922', roughness: 0.38, metalness: 0.78 });
+const coilGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 1.15, 1.55) });
+
+// Outer chamfered anodized housing + satin-brass upper bezel + etched radial degree ring
+const outerWall = new THREE.Mesh(new THREE.CylinderGeometry(DISH_R + 0.34, DISH_R + 0.48, 0.56, 80, 1, false), darkMetalMat);
+outerWall.position.y = -0.06; vesselGroup.add(outerWall);
+
+// Machined brass bezel torus rim surrounding liquid-metal pool
+const topBezel = new THREE.Mesh(new THREE.TorusGeometry(DISH_R + 0.14, 0.155, 18, 96), brassMat);
+topBezel.rotation.x = PI / 2; topBezel.position.y = 0.22; vesselGroup.add(topBezel);
+
+// Recessed glowing electromagnetic induction status ring beneath rim
+const emRing = new THREE.Mesh(new THREE.TorusGeometry(DISH_R + 0.38, 0.022, 8, 96), coilGlowMat);
+emRing.rotation.x = PI / 2; emRing.position.y = 0.04; vesselGroup.add(emRing);
+
+// 24 subtle brass precision compass calibration ticks around outer rim
+const tickGeo = new THREE.BoxGeometry(0.032, 0.025, 0.14);
+const tickMesh = new THREE.InstancedMesh(tickGeo, brassMat, 24);
+const dummy = new THREE.Object3D();
+for (let i = 0; i < 24; i++) {
+  const a = (i / 24) * TAU;
+  dummy.position.set(cos(a) * (DISH_R + 0.30), 0.23, sin(a) * (DISH_R + 0.30));
+  dummy.rotation.set(0, -a + PI / 2, 0);
+  dummy.scale.set(i % 6 === 0 ? 1.5 : 0.85, 1, i % 6 === 0 ? 1.3 : 0.8);
+  dummy.updateMatrix();
+  tickMesh.setMatrixAt(i, dummy.matrix);
+}
+vesselGroup.add(tickMesh);
+
+// ---------- High-Res Liquid-Metal Ferrofluid Pool (Real Multi-Pole Rosensweig Spike Shader!) ----------
+const MAX_POLES = 4;
+const poleUniforms = Array.from({ length: MAX_POLES }, () => new THREE.Vector4(0, 1.4, 0, 0)); // x, y, z, strength
+const MAX_BALLS = 8;
+const ballUniforms = Array.from({ length: MAX_BALLS }, () => new THREE.Vector4(0, -20, 0, 0)); // x, y, z, radius
+
+// Build uniform circular disc mesh (164 x 164 Cartesian clipped cleanly to DISH_R -> razor-crisp isotropic hexagonal spikes!)
+function buildFluidDisc(radius, N = 160) {
+  const verts = [], indices = [];
+  const map = new Int32Array((N + 1) * (N + 1)).fill(-1);
+  for (let iz = 0; iz <= N; iz++) {
+    for (let ix = 0; ix <= N; ix++) {
+      let x = lerp(-radius, radius, ix / N), z = lerp(-radius, radius, iz / N);
+      const r = sqrt(x * x + z * z);
+      if (r > radius + 0.08) continue;
+      if (r > radius) { const s = radius / r; x *= s; z *= s; }
+      map[iz * (N + 1) + ix] = verts.length / 3;
+      verts.push(x, 0, z);
+    }
+  }
+  for (let iz = 0; iz < N; iz++) {
+    for (let ix = 0; ix < N; ix++) {
+      const a = map[iz * (N + 1) + ix], b = map[iz * (N + 1) + ix + 1];
+      const c = map[(iz + 1) * (N + 1) + ix], d = map[(iz + 1) * (N + 1) + ix + 1];
+      if (a >= 0 && b >= 0 && c >= 0 && d >= 0) indices.push(a, c, b, b, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  g.setIndex(indices);
+  return g;
+}
+
+const fluidMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uPoles: { value: poleUniforms },
+    uBalls: { value: ballUniforms },
+    uPulse: { value: 0 },
+    uBaseCol: { value: new THREE.Color(...FINISHES[0].base) },
+    uSpecCol: { value: new THREE.Color(...FINISHES[0].spec) },
+    uIrid: { value: FINISHES[0].irid },
+    uPhase: { value: FINISHES[0].phase }
+  },
+  vertexShader: `
+    uniform float uTime, uPulse;
+    uniform vec4 uPoles[${MAX_POLES}];
+    uniform vec4 uBalls[${MAX_BALLS}];
+    varying vec3 vW, vN;
+    varying float vFlux, vHeight;
+
+    // Exact hexagonal Rosensweig instability lattice (sum of 3 60-degree plane waves!)
+    float hexLattice(vec2 p) {
+      float w1 = cos(p.x);
+      float w2 = cos(-0.5 * p.x + 0.8660254 * p.y);
+      float w3 = cos(-0.5 * p.x - 0.8660254 * p.y);
+      return clamp((w1 + w2 + w3 + 1.5) / 4.5, 0.0, 1.0);
+    }
+
+    vec2 evalFerro(vec2 xz) {
+      float rDish = length(xz);
+      float rimMask = smoothstep(${DISH_R.toFixed(2)}, ${(DISH_R - 0.42).toFixed(2)}, rDish);
+
+      float flux = 0.0;
+      float mound = 0.0;
+      vec2 tiltShift = vec2(0.0);
+
+      for (int i = 0; i < ${MAX_POLES}; i++) {
+        vec4 p = uPoles[i];
+        if (abs(p.w) < 0.01) continue;
+        vec2 d = xz - p.xz;
+        float dist2 = dot(d, d) + p.y * p.y * 0.62;
+        float field = abs(p.w) / pow(dist2 + 0.16, 1.28);
+        flux += field;
+        mound += field * 0.34;
+        tiltShift += d * field * 0.18;
+      }
+
+      // Magnetic collar wakes around rolling chrome steel ball bearings!
+      float ballWake = 0.0;
+      for (int i = 0; i < ${MAX_BALLS}; i++) {
+        vec4 b = uBalls[i];
+        if (b.w < 0.01) continue;
+        float bd = length(xz - b.xz);
+        float collar = exp(-pow((bd - b.w * 1.15) * 4.5, 2.0)) * 0.22;
+        float ripple = sin(bd * 18.0 - uTime * 9.0) * exp(-bd * 2.2) * 0.035;
+        ballWake += collar + ripple;
+        flux += exp(-bd * bd * 2.8) * 0.48;
+      }
+
+      // Smooth Rosensweig threshold: continuous liquid surface rises organically with zero abrupt puddle step!
+      float spikeEnv = smoothstep(0.08, 1.15, flux);
+      float kFreq = 8.8 + clamp(flux * 1.25, 0.0, 3.8);
+      vec2 q = (xz - tiltShift * 0.20) * kFreq;
+      float h1 = hexLattice(q + vec2(sin(uTime * 0.85), cos(uTime * 0.78)) * 0.14);
+      float h2 = hexLattice(q * 1.62 + vec2(1.7, -2.3));
+      float spikes = (pow(h1, 2.55) * 0.84 + pow(h2, 3.0) * 0.22 * smoothstep(0.7, 1.9, flux)) * spikeEnv * (0.44 + 0.38 * min(flux, 2.1));
+
+      // Gentle ambient capillary ripples across the entire mirror-black dish so outer pool feels alive & continuous
+      float capWave = 0.009 * sin(rDish * 11.0 - uTime * 2.4) * exp(-rDish * 0.28)
+                    + 0.006 * cos(xz.x * 5.2 + xz.y * 4.7 + uTime * 1.6);
+
+      // Center radial standing cymatic waves during EM Pulse mode
+      float pulseWave = uPulse * (0.16 * pow(max(0.0, cos(rDish * 8.5 - uTime * 6.5)), 2.2) * exp(-rDish * 0.38));
+
+      // Subtle glossy capillary meniscus curling slightly up at brass vessel wall
+      float meniscus = smoothstep(${(DISH_R - 0.24).toFixed(2)}, ${DISH_R.toFixed(2)}, rDish) * 0.068;
+      float h = (min(mound * 0.85, 0.68) + spikes + pulseWave + ballWake + capWave) * rimMask + meniscus;
+      return vec2(h, flux * rimMask);
+    }
+
+    void main(){
+      vec2 res = evalFerro(position.xz);
+      float h = res.x;
+      // High-precision finite-difference surface normal for knife-edge mirror reflections!
+      float eps = 0.022;
+      float hL = evalFerro(position.xz - vec2(eps, 0.0)).x;
+      float hR = evalFerro(position.xz + vec2(eps, 0.0)).x;
+      float hD = evalFerro(position.xz - vec2(0.0, eps)).x;
+      float hU = evalFerro(position.xz + vec2(0.0, eps)).x;
+      vec3 N = normalize(vec3(hL - hR, 2.0 * eps, hD - hU));
+
+      vec3 p = vec3(position.x, h + 0.08, position.z);
+      vec4 w = modelMatrix * vec4(p, 1.0);
+      vW = w.xyz;
+      vN = normalize(mat3(modelMatrix) * N);
+      vFlux = res.y;
+      vHeight = h;
+      gl_Position = projectionMatrix * viewMatrix * w;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    varying vec3 vW, vN;
+    varying float vFlux, vHeight;
+    uniform float uTime, uIrid, uPhase;
+    uniform vec3 uBaseCol, uSpecCol;
+
+    // Virtual Photographic Studio Softbox Dome (razor-crisp strip highlights on liquid metal!)
+    vec3 studioEnv(vec3 R) {
+      vec3 env = vec3(0.02, 0.028, 0.045) * (0.4 + 0.6 * max(R.y, 0.0));
+      // 1. Overhead curved champagne-white main softbox strip
+      float b1 = smoothstep(0.66, 0.94, dot(R, normalize(vec3(0.42, 0.84, 0.34))));
+      env += vec3(1.65, 1.54, 1.38) * pow(b1, 2.2);
+      // 2. Crisp cool cyan-sapphire photographic rim softbox
+      float b2 = smoothstep(0.58, 0.92, dot(R, normalize(vec3(-0.78, 0.44, -0.44))));
+      env += vec3(0.38, 1.08, 1.55) * pow(b2, 2.0);
+      // 3. Warm magenta-violet studio edge strip
+      float b3 = smoothstep(0.68, 0.95, dot(R, normalize(vec3(0.28, 0.36, -0.89))));
+      env += vec3(1.05, 0.38, 0.92) * pow(b3, 2.4) * 0.82;
+      // 4. Fine golden horizon ring reflection from brass dish rim!
+      float brassRef = exp(-pow((R.y - 0.06) * 14.0, 2.0));
+      env += vec3(0.88, 0.64, 0.28) * brassRef * 0.55;
+      return env;
+    }
+
+    // Spectral cosine thin-film oil interference
+    vec3 thinFilm(float ndv, float h) {
+      float opd = 2.6 * (1.0 - ndv) + h * 1.9 + uPhase;
+      return 0.5 + 0.5 * cos(6.28318 * (opd * 0.45 + vec3(0.0, 0.33, 0.67)));
+    }
+
+    void main(){
+      vec3 N = normalize(vN);
+      vec3 V = normalize(cameraPosition - vW);
+      float ndv = clamp(dot(N, V), 0.0, 1.0);
+      float fres = 0.08 + 0.92 * pow(1.0 - ndv, 3.6);
+
+      vec3 R = reflect(-V, N);
+      vec3 env = studioEnv(R);
+      vec3 film = thinFilm(ndv, vHeight);
+
+      // Glossy mirror-black ferrofluid core + razor-sharp softbox reflections + smooth continuous outer mirror pool
+      float filmBlend = clamp(uIrid * (0.30 + 0.70 * fres) * smoothstep(0.02, 0.35, vHeight + vFlux * 0.4), 0.0, 1.0);
+      vec3 specTint = mix(uSpecCol, uSpecCol * (0.42 + 1.18 * film), filmBlend);
+      vec3 col = uBaseCol * (0.38 + 0.62 * max(N.y, 0.0)) + env * specTint * (0.24 + 0.92 * fres);
+
+      // Subtle dark self-occlusion inside deep troughs between Rosensweig spikes
+      float troughAO = smoothstep(-0.02, 0.38, vHeight) * 0.42 + 0.58;
+      col *= troughAO;
+
+      // Tiny specular highlight pop right on sharpest magnetized spike tips
+      float tipPop = smoothstep(0.42, 0.92, vHeight) * pow(1.0 - ndv, 1.8) * 0.28;
+      col += specTint * tipPop;
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const fluidMesh = new THREE.Mesh(buildFluidDisc(DISH_R, 158), fluidMat);
+scene.add(fluidMesh);
+
+// ---------- Physical Hovering Neodymium Chrome Magnet Wands ----------
+const magnetMeshes = [];
+const chromeMat = new THREE.MeshStandardMaterial({ color: '#e2eaf4', roughness: 0.14, metalness: 0.96 });
+const northRingMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.32, 1.35, 1.65) });
+const southRingMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.55, 0.48, 0.34) });
+
+for (let i = 0; i < MAX_POLES; i++) {
+  const g = new THREE.Group();
+  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.52, 24), chromeMat);
+  g.add(cyl);
+  const capT = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.24, 0.06, 24), brassMat);
+  capT.position.y = 0.29; g.add(capT);
+  const capB = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.19, 0.06, 24), brassMat);
+  capB.position.y = -0.29; g.add(capB);
+  const band = new THREE.Mesh(new THREE.TorusGeometry(0.246, 0.020, 8, 28), i % 2 === 0 ? northRingMat : southRingMat);
+  band.rotation.x = PI / 2; band.position.y = -0.14; g.add(band);
+  g.visible = false;
+  scene.add(g);
+  magnetMeshes.push(g);
+}
+
+// ---------- Rolling Chrome Steel Ball Bearings Inside Dish ----------
+const balls = [];
+const ballGeo = new THREE.SphereGeometry(1, 24, 18);
+for (let i = 0; i < MAX_BALLS; i++) {
+  const m = new THREE.Mesh(ballGeo, chromeMat);
+  m.visible = false;
+  scene.add(m);
+  balls.push({ mesh: m, active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, r: 0.20 });
+}
+let ballCursor = 0;
+function dropBall(wx, wz) {
+  const b = balls[ballCursor]; ballCursor = (ballCursor + 1) % MAX_BALLS;
+  const r = sqrt(wx * wx + wz * wz);
+  const s = r > DISH_R - 0.5 ? (DISH_R - 0.5) / r : 1;
+  b.active = true; b.r = 0.24 + rand() * 0.05;
+  b.x = wx * s; b.z = wz * s; b.y = 1.65;
+  b.vx = (rand() - 0.5) * 0.8; b.vy = -1.2; b.vz = (rand() - 0.5) * 0.8;
+  b.mesh.visible = true; b.mesh.scale.setScalar(b.r);
+  b.mesh.position.set(b.x, b.y, b.z);
+  playClink(1.1 + rand() * 0.3, 0.10);
+}
+
+// ---------- Synthesized Electromagnetic Coil & Chrome Ball WebAudio ----------
+let actx = null, masterGain = null, coilOsc = null, coilGain = null, muted = false;
+function initAudio() {
+  if (actx || DEMO) return;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = actx.createGain(); masterGain.gain.value = muted ? 0 : 0.36; masterGain.connect(actx.destination);
+    coilOsc = actx.createOscillator(); coilOsc.type = 'sawtooth'; coilOsc.frequency.value = 55;
+    const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 140; lp.Q.value = 3.2;
+    coilGain = actx.createGain(); coilGain.gain.value = 0.10;
+    coilOsc.connect(lp); lp.connect(coilGain); coilGain.connect(masterGain); coilOsc.start();
+    const sub = actx.createOscillator(), sg = actx.createGain();
+    sub.type = 'sine'; sub.frequency.value = 110; sg.gain.value = 0.05;
+    sub.connect(sg); sg.connect(masterGain); sub.start();
+  } catch (_) {}
+}
+function playClink(pitch = 1, vol = 0.09) {
+  if (!actx || muted || actx.state !== 'running') return;
+  const now = actx.currentTime;
+  for (const mult of [1.0, 2.38]) {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(1180 * pitch * mult, now);
+    g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(vol / mult, now + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22 / mult);
+    o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.25);
+  }
+}
+function toggleMute() { muted = !muted; if (masterGain && actx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.36, actx.currentTime, 0.05); }
+
+// ---------- Crisp Post-Bloom CanvasTexture HUD ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudScene = new THREE.Scene(), orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })));
+
+let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [];
+function resizeHUD() {
+  hudDpr = min(devicePixelRatio || 1, 2); hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = max(1, Math.round(hudW * hudDpr)); hudCanvas.height = max(1, Math.round(hudH * hudDpr));
+  hudTex.needsUpdate = true;
+}
+function rrect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+let hintAlpha = 1.0, elapsedReal = 0, peakTesla = 0.82;
+function drawHUD() {
+  const ctx = hudCtx;
+  ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+  ctx.clearRect(0, 0, hudW, hudH);
+  const mobile = hudW < 640, pad = mobile ? 14 : 24;
+  const fin = FINISHES[finIdx];
+
+  ctx.save();
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = `600 ${mobile ? 17 : 22}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(244,248,255,0.95)';
+  ctx.shadowColor = 'rgba(0,4,10,0.85)'; ctx.shadowBlur = 12;
+  ctx.fillText('F E R R O F L U I D   C O R E', pad, pad);
+  ctx.shadowBlur = 0;
+  ctx.font = `500 ${mobile ? 10 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(186,210,232,0.82)';
+  ctx.fillText(`ROSENSWEIG INSTABILITY LAB  ·  ${MODES[modeIdx]}  ·  ${fin.name}  ·  ${peakTesla.toFixed(2)} T`, pad, pad + (mobile ? 23 : 29));
+  ctx.restore();
+
+  const chips = [
+    { id: 'm0', label: mobile ? 'DIPOLE' : '1 DIPOLE', active: modeIdx === 0 },
+    { id: 'm1', label: mobile ? 'QUAD' : '2 QUAD', active: modeIdx === 1 },
+    { id: 'm2', label: mobile ? 'HALBACH' : '3 HALBACH', active: modeIdx === 2 },
+    { id: 'm3', label: mobile ? 'PULSE' : '4 PULSE', active: modeIdx === 3 },
+    { id: 'fin', label: mobile ? 'FINISH' : 'F FINISH', active: false },
+    { id: 'ball', label: mobile ? '+BALL' : 'B +BALL', active: false },
+    { id: 'mute', label: muted ? 'MUTED' : 'SOUND', active: !muted && !!actx },
+    { id: 'reset', label: 'RESET', active: false }
+  ];
+  ctx.save();
+  ctx.font = `600 ${mobile ? 9.2 : 11}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const chH = mobile ? 26 : 30, gap = mobile ? 5 : 7, pxPad = mobile ? 8 : 12;
+  uiButtons = [];
+  const drawRow = (row, cy) => {
+    const rW = row.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
+    let cx = (hudW - (rW.reduce((s, w) => s + w, 0) + gap * (row.length - 1))) * 0.5;
+    row.forEach((c, i) => {
+      const w = rW[i];
+      rrect(ctx, cx, cy, w, chH, chH * 0.5);
+      ctx.fillStyle = c.active ? 'rgba(34,132,168,0.86)' : 'rgba(8,12,20,0.80)'; ctx.fill();
+      ctx.strokeStyle = c.active ? 'rgba(128,238,255,0.92)' : 'rgba(182,162,130,0.38)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = c.active ? '#ffffff' : 'rgba(222,232,244,0.90)';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(c.label, cx + w * 0.5, cy + chH * 0.5 + 0.5);
+      uiButtons.push({ id: c.id, x: cx, y: cy, w, h: chH });
+      cx += w + gap;
+    });
+  };
+  const totalW = chips.reduce((s, c) => s + Math.ceil(ctx.measureText(c.label).width) + pxPad * 2, 0) + gap * (chips.length - 1);
+  if (totalW <= hudW - 20) drawRow(chips, hudH - pad - chH);
+  else { drawRow(chips.slice(0, 4), hudH - pad - chH * 2 - 6); drawRow(chips.slice(4), hudH - pad - chH); }
+
+  if (hintAlpha > 0.02) {
+    const hintY = (uiButtons[0] ? uiButtons[0].y : hudH - 54) - 16;
+    ctx.font = `400 ${mobile ? 10 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const msg = mobile ? 'Move finger over dish to steer magnet · Tap to drop steel ball · Drag outside to orbit'
+                       : 'Move cursor over dish to pull Rosensweig spikes · Click dish to drop chrome steel ball · Drag to orbit';
+    const tw = ctx.measureText(msg).width + 20;
+    rrect(ctx, (hudW - tw) * 0.5, hintY - 10, tw, 20, 10);
+    ctx.fillStyle = `rgba(6,10,18,${0.66 * hintAlpha})`; ctx.fill();
+    ctx.fillStyle = `rgba(218,232,246,${0.88 * hintAlpha})`;
+    ctx.fillText(msg, hudW * 0.5, hintY);
+  }
+  ctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+// ---------- Camera & Controls ----------
+let camAz = 0.42, camEl = 0.58, camDist = 8.4, tgtAz = 0.42, tgtEl = 0.58, tgtDist = 8.4;
+function fitDist() {
+  const aspect = innerWidth / max(1, innerHeight);
+  camera.fov = aspect < 0.85 ? 46 : 38;
+  camera.aspect = aspect; camera.updateProjectionMatrix();
+  return aspect < 0.85 ? 14.6 : 9.1;
+}
+tgtDist = camDist = fitDist();
+
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const dishPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.15), hitPt = new THREE.Vector3();
+const wandTarget = new THREE.Vector3(0.4, 1.38, 0.2), wandPos = new THREE.Vector3(0.4, 1.38, 0.2);
+
+function applyFinish(idx) {
+  finIdx = idx % FINISHES.length;
+  const f = FINISHES[finIdx];
+  fluidMat.uniforms.uBaseCol.value.setRGB(...f.base);
+  fluidMat.uniforms.uSpecCol.value.setRGB(...f.spec);
+  fluidMat.uniforms.uIrid.value = f.irid;
+  fluidMat.uniforms.uPhase.value = f.phase;
+}
+function resetLab() {
+  modeIdx = 0; applyFinish(0);
+  for (const b of balls) { b.active = false; b.mesh.visible = false; }
+  dropBall(-1.35, 0.65); dropBall(1.25, -0.75);
+}
+function handleChip(id) {
+  initAudio();
+  if (id === 'm0') modeIdx = 0;
+  else if (id === 'm1') modeIdx = 1;
+  else if (id === 'm2') modeIdx = 2;
+  else if (id === 'm3') modeIdx = 3;
+  else if (id === 'fin') applyFinish(finIdx + 1);
+  else if (id === 'ball') dropBall((rand() - 0.5) * 3.2, (rand() - 0.5) * 3.2);
+  else if (id === 'mute') toggleMute();
+  else if (id === 'reset') resetLab();
+}
+
+let ptrDown = false, ptrMoved = false, downX = 0, downY = 0, lastX = 0, lastY = 0;
+const activePointers = new Map(); let pinchDist0 = 0;
+
+function updateWandFromClient(cx, cy) {
+  ndc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  if (raycaster.ray.intersectPlane(dishPlane, hitPt)) {
+    const r = sqrt(hitPt.x * hitPt.x + hitPt.z * hitPt.z);
+    if (r < DISH_R + 1.4) {
+      const s = r > DISH_R - 0.45 ? (DISH_R - 0.45) / r : 1;
+      wandTarget.set(hitPt.x * s, 1.32, hitPt.z * s);
+      return true;
+    }
+  }
+  return false;
+}
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()];
+    pinchDist0 = Math.hypot(a.x - b.x, a.y - b.y); ptrMoved = true; return;
+  }
+  ptrDown = true; ptrMoved = false; downX = lastX = e.clientX; downY = lastY = e.clientY;
+});
+window.addEventListener('pointermove', e => {
+  if (!ptrDown && e.pointerType === 'mouse' && !DEMO) { updateWandFromClient(e.clientX, e.clientY); return; }
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDist0 > 0) tgtDist = clamp(tgtDist * (pinchDist0 / max(10, d)), 4.8, 15.0);
+    pinchDist0 = d; return;
+  }
+  if (!ptrDown) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
+  if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) ptrMoved = true;
+  tgtAz -= dx * 0.0068; tgtEl = clamp(tgtEl + dy * 0.0052, 0.22, 1.34);
+});
+window.addEventListener('pointerup', e => {
+  activePointers.delete(e.pointerId);
+  if (ptrDown && !ptrMoved) {
+    let hitBtn = false;
+    for (const b of uiButtons) {
+      if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) { handleChip(b.id); hitBtn = true; break; }
+    }
+    if (!hitBtn) {
+      ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      if (raycaster.ray.intersectPlane(dishPlane, hitPt) && sqrt(hitPt.x * hitPt.x + hitPt.z * hitPt.z) < DISH_R) {
+        wandTarget.set(clamp(hitPt.x, -DISH_R + 0.5, DISH_R - 0.5), 1.32, clamp(hitPt.z, -DISH_R + 0.5, DISH_R - 0.5));
+        dropBall(hitPt.x, hitPt.z);
+      }
+    }
+  }
+  if (activePointers.size === 0) ptrDown = false;
+});
+window.addEventListener('pointercancel', e => { activePointers.delete(e.pointerId); ptrDown = false; });
+renderer.domElement.addEventListener('wheel', e => { e.preventDefault(); tgtDist = clamp(tgtDist * (1 + e.deltaY * 0.0009), 4.8, 15.0); }, { passive: false });
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === '1') handleChip('m0'); else if (k === '2') handleChip('m1'); else if (k === '3') handleChip('m2'); else if (k === '4') handleChip('m3');
+  else if (k === 'f') handleChip('fin'); else if (k === 'b') handleChip('ball'); else if (k === 'm') handleChip('mute'); else if (k === 'r') handleChip('reset');
+});
+window.addEventListener('resize', () => {
+  PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight); bloomPass.setSize(innerWidth, innerHeight);
+  tgtDist = fitDist(); resizeHUD();
+});
+
+// ---------- Initialize & Main Render Loop ----------
+resizeHUD();
+resetLab();
+
+let lastNow = performance.now(), frameCount = 0;
+let demoDrop = false;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastNow) * 0.001, 0.001, 0.05);
+  lastNow = now; elapsedReal += dt;
+  if (elapsedReal > (DEMO ? 4.2 : 7.5)) hintAlpha = max(0, hintAlpha - dt * 0.65);
+
+  if (DEMO) {
+    tgtAz = 0.42 + elapsedReal * 0.24;
+    tgtEl = 0.56 + 0.14 * sin(elapsedReal * 0.44);
+    tgtDist = 8.6 - 0.70 * sin(elapsedReal * 0.36);
+    if (elapsedReal < 4.5) {
+      modeIdx = 0; applyFinish(0);
+      wandTarget.set(cos(elapsedReal * 1.1) * 1.25, 1.32, sin(elapsedReal * 1.4) * 1.15);
+    } else if (elapsedReal < 8.5) {
+      modeIdx = 1; applyFinish(1); // Quadrupole + vivid Bismuth iridescence!
+      if (!demoDrop) { demoDrop = true; dropBall(0.2, 0.1); }
+    } else if (elapsedReal < 11.5) {
+      modeIdx = 2; applyFinish(3); // Halbach Vortex + Molten Gold!
+    } else {
+      modeIdx = 3; applyFinish(0); // EM Pulse Obsidian Oil!
+    }
+  }
+
+  wandPos.lerp(wandTarget, min(1, dt * 7.5));
+
+  // Configure active 3D magnetic poles per mode
+  let pulseAmt = 0;
+  for (let i = 0; i < MAX_POLES; i++) { poleUniforms[i].set(0, 5, 0, 0); magnetMeshes[i].visible = false; }
+  if (modeIdx === 0) {
+    // Dipole: single interactive hovering chrome neodymium magnet wand
+    poleUniforms[0].set(wandPos.x, wandPos.y, wandPos.z, 1.95);
+    magnetMeshes[0].visible = true; magnetMeshes[0].position.set(wandPos.x, wandPos.y + 0.26, wandPos.z);
+    peakTesla = 1.18 + 0.08 * sin(elapsedReal * 4.0);
+  } else if (modeIdx === 1) {
+    // Quadrupole: twin counter-orbiting opposite poles + cursor bias
+    for (let i = 0; i < 2; i++) {
+      const a = elapsedReal * 1.05 + i * PI;
+      const px = cos(a) * 1.35 + wandPos.x * 0.28, pz = sin(a) * 1.35 + wandPos.z * 0.28;
+      poleUniforms[i].set(px, 1.34, pz, i === 0 ? 1.75 : -1.75);
+      magnetMeshes[i].visible = true; magnetMeshes[i].position.set(px, 1.60, pz);
+    }
+    peakTesla = 1.54 + 0.12 * sin(elapsedReal * 3.0);
+  } else if (modeIdx === 2) {
+    // Halbach 4-pole spinning magnetic gear array
+    for (let i = 0; i < 4; i++) {
+      const a = elapsedReal * 0.92 + i * (PI * 0.5);
+      const px = cos(a) * 1.55, pz = sin(a) * 1.55;
+      poleUniforms[i].set(px, 1.38, pz, i % 2 === 0 ? 1.48 : -1.48);
+      magnetMeshes[i].visible = true; magnetMeshes[i].position.set(px, 1.64, pz);
+    }
+    peakTesla = 1.88 + 0.15 * sin(elapsedReal * 5.0);
+  } else {
+    // EM Pulse: pulsing central solenoid coil + harmonic cymatic waves
+    const p = 0.5 + 0.5 * sin(elapsedReal * 3.4);
+    pulseAmt = 1.0;
+    poleUniforms[0].set(wandPos.x * 0.35, 1.24 + (1 - p) * 0.45, wandPos.z * 0.35, 1.15 + p * 1.65);
+    magnetMeshes[0].visible = true; magnetMeshes[0].position.set(wandPos.x * 0.35, 1.58 + (1 - p) * 0.35, wandPos.z * 0.35);
+    peakTesla = 0.72 + p * 1.48;
+  }
+
+  // Step rolling chrome steel ball bearings inside the magnetic vessel
+  for (let i = 0; i < MAX_BALLS; i++) {
+    const b = balls[i];
+    if (!b.active) { ballUniforms[i].set(0, -20, 0, 0); continue; }
+    // Gravity + magnetic attraction toward active poles!
+    b.vy -= 9.5 * dt;
+    for (let p = 0; p < MAX_POLES; p++) {
+      const pole = poleUniforms[p];
+      if (abs(pole.w) < 0.01) continue;
+      const dx = pole.x - b.x, dz = pole.z - b.z;
+      const d2 = dx * dx + dz * dz + 0.65;
+      const f = abs(pole.w) * 1.65 / (d2 * sqrt(d2));
+      b.vx += dx * f * dt; b.vz += dz * f * dt;
+    }
+    // Ball-to-ball elastic chrome collisions
+    for (let j = i + 1; j < MAX_BALLS; j++) {
+      const o = balls[j]; if (!o.active) continue;
+      const dx = o.x - b.x, dz = o.z - b.z, d = sqrt(dx * dx + dz * dz), minD = b.r + o.r;
+      if (d > 1e-4 && d < minD) {
+        const nx = dx / d, nz = dz / d, ov = (minD - d) * 0.5;
+        b.x -= nx * ov; b.z -= nz * ov; o.x += nx * ov; o.z += nz * ov;
+        const rv = (o.vx - b.vx) * nx + (o.vz - b.vz) * nz;
+        if (rv < 0) {
+          const imp = -rv * 0.85;
+          b.vx -= imp * nx; b.vz -= imp * nz; o.vx += imp * nx; o.vz += imp * nz;
+          if (abs(rv) > 0.35) playClink(1.25 + rand() * 0.25, min(0.10, abs(rv) * 0.04));
+        }
+      }
+    }
+    // Viscous ferrofluid drag
+    const drag = Math.exp(-dt * 1.45);
+    b.vx *= drag; b.vz *= drag;
+    b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+    // Surf chrome balls visibly atop local ferrofluid mounds!
+    let moundY = 0;
+    for (let p = 0; p < MAX_POLES; p++) {
+      const pole = poleUniforms[p];
+      if (abs(pole.w) < 0.01) continue;
+      const dx = b.x - pole.x, dz = b.z - pole.z;
+      moundY += abs(pole.w) / Math.pow(dx * dx + dz * dz + pole.y * pole.y * 0.62 + 0.16, 1.28) * 0.28;
+    }
+    const floorY = 0.14 + min(moundY, 0.56) + b.r * 0.72;
+    if (b.y < floorY) {
+      if (b.vy < -1.0) playClink(0.95 + rand() * 0.2, 0.08);
+      b.y = floorY; b.vy = -b.vy * 0.25;
+    }
+    const r = sqrt(b.x * b.x + b.z * b.z), maxR = DISH_R - b.r - 0.08;
+    if (r > maxR) {
+      const nx = b.x / r, nz = b.z / r;
+      b.x = nx * maxR; b.z = nz * maxR;
+      const vn = b.vx * nx + b.vz * nz;
+      if (vn > 0) { b.vx -= 1.6 * vn * nx; b.vz -= 1.6 * vn * nz; }
+    }
+    b.mesh.position.set(b.x, b.y, b.z);
+    ballUniforms[i].set(b.x, b.y, b.z, b.r);
+  }
+
+  // Modulate subtle electromagnetic coil audio with magnetic flux
+  if (coilOsc && coilGain && actx && !muted) {
+    coilOsc.frequency.setTargetAtTime(48 + peakTesla * 22, actx.currentTime, 0.08);
+    coilGain.gain.setTargetAtTime(0.05 + peakTesla * 0.045, actx.currentTime, 0.08);
+  }
+
+  camAz = lerp(camAz, tgtAz, min(1, dt * 6.5));
+  camEl = lerp(camEl, tgtEl, min(1, dt * 6.5));
+  camDist = lerp(camDist, tgtDist, min(1, dt * 6.5));
+  camera.position.set(sin(camAz) * cos(camEl) * camDist, sin(camEl) * camDist, cos(camAz) * cos(camEl) * camDist);
+  camera.lookAt(0, 0.24, 0);
+
+  fluidMat.uniforms.uTime.value = elapsedReal;
+  fluidMat.uniforms.uPulse.value = pulseAmt;
+  gradePass.uniforms.uTime.value = elapsedReal;
+
+  composer.render();
+  drawHUD();
+  const prevAuto = renderer.autoClear;
+  renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, orthoCam);
+  renderer.autoClear = prevAuto;
+
+  frameCount++;
+  if (frameCount === 2) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

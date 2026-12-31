@@ -1,0 +1,793 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Morphogenetic Coral</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#04060b;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// ---------- Seeded PRNG & Math ----------
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 3141;
+let rngS = seedVal | 0;
+const rand = () => {
+  rngS = (rngS + 0x6D2B79F5) | 0;
+  let t = Math.imul(rngS ^ (rngS >>> 15), 1 | rngS);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const PI = Math.PI, TAU = PI * 2;
+const min = Math.min, max = Math.max, sin = Math.sin, cos = Math.cos, abs = Math.abs;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// ---------- 4 Living Morphogenetic Species Presets ----------
+const SPECIES = [
+  {
+    name: 'REEF CORAL', short: 'CORAL',
+    mu: 0.44, sig: 0.14, healRate: 0.044, growSpeed: 0.16,
+    cDark: [0.07, 0.012, 0.032], cMid: [0.64, 0.09, 0.24], cRidge: [1.02, 0.38, 0.26],
+    cHeal: [0.14, 0.96, 1.08], cCore: [0.12, 0.52, 0.88], freq: 110
+  },
+  {
+    name: 'LENIA ORBIUM', short: 'ORBIUM',
+    mu: 0.36, sig: 0.11, healRate: 0.048, growSpeed: 0.20,
+    cDark: [0.015, 0.055, 0.12], cMid: [0.07, 0.44, 0.72], cRidge: [0.24, 0.88, 0.82],
+    cHeal: [1.05, 0.68, 0.18], cCore: [0.34, 0.16, 0.78], freq: 130.8
+  },
+  {
+    name: 'MYCELIUM', short: 'MYCEL',
+    mu: 0.50, sig: 0.15, healRate: 0.042, growSpeed: 0.15,
+    cDark: [0.025, 0.075, 0.045], cMid: [0.10, 0.48, 0.34], cRidge: [0.62, 0.32, 0.92],
+    cHeal: [0.32, 1.05, 0.58], cCore: [0.38, 0.14, 0.58], freq: 98
+  },
+  {
+    name: 'AMBER RELIC', short: 'AMBER',
+    mu: 0.41, sig: 0.13, healRate: 0.046, growSpeed: 0.17,
+    cDark: [0.06, 0.025, 0.01], cMid: [0.62, 0.28, 0.06], cRidge: [1.04, 0.68, 0.22],
+    cHeal: [0.22, 0.92, 1.12], cCore: [0.66, 0.22, 0.07], freq: 82.4
+  }
+];
+let specIdx = 0;
+
+// ---------- Renderer & WebGL2 RT Probe ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+let PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+function probeRTType() {
+  for (const tp of [THREE.HalfFloatType, THREE.FloatType]) {
+    if (tp === THREE.FloatType && !gl.getExtension('EXT_color_buffer_float')) continue;
+    if (tp === THREE.HalfFloatType && !gl.getExtension('EXT_color_buffer_half_float') && !gl.getExtension('EXT_color_buffer_float')) continue;
+    const rt = new THREE.WebGLRenderTarget(4, 4, { type: tp, format: THREE.RGBAFormat, depthBuffer: false, stencilBuffer: false });
+    renderer.setRenderTarget(rt);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    renderer.setRenderTarget(null); rt.dispose();
+    if (ok) return tp;
+  }
+  return THREE.UnsignedByteType;
+}
+const FBO_TYPE = probeRTType();
+
+// ---------- GPU 256x256 Continuous Lenia + Self-Healing NCA FBO ----------
+const SIM_RES = 256;
+const simOpts = {
+  type: FBO_TYPE, format: THREE.RGBAFormat,
+  minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+  wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping,
+  depthBuffer: false, stencilBuffer: false
+};
+let simA = new THREE.WebGLRenderTarget(SIM_RES, SIM_RES, simOpts);
+let simB = new THREE.WebGLRenderTarget(SIM_RES, SIM_RES, simOpts);
+const simScene = new THREE.Scene(), orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const simMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uPrev: { value: null },
+    uTexel: { value: new THREE.Vector2(1 / SIM_RES, 1 / SIM_RES) },
+    uTime: { value: 0 },
+    uMu: { value: SPECIES[0].mu },
+    uSig: { value: SPECIES[0].sig },
+    uHealRate: { value: SPECIES[0].healRate },
+    uGrowSpd: { value: SPECIES[0].growSpeed },
+    uBrush: { value: new THREE.Vector4(-10, -10, 0.08, 0) },
+    uReset: { value: 1 },
+    uSeed: { value: seedVal * 0.001 }
+  },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uPrev;
+    uniform vec2 uTexel;
+    uniform float uTime, uMu, uSig, uHealRate, uGrowSpd, uReset, uSeed;
+    uniform vec4 uBrush;
+
+    float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float vnoise(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(h2(i), h2(i + vec2(1.,0.)), f.x), mix(h2(i + vec2(0.,1.)), h2(i + vec2(1.,1.)), f.x), f.y);
+    }
+    vec2 wrapUv(vec2 u){ return vec2(fract(u.x), clamp(u.y, 0.004, 0.996)); }
+
+    void main(){
+      if (uReset > 0.5) {
+        float a = vUv.x * 6.2831853, b = vUv.y * 3.1415926;
+        vec3 sp = vec3(sin(b)*cos(a), cos(b), sin(b)*sin(a));
+        float n1 = vnoise(sp.xy * 4.5 + sp.z * 2.1 + uSeed);
+        float n2 = vnoise(sp.yz * 9.0 - sp.x * 3.5 + uSeed * 1.7);
+        float ridges = smoothstep(0.28, 0.78, sin(n1 * 12.0 + n2 * 5.0) * 0.5 + 0.5);
+        gl_FragColor = vec4(1.0, ridges, 0.0, 1.0);
+        return;
+      }
+
+      vec4 cur = texture2D(uPrev, vUv);
+      float bio = cur.r, mor = cur.g, heal = cur.b, mat = cur.a;
+
+      float latScale = 1.0 / max(0.32, sin(vUv.y * 3.1415926));
+      vec2 stepX = vec2(uTexel.x * min(latScale, 2.8), 0.0);
+      vec2 stepY = vec2(0.0, uTexel.y);
+
+      float bioAvg = 0.0, morLocal = 0.0, healNbr = 0.0;
+      for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+          vec4 s = texture2D(uPrev, wrapUv(vUv + stepX * float(i) * 1.4 + stepY * float(j) * 1.4));
+          bioAvg += s.r; morLocal += s.g; healNbr += s.b;
+        }
+      }
+      bioAvg /= 9.0; morLocal /= 9.0; healNbr /= 9.0;
+
+      // 12-tap continuous Lenia ring-bell convolution kernel
+      float ringSum = 0.0;
+      for (int k = 0; k < 12; k++) {
+        float ang = float(k) * 0.5235988;
+        vec2 off = vec2(cos(ang), sin(ang)) * 4.6;
+        vec4 s = texture2D(uPrev, wrapUv(vUv + vec2(off.x * stepX.x, off.y * stepY.y)));
+        ringSum += s.g * s.r;
+      }
+      float U = ringSum / 12.0;
+      float gVal = 2.0 * exp(-pow((U - uMu) / uSig, 2.0)) - 1.0;
+      float morNext = clamp(mix(mor, morLocal, 0.14) + uGrowSpd * gVal * (0.28 + 0.72 * bio), 0.0, 1.0);
+      morNext = mix(morNext, 0.5 + 0.45 * sin(vUv.x * 37.6 + vUv.y * 24.0 + uTime * 0.4), 0.008 * bio);
+
+      // Morphogenetic stem-cell self-healing wave along cut scars
+      float edgeSignal = smoothstep(0.12, 0.55, bioAvg) * (1.0 - smoothstep(0.55, 0.98, bio));
+      float healNext = clamp(max(heal * 0.92, healNbr * 0.72) + edgeSignal * 0.48 - (bio > 0.95 ? 0.07 : 0.0), 0.0, 1.0);
+      float dendrite = 0.72 + 0.56 * vnoise(vUv * vec2(26.0, 14.0) + vec2(uTime * 0.35, -uTime * 0.2));
+      float bioGrow = smoothstep(0.08, 0.52, bioAvg) * (1.0 - bio) * uHealRate * (0.75 + 1.35 * healNext) * dendrite;
+      float bioNext = clamp(bio + bioGrow, 0.0, 1.0);
+      if (bioGrow > 0.002) morNext = clamp(morNext + bioGrow * 2.2 * (0.3 + 0.7 * dendrite), 0.0, 1.0);
+
+      float matNext = clamp(mat + (bioNext > 0.88 ? 0.012 : -0.04) - healNext * 0.04, 0.0, 1.0);
+      if (bioNext < 0.15) { morNext *= 0.75; matNext = 0.0; }
+
+      if (abs(uBrush.w) > 0.1) {
+        vec2 duv = vUv - uBrush.xy;
+        duv.x = fract(duv.x + 0.5) - 0.5;
+        duv.x *= max(0.35, sin(uBrush.y * 3.1415926)) * 2.0;
+        float d = length(duv) / uBrush.z;
+        if (uBrush.w < -0.5) {
+          float cut = smoothstep(1.05, 0.42, d);
+          float rim = smoothstep(1.55, 1.0, d) * smoothstep(0.45, 0.95, d);
+          bioNext = mix(bioNext, 0.0, cut); morNext = mix(morNext, 0.0, cut); matNext = mix(matNext, 0.0, cut);
+          healNext = clamp(healNext + rim * 0.92, 0.0, 1.0);
+        } else if (uBrush.w > 0.5) {
+          float add = smoothstep(1.0, 0.15, d);
+          bioNext = clamp(bioNext + add * 0.65, 0.0, 1.0);
+          morNext = clamp(morNext + add * 0.85, 0.0, 1.0);
+          healNext = clamp(healNext + add * 0.85, 0.0, 1.0);
+          matNext = mix(matNext, 0.15, add * 0.7);
+        }
+      }
+      gl_FragColor = vec4(bioNext, morNext, healNext, matNext);
+    }
+  `
+});
+simScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), simMat));
+
+let biomassEst = 100, healingEst = 0;
+function resetOrganism() {
+  simMat.uniforms.uReset.value = 1;
+  simMat.uniforms.uPrev.value = simA.texture;
+  renderer.setRenderTarget(simB); renderer.render(simScene, orthoCam);
+  simMat.uniforms.uPrev.value = simB.texture;
+  renderer.setRenderTarget(simA); renderer.render(simScene, orthoCam);
+  renderer.setRenderTarget(null);
+  simMat.uniforms.uReset.value = 0;
+  for (let i = 0; i < 36; i++) stepSim(0.016 * i, null);
+  biomassEst = 100; healingEst = 0;
+}
+function stepSim(t, brushVec) {
+  simMat.uniforms.uTime.value = t;
+  if (brushVec) simMat.uniforms.uBrush.value.copy(brushVec);
+  else simMat.uniforms.uBrush.value.set(-10, -10, 0.08, 0);
+  simMat.uniforms.uPrev.value = simA.texture;
+  renderer.setRenderTarget(simB); renderer.render(simScene, orthoCam);
+  renderer.setRenderTarget(null);
+  const tmp = simA; simA = simB; simB = tmp;
+}
+
+// ---------- Main 3D Scene, Lighting & Post-Processing ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#04070d');
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 80);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.24, 0.14, 1.16);
+composer.addPass(bloomPass);
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    precision highp float; varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uTime;
+    void main(){
+      vec3 c=texture2D(tDiffuse,vUv).rgb;
+      vec2 p=vUv*2.-1.;
+      float vig=1.-dot(p*vec2(0.42,0.50),p*vec2(0.42,0.50));
+      c*=clamp(vig+0.18,0.34,1.03);
+      float n=fract(sin(dot(gl_FragCoord.xy+uTime*19.,vec2(12.9898,78.233)))*43758.5453)-0.5;
+      float l=dot(c,vec3(0.299,0.587,0.114));
+      c+=n*(0.003+0.010*sqrt(max(l,0.)));
+      gl_FragColor=vec4(max(c,0.),1.);
+    }
+  `
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+const bgDome = new THREE.Mesh(
+  new THREE.SphereGeometry(42, 24, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    vertexShader: `varying vec3 vP;void main(){vP=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `
+      precision highp float; varying vec3 vP;
+      void main(){
+        float h=clamp(vP.y*0.5+0.5,0.,1.);
+        vec3 bot=vec3(0.010,0.014,0.022), mid=vec3(0.022,0.036,0.056), top=vec3(0.009,0.014,0.026);
+        vec3 c=mix(bot,mid,smoothstep(0.24,0.52,h));
+        c=mix(c,top,smoothstep(0.56,0.92,h));
+        gl_FragColor=vec4(c,1.);
+      }
+    `
+  })
+);
+scene.add(bgDome);
+
+const dirLight = new THREE.DirectionalLight('#fff2de', 2.0); dirLight.position.set(5, 7, 6); scene.add(dirLight);
+const rimLight = new THREE.DirectionalLight('#4cc4ff', 1.2); rimLight.position.set(-6, 3, -5); scene.add(rimLight);
+scene.add(new THREE.AmbientLight('#162436', 0.8));
+
+// Museum Pedestal Plinth + Soft Stage Shadow Halo
+const pedestalGroup = new THREE.Group();
+const pedBase = new THREE.Mesh(
+  new THREE.CylinderGeometry(1.75, 2.05, 0.32, 64),
+  new THREE.MeshStandardMaterial({ color: '#111620', roughness: 0.42, metalness: 0.58 })
+);
+pedBase.position.y = -2.42; pedestalGroup.add(pedBase);
+const pedRing = new THREE.Mesh(
+  new THREE.TorusGeometry(1.78, 0.032, 10, 72),
+  new THREE.MeshStandardMaterial({ color: '#b88f54', roughness: 0.28, metalness: 0.88 })
+);
+pedRing.rotation.x = PI / 2; pedRing.position.y = -2.26; pedestalGroup.add(pedRing);
+const stageHalo = new THREE.Mesh(
+  new THREE.PlaneGeometry(18, 18),
+  new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    vertexShader: `varying vec2 vP;void main(){vP=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `precision highp float;varying vec2 vP;void main(){float r=length(vP);float a=smoothstep(8.5,1.8,r)*0.55;vec3 c=mix(vec3(0.03,0.06,0.10),vec3(0.008,0.012,0.018),1.-smoothstep(1.6,3.4,r));gl_FragColor=vec4(c,a);}`
+  })
+);
+stageHalo.rotation.x = -PI / 2; stageHalo.position.y = -2.58; pedestalGroup.add(stageHalo);
+scene.add(pedestalGroup);
+
+// Living 3D Coral Specimen Group (outer living coral shell + inner glowing crystalline mineral skeleton!)
+const specimenGroup = new THREE.Group();
+scene.add(specimenGroup);
+
+const coreMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uCoreCol: { value: new THREE.Color(...SPECIES[0].cCore) } },
+  vertexShader: `varying vec3 vW,vN,vP;void main(){vP=position;vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;vN=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `
+    precision highp float; varying vec3 vW,vN,vP; uniform float uTime; uniform vec3 uCoreCol;
+    void main(){
+      vec3 N=normalize(vN), V=normalize(cameraPosition-vW);
+      float fres=pow(1.-abs(dot(N,V)),2.2);
+      float lattice=pow(abs(sin(vP.x*8.5+uTime*0.5)*sin(vP.y*8.5-uTime*0.4)*sin(vP.z*8.5+uTime*0.35)),0.55);
+      vec3 c=uCoreCol*(0.16+0.68*lattice)+uCoreCol*fres*0.85+vec3(0.35,0.78,1.)*pow(fres,3.5)*0.45;
+      gl_FragColor=vec4(c,1.);
+    }
+  `
+});
+specimenGroup.add(new THREE.Mesh(new THREE.IcosahedronGeometry(1.48, 3), coreMat));
+
+const coralMat = new THREE.ShaderMaterial({
+  transparent: true, side: THREE.DoubleSide,
+  uniforms: {
+    uSim: { value: simA.texture }, uTime: { value: 0 },
+    uDark: { value: new THREE.Color(...SPECIES[0].cDark) },
+    uMid: { value: new THREE.Color(...SPECIES[0].cMid) },
+    uRidge: { value: new THREE.Color(...SPECIES[0].cRidge) },
+    uHeal: { value: new THREE.Color(...SPECIES[0].cHeal) },
+    uCutPt: { value: new THREE.Vector3(0, 100, 0) }, uCutActive: { value: 0 }
+  },
+  vertexShader: `
+    uniform sampler2D uSim;
+    varying vec2 vUv; varying vec3 vW, vN;
+    void main(){
+      vUv = uv;
+      vec4 st = texture2D(uSim, uv);
+      float lobes = 0.12 * sin(position.x * 2.4 + position.y * 1.9) * cos(position.z * 2.2)
+                  + 0.06 * cos(position.y * 3.8 - position.x * 2.8);
+      float disp = (lobes + 0.22 * smoothstep(0.06, 0.94, st.g) + 0.08 * st.b) * smoothstep(0.02, 0.35, st.r);
+      float radOffset = mix(-0.28, 0.12 + disp, smoothstep(0.0, 0.25, st.r));
+      vec3 p = position + normal * radOffset;
+      vec4 w = modelMatrix * vec4(p, 1.0);
+      vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * w;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D uSim; uniform float uTime, uCutActive;
+    uniform vec3 uDark, uMid, uRidge, uHeal, uCutPt;
+    varying vec2 vUv; varying vec3 vW, vN;
+    void main(){
+      vec4 st = texture2D(uSim, vUv);
+      float bio = st.r, mor = st.g, heal = st.b, mat = st.a;
+      if (bio < 0.10) discard;
+
+      vec2 tx = vec2(1.0 / 256.0);
+      vec4 sL = texture2D(uSim, vec2(fract(vUv.x - tx.x), vUv.y));
+      vec4 sR = texture2D(uSim, vec2(fract(vUv.x + tx.x), vUv.y));
+      vec4 sD = texture2D(uSim, vec2(vUv.x, clamp(vUv.y - tx.y, 0.004, 0.996)));
+      vec4 sU = texture2D(uSim, vec2(vUv.x, clamp(vUv.y + tx.y, 0.004, 0.996)));
+      float hL = sL.g * sL.r, hR = sR.g * sR.r, hD = sD.g * sD.r, hU = sU.g * sU.r;
+
+      vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N;
+      vec3 up = abs(N.y) < 0.95 ? vec3(0., 1., 0.) : vec3(1., 0., 0.);
+      vec3 T = normalize(cross(up, N)), B = cross(N, T);
+      N = normalize(N + T * (hL - hR) * 4.2 + B * (hD - hU) * 4.2);
+
+      vec3 V = normalize(cameraPosition - vW);
+      vec3 L1 = normalize(vec3(0.62, 0.78, 0.65)), L2 = normalize(vec3(-0.75, 0.35, -0.58));
+      float ndl1 = max(dot(N, L1), 0.), ndl2 = max(dot(N, L2), 0.);
+      float fres = pow(1. - clamp(abs(dot(N, V)), 0., 1.), 2.5);
+      float spec = pow(max(dot(N, normalize(L1 + V)), 0.), 38.);
+
+      vec3 tissue = mix(uDark, uMid, smoothstep(0.10, 0.58, mor));
+      tissue = mix(tissue, uRidge, smoothstep(0.54, 0.94, mor));
+      vec3 col = tissue * (0.24 + 0.78 * ndl1) + uMid * ndl2 * 0.28 + uRidge * fres * 0.34 + vec3(0.95, 0.97, 1.) * spec * 0.30;
+
+      // Crisp electric stem-cell healing ring (controlled HDR so crystal skeleton stays razor-visible inside!)
+      float woundRim = smoothstep(0.54, 0.14, bio);
+      float freshTissue = (1. - mat) * smoothstep(0.15, 0.85, bio);
+      float pulse = 0.82 + 0.18 * sin(uTime * 7. + mor * 10.);
+      float healGlow = min(1.05, heal * 0.42 + woundRim * 0.68 + freshTissue * 0.22);
+      col += uHeal * healGlow * pulse;
+
+      if (uCutActive > 0.5) {
+        float cd = length(vW - uCutPt);
+        col += vec3(1.25, 0.42, 0.18) * exp(-cd * cd * 18.);
+      }
+      gl_FragColor = vec4(col, 1.);
+    }
+  `
+});
+specimenGroup.add(new THREE.Mesh(new THREE.SphereGeometry(1.72, 160, 120), coralMat));
+
+// Laser beam, sparks & floating bioluminescent deep-sea spores
+const laserGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+const laserLine = new THREE.Line(laserGeo, new THREE.LineBasicMaterial({ color: '#ff6438', transparent: true, opacity: 0.92 }));
+laserLine.visible = false; scene.add(laserLine);
+const laserTip = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 0.85, 0.35) }));
+laserTip.visible = false; scene.add(laserTip);
+
+const SPARK_N = 96;
+const sparkData = Array.from({ length: SPARK_N }, () => ({ x: 0, y: -50, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxL: 0.5, isSeed: 0 }));
+const sparkPos = new Float32Array(SPARK_N * 3), sparkMeta = new Float32Array(SPARK_N * 2);
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+sparkGeo.setAttribute('aMeta', new THREE.BufferAttribute(sparkMeta, 2));
+const sparkMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uPR: { value: PR } },
+  vertexShader: `attribute vec2 aMeta;uniform float uPR;varying vec2 vM;void main(){vM=aMeta;vec4 mv=modelViewMatrix*vec4(position,1.);gl_PointSize=clamp((1.5+aMeta.x*3.)*uPR*65./-mv.z,2.,14.);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `precision highp float;varying vec2 vM;void main(){float r=length(gl_PointCoord*2.-1.);if(r>1.)discard;float a=exp(-r*r*4.)*vM.x;vec3 c=mix(vec3(1.5,0.55,0.22),vec3(0.28,1.35,1.45),vM.y);gl_FragColor=vec4(c*a,a);}`
+});
+scene.add(new THREE.Points(sparkGeo, sparkMat));
+let sparkHead = 0;
+function spawnSparks(pt, isSeed, count = 5) {
+  for (let i = 0; i < count; i++) {
+    const p = sparkData[sparkHead]; sparkHead = (sparkHead + 1) % SPARK_N;
+    const dir = pt.clone().normalize();
+    p.x = pt.x; p.y = pt.y; p.z = pt.z;
+    p.vx = dir.x * (0.8 + rand() * 1.4) + (rand() - 0.5) * 1.4;
+    p.vy = dir.y * (0.8 + rand() * 1.4) + (rand() - 0.5) * 1.4;
+    p.vz = dir.z * (0.8 + rand() * 1.4) + (rand() - 0.5) * 1.4;
+    p.life = p.maxL = 0.35 + rand() * 0.38; p.isSeed = isSeed ? 1 : 0;
+  }
+}
+
+const SPORE_N = 72, spPos = new Float32Array(SPORE_N * 3), spPh = new Float32Array(SPORE_N);
+for (let i = 0; i < SPORE_N; i++) {
+  const a = rand() * TAU, rr = 2.6 + rand() * 4.5;
+  spPos[i * 3] = cos(a) * rr; spPos[i * 3 + 1] = -2.2 + rand() * 5.2; spPos[i * 3 + 2] = sin(a) * rr; spPh[i] = rand() * TAU;
+}
+const spGeo = new THREE.BufferGeometry();
+spGeo.setAttribute('position', new THREE.BufferAttribute(spPos, 3));
+spGeo.setAttribute('aPh', new THREE.BufferAttribute(spPh, 1));
+const spMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uTime: { value: 0 }, uPR: { value: PR } },
+  vertexShader: `attribute float aPh;uniform float uTime,uPR;varying float vG;void main(){vec3 p=position;p.y+=sin(uTime*0.7+aPh)*0.32;p.x+=cos(uTime*0.5+aPh*1.2)*0.24;vG=0.4+0.6*sin(uTime*2.1+aPh*2.3);vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp((1.2+vG*1.4)*uPR*24./-mv.z,2.,7.);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `precision highp float;varying float vG;void main(){float r=length(gl_PointCoord*2.-1.);if(r>1.)discard;float a=exp(-r*r*4.2)*vG*0.45;gl_FragColor=vec4(vec3(0.42,0.92,1.05)*a,a);}`
+});
+scene.add(new THREE.Points(spGeo, spMat));
+
+// ---------- Synthesized Laser / Bioluminescent Regrowth WebAudio ----------
+let actx = null, masterGain = null, muted = false, lastSfx = 0;
+const PENTA = [220, 261.63, 293.66, 329.63, 392.0, 440.0, 523.25];
+function initAudio() {
+  if (actx || DEMO) return;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = actx.createGain(); masterGain.gain.value = muted ? 0 : 0.36; masterGain.connect(actx.destination);
+    for (const f of [55, 82.41, 110]) {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'sine'; o.frequency.value = f; g.gain.value = 0.045;
+      o.connect(g); g.connect(masterGain); o.start();
+    }
+  } catch (_) {}
+}
+function playSliceSfx(isSeed) {
+  if (!actx || muted || actx.state !== 'running') return;
+  const now = actx.currentTime; if (now - lastSfx < 0.07) return; lastSfx = now;
+  const o = actx.createOscillator(), g = actx.createGain(), lp = actx.createBiquadFilter();
+  o.type = isSeed ? 'sine' : 'sawtooth';
+  const f = isSeed ? PENTA[Math.floor(rand() * PENTA.length)] * 1.5 : (190 + rand() * 110);
+  o.frequency.setValueAtTime(f, now); o.frequency.exponentialRampToValueAtTime(isSeed ? f * 1.25 : f * 0.65, now + 0.09);
+  lp.type = 'lowpass'; lp.frequency.value = isSeed ? 1800 : 720;
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(isSeed ? 0.07 : 0.045, now + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+  o.connect(lp); lp.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.12);
+}
+function playBlastSfx() {
+  if (!actx || muted || actx.state !== 'running') return;
+  const now = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(175, now); o.frequency.exponentialRampToValueAtTime(42, now + 0.35);
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(0.18, now + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.40);
+}
+function toggleMute() { muted = !muted; if (masterGain && actx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.36, actx.currentTime, 0.05); }
+
+// ---------- Crisp Post-Bloom CanvasTexture HUD ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudScene = new THREE.Scene();
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })));
+
+let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [];
+function resizeHUD() {
+  hudDpr = min(devicePixelRatio || 1, 2); hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = max(1, Math.round(hudW * hudDpr)); hudCanvas.height = max(1, Math.round(hudH * hudDpr));
+  hudTex.needsUpdate = true;
+}
+function rrect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+let activeTool = 0, hintAlpha = 1.0, elapsedReal = 0;
+function drawHUD() {
+  const ctx = hudCtx;
+  ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+  ctx.clearRect(0, 0, hudW, hudH);
+  const mobile = hudW < 640, pad = mobile ? 14 : 24, sp = SPECIES[specIdx];
+
+  ctx.save();
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = `600 ${mobile ? 17 : 22}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(242,248,255,0.95)';
+  ctx.shadowColor = 'rgba(0,6,14,0.85)'; ctx.shadowBlur = 12;
+  ctx.fillText('M O R P H O G E N E T I C   C O R A L', pad, pad);
+  ctx.shadowBlur = 0;
+  ctx.font = `500 ${mobile ? 10 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(155,212,232,0.82)';
+  ctx.fillText(`GPU LENIA / SELF-HEALING NCA  ·  ${sp.name}  ·  256² LIVING CELLS`, pad, pad + (mobile ? 23 : 29));
+  ctx.restore();
+
+  {
+    const bw = mobile ? 176 : 208, bh = mobile ? 64 : 74;
+    const bx = hudW - pad - bw, by = mobile ? pad + 48 : pad;
+    ctx.save();
+    rrect(ctx, bx, by, bw, bh, 11);
+    ctx.fillStyle = 'rgba(6,12,22,0.80)'; ctx.fill();
+    ctx.strokeStyle = healingEst > 8 ? 'rgba(66,242,255,0.68)' : 'rgba(145,195,215,0.34)'; ctx.lineWidth = 1; ctx.stroke();
+
+    ctx.font = `600 ${mobile ? 8.8 : 9.6}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.fillStyle = 'rgba(232,246,255,0.92)'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(healingEst > 6 ? 'REGENERATING WOUND' : 'BIOMASS INTEGRITY', bx + 12, by + 10);
+    ctx.textAlign = 'right'; ctx.fillStyle = healingEst > 6 ? '#5ef6ff' : '#ffa268';
+    ctx.fillText(`${Math.round(biomassEst)}%`, bx + bw - 12, by + 10);
+
+    const barX = bx + 12, barW = bw - 24, barY = by + (mobile ? 30 : 33);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)'; rrect(ctx, barX, barY, barW, 6, 3); ctx.fill();
+    ctx.fillStyle = healingEst > 6 ? '#46f0ff' : '#ff6a78';
+    rrect(ctx, barX, barY, barW * clamp(biomassEst / 100, 0, 1), 6, 3); ctx.fill();
+
+    ctx.font = `500 ${mobile ? 8.4 : 9.2}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(162,208,225,0.80)';
+    ctx.fillText('STEM-CELL ACTIVITY', bx + 12, by + (mobile ? 44 : 49));
+    ctx.textAlign = 'right'; ctx.fillStyle = '#5ef6ff';
+    ctx.fillText(`${Math.round(healingEst)}%`, bx + bw - 12, by + (mobile ? 44 : 49));
+    ctx.restore();
+  }
+
+  const chips = [
+    { id: 'slice', label: mobile ? 'SLICE' : '1 SLICE', active: activeTool === 0 },
+    { id: 'seed', label: mobile ? 'SEED' : '2 SEED', active: activeTool === 1 },
+    { id: 'blast', label: mobile ? 'BLAST' : '3 BLAST', active: false },
+    { id: 'species', label: mobile ? sp.short : `4 ${sp.short}`, active: false },
+    { id: 'mute', label: muted ? 'MUTED' : 'SOUND', active: !muted && !!actx },
+    { id: 'reset', label: 'REGROW', active: false }
+  ];
+  ctx.save();
+  ctx.font = `600 ${mobile ? 9.5 : 11}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const chH = mobile ? 26 : 30, gap = mobile ? 5 : 8, pxPad = mobile ? 10 : 14;
+  uiButtons = [];
+  const drawRow = (row, cy) => {
+    const rW = row.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
+    let cx = (hudW - (rW.reduce((s, w) => s + w, 0) + gap * (row.length - 1))) * 0.5;
+    row.forEach((c, i) => {
+      const w = rW[i];
+      rrect(ctx, cx, cy, w, chH, chH * 0.5);
+      const isSlice = c.id === 'slice' && c.active;
+      ctx.fillStyle = isSlice ? 'rgba(182,48,68,0.88)' : (c.active ? 'rgba(26,138,162,0.88)' : 'rgba(8,14,24,0.82)'); ctx.fill();
+      ctx.strokeStyle = isSlice ? 'rgba(255,148,148,0.92)' : (c.active ? 'rgba(115,245,255,0.92)' : 'rgba(130,186,210,0.36)'); ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = c.active ? '#ffffff' : 'rgba(212,234,246,0.90)';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(c.label, cx + w * 0.5, cy + chH * 0.5 + 0.5);
+      uiButtons.push({ id: c.id, x: cx, y: cy, w, h: chH });
+      cx += w + gap;
+    });
+  };
+  const totalW = chips.reduce((s, c) => s + Math.ceil(ctx.measureText(c.label).width) + pxPad * 2, 0) + gap * (chips.length - 1);
+  if (totalW <= hudW - 20) drawRow(chips, hudH - pad - chH);
+  else { drawRow(chips.slice(0, 3), hudH - pad - chH * 2 - 6); drawRow(chips.slice(3), hudH - pad - chH); }
+
+  if (hintAlpha > 0.02) {
+    const hintY = (uiButtons[0] ? uiButtons[0].y : hudH - 54) - 16;
+    ctx.font = `400 ${mobile ? 10 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const msg = mobile ? 'Drag coral to laser-slice & watch it heal · Drag outside to orbit'
+                       : 'Drag across coral to laser-slice wounds & watch stem cells self-heal · Drag outside to orbit · 3 blasts a lobe';
+    const tw = ctx.measureText(msg).width + 20;
+    rrect(ctx, (hudW - tw) * 0.5, hintY - 10, tw, 20, 10);
+    ctx.fillStyle = `rgba(6,12,20,${0.66 * hintAlpha})`; ctx.fill();
+    ctx.fillStyle = `rgba(216,238,248,${0.88 * hintAlpha})`;
+    ctx.fillText(msg, hudW * 0.5, hintY);
+  }
+  ctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+// ---------- Controls, Raycast Slicing & Orbit Camera ----------
+let camAz = 0.35, camEl = 0.16, camDist = 9.2, tgtAz = 0.35, tgtEl = 0.16, tgtDist = 9.2;
+function fitDist() {
+  const aspect = innerWidth / max(1, innerHeight);
+  camera.fov = aspect < 0.85 ? 48 : 40;
+  camera.aspect = aspect; camera.updateProjectionMatrix();
+  return aspect < 0.85 ? 12.6 : 9.2;
+}
+tgtDist = camDist = fitDist();
+
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const hitSphere = new THREE.Mesh(new THREE.SphereGeometry(1.88, 28, 20), new THREE.MeshBasicMaterial({ visible: false }));
+specimenGroup.add(hitSphere);
+const curBrush = new THREE.Vector4(-10, -10, 0.08, 0);
+let brushLive = false, cutWorldPt = new THREE.Vector3();
+
+function applySpecies(idx) {
+  specIdx = idx % SPECIES.length;
+  const sp = SPECIES[specIdx];
+  simMat.uniforms.uMu.value = sp.mu; simMat.uniforms.uSig.value = sp.sig;
+  simMat.uniforms.uHealRate.value = sp.healRate; simMat.uniforms.uGrowSpd.value = sp.growSpeed;
+  coralMat.uniforms.uDark.value.setRGB(...sp.cDark); coralMat.uniforms.uMid.value.setRGB(...sp.cMid);
+  coralMat.uniforms.uRidge.value.setRGB(...sp.cRidge); coralMat.uniforms.uHeal.value.setRGB(...sp.cHeal);
+  coreMat.uniforms.uCoreCol.value.setRGB(...sp.cCore);
+}
+function blastLobe(u = 0.5, v = 0.5) {
+  stepSim(elapsedReal, new THREE.Vector4(u, v, 0.22, -2.0));
+  biomassEst = max(54, biomassEst - 28); healingEst = min(100, healingEst + 68);
+  playBlastSfx();
+  const a = u * TAU, ph = v * PI;
+  spawnSparks(new THREE.Vector3(-cos(a) * sin(ph), cos(ph), sin(a) * sin(ph)).applyQuaternion(specimenGroup.quaternion).multiplyScalar(2.05), false, 18);
+}
+function handleChip(id) {
+  initAudio();
+  if (id === 'slice') activeTool = 0;
+  else if (id === 'seed') activeTool = 1;
+  else if (id === 'blast') {
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+    const hits = raycaster.intersectObject(hitSphere, false);
+    if (hits.length && hits[0].uv) blastLobe(hits[0].uv.x, hits[0].uv.y); else blastLobe(0.5, 0.5);
+  }
+  else if (id === 'species') applySpecies(specIdx + 1);
+  else if (id === 'mute') toggleMute();
+  else if (id === 'reset') resetOrganism();
+}
+
+let ptrDown = false, ptrOrbit = false, lastX = 0, lastY = 0;
+const activePointers = new Map(); let pinchDist0 = 0;
+function tryPaintCoral(clientX, clientY) {
+  ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObject(hitSphere, false);
+  if (hits.length && hits[0].uv) {
+    const isSeed = activeTool === 1;
+    curBrush.set(hits[0].uv.x, hits[0].uv.y, isSeed ? 0.085 : 0.095, isSeed ? 1.0 : -1.0);
+    cutWorldPt.copy(hits[0].point); brushLive = true;
+    if (!isSeed) { biomassEst = max(45, biomassEst - 0.85); healingEst = min(100, healingEst + 2.8); }
+    else { biomassEst = min(100, biomassEst + 0.65); healingEst = min(100, healingEst + 1.8); }
+    spawnSparks(hits[0].point, isSeed, 3); playSliceSfx(isSeed);
+    return true;
+  }
+  brushLive = false; return false;
+}
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()];
+    pinchDist0 = Math.hypot(a.x - b.x, a.y - b.y); ptrOrbit = true; brushLive = false; return;
+  }
+  lastX = e.clientX; lastY = e.clientY; ptrDown = true;
+  for (const b of uiButtons) {
+    if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) { handleChip(b.id); ptrDown = false; return; }
+  }
+  if (e.button === 2 || e.shiftKey) { ptrOrbit = true; return; }
+  ptrOrbit = !tryPaintCoral(e.clientX, e.clientY);
+});
+window.addEventListener('pointermove', e => {
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDist0 > 0) tgtDist = clamp(tgtDist * (pinchDist0 / max(10, d)), 4.6, 14.0);
+    pinchDist0 = d; return;
+  }
+  if (!ptrDown) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
+  if (ptrOrbit) { tgtAz -= dx * 0.007; tgtEl = clamp(tgtEl + dy * 0.0055, -0.75, 0.95); }
+  else tryPaintCoral(e.clientX, e.clientY);
+});
+window.addEventListener('pointerup', e => { activePointers.delete(e.pointerId); if (activePointers.size === 0) { ptrDown = false; ptrOrbit = false; brushLive = false; } });
+window.addEventListener('pointercancel', e => { activePointers.delete(e.pointerId); ptrDown = false; brushLive = false; });
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+renderer.domElement.addEventListener('wheel', e => { e.preventDefault(); tgtDist = clamp(tgtDist * (1 + e.deltaY * 0.0009), 4.6, 14.0); }, { passive: false });
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === '1') handleChip('slice'); else if (k === '2') handleChip('seed'); else if (k === '3') handleChip('blast');
+  else if (k === '4') handleChip('species'); else if (k === 'm') handleChip('mute'); else if (k === 'r') handleChip('reset');
+});
+window.addEventListener('resize', () => {
+  PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight); bloomPass.setSize(innerWidth, innerHeight);
+  sparkMat.uniforms.uPR.value = PR; spMat.uniforms.uPR.value = PR; tgtDist = fitDist(); resizeHUD();
+});
+
+resizeHUD();
+resetOrganism();
+
+let lastNow = performance.now(), frameCount = 0, demoBlast1 = false, demoSpec = false;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastNow) * 0.001, 0.001, 0.05);
+  lastNow = now; elapsedReal += dt;
+  if (elapsedReal > (DEMO ? 4.2 : 7.5)) hintAlpha = max(0, hintAlpha - dt * 0.65);
+
+  specimenGroup.rotation.y += dt * 0.18;
+  specimenGroup.position.y = sin(elapsedReal * 1.1) * 0.08;
+
+  if (DEMO) {
+    tgtAz = 0.35 + sin(elapsedReal * 0.34) * 0.58;
+    tgtEl = 0.18 + 0.12 * sin(elapsedReal * 0.42);
+    tgtDist = 9.0 - 0.50 * sin(elapsedReal * 0.32);
+    if (elapsedReal > 1.2 && elapsedReal < 3.6) {
+      const u = (elapsedReal - 1.2) / 2.4;
+      tryPaintCoral(lerp(innerWidth * 0.40, innerWidth * 0.60, u), lerp(innerHeight * 0.39, innerHeight * 0.57, u) + sin(u * PI * 2) * 20);
+    } else if (!demoBlast1 && elapsedReal >= 4.7) {
+      // Fresh front-facing blast right before the 40% poster capture so thumbnail showcases open crystal core + cyan stem-cell ring!
+      demoBlast1 = true; brushLive = false;
+      raycaster.setFromCamera(new THREE.Vector2(0.02, 0.04), camera);
+      const hits = raycaster.intersectObject(hitSphere, false);
+      if (hits.length && hits[0].uv) blastLobe(hits[0].uv.x, hits[0].uv.y);
+    } else if (!demoSpec && elapsedReal >= 8.8) {
+      demoSpec = true; applySpecies(1);
+    } else {
+      brushLive = false;
+    }
+  }
+
+  camAz = lerp(camAz, tgtAz, min(1, dt * 6.5));
+  camEl = lerp(camEl, tgtEl, min(1, dt * 6.5));
+  camDist = lerp(camDist, tgtDist, min(1, dt * 6.5));
+  camera.position.set(sin(camAz) * cos(camEl) * camDist, sin(camEl) * camDist - 0.15, cos(camAz) * cos(camEl) * camDist);
+  camera.lookAt(0, -0.15, 0);
+
+  stepSim(elapsedReal, brushLive ? curBrush : null);
+  stepSim(elapsedReal + 0.008, null);
+
+  if (!brushLive) {
+    const deficit = 100 - biomassEst;
+    if (deficit > 0.2) { biomassEst = min(100, biomassEst + dt * (5.2 + deficit * 0.22)); healingEst = lerp(healingEst, clamp(deficit * 2.8, 0, 100), min(1, dt * 4.0)); }
+    else { biomassEst = 100; healingEst = max(0, healingEst - dt * 24); }
+  }
+
+  if (brushLive) {
+    laserLine.visible = true; laserTip.visible = true;
+    const origin = camera.position.clone().add(new THREE.Vector3(1.6, -1.1, 0).applyQuaternion(camera.quaternion));
+    const arr = laserGeo.attributes.position.array;
+    arr[0] = origin.x; arr[1] = origin.y; arr[2] = origin.z; arr[3] = cutWorldPt.x; arr[4] = cutWorldPt.y; arr[5] = cutWorldPt.z;
+    laserGeo.attributes.position.needsUpdate = true;
+    laserLine.material.color.set(activeTool === 1 ? '#45f5ff' : '#ff5e36');
+    laserTip.position.copy(cutWorldPt);
+    laserTip.material.color.setRGB(activeTool === 1 ? 0.45 : 2.1, activeTool === 1 ? 1.85 : 0.78, activeTool === 1 ? 1.95 : 0.30);
+    coralMat.uniforms.uCutPt.value.copy(cutWorldPt); coralMat.uniforms.uCutActive.value = activeTool === 0 ? 1 : 0;
+  } else { laserLine.visible = false; laserTip.visible = false; coralMat.uniforms.uCutActive.value = 0; }
+
+  for (let i = 0; i < SPARK_N; i++) {
+    const p = sparkData[i];
+    if (p.life > 0) {
+      p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.vx *= 0.96; p.vy *= 0.96; p.vz *= 0.96;
+      sparkPos[i * 3] = p.x; sparkPos[i * 3 + 1] = p.y; sparkPos[i * 3 + 2] = p.z;
+      sparkMeta[i * 2] = max(0, p.life / p.maxL); sparkMeta[i * 2 + 1] = p.isSeed;
+    } else { sparkPos[i * 3 + 1] = -50; sparkMeta[i * 2] = 0; }
+  }
+  sparkGeo.attributes.position.needsUpdate = true; sparkGeo.attributes.aMeta.needsUpdate = true;
+
+  coralMat.uniforms.uSim.value = simA.texture; coralMat.uniforms.uTime.value = elapsedReal;
+  coreMat.uniforms.uTime.value = elapsedReal; spMat.uniforms.uTime.value = elapsedReal;
+  gradePass.uniforms.uTime.value = elapsedReal;
+
+  composer.render();
+  drawHUD();
+  const prevAuto = renderer.autoClear;
+  renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, orthoCam);
+  renderer.autoClear = prevAuto;
+
+  frameCount++;
+  if (frameCount === 2) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
