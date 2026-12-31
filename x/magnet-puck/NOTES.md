@@ -62,3 +62,19 @@
 ## What to Try Next
 - Optional selectable arena themes / bumper formations (e.g., Diamond Fortress, Twin-Vortex Pinball) or local 2-player split-keyboard (`WASD` vs `Arrows`) mode.
 - Charged "Super Polarity Pulse" ultimate meter earned from long rallies that briefly flips the opponent's striker polarity!
+
+## Polish Pass 3 (`2026-12-31`)
+- **P0 bug fixes**:
+  - Cold `M` toggles `muted` without instantiating `AudioContext` (fixes hum blip); clicking the uninitialized `M ♪` chip starts audio unmuted (no first-click inversion); added `setP()` (`cancelScheduledValues` before `setTargetAtTime`), `visibilitychange` suspend/resume, and clamped AC-clocked beat sequencer catch-up (`nextBeat < t - 0.12`).
+  - Replaced orphaned `setTimeout(..., 850)` in `serveRound()` with frame-stepped `odDelayT` inside `update(dt)` (fixes dual-puck leak on fast `R`).
+  - Added `takeCtrl()` on desktop match-over click (`state === 'over'`).
+  - Added unshaken `baseCam` (free of shake & FOV kick) for `scr2Arena()` raycasting.
+  - Added `P`/`Esc` Pause with click/tap-to-resume overlay, `e.repeat` guards, `ctrl/meta/alt` hotkey bypass, `window.blur` input clearing, and `pointercancel`.
+- **Mobile & Desktop UX**:
+  - Added `viewport-fit=cover`, `overscroll-behavior:none`, `touch-action:none` on `canvas`, safe-area probe `#sa` feeding HUD/button margins, `orientationchange` listener, mobile `PR <= 1.5` & `samples: isMob ? 0 : 4`, removed CSS-px `bloom.setSize`, added `hudTex.dispose()` on resize, and `renderer.clearDepth()` before `hudScene`.
+  - Refactored HUD to CSS pixels (`setTransform(hd,0,0,hd,0,0)`), bumped mobile `muteBtnR` to `44×44` CSS px (non-overlapping `10px` gap beside scoreboard at `390×844`), prevented accidental quick-tap flips when repositioning with `mTid` (dedicated button / second thumb kept clean), and made rematch/pause CTAs touch-aware via `IS_TOUCH`.
+- **Audio, Homage & Theme**:
+  - Stereo-panned flip/rail/bump/wall/parry/goal SFX by `clamp(x / HW, -0.8, 0.8)`.
+  - Added **`⚡ MAGNET PARRY!`** gold flash + chime on catching fast AI shots (`> 26 u/s`) into orbit, **`⚡ POLARITY PARRY!`** (+3.5 u/s counter-fire payoff), **`BANK SHOT!`**, and **`DEREZZED SHUTOUT!`** callouts.
+  - Added lean `?theme=retro` / `T` *Miniclip Air Hockey* cobalt-emerald palette toggle (floor/deck shaders, rails, goal nets, bumpers, emblems, pips, motes, lighting).
+- **Verification**: `node --check` passed (`exit 0`); `raw 84,266 B` / `gz 28,335 B` (`27.67 KB`, well under `30,310 B` cap after comment & palette trims); exact `three@0.188.0` import map, `window.__ready=true`, GLSL brace & layout geometry checks passed. Note: headless browser capture/visual screenshot verification was not run in this pass.
