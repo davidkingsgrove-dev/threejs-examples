@@ -1,0 +1,1001 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Chromatic Glass Loom</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--sab:env(safe-area-inset-bottom,0px);--sat:env(safe-area-inset-top,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:#e4ddd1;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:pointer}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let autoDemo = DEMO;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const V3 = THREE.Vector3;
+
+// ---------- Renderer & Post-Processing ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+const PRMAX = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+let PR = PRMAX, ups = 0;
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xcbc2b4);
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.2, 160);
+
+let composerRT = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(innerWidth * PR)), Math.max(1, Math.floor(innerHeight * PR)), { type: THREE.HalfFloatType });
+const composer = new EffectComposer(renderer, composerRT);
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+
+// Razor-tight gallery specular bloom (high threshold 1.18 so glass bars NEVER wash out white!)
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.16, 0.0, 1.18);
+bloomPass.bloomFactors = [1.0, 0.42, 0.14, 0.04, 0.01];
+composer.addPass(bloomPass);
+
+const GradeShader = {
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime, uFade;
+    varying vec2 vUv;
+    float hash12(vec2 p){vec3 p3=fract(vec3(p.xyx)*0.1031);p3+=dot(p3,p3.yzx+33.33);return fract((p3.x+p3.y)*p3.z);}
+    void main(){
+      vec3 c = max(texture2D(tDiffuse, vUv).rgb, vec3(0.0));
+      float m = max(max(c.r, c.g), c.b);
+      float tm = (1.14 * m) / (1.0 + 0.48 * m);
+      c = m > 1e-5 ? c * (tm / m) : c;
+      c = clamp(c, 0.0, 1.0);
+      vec3 sc = c * c * (3.0 - 2.0 * c);
+      c = mix(c, sc, 0.12);
+      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c = mix(vec3(lum), c, 1.14);
+      vec2 d = vUv - 0.5;
+      c *= clamp(1.0 - dot(d, d) * 0.24, 0.74, 1.0);
+      float g = (hash12(gl_FragCoord.xy + fract(uTime) * 129.3) - 0.5) * 0.010;
+      c = clamp(c + g, 0.0, 1.0) * uFade;
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `
+};
+const gradePass = new ShaderPass(GradeShader);
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- Sunlit Architectural Atelier Backdrop & Honed Travertine Floor with Live RGB Dispersion Caustics ----------
+const BAR_N = 12;
+const barCausticPos = []; // xyz = world pos, w = ring intensity [0..1]
+const barCausticCol = []; // xyz = spectral tint color
+for (let i = 0; i < BAR_N; i++) {
+  barCausticPos.push(new THREE.Vector4(0, 2, 0, 0));
+  barCausticCol.push(new V3(0.5, 0.8, 1.0));
+}
+
+// Warm Architectural Museum Gallery Dome (deeper honed sandstone so rainbow glass & caustics pop!)
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  vertexShader: `varying vec3 vDir;void main(){vDir=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    varying vec3 vDir;
+    void main(){
+      vec3 low = vec3(0.68, 0.63, 0.56);
+      vec3 mid = vec3(0.76, 0.72, 0.66);
+      vec3 top = vec3(0.56, 0.63, 0.72);
+      vec3 c = mix(low, mid, smoothstep(-0.08, 0.26, vDir.y));
+      c = mix(c, top, smoothstep(0.24, 0.85, vDir.y));
+      float sun = pow(max(dot(vDir, normalize(vec3(-0.45, 0.72, -0.52))), 0.0), 10.0);
+      c += vec3(0.28, 0.22, 0.14) * sun;
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(95, 24, 16), skyMat));
+
+// Honed Travertine Stone Floor catching crisp shadows & vivid projected RGB dispersion caustics!
+const floorMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uBarPos: { value: barCausticPos },
+    uBarCol: { value: barCausticCol },
+  },
+  vertexShader: `varying vec3 vWorld;void main(){vec4 wp=modelMatrix*vec4(position,1.);vWorld=wp.xyz;gl_Position=projectionMatrix*viewMatrix*wp;}`,
+  fragmentShader: `
+    precision highp float;
+    uniform float uTime;
+    uniform vec4 uBarPos[${BAR_N}];
+    uniform vec3 uBarCol[${BAR_N}];
+    varying vec3 vWorld;
+
+    float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+
+    void main(){
+      vec2 p = vWorld.xz;
+      float r = length(p);
+      // Warm museum honed limestone & travertine tiles (richer mid-tone so prism caustics glow vibrantly!)
+      float vein = noise(vec2(p.x * 0.55 + noise(p * 0.4) * 1.4, p.y * 2.2)) * 0.55 + noise(p * 4.5) * 0.25;
+      vec2 tile = abs(fract(p * 0.25 - 0.5) - 0.5);
+      float seam = smoothstep(0.010, 0.0, min(tile.x, tile.y)) * 0.11 * smoothstep(24.0, 4.0, r);
+      vec3 stone = mix(vec3(0.58, 0.54, 0.48), vec3(0.71, 0.67, 0.60), vein) - seam;
+
+      // Grounded circular brass-pedestal contact AO shadow
+      float centerAO = mix(0.50, 1.0, smoothstep(0.45, 1.95, r));
+      stone *= centerAO;
+
+      vec3 L = normalize(vec3(-0.42, 0.84, -0.34));
+      float shad = 1.0;
+      vec3 caust = vec3(0.0);
+
+      for (int i = 0; i < ${BAR_N}; i++) {
+        vec4 bp = uBarPos[i];
+        float ring = bp.w;
+        float h = max(bp.y, 0.25);
+        vec2 proj = bp.xz - L.xz * (h / L.y);
+        vec2 d = p - proj;
+        float dist = length(d);
+        float spread = 0.72 + h * 0.13;
+
+        // Crisp translucent crystal shadow envelope
+        shad *= mix(0.74, 1.0, smoothstep(spread * 0.28, spread * 1.05, dist));
+
+        // Chromatic RGB dispersion caustic triple-lens!
+        vec2 dispDir = normalize(L.xz);
+        float dispAmt = 0.15 + 0.03 * h + ring * 0.09;
+        float cR = exp(-pow(length(d - dispDir * dispAmt) / (spread * 0.36), 2.0));
+        float cG = exp(-pow(length(d)                     / (spread * 0.34), 2.0));
+        float cB = exp(-pow(length(d + dispDir * dispAmt) / (spread * 0.36), 2.0));
+
+        float lensRim = exp(-pow((dist - spread * (0.45 + ring * 0.52)) * 5.2, 2.0)) * (0.30 + 1.05 * ring);
+        float shimmer = 0.86 + 0.14 * sin(dist * 9.0 - uTime * 3.8 + float(i));
+        vec3 prism = vec3(cR * 1.15, cG * 0.95, cB * 1.25) * 0.65 + uBarCol[i] * lensRim * 0.95;
+        caust += prism * shimmer * (0.26 + 0.88 * ring) / (1.0 + h * 0.08);
+      }
+
+      // Soft roll-off on overlapping rainbow caustics so colors stay saturated jewel hues, never white clip!
+      caust = caust / (1.0 + caust * 0.55);
+
+      float sunBeam = smoothstep(14.0, 2.0, abs(p.x * 0.65 - p.y * 0.76 + 1.5)) * smoothstep(22.0, 4.0, r);
+      vec3 col = stone * (0.88 + 0.16 * sunBeam) * shad + caust * 0.58;
+
+      vec3 bg = vec3(0.71, 0.67, 0.60);
+      col = mix(col, bg, smoothstep(13.0, 34.0, r));
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(76, 76), floorMat);
+floorMesh.rotation.x = -Math.PI / 2;
+scene.add(floorMesh);
+
+// Sculpted Architectural Brushed Dark-Bronze / Antique-Brass Mast Shader (rich studio reflection contrast!)
+const brassMat = new THREE.ShaderMaterial({
+  vertexShader: `varying vec3 vWorld, vNorm;void main(){vec4 wp=modelMatrix*vec4(position,1.);vWorld=wp.xyz;vNorm=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*wp;}`,
+  fragmentShader: `
+    precision highp float; varying vec3 vWorld, vNorm;
+    void main(){
+      vec3 N = normalize(vNorm);
+      vec3 V = normalize(cameraPosition - vWorld);
+      vec3 L = normalize(vec3(-0.42, 0.84, -0.34));
+      vec3 R = reflect(-V, N);
+      float ndv = clamp(dot(N, V), 0.0, 1.0);
+      float fres = pow(1.0 - ndv, 3.8);
+      float ndl = max(dot(N, L), 0.0);
+      float spec = pow(max(dot(N, normalize(L + V)), 0.0), 72.0);
+      // Architectural studio reflection with dark ceiling panels & bright skylight strip for rich metallic pop!
+      float strip = smoothstep(0.15, 0.55, R.y) * smoothstep(0.85, 0.45, R.y);
+      vec3 env = mix(vec3(0.14, 0.11, 0.09), vec3(0.88, 0.78, 0.62), smoothstep(-0.2, 0.65, R.y)) + vec3(0.45, 0.42, 0.36) * strip;
+      vec3 f0 = vec3(0.76, 0.56, 0.28);
+      vec3 col = vec3(0.10, 0.065, 0.028) * (0.45 + 0.55 * ndl) + env * mix(f0, vec3(0.95), fres) * 0.62 + vec3(1.15, 0.98, 0.72) * spec * 0.75;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+
+const mastGroup = new THREE.Group();
+const baseDisc = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.32, 0.22, 48), brassMat);
+baseDisc.position.y = 0.11;
+const mastRod = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 8.6, 24), brassMat);
+mastRod.position.y = 4.4;
+const mastFinial = new THREE.Mesh(new THREE.SphereGeometry(0.18, 20, 14), brassMat);
+mastFinial.position.y = 8.75;
+mastGroup.add(baseDisc, mastRod, mastFinial);
+scene.add(mastGroup);
+
+// ---------- Chamfered Optical Dispersion-Glass Chime Plate Geometry & Shader ----------
+function buildChamferedBarGeo(w = 1.95, h = 0.20, d = 0.72) {
+  // Smooth extruded rounded-rectangle crystal bar with real 45-deg optical bevels!
+  const sh = new THREE.Shape();
+  const rw = w * 0.5, rd = d * 0.5, r = 0.12;
+  sh.moveTo(-rw + r, -rd);
+  sh.lineTo(rw - r, -rd); sh.quadraticCurveTo(rw, -rd, rw, -rd + r);
+  sh.lineTo(rw, rd - r); sh.quadraticCurveTo(rw, rd, rw - r, rd);
+  sh.lineTo(-rw + r, rd); sh.quadraticCurveTo(-rw, rd, -rw, rd - r);
+  sh.lineTo(-rw, -rd + r); sh.quadraticCurveTo(-rw, -rd, -rw + r, -rd);
+  const g = new THREE.ExtrudeGeometry(sh, { depth: h * 0.55, bevelEnabled: true, bevelThickness: h * 0.24, bevelSize: 0.055, bevelSegments: 3 });
+  g.rotateX(-Math.PI / 2);
+  g.center();
+  return g;
+}
+
+const barMatTemplate = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  uniforms: {
+    uTint: { value: new THREE.Color(0x66ccff) },
+    uRing: { value: 0 },
+    uHitX: { value: 0 },
+    uTime: { value: 0 },
+    uIdx: { value: 0 },
+  },
+  vertexShader: `
+    varying vec3 vWorld, vNorm, vLocal;
+    void main(){
+      vLocal = position;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorld = wp.xyz;
+      vNorm = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform vec3 uTint;
+    uniform float uRing, uHitX, uTime, uIdx;
+    varying vec3 vWorld, vNorm, vLocal;
+
+    vec3 spectrum(float t){
+      return 0.54 + 0.46 * cos(6.28318 * (t + vec3(0.0, 0.33, 0.67)));
+    }
+
+    void main(){
+      vec3 N = normalize(vNorm);
+      if (!gl_FrontFacing) N = -N;
+      vec3 V = normalize(cameraPosition - vWorld);
+      vec3 L = normalize(vec3(-0.42, 0.84, -0.34));
+      float ndv = clamp(dot(N, V), 0.0, 1.0);
+      float fres = pow(1.0 - ndv, 2.35);
+
+      // Sunlit gallery reflection + crisp skylight highlights
+      vec3 R = reflect(-V, N);
+      vec3 env = mix(vec3(0.72, 0.68, 0.64), vec3(1.10, 1.12, 1.18), smoothstep(-0.15, 0.72, R.y));
+      vec3 H = normalize(L + V);
+      float spec = pow(max(dot(N, H), 0.0), 110.0) * 1.45;
+
+      // Optical Chromatic Dispersion + Dark Total-Internal-Reflection (TIR) Chamfer Rim (real museum dichroic crystal!)
+      float bevelMask = 1.0 - smoothstep(0.52, 0.92, abs(N.y));
+      vec3 disp = spectrum(ndv * 1.45 + vLocal.x * 0.32 + uIdx * 0.08 + uTime * 0.04);
+
+      // Acoustic impact shockwave rippling down the crystal bar!
+      float waveR = abs(vLocal.x - uHitX) - (1.0 - uRing) * 2.4;
+      float ringWave = exp(-waveR * waveR * 12.0) * uRing;
+
+      // Rich saturated Beer-Lambert glass tint + sculpted dark TIR edge contrast -> ZERO white washout!
+      vec3 jewelCore = mix(uTint * 0.34, uTint * 0.72, 0.25 + 0.55 * uRing);
+      vec3 tirDark = uTint * 0.14;
+      vec3 body = mix(jewelCore, tirDark, bevelMask * 0.55 * (1.0 - uRing * 0.5));
+      vec3 prismRim = mix(disp, uTint * 1.12, 0.52) * (0.38 + 0.62 * uRing);
+      vec3 col = body * (0.78 + 0.32 * ndv)
+               + prismRim * (fres * 0.68 + bevelMask * 0.44)
+               + mix(uTint, vec3(1.0, 0.97, 0.90), 0.32) * (ringWave * 0.68 + uRing * 0.22)
+               + vec3(1.12, 1.10, 1.06) * min(spec, 1.15);
+
+      // Keep glass richly colored & crisp against light travertine!
+      float alpha = clamp(0.42 + fres * 0.48 + bevelMask * 0.42 + uRing * 0.22 + min(spec, 0.35), 0.38, 0.96);
+      gl_FragColor = vec4(col, alpha);
+    }
+  `
+});
+
+// ---------- 3 Musical Scales & WebAudio Modal Glass Bell Synthesizer ----------
+const SCALES = [
+  { name: 'LYDIAN GLASS', freqs: [261.63, 293.66, 329.63, 369.99, 392.00, 440.00, 493.88, 523.25, 587.33, 659.25, 739.99, 783.99] },
+  { name: 'KYOTO PENTATONIC', freqs: [293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.5, 1174.7, 1318.5] },
+  { name: 'COSMIC MINOR', freqs: [220.00, 246.94, 261.63, 293.66, 329.63, 392.00, 440.00, 493.88, 523.25, 587.33, 659.25, 783.99] },
+];
+let scaleIdx = 0;
+
+let audioCtx = null, masterGain = null, reverbNode = null, muted = false, audioStarted = false;
+function initAudio() {
+  if (audioStarted || DEMO) return;
+  audioStarted = true;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = muted ? 0 : 0.38;
+    masterGain.connect(audioCtx.destination);
+    // 2.6s Stereo Gallery Hall Reverb
+    const len = Math.floor(audioCtx.sampleRate * 2.6);
+    const buf = audioCtx.createBuffer(2, len, audioCtx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.8);
+    }
+    reverbNode = audioCtx.createConvolver();
+    reverbNode.buffer = buf;
+    const rg = audioCtx.createGain(); rg.gain.value = 0.45;
+    reverbNode.connect(rg); rg.connect(masterGain);
+  } catch (_) {}
+}
+
+function playCrystalBell(barIndex, worldX = 0, vel = 1.0) {
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  const f0 = SCALES[scaleIdx].freqs[barIndex % BAR_N];
+  const amp = clamp(vel * 0.14, 0.03, 0.18);
+
+  const pan = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : null;
+  if (pan) { pan.pan.value = clamp(worldX * 0.16, -0.85, 0.85); pan.connect(masterGain); if (reverbNode) pan.connect(reverbNode); }
+  const dest = pan || masterGain;
+
+  // Authentic borosilicate glass modal partials: fundamental + 2.756x + 5.404x!
+  [[1.0, 1.0, 1.85], [2.756, 0.24, 0.72], [5.404, 0.09, 0.24]].forEach(([mult, gainScale, decay]) => {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(f0 * mult, now);
+    g.gain.setValueAtTime(0.0008, now);
+    g.gain.linearRampToValueAtTime(amp * gainScale, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + decay);
+    o.connect(g); g.connect(dest);
+    o.start(now); o.stop(now + decay + 0.05);
+  });
+}
+
+// ---------- 3 Sculptural Glass Loom Architectures ----------
+const LOOMS = ['HELICAL HARP', 'PENDULUM ARCH', 'CATHEDRAL RING'];
+let loomIdx = 0;
+
+const barsGroup = new THREE.Group();
+scene.add(barsGroup);
+const bars = [];
+const pinGeo = new THREE.CylinderGeometry(0.024, 0.024, 1.0, 10);
+pinGeo.rotateZ(Math.PI / 2);
+
+function buildLoom(idx) {
+  loomIdx = idx;
+  while (barsGroup.children.length) {
+    const ch = barsGroup.children.pop();
+    if (ch.geometry && ch.userData.disposeGeo) ch.geometry.dispose();
+    if (ch.material && ch.userData.disposeMat) ch.material.dispose();
+  }
+  bars.length = 0;
+  mastGroup.visible = idx !== 1; // Central brass mast for Helical Harp & Cathedral Ring
+
+  for (let i = 0; i < BAR_N; i++) {
+    const f = i / (BAR_N - 1); // 0 = top high note, 1 = bottom low bass bar
+    // Musical pitch order: top bars shorter (higher pitch), lower bars longer (deeper resonant pitch!)
+    const barW = lerp(1.35, 2.35, f);
+    const barD = 0.72;
+    const barH = 0.19;
+    const geo = buildChamferedBarGeo(barW, barH, barD);
+    const hue = (0.56 - f * 0.62 + 1.0) % 1.0; // sapphire -> cyan -> emerald -> gold -> rose-coral
+    const tint = new THREE.Color().setHSL(hue, 0.84, 0.56);
+    const mat = barMatTemplate.clone();
+    mat.uniforms.uTint.value.copy(tint);
+    mat.uniforms.uIdx.value = i;
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData = { barIdx: i, disposeGeo: true, disposeMat: true };
+
+    const pos = new V3();
+    let yaw = 0, pitchTilt = 0.16;
+    if (idx === 0) {
+      // HELICAL HARP: sweeping golden spiral staircase descending smoothly from y=7.6 -> y=1.3!
+      const ang = f * Math.PI * 2.15 - 0.85;
+      const rad = lerp(2.05, 3.15, f);
+      pos.set(Math.cos(ang) * rad, lerp(7.45, 1.35, f), Math.sin(ang) * rad);
+      yaw = -ang; // radial cantilever outward from brass mast!
+      pitchTilt = 0.22; // gentle forward tilt along the descending spiral tangent!
+    } else if (idx === 1) {
+      // PENDULUM ARCH: twin opposing floating dispersion-glass wings!
+      const side = i % 2 === 0 ? -1 : 1;
+      const row = Math.floor(i / 2) / 5; // 0..1
+      pos.set(side * lerp(2.95, 1.55, Math.sin(row * Math.PI * 0.85)), lerp(7.25, 1.45, f), lerp(-2.6, 2.6, row) * 0.65);
+      yaw = side * -0.18;
+      pitchTilt = 0.24 * side; // tilted inward to bounce marbles cleanly left <-> right!
+    } else {
+      // CATHEDRAL RING: grand descending circular prism amphitheater!
+      const ang = (i / BAR_N) * Math.PI * 2;
+      const rad = 3.25 - f * 0.65;
+      pos.set(Math.cos(ang) * rad, lerp(6.8, 1.55, f), Math.sin(ang) * rad);
+      yaw = -ang;
+      pitchTilt = 0.24;
+    }
+
+    const pivot = new THREE.Group();
+    pivot.position.copy(pos);
+    pivot.rotation.y = yaw;
+    if (idx === 1) pivot.rotation.z = -pitchTilt;
+    else pivot.rotation.x = pitchTilt;
+    pivot.add(mesh);
+    barsGroup.add(pivot);
+
+    // Sleek brushed-brass support pin connecting glass bar back to central acoustic mast (or floor pedestal in Arch!)
+    if (idx !== 1) {
+      const len = Math.hypot(pos.x, pos.z) - barW * 0.44;
+      if (len > 0.1) {
+        const pin = new THREE.Mesh(pinGeo, brassMat);
+        pin.scale.set(len, 1, 1);
+        const dir = new V3(pos.x, 0, pos.z).normalize();
+        pin.position.set(dir.x * len * 0.5, pos.y, dir.z * len * 0.5);
+        pin.rotation.y = -Math.atan2(dir.z, dir.x);
+        barsGroup.add(pin);
+      }
+    } else {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.032, pos.y, 10), brassMat);
+      post.position.set(pos.x, pos.y * 0.5, pos.z);
+      barsGroup.add(post);
+    }
+
+    // Compute exact world surface normal for crisp bounce physics
+    pivot.updateMatrixWorld(true);
+    const worldNorm = new V3(0, 1, 0).applyQuaternion(pivot.quaternion).normalize();
+
+    bars.push({
+      idx: i, pivot, mesh, mat, basePos: pos.clone(), tint,
+      w: barW, d: barD, h: barH, worldNorm,
+      ring: 0, springY: 0, springV: 0, hitX: 0,
+      noteIdx: BAR_N - 1 - i // top bars = sparkling high chimes, bottom = rich warm low chimes!
+    });
+    barCausticPos[i].set(pos.x, pos.y, pos.z, 0);
+    barCausticCol[i].set(tint.r, tint.g, tint.b);
+  }
+}
+
+function strikeBar(bar, hitLocalX = 0, vel = 1.0) {
+  bar.ring = 1.0;
+  bar.hitX = clamp(hitLocalX, -bar.w * 0.45, bar.w * 0.45);
+  bar.springV = -clamp(vel * 0.95, 0.45, 1.45);
+  playCrystalBell(bar.noteIdx, bar.basePos.x, vel);
+  spawnSparks(bar.pivot.position, bar.tint);
+}
+
+// ---------- Luminous Refractive Crystal Marbles + Silky Motion Trails + Impact Sparks ----------
+const MAX_MARBLES = 32;
+const TRAIL_LEN = 16;
+const marbleGeo = new THREE.SphereGeometry(0.19, 20, 16);
+const marbleMatTemplate = new THREE.ShaderMaterial({
+  uniforms: { uTint: { value: new THREE.Color(0x66e0ff) } },
+  vertexShader: `varying vec3 vWorld, vNorm;void main(){vec4 wp=modelMatrix*vec4(position,1.);vWorld=wp.xyz;vNorm=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*wp;}`,
+  fragmentShader: `
+    precision highp float; uniform vec3 uTint; varying vec3 vWorld, vNorm;
+    void main(){
+      vec3 N = normalize(vNorm), V = normalize(cameraPosition - vWorld), L = normalize(vec3(-0.42, 0.84, -0.34));
+      float ndv = clamp(dot(N, V), 0.0, 1.0);
+      float fres = pow(1.0 - ndv, 2.2);
+      float spec = pow(max(dot(N, normalize(L + V)), 0.0), 80.0);
+      vec3 col = mix(uTint * 0.65, vec3(1.0, 0.98, 0.94), fres * 0.55) + uTint * fres * 0.65 + vec3(1.35) * spec;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+
+const marbles = [];
+for (let i = 0; i < MAX_MARBLES; i++) {
+  const mat = marbleMatTemplate.clone();
+  const mesh = new THREE.Mesh(marbleGeo, mat);
+  mesh.visible = false;
+  scene.add(mesh);
+
+  const tPos = new Float32Array(TRAIL_LEN * 3);
+  const tGeo = new THREE.BufferGeometry();
+  tGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
+  const tMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.42 });
+  const trail = new THREE.Line(tGeo, tMat);
+  trail.visible = false; trail.frustumCulled = false;
+  scene.add(trail);
+
+  marbles.push({ mesh, mat, trail, tPos, active: false, pos: new V3(), vel: new V3(), age: 0, lastBar: -1, cooldown: 0 });
+}
+
+// Crisp Circular Bokeh Crystal Impact Sparks (replaces square PointsMaterial pixels!)
+const SPARK_N = 96;
+const sparkPos = new Float32Array(SPARK_N * 3), sparkCol = new Float32Array(SPARK_N * 3), sparkVel = [], sparkLife = new Float32Array(SPARK_N);
+for (let i = 0; i < SPARK_N; i++) sparkVel.push(new V3());
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCol, 3));
+const sparkMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { uPr: { value: PR } },
+  vertexShader: `attribute vec3 color; uniform float uPr; varying vec3 vCol; void main(){vCol=color;vec4 mv=modelViewMatrix*vec4(position,1.);gl_PointSize=clamp(88.0*uPr/max(-mv.z,1.0),3.0,14.0);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `varying vec3 vCol; void main(){float r=length(gl_PointCoord-0.5)*2.0;if(r>1.0)discard;float g=exp(-r*r*4.8);gl_FragColor=vec4(mix(vCol,vec3(1.0),g*0.45),g*0.92);}`
+});
+const sparkPts = new THREE.Points(sparkGeo, sparkMat);
+sparkPts.frustumCulled = false;
+scene.add(sparkPts);
+let sparkCursor = 0;
+
+function spawnSparks(pos, color) {
+  for (let i = 0; i < 8; i++) {
+    const k = sparkCursor % SPARK_N; sparkCursor++;
+    sparkPos[k * 3] = pos.x; sparkPos[k * 3 + 1] = pos.y + 0.15; sparkPos[k * 3 + 2] = pos.z;
+    sparkCol[k * 3] = color.r; sparkCol[k * 3 + 1] = color.g; sparkCol[k * 3 + 2] = color.b;
+    const a = Math.random() * 6.283, spd = 1.2 + Math.random() * 2.2;
+    sparkVel[k].set(Math.cos(a) * spd, 1.5 + Math.random() * 2.4, Math.sin(a) * spd);
+    sparkLife[k] = 0.55 + Math.random() * 0.35;
+  }
+}
+
+function dropMarbleOnBar(startIdx = 0, jitter = 0.16) {
+  const m = marbles.find(x => !x.active) || marbles[0];
+  const b = bars[startIdx % BAR_N];
+  m.active = true; m.age = 0; m.lastBar = -1; m.cooldown = 0;
+  m.pos.set(b.basePos.x + (Math.random() - 0.5) * jitter, b.basePos.y + 2.25, b.basePos.z + (Math.random() - 0.5) * jitter);
+  m.vel.set(0, -1.2, 0);
+  m.mat.uniforms.uTint.value.copy(b.tint);
+  m.trail.material.color.copy(b.tint);
+  for (let i = 0; i < TRAIL_LEN; i++) {
+    m.tPos[i * 3] = m.pos.x; m.tPos[i * 3 + 1] = m.pos.y; m.tPos[i * 3 + 2] = m.pos.z;
+  }
+  m.trail.geometry.attributes.position.needsUpdate = true;
+  m.mesh.position.copy(m.pos);
+  m.mesh.visible = true; m.trail.visible = true;
+}
+
+function dropChordBurst() {
+  [0, 2, 4, 6].forEach((idx, n) => setTimeout(() => { if (bars.length) dropMarbleOnBar(idx, 0.22); }, n * 110));
+}
+
+// ---------- Crisp Post-Bloom CanvasTexture HUD (Dark Architectural Ink Typography on Sunlit Travertine!) ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(hudCanvas), transparent: true, depthTest: false, depthWrite: false })
+);
+hudScene.add(hudMesh);
+let hudW = 1, hudH = 1, hudButtons = [], hintTimer = 0;
+let autoLoom = true, paused = false;
+
+function resizeHud() {
+  hudW = Math.max(1, Math.floor(innerWidth * PR));
+  hudH = Math.max(1, Math.floor(innerHeight * PR));
+  hudCanvas.width = hudW; hudCanvas.height = hudH;
+  hudMesh.material.map.dispose();
+  hudMesh.material.map = new THREE.CanvasTexture(hudCanvas);
+  hudMesh.material.map.colorSpace = THREE.SRGBColorSpace;
+  hudMesh.material.map.minFilter = THREE.LinearFilter;
+  hudMesh.material.needsUpdate = true;
+}
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+function drawHud(elapsed) {
+  const ctx = hudCtx;
+  const W = hudW, H = hudH, s = PR;
+  const compact = innerWidth < 680;
+  ctx.clearRect(0, 0, W, H);
+  hudButtons = [];
+  const alpha = clamp((elapsed - 0.1) / 0.7, 0, 1);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const padX = (compact ? 16 : 26) * s;
+  const padY = (compact ? 18 : 24) * s;
+
+  // High-contrast warm espresso ink typography over bright gallery travertine!
+  ctx.font = `600 ${(compact ? 15.5 : 21) * s}px "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = 'rgba(28, 25, 22, 0.92)';
+  ctx.fillText('C H R O M A T I C   G L A S S   L O O M', padX, padY + 14 * s);
+
+  ctx.font = `600 ${(compact ? 9.8 : 11.2) * s}px ui-monospace, Consolas, monospace`;
+  ctx.fillStyle = 'rgba(72, 62, 54, 0.84)';
+  ctx.fillText(`${LOOMS[loomIdx]}  ·  ${SCALES[scaleIdx].name}  ·  12 CRYSTAL BARS`, padX, padY + (compact ? 30 : 34) * s);
+
+  const hintFade = DEMO ? clamp(1 - (elapsed - 8.5) / 2.5, 0.35, 0.80) : clamp(1 - (hintTimer - 8.5) / 2.5, 0, 0.82);
+  if (hintFade > 0.02) {
+    ctx.globalAlpha = alpha * hintFade;
+    ctx.font = `400 ${(compact ? 9.8 : 11.2) * s}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(54, 48, 42, 0.76)';
+    const hint = compact
+      ? 'Tap glass bars or sky to drop marbles · Drag orbit'
+      : 'Click any glass bar to chime · Click sky to drop marble · Space chord burst · 1–3 looms · S scale · Drag orbit · M mute';
+    ctx.fillText(hint, padX, padY + (compact ? 46 : 52) * s);
+  }
+  ctx.restore();
+
+  // Top-Right Loom Chips (Desktop)
+  if (!compact) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `600 ${10.4 * s}px ui-monospace, Consolas, monospace`;
+    const chipH = 26 * s, gap = 7 * s;
+    const widths = LOOMS.map(l => ctx.measureText(l).width + 22 * s);
+    let rx = W - 26 * s - widths.reduce((a, b) => a + b, 0) - gap * (LOOMS.length - 1);
+    const ry = 24 * s;
+    LOOMS.forEach((l, i) => {
+      const cw = widths[i], act = i === loomIdx;
+      roundRect(ctx, rx, ry, cw, chipH, 13 * s);
+      ctx.fillStyle = act ? 'rgba(34, 30, 26, 0.88)' : 'rgba(255, 252, 246, 0.68)';
+      ctx.fill();
+      ctx.lineWidth = 1.0 * s;
+      ctx.strokeStyle = act ? 'rgba(34, 30, 26, 0.95)' : 'rgba(85, 74, 62, 0.34)';
+      ctx.stroke();
+      ctx.fillStyle = act ? '#faf6ef' : 'rgba(42, 36, 30, 0.88)';
+      ctx.textAlign = 'center';
+      ctx.fillText(l, rx + cw * 0.5, ry + chipH * 0.65);
+      hudButtons.push({ id: 'loom' + i, x: rx / s, y: ry / s, w: cw / s, h: chipH / s });
+      rx += cw + gap;
+    });
+    ctx.restore();
+  }
+
+  // Bottom Interactive Chips
+  const chips = compact
+    ? [
+        { id: 'chord', label: 'CHORD' },
+        { id: 'loomNext', label: LOOMS[loomIdx].split(' ')[0] },
+        { id: 'scale', label: SCALES[scaleIdx].name.split(' ')[0] },
+        { id: 'auto', label: autoLoom ? 'LOOM ON' : 'LOOM', active: autoLoom },
+      ]
+    : [
+        { id: 'chord', label: 'CHORD BURST' },
+        { id: 'auto', label: autoLoom ? 'AUTO LOOM · ON' : 'AUTO LOOM', active: autoLoom },
+        { id: 'scale', label: `SCALE · ${SCALES[scaleIdx].name.split(' ')[0]}` },
+        { id: 'pause', label: paused ? 'RESUME' : 'PAUSE', active: paused },
+        { id: 'mute', label: muted ? 'MUTED' : 'AUDIO', active: !muted && audioStarted },
+        { id: 'reset', label: 'RESET' },
+      ];
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `600 ${(compact ? 10 : 10.6) * s}px ui-monospace, Consolas, monospace`;
+  const gap = (compact ? 6 : 8) * s;
+  const chipH = 28 * s, pad = (compact ? 10 : 13) * s;
+  const widths = chips.map(ch => ctx.measureText(ch.label).width + pad * 2);
+  const totalW = widths.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
+  let cx = compact ? (W - totalW) * 0.5 : 26 * s;
+  const cy = H - chipH - (compact ? 18 : 22) * s;
+
+  chips.forEach((ch, idx) => {
+    const cw = widths[idx];
+    roundRect(ctx, cx, cy, cw, chipH, 14 * s);
+    ctx.fillStyle = ch.active ? 'rgba(34, 30, 26, 0.88)' : 'rgba(255, 252, 246, 0.72)';
+    ctx.fill();
+    ctx.lineWidth = 1.0 * s;
+    ctx.strokeStyle = ch.active ? 'rgba(34, 30, 26, 0.95)' : 'rgba(85, 74, 62, 0.36)';
+    ctx.stroke();
+    ctx.fillStyle = ch.active ? '#faf6ef' : 'rgba(36, 32, 28, 0.90)';
+    ctx.textAlign = 'center';
+    ctx.fillText(ch.label, cx + cw * 0.5, cy + chipH * 0.64);
+    hudButtons.push({ id: ch.id, x: cx / s, y: cy / s, w: cw / s, h: chipH / s });
+    cx += cw + gap;
+  });
+  ctx.restore();
+  hudMesh.material.map.needsUpdate = true;
+}
+
+// ---------- Camera & Controls ----------
+let camAz = 0.58, camEl = 0.42, camDist = 16.4;
+let targetAz = camAz, targetEl = camEl, targetDist = camDist;
+const camTarget = new V3(0, 4.1, 0);
+
+function handleAction(id) {
+  autoDemo = false; initAudio();
+  if (id.startsWith('loom') && id !== 'loomNext') {
+    buildLoom(parseInt(id.slice(4), 10));
+    dropChordBurst();
+  } else if (id === 'loomNext') {
+    buildLoom((loomIdx + 1) % LOOMS.length);
+    dropChordBurst();
+  } else if (id === 'chord') {
+    dropChordBurst();
+  } else if (id === 'auto') {
+    autoLoom = !autoLoom;
+  } else if (id === 'scale') {
+    scaleIdx = (scaleIdx + 1) % SCALES.length;
+    dropMarbleOnBar(0, 0.1);
+  } else if (id === 'pause') {
+    paused = !paused;
+  } else if (id === 'mute') {
+    muted = !muted;
+    if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.38, audioCtx.currentTime, 0.06);
+  } else if (id === 'reset') {
+    for (const m of marbles) { m.active = false; m.mesh.visible = false; m.trail.visible = false; }
+    buildLoom(0); autoLoom = true; scaleIdx = 0; paused = false;
+    targetAz = 0.58; targetEl = 0.44; targetDist = 14.8;
+    dropMarbleOnBar(0, 0.1);
+  }
+}
+
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const pointers = new Map();
+let dragging = false, moved = 0, pinchDist = 0;
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  for (const b of hudButtons) {
+    if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) { handleAction(b.id); return; }
+  }
+  autoDemo = false;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  renderer.domElement.setPointerCapture(e.pointerId);
+  if (pointers.size === 1) { dragging = true; moved = 0; }
+  else if (pointers.size === 2) {
+    const pts = [...pointers.values()];
+    pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId);
+  const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  moved += Math.hypot(dx, dy);
+  if (pointers.size === 2) {
+    const pts = [...pointers.values()];
+    const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    if (pinchDist > 0) targetDist = clamp(targetDist * (pinchDist / Math.max(d, 1)), 8.5, 24);
+    pinchDist = d; return;
+  }
+  if (dragging && moved > 6) {
+    targetAz -= dx * 0.0058;
+    targetEl = clamp(targetEl + dy * 0.0046, 0.14, 1.18);
+  }
+});
+
+const endPtr = e => {
+  const wasClick = dragging && moved < 9 && pointers.size === 1;
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) dragging = false;
+  if (wasClick) {
+    ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const barMeshes = bars.map(b => b.mesh);
+    const hits = raycaster.intersectObjects(barMeshes, false);
+    if (hits.length) {
+      const b = bars[hits[0].object.userData.barIdx];
+      strikeBar(b, 0, 1.15);
+      dropMarbleOnBar(b.idx, 0.12);
+    } else {
+      // Drop marble onto the top chime closest to screen X!
+      const idx = Math.floor(clamp((e.clientX / innerWidth) * 5, 0, 4));
+      dropMarbleOnBar(idx, 0.16);
+    }
+  }
+};
+renderer.domElement.addEventListener('pointerup', endPtr);
+renderer.domElement.addEventListener('pointercancel', endPtr);
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault(); autoDemo = false;
+  targetDist = clamp(targetDist * (1 + e.deltaY * 0.001), 8.5, 24);
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === '1') handleAction('loom0');
+  else if (k === '2') handleAction('loom1');
+  else if (k === '3') handleAction('loom2');
+  else if (k === ' ') { e.preventDefault(); handleAction('chord'); }
+  else if (k === 'a') handleAction('auto');
+  else if (k === 's') handleAction('scale');
+  else if (k === 'p') handleAction('pause');
+  else if (k === 'm') handleAction('mute');
+  else if (k === 'r') handleAction('reset');
+});
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h; camera.fov = w < h ? 54 : 40;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(PR); renderer.setSize(w, h);
+  composer.setPixelRatio(PR); composer.setSize(w, h);
+  bloomPass.resolution.set(w, h);
+  sparkMat.uniforms.uPr.value = PR;
+  resizeHud();
+}
+addEventListener('resize', onResize);
+
+buildLoom(0);
+onResize();
+dropMarbleOnBar(0, 0.08);
+setTimeout(() => dropMarbleOnBar(1, 0.1), 420);
+
+// ---------- Demo Choreography ----------
+let demoStage = 0;
+function updateDemo(t) {
+  if (!autoDemo) return;
+  targetAz = 0.52 + t * 0.28;
+  targetEl = 0.40 + Math.sin(t * 0.48) * 0.10;
+  targetDist = lerp(16.6, 15.2, 0.5 + 0.5 * Math.sin(t * 0.42));
+
+  if (t > 4.6 && demoStage < 1) {
+    demoStage = 1;
+    buildLoom(1);
+    dropChordBurst();
+  }
+  if (t > 8.6 && demoStage < 2) {
+    demoStage = 2;
+    buildLoom(2);
+    dropChordBurst();
+  }
+}
+
+// ---------- Physics Step & Render Loop ----------
+let lastT = performance.now(), startT = lastT;
+let fpsFrames = 0, fpsAccum = 0, readySet = false, emitTimer = 0;
+const _loc = new V3(), _invQ = new THREE.Quaternion(), _nextDir = new V3();
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastT) / 1000, 0.001, 0.04);
+  lastT = now;
+  const elapsed = (now - startT) / 1000;
+  hintTimer += dt;
+
+  fpsFrames++; fpsAccum += dt;
+  if (fpsAccum >= 0.9) {
+    const fps = fpsFrames / fpsAccum;
+    if (elapsed > 3.2) {
+      if (fps < 46 && PR > 0.75) { PR = Math.max(0.75, +(PR * 0.82).toFixed(2)); onResize(); }
+      else if (fps > 57 && PR < PRMAX && ups < 2) { PR = Math.min(PRMAX, +(PR * 1.15).toFixed(2)); ups++; onResize(); }
+    }
+    fpsFrames = 0; fpsAccum = 0;
+  }
+
+  updateDemo(elapsed);
+
+  if (!paused) {
+    // Auto polyrhythmic glass-loom emitter!
+    if (autoLoom) {
+      emitTimer += dt;
+      if (emitTimer >= 0.68) {
+        emitTimer = 0;
+        dropMarbleOnBar(loomIdx === 1 ? (Math.random() < 0.5 ? 0 : 1) : 0, 0.14);
+      }
+    }
+
+    // Update glass bar spring dampers & optical shaders
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      b.springV += (-b.springY * 140.0 - b.springV * 11.5) * dt;
+      b.springY = clamp(b.springY + b.springV * dt, -0.26, 0.22);
+      b.pivot.position.y = b.basePos.y + b.springY;
+      b.ring = Math.max(0, b.ring - dt * 0.85);
+      b.mat.uniforms.uRing.value = b.ring;
+      b.mat.uniforms.uHitX.value = b.hitX;
+      b.mat.uniforms.uTime.value = elapsed;
+      barCausticPos[i].set(b.basePos.x, b.pivot.position.y, b.basePos.z, b.ring);
+    }
+
+    // Update luminous crystal marbles + accurate OBB bounces guided gracefully along the harmonic loom!
+    const GRAV = -12.6;
+    for (const m of marbles) {
+      if (!m.active) continue;
+      m.age += dt;
+      if (m.cooldown > 0) m.cooldown -= dt;
+      m.vel.y += GRAV * dt;
+      m.pos.addScaledVector(m.vel, dt);
+
+      // Floor bounce
+      if (m.pos.y < 0.19) {
+        m.pos.y = 0.19;
+        m.vel.y = Math.abs(m.vel.y) * 0.58;
+        m.vel.x *= 0.88; m.vel.z *= 0.88;
+      }
+
+      // Check collision against each floating beveled dispersion-glass bar!
+      if (m.cooldown <= 0) {
+        for (let bi = 0; bi < bars.length; bi++) {
+          const b = bars[bi];
+          if (bi === m.lastBar) continue;
+          _invQ.copy(b.pivot.quaternion).invert();
+          _loc.copy(m.pos).sub(b.pivot.position).applyQuaternion(_invQ);
+          if (Math.abs(_loc.x) < b.w * 0.56 && Math.abs(_loc.z) < b.d * 0.62 && _loc.y > -0.24 && _loc.y < 0.34 && m.vel.y < 0.8) {
+            // Physical impact!
+            m.lastBar = bi;
+            m.cooldown = 0.11;
+            const spd = m.vel.length();
+            strikeBar(b, _loc.x, clamp(spd / 8.5, 0.4, 1.4));
+            m.mat.uniforms.uTint.value.copy(b.tint);
+            m.trail.material.color.copy(b.tint);
+
+            // Compute exact parabolic ballistic arc to the NEXT bar in the sculptural loom!
+            const nextB = bars[bi + 1];
+            if (nextB) {
+              const flightT = loomIdx === 1 ? 0.56 : 0.44;
+              const dx = nextB.basePos.x - m.pos.x;
+              const dy = (nextB.basePos.y + 0.20) - m.pos.y;
+              const dz = nextB.basePos.z - m.pos.z;
+              // Exact ballistic solution: x(T) = x0 + vx*T, y(T) = y0 + vy*T + 0.5*g*T^2
+              m.vel.set(dx / flightT, (dy - 0.5 * GRAV * flightT * flightT) / flightT, dz / flightT);
+              m.pos.y = b.pivot.position.y + 0.24;
+            } else {
+              // Final bass chime leap outward onto the sunlit travertine floor!
+              m.vel.reflect(b.worldNorm).multiplyScalar(0.72);
+              m.vel.y = Math.max(m.vel.y, 3.2);
+            }
+            break;
+          }
+        }
+      }
+
+      // Shift marble silky ribbon trail
+      for (let t = TRAIL_LEN - 1; t > 0; t--) {
+        m.tPos[t * 3] = m.tPos[(t - 1) * 3];
+        m.tPos[t * 3 + 1] = m.tPos[(t - 1) * 3 + 1];
+        m.tPos[t * 3 + 2] = m.tPos[(t - 1) * 3 + 2];
+      }
+      m.tPos[0] = m.pos.x; m.tPos[1] = m.pos.y; m.tPos[2] = m.pos.z;
+      m.trail.geometry.attributes.position.needsUpdate = true;
+      m.mesh.position.copy(m.pos);
+
+      if (m.age > 9.5 || m.pos.length() > 16) {
+        m.active = false; m.mesh.visible = false; m.trail.visible = false;
+      }
+    }
+
+    // Update impact sparks
+    for (let i = 0; i < SPARK_N; i++) {
+      if (sparkLife[i] > 0) {
+        sparkLife[i] -= dt;
+        sparkVel[i].y -= 6.5 * dt;
+        sparkPos[i * 3] += sparkVel[i].x * dt;
+        sparkPos[i * 3 + 1] += sparkVel[i].y * dt;
+        sparkPos[i * 3 + 2] += sparkVel[i].z * dt;
+        if (sparkLife[i] <= 0) sparkPos[i * 3 + 1] = -99;
+      }
+    }
+    sparkGeo.attributes.position.needsUpdate = true;
+    sparkGeo.attributes.color.needsUpdate = true;
+  }
+
+  floorMat.uniforms.uTime.value = elapsed;
+  gradePass.uniforms.uTime.value = elapsed;
+  gradePass.uniforms.uFade.value = clamp(elapsed / (DEMO ? 0.40 : 0.9), 0, 1);
+
+  camAz = lerp(camAz, targetAz, clamp(dt * 4.8, 0, 1));
+  camEl = lerp(camEl, targetEl, clamp(dt * 4.8, 0, 1));
+  camDist = lerp(camDist, targetDist, clamp(dt * 4.8, 0, 1));
+  const aspectZoom = camera.aspect < 1 ? 1.38 : 1.0;
+  const d = camDist * aspectZoom;
+  camera.position.set(
+    camTarget.x + Math.cos(camEl) * Math.sin(camAz) * d,
+    camTarget.y + Math.sin(camEl) * d,
+    camTarget.z + Math.cos(camEl) * Math.cos(camAz) * d
+  );
+  camera.lookAt(camTarget);
+
+  renderer.clear();
+  composer.render();
+  drawHud(elapsed);
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (!readySet) { readySet = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

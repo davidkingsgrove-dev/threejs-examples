@@ -1,0 +1,1888 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Self-Healing Coral — 3D Lenia NCA</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#020914;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let autoDemo = DEMO;
+const PI = Math.PI, TAU = PI * 2;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 409;
+let rngS = (seedVal | 0) || 1;
+const rand = () => {
+  rngS = (rngS + 0x6D2B79F5) | 0;
+  let t = Math.imul(rngS ^ (rngS >>> 15), 1 | rngS);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+// ---------- Renderer, Shadow Config & WebGL2 FBO Precision Probe ----------
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+const PRMAX = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+let PR = PRMAX, ups = 0;
+
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.96;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+function probeSimConfig() {
+  const gl = renderer.getContext();
+  const isW2 = renderer.capabilities.isWebGL2;
+  const extHF = gl.getExtension('EXT_color_buffer_half_float');
+  const extF = gl.getExtension('EXT_color_buffer_float');
+  const extFLin = gl.getExtension('OES_texture_float_linear');
+  const extHFLin = isW2 ? true : !!gl.getExtension('OES_texture_half_float_linear');
+
+  const cands = [];
+  if (extHF || (isW2 && extF)) cands.push({ type: THREE.HalfFloatType, filter: extHFLin ? THREE.LinearFilter : THREE.NearestFilter, label: 'RGBA16F' });
+  if (extF) cands.push({ type: THREE.FloatType, filter: extFLin ? THREE.LinearFilter : THREE.NearestFilter, label: 'RGBA32F' });
+  cands.push({ type: THREE.UnsignedByteType, filter: THREE.LinearFilter, label: 'RGBA8' });
+
+  for (const c of cands) {
+    const rt = new THREE.WebGLRenderTarget(4, 4, {
+      type: c.type, format: THREE.RGBAFormat,
+      minFilter: c.filter, magFilter: c.filter,
+      depthBuffer: false, stencilBuffer: false
+    });
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(rt);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    renderer.setRenderTarget(prev);
+    rt.dispose();
+    if (ok) return c;
+  }
+  return { type: THREE.UnsignedByteType, filter: THREE.LinearFilter, label: 'RGBA8' };
+}
+const simCfg = probeSimConfig();
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x020a16);
+scene.fog = new THREE.FogExp2(0x031120, 0.022);
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.15, 160);
+
+// Constant scene lights (never mutated dynamically)
+const hemiLight = new THREE.HemisphereLight(0x52c8e8, 0x050e1c, 0.85);
+scene.add(hemiLight);
+const keyLight = new THREE.DirectionalLight(0xc8f4ff, 1.45);
+keyLight.position.set(5.5, 11.5, 4.5);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 2;
+keyLight.shadow.camera.far = 28;
+keyLight.shadow.camera.left = -7;
+keyLight.shadow.camera.right = 7;
+keyLight.shadow.camera.top = 7;
+keyLight.shadow.camera.bottom = -7;
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0x28d6f4, 0.65);
+rimLight.position.set(-7.5, 3.8, -6.5);
+scene.add(rimLight);
+
+// ---------- Post-Processing: Calibrated Bloom + Oceanic Vignette + OutputPass ----------
+const compRT = new THREE.WebGLRenderTarget(
+  Math.max(1, Math.floor(innerWidth * PR)),
+  Math.max(1, Math.floor(innerHeight * PR)),
+  { type: simCfg.type === THREE.UnsignedByteType ? THREE.UnsignedByteType : THREE.HalfFloatType, format: THREE.RGBAFormat }
+);
+const composer = new EffectComposer(renderer, compRT);
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.20, 0.22, 0.98);
+composer.addPass(bloomPass);
+
+const gradePass = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null },
+    uTime: { value: 0 },
+    uPulse: { value: 0 },
+    uFade: { value: 1 },
+  },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime, uPulse, uFade;
+    varying vec2 vUv;
+    float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    void main(){
+      vec2 d = vUv - 0.5;
+      float r = length(d);
+      vec2 dir = r > 1e-4 ? d / r : vec2(0.0);
+      float ca = (0.0006 + uPulse * 0.0022) * r;
+      vec3 col = vec3(
+        texture2D(tDiffuse, vUv + dir * ca).r,
+        texture2D(tDiffuse, vUv).g,
+        texture2D(tDiffuse, vUv - dir * ca).b
+      );
+      float vig = 1.0 - smoothstep(0.28, 0.92, r) * 0.44;
+      col *= vig;
+      col += (hash(gl_FragCoord.xy + fract(uTime) * 97.3) - 0.5) / 255.0;
+      gl_FragColor = vec4(max(col, 0.0) * uFade, 1.0);
+    }
+  `
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- Authentic Bert Chan Orbium (O2u) 20x20 Pattern Texture ----------
+const ORBIUM_20 = [
+  [0,0,0,0,0,0,0.1,0.14,0.1,0,0,0.03,0.03,0,0,0.3,0,0,0,0],
+  [0,0,0,0,0,0.08,0.24,0.3,0.3,0.18,0.14,0.15,0.16,0.15,0.09,0.2,0,0,0,0],
+  [0,0,0,0,0,0.15,0.34,0.44,0.46,0.38,0.18,0.14,0.11,0.13,0.19,0.18,0.45,0,0,0],
+  [0,0,0,0,0.06,0.13,0.39,0.5,0.5,0.37,0.06,0,0,0,0.02,0.16,0.68,0,0,0],
+  [0,0,0,0.11,0.17,0.17,0.33,0.4,0.38,0.28,0.14,0,0,0,0,0,0.18,0.42,0,0],
+  [0,0,0.09,0.18,0.13,0.06,0.08,0.26,0.32,0.32,0.27,0,0,0,0,0,0,0.82,0,0],
+  [0.27,0,0.16,0.12,0,0,0,0.25,0.38,0.44,0.45,0.34,0,0,0,0,0,0.22,0.17,0],
+  [0,0.07,0.2,0.02,0,0,0,0.31,0.48,0.57,0.6,0.57,0,0,0,0,0,0,0.49,0],
+  [0,0.59,0.19,0,0,0,0,0.2,0.57,0.69,0.76,0.76,0.49,0,0,0,0,0,0.36,0],
+  [0,0.58,0.19,0,0,0,0,0,0.67,0.83,0.9,0.92,0.87,0.12,0,0,0,0,0.22,0.07],
+  [0,0,0.46,0,0,0,0,0,0.7,0.93,1,1,1,0.61,0,0,0,0,0.18,0.11],
+  [0,0,0.82,0,0,0,0,0,0.47,1,1,0.98,1,0.96,0.27,0,0,0,0.19,0.1],
+  [0,0,0.46,0,0,0,0,0,0.25,1,1,0.84,0.92,0.97,0.54,0.14,0.04,0.1,0.21,0.05],
+  [0,0,0,0.4,0,0,0,0,0.09,0.8,1,0.82,0.8,0.85,0.63,0.31,0.18,0.19,0.2,0.01],
+  [0,0,0,0.36,0.1,0,0,0,0.05,0.54,0.86,0.79,0.74,0.72,0.6,0.39,0.28,0.24,0.13,0],
+  [0,0,0,0.01,0.3,0.07,0,0,0.08,0.36,0.64,0.7,0.64,0.6,0.51,0.39,0.29,0.19,0.04,0],
+  [0,0,0,0,0.1,0.24,0.14,0.1,0.15,0.29,0.45,0.53,0.52,0.46,0.4,0.31,0.21,0.08,0,0],
+  [0,0,0,0,0,0.08,0.21,0.21,0.22,0.29,0.36,0.39,0.37,0.33,0.26,0.18,0.09,0,0,0],
+  [0,0,0,0,0,0,0.03,0.13,0.19,0.22,0.24,0.24,0.23,0.18,0.13,0.05,0,0,0,0],
+  [0,0,0,0,0,0,0,0,0.02,0.06,0.08,0.09,0.07,0.05,0.01,0,0,0,0,0],
+];
+const orbBuf = new Uint8Array(20 * 20 * 4);
+for (let y = 0; y < 20; y++) {
+  for (let x = 0; x < 20; x++) {
+    const v = Math.round(ORBIUM_20[y][x] * 255);
+    const i = (y * 20 + x) * 4;
+    orbBuf[i] = orbBuf[i + 1] = orbBuf[i + 2] = v; orbBuf[i + 3] = 255;
+  }
+}
+const orbTex = new THREE.DataTexture(orbBuf, 20, 20, THREE.RGBAFormat);
+orbTex.minFilter = THREE.LinearFilter;
+orbTex.magFilter = THREE.LinearFilter;
+orbTex.wrapS = THREE.ClampToEdgeWrapping;
+orbTex.wrapT = THREE.ClampToEdgeWrapping;
+orbTex.needsUpdate = true;
+
+// ---------- 256x256 GPU Ping-Pong Continuous Lenia + Self-Healing Morphogenesis ----------
+// R = Living tissue state / biomass height A [0..1]
+// G = Self-organizing Lenia-Turing ridge morphogen V (or Orbium luminous wake trail) [0..1]
+// B = Active healing-front flux (dState/dt > 0 + stem-cell repair wave -> electric-cyan glow!) [0..1]
+// A = Tissue maturity [0 = freshly carved bare wound, 1 = mature glowing coral]
+const SIM_RES = 256;
+const simOpts = {
+  type: simCfg.type, format: THREE.RGBAFormat,
+  minFilter: simCfg.filter, magFilter: simCfg.filter,
+  wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping,
+  depthBuffer: false, stencilBuffer: false
+};
+let stateA = new THREE.WebGLRenderTarget(SIM_RES, SIM_RES, simOpts);
+let stateB = new THREE.WebGLRenderTarget(SIM_RES, SIM_RES, simOpts);
+
+const simScene = new THREE.Scene();
+const simCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const SPECIES = [
+  { id: 0, key: '1', name: 'BRAIN CORAL', short: 'CORAL', sub: 'Multi-ring Lenia-Turing self-healing labyrinth' },
+  { id: 1, key: '2', name: 'ORBIUM GLIDERS', short: 'ORBIUM', sub: 'Genuine Bert Chan continuous Lenia solitons (R=13)' },
+  { id: 2, key: '3', name: 'ANEMONE MANDALA', short: 'ANEMONE', sub: '8-fold symmetry-guided petal morphogenesis' },
+  { id: 3, key: '4', name: 'MYCELIAL REEF', short: 'MYCELIAL', sub: 'Branching neural-coral hyphae & synaptic repair' },
+];
+let speciesIdx = 0;
+
+// Shared morphological DNA envelope + smooth noise helpers
+const MORPH_GLSL = `
+  const float PI = 3.14159265359;
+  const float TAU = 6.28318530718;
+  float hash21(vec2 p){ p = fract(p * vec2(127.34, 311.73)); p += dot(p, p + 43.21); return fract(p.x * p.y); }
+  float vnoise(vec2 p){
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+      f.y
+    );
+  }
+  float fbm(vec2 p){
+    return vnoise(p) * 0.55 + vnoise(p * 2.07 + 13.4) * 0.30 + vnoise(p * 4.13 - 7.2) * 0.15;
+  }
+
+  // Homeostatic target morphology envelope & gentle morphogenesis guide for structural species
+  void evalMorph(vec2 uv, int sp, float t, float seed, out float env, out float guide) {
+    vec2 p = uv * 2.0 - 1.0;
+    float r = length(p);
+    float a = atan(p.y, p.x);
+
+    if (sp == 0) {
+      // 1) BRAIN CORAL: organic scalloped circular dome + gentle seed labyrinth guide
+      float rim = 0.84 + 0.045 * sin(a * 5.0 + seed) + 0.028 * cos(a * 9.0 - seed * 0.7);
+      env = smoothstep(rim, rim - 0.11, r);
+      vec2 w = p * 4.8 + vec2(seed * 0.31, -seed * 0.27);
+      float wx = fbm(w * 0.85 + vec2(1.7, -2.3)) * 2.2;
+      float wy = fbm(w * 0.85 + vec2(-2.9, 1.4)) * 2.2;
+      float s1 = sin(w.x * 2.4 + wx * 2.6 + cos(w.y * 2.3 + wy * 2.4) * 1.4 + t * 0.08);
+      guide = smoothstep(-0.35, 0.55, s1);
+    } else if (sp == 2) {
+      // 3) ANEMONE MANDALA: crisp 8-fold self-regenerating sea-anemone flower!
+      float petalWave = 0.5 + 0.5 * cos(a * 8.0 + sin(r * 4.0 - t * 0.55) * 0.18);
+      float petalEdge = 0.54 + 0.33 * pow(petalWave, 1.35);
+      float disk = smoothstep(0.30, 0.18, r);
+      env = clamp(max(disk, smoothstep(petalEdge, petalEdge - 0.09, r)), 0.0, 1.0);
+      float rib = pow(petalWave, 1.8) * smoothstep(0.14, 0.42, r) * smoothstep(petalEdge + 0.02, petalEdge - 0.14, r);
+      float frill = 0.52 + 0.48 * sin(r * 26.0 - t * 0.8 + cos(a * 16.0) * 0.7);
+      float crown = exp(-pow((r - 0.20) * 13.0, 2.0)) * (0.65 + 0.35 * cos(a * 16.0));
+      float mouth = exp(-r * r * 36.0) * 0.72;
+      guide = clamp(max(rib * (0.55 + 0.45 * frill), max(crown * 0.95, mouth)), 0.0, 1.0);
+    } else {
+      // 4) MYCELIAL REEF: radial branching neural-coral hyphae hub!
+      float rim = 0.88 + 0.04 * sin(a * 6.0);
+      env = smoothstep(rim, rim - 0.12, r);
+      float aWarp = a + (fbm(p * 3.8 + seed * 0.19) - 0.5) * 0.85;
+      float b1 = pow(0.5 + 0.5 * cos(aWarp * 6.0 + r * 3.2), 4.0);
+      float b2 = pow(0.5 + 0.5 * cos(aWarp * 12.0 - r * 5.6 + 1.1), 5.0) * smoothstep(0.18, 0.48, r);
+      float rings = exp(-pow((r - 0.42 - 0.08 * sin(a * 6.0)) * 11.0, 2.0)) * 0.68;
+      float core = exp(-r * r * 24.0);
+      guide = clamp(max(core, max(b1 * 0.92, max(b2 * 0.82, rings))), 0.0, 1.0);
+    }
+  }
+`;
+
+// Seed shader (initializes structural coral OR stamps 10 genuine rotated Orbium gliders!)
+const seedMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tOrbium: { value: orbTex },
+    uSpecies: { value: 0 },
+    uSeed: { value: seedVal * 0.01 },
+  },
+  depthTest: false, depthWrite: false,
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tOrbium;
+    uniform int uSpecies;
+    uniform float uSeed;
+    varying vec2 vUv;
+    ${MORPH_GLSL}
+
+    float stampOrb(vec2 uv, vec2 ctr, float ang) {
+      float res = 0.0;
+      vec2 d = (uv - ctr) * 256.0;
+      d = mod(d + 128.0, 256.0) - 128.0;
+      float c = cos(ang), s = sin(ang);
+      vec2 loc = vec2(d.x * c + d.y * s, -d.x * s + d.y * c) / 20.0 + 0.5;
+      if (loc.x > 0.0 && loc.x < 1.0 && loc.y > 0.0 && loc.y < 1.0) {
+        res = texture2D(tOrbium, loc).r;
+      }
+      return res;
+    }
+
+    void main(){
+      if (uSpecies == 1) {
+        // 7 well-spaced genuine rotated Bert Chan Orbium solitons in a graceful non-colliding carousel!
+        float a = 0.0;
+        a = max(a, stampOrb(vUv, vec2(0.50, 0.22),  0.05));
+        a = max(a, stampOrb(vUv, vec2(0.75, 0.36),  1.10));
+        a = max(a, stampOrb(vUv, vec2(0.75, 0.65),  2.15));
+        a = max(a, stampOrb(vUv, vec2(0.50, 0.78),  3.10));
+        a = max(a, stampOrb(vUv, vec2(0.25, 0.65), -2.05));
+        a = max(a, stampOrb(vUv, vec2(0.25, 0.36), -1.00));
+        a = max(a, stampOrb(vUv, vec2(0.50, 0.50),  0.58));
+        gl_FragColor = vec4(a, a * 0.40, 0.0, 1.0);
+        return;
+      }
+      float env, guide;
+      evalMorph(vUv, uSpecies, 0.0, uSeed, env, guide);
+      float n = fbm(vUv * 18.0 + uSeed);
+      float v = clamp(mix(guide, n, uSpecies == 0 ? 0.36 : (uSpecies == 3 ? 0.26 : 0.14)), 0.0, 1.0) * env;
+      float life = env * (uSpecies == 3 ? (0.08 + 0.92 * v) : (0.24 + 0.76 * v));
+      gl_FragColor = vec4(life, v, 0.0, env);
+    }
+  `
+});
+
+// Unified GPU Step Shader:
+// - Species 2 (ORBIUM GLIDERS): Exact 6-ring exponential-kernel Bert Chan Lenia (R=13, mu=0.15, sigma=0.017, dt=0.1)
+// - Species 1/3/4: Multi-ring Lenia-Turing morphogenesis + local wound-boundary stem-cell self-healing!
+const stepMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tState: { value: null },
+    tOrbium: { value: orbTex },
+    uTexel: { value: new THREE.Vector2(1 / SIM_RES, 1 / SIM_RES) },
+    uSpecies: { value: 0 },
+    uTime: { value: 0 },
+    uDt: { value: 0.016 },
+    uSeed: { value: seedVal * 0.01 },
+    uBrushA: { value: new THREE.Vector2(-9, -9) },
+    uBrushB: { value: new THREE.Vector2(-9, -9) },
+    uBrushR: { value: 0.08 },
+    uBrushMode: { value: 0 }, // 0=none, 1=SLICE, 2=SEED
+    uOrbSpawn: { value: new THREE.Vector4(-9, -9, 0, 0) }, // xy=uv, z=angle, w=active
+    uPulseWave: { value: -1.0 }, // expanding regenerative nutrient wave radius [-1 = off]
+  },
+  depthTest: false, depthWrite: false,
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tState, tOrbium;
+    uniform vec2 uTexel, uBrushA, uBrushB;
+    uniform vec4 uOrbSpawn;
+    uniform int uSpecies, uBrushMode;
+    uniform float uTime, uDt, uSeed, uBrushR, uPulseWave;
+    varying vec2 vUv;
+    ${MORPH_GLSL}
+
+    float segDist(vec2 p, vec2 a, vec2 b) {
+      vec2 pa = p - a, ba = b - a;
+      float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+      return length(pa - ba * h);
+    }
+
+    // Genuine Bert Chan 6-Ring Exponential Kernel Lenia Convolution (R=13, K(r)=exp(4 - 1/(r*(1-r))))
+    float evalOrbiumKernel(vec2 uv) {
+      const float R = 13.0;
+      float sum = 0.0, wTot = 0.0;
+      // 6 concentric rings matching exact polar area element r * K(r) / N
+      float rs[6]; rs[0]=0.18; rs[1]=0.30; rs[2]=0.42; rs[3]=0.54; rs[4]=0.66; rs[5]=0.78;
+      int cs[6];   cs[0]=8;    cs[1]=14;   cs[2]=18;   cs[3]=22;   cs[4]=26;   cs[5]=28;
+      for (int k = 0; k < 6; k++) {
+        float rk = rs[k];
+        float kern = exp(4.0 - 1.0 / (rk * (1.0 - rk)));
+        float nf = float(cs[k]);
+        float w = rk * kern / nf;
+        float rad = rk * R;
+        float acc = 0.0;
+        for (int i = 0; i < 28; i++) {
+          if (i >= cs[k]) break;
+          float ang = (float(i) / nf) * TAU + rk * 1.9;
+          acc += texture2D(tState, uv + vec2(cos(ang), sin(ang)) * rad * uTexel).r;
+        }
+        sum += acc * w;
+        wTot += nf * w;
+      }
+      return sum / max(wTot, 1e-5);
+    }
+
+    void main(){
+      vec4 cur = texture2D(tState, vUv);
+
+      // ========== SPECIES 2: AUTHENTIC BERT CHAN ORBIUM LENIA SOLITONS ==========
+      if (uSpecies == 1) {
+        float oldA = cur.r;
+        float wake = cur.g;
+        float heal = cur.b;
+        float u = evalOrbiumKernel(vUv);
+        // Classic Gaussian growth mapping G(u; mu=0.15, sigma=0.0154 — stable gliding solitons without runaway bloom!)
+        float mu = 0.15, sig = 0.0154;
+        float g = 2.0 * exp(-pow((u - mu) / sig, 2.0) * 0.5) - 1.0;
+        float newA = clamp(oldA + 0.10 * g, 0.0, 1.0);
+
+        // Regenerative nutrient pulse wave gently revitalizes glider rims
+        float rCtr = length(vUv * 2.0 - 1.0);
+        if (uPulseWave > 0.0) {
+          float pRing = exp(-pow((rCtr - uPulseWave) * 14.0, 2.0));
+          heal = max(heal, pRing * (0.28 + 0.72 * newA));
+        }
+
+        // Track genuine positive growth front dA/dt > 0 -> crisp electric-cyan leading crescent!
+        float dPos = max(newA - oldA, 0.0);
+        heal = clamp(heal * 0.80 + dPos * 4.8, 0.0, 0.88);
+        wake = clamp(max(wake * 0.962, newA * 0.70), 0.0, 1.0);
+
+        // Interactive SLICE scalpel cuts right through gliders!
+        if (uBrushMode == 1 && uBrushA.x > -2.0) {
+          float d = segDist(vUv, uBrushA, uBrushB);
+          float cut = smoothstep(uBrushR * 0.85, uBrushR * 0.25, d);
+          float rim = smoothstep(uBrushR * 1.45, uBrushR * 0.82, d) * smoothstep(uBrushR * 0.35, uBrushR * 0.80, d);
+          newA *= (1.0 - cut);
+          wake *= (1.0 - cut * 0.75);
+          heal = clamp(heal + rim * 0.95 * smoothstep(0.03, 0.22, newA), 0.0, 1.0);
+        }
+
+        // Interactive SEED spawns a genuine rotated Orbium glider heading along drag vector!
+        if (uOrbSpawn.w > 0.5) {
+          vec2 d = (vUv - uOrbSpawn.xy) * 256.0;
+          d = mod(d + 128.0, 256.0) - 128.0;
+          float c = cos(uOrbSpawn.z), s = sin(uOrbSpawn.z);
+          vec2 loc = vec2(d.x * c + d.y * s, -d.x * s + d.y * c) / 20.0 + 0.5;
+          if (loc.x > 0.0 && loc.x < 1.0 && loc.y > 0.0 && loc.y < 1.0) {
+            float ov = texture2D(tOrbium, loc).r;
+            if (ov > 0.02) {
+              newA = max(newA, ov);
+              heal = max(heal, ov * 0.95);
+            }
+          }
+        }
+
+        float mat = clamp(cur.a * 0.98 + 0.02 * smoothstep(0.2, 0.8, newA), 0.0, 1.0);
+        gl_FragColor = vec4(newA, wake, heal, mat);
+        return;
+      }
+
+      // ========== SPECIES 1, 3, 4: MULTI-RING LENIA-TURING + SELF-HEALING MORPHOGENESIS ==========
+      float life = cur.r;
+      float morph = cur.g;
+      float heal = cur.b;
+      float mat = cur.a;
+
+      // 1) Multi-scale isotropic ring convolution (inner excitatory ring + outer inhibitory ring!)
+      float rIn  = uSpecies == 3 ? 2.0 : 2.6;
+      float rOut = uSpecies == 3 ? 6.0 : 6.8;
+      float inV = morph * 0.20, outV = 0.0;
+      float maxNearA = life, avgNearA = 0.0, avgNearHeal = 0.0;
+
+      for (int i = 0; i < 8; i++) {
+        float ang = float(i) * (TAU / 8.0) + 0.21;
+        vec4 sIn = texture2D(tState, vUv + vec2(cos(ang), sin(ang)) * rIn * uTexel);
+        inV += sIn.g * 0.10;
+        maxNearA = max(maxNearA, sIn.r);
+        avgNearA += sIn.r * 0.125;
+        avgNearHeal += sIn.b * 0.125;
+      }
+      for (int i = 0; i < 16; i++) {
+        float ang = float(i) * (TAU / 16.0) + 0.11;
+        vec4 sOut = texture2D(tState, vUv + vec2(cos(ang), sin(ang)) * rOut * uTexel);
+        outV += sOut.g * 0.0625;
+      }
+
+      // Local wound-boundary Sobel gradient
+      float aL = texture2D(tState, vUv - vec2(uTexel.x, 0.0)).r;
+      float aR = texture2D(tState, vUv + vec2(uTexel.x, 0.0)).r;
+      float aD = texture2D(tState, vUv - vec2(0.0, uTexel.y)).r;
+      float aU = texture2D(tState, vUv + vec2(0.0, uTexel.y)).r;
+      float gradA = length(vec2(aR - aL, aU - aD));
+
+      // 2) Evaluate Homeostatic Target Morphology Envelope + Guidance
+      float env, guide;
+      evalMorph(vUv, uSpecies, uTime, uSeed, env, guide);
+
+      // 3) Rock-Solid Bistable Multi-Ring Lenia-Turing Ridge Morphogenesis (NEVER flattens!)
+      float dog = inV - outV; // zero-mean Mexican-hat excitatory minus inhibitory ring!
+      float leniaG = 2.0 * exp(-pow((inV - 0.45) / 0.24, 2.0) * 0.5) - 1.0;
+
+      float targetM;
+      if (uSpecies == 0) {
+        // Brain Coral: smooth, rounded fleshy Turing-Lenia meanders (organic sloped walls, zero cliff striping!)
+        float bal = 0.46 - outV;
+        float bi  = morph * (1.0 - morph) * (morph - 0.47) * 2.55;
+        float dM  = (dog * 6.4 + bal * 2.1 + bi) * smoothstep(0.05, 0.28, life);
+        float nxt = clamp(mix(morph, inV, 0.28) + dM * uDt * 1.10, 0.04, 0.96);
+        targetM   = mix(nxt, guide, 0.09 * uDt) * env;
+      } else if (uSpecies == 2) {
+        // Anemone Mandala: crisp 8-fold radial scalloped flower with live Lenia breathing!
+        float dM  = dog * 1.8 + leniaG * 0.22;
+        float nxt = clamp(mix(inV, morph, 0.48) + dM * uDt * 0.85, 0.02, 0.98);
+        targetM   = mix(nxt, guide, clamp(uDt * 2.8, 0.0, 1.0)) * env;
+      } else {
+        // Mycelial Reef: smooth rounded tubular neural-coral hyphae network!
+        float bal = 0.34 - outV;
+        float bi  = morph * (1.0 - morph) * (morph - 0.50) * 2.40;
+        float dM  = (dog * 6.2 + bal * 2.2 + bi) * smoothstep(0.05, 0.28, life);
+        float nxt = clamp(mix(morph, inV, 0.28) + dM * uDt * 1.08, 0.03, 0.96);
+        targetM   = mix(nxt, guide, clamp(uDt * 1.15, 0.0, 1.0)) * env;
+      }
+
+      // 4) Local Wound-Boundary Self-Healing Proliferation (strictly advances from living margins!)
+      float hasNeighbor = smoothstep(0.06, 0.26, maxNearA);
+      float ridgeH = smoothstep(0.10, 0.90, targetM);
+      float targetLife = env * (uSpecies == 3 ? (0.08 + 0.92 * ridgeH) : (0.26 + 0.74 * ridgeH));
+      float deficit = max(targetLife - life, 0.0);
+
+      // Regenerative Nutrient Pulse Wave boost (accelerates healing strictly in wounded cells!)
+      float pulseBoost = 0.0;
+      if (uPulseWave > 0.0) {
+        float rCtr = length(vUv * 2.0 - 1.0);
+        pulseBoost = exp(-pow((rCtr - uPulseWave) * 12.0, 2.0));
+      }
+
+      // Deliberate biological regrowth cadence (~3.8-4.8s full scar closure)
+      float healSpeed = (0.17 + 0.44 * heal + 0.56 * pulseBoost) * hasNeighbor;
+      float newLife = life;
+      if (life < targetLife) {
+        newLife += min(deficit, healSpeed * uDt * (0.58 + 0.65 * ridgeH));
+      } else {
+        newLife = mix(life, targetLife, clamp(uDt * 1.8, 0.0, 1.0));
+      }
+      newLife = clamp(newLife + leniaG * 0.012 * env * uDt, 0.0, 1.0);
+
+      // Morphogen grows inside newly healed living tissue
+      float newMorph = clamp(targetM * smoothstep(0.04, 0.22, newLife), 0.0, 1.0);
+
+      // 5) Razor-Crisp Electric-Cyan Healing-Front Channel B (strictly confined to active wounds & dState/dt > 0!)
+      float dPos = max(newLife - life, 0.0);
+      float woundMask = smoothstep(0.07, 0.34, deficit);
+      float activeEdge = hasNeighbor * woundMask * (0.52 + 1.75 * gradA);
+      float newHeal = max(heal * exp(-3.6 * uDt), avgNearHeal * 0.74);
+      newHeal += dPos * 10.5 + activeEdge * 1.35 * uDt + pulseBoost * woundMask * 0.40;
+      newHeal -= smoothstep(0.09, 0.0, deficit) * 4.5 * uDt;
+      newHeal = clamp(newHeal, 0.0, 1.0);
+
+      // Tissue maturity A rises gradually: bare basalt -> translucent teal-jade -> mature coral-rose & gold!
+      float newMat = mat;
+      if (deficit > 0.08) {
+        newMat = max(0.0, newMat - newHeal * 1.5 * uDt);
+      } else if (newLife > 0.08) {
+        newMat = min(1.0, newMat + (0.24 + 0.32 * pulseBoost) * uDt);
+      }
+
+      // 6) Interactive Surgical SLICE Scalpel / SEED Stem-Cell Brush!
+      if (uBrushMode > 0 && uBrushA.x > -2.0) {
+        float d = segDist(vUv, uBrushA, uBrushB);
+        if (uBrushMode == 1) {
+          float cut = smoothstep(uBrushR, uBrushR * 0.34, d);
+          newLife *= (1.0 - cut * 0.996);
+          newMorph *= (1.0 - cut * 0.99);
+          newMat *= (1.0 - cut);
+          // Razor-sharp electric-cyan ignition strictly along the freshly severed wound lip!
+          float lip = smoothstep(uBrushR * 1.42, uBrushR * 0.94, d) * smoothstep(uBrushR * 0.45, uBrushR * 0.90, d);
+          newHeal = clamp(newHeal + lip * 1.0 * smoothstep(0.05, 0.24, newLife), 0.0, 1.0);
+        } else if (uBrushMode == 2) {
+          float sp = smoothstep(uBrushR, 0.0, d);
+          newLife = max(newLife, sp * 0.90);
+          newMorph = max(newMorph, sp * (0.65 + 0.35 * fbm(vUv * 24.0 + uTime)));
+          newHeal = max(newHeal, sp * 0.95);
+          newMat *= (1.0 - sp * 0.78);
+        }
+      }
+
+      gl_FragColor = vec4(newLife, newMorph, newHeal, clamp(newMat, 0.0, 1.0));
+    }
+  `
+});
+
+const simQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), seedMat);
+simScene.add(simQuad);
+
+// ---------- Lightweight 48x48 CPU Integrity & Healing Flux Mirror (Zero GPU readPixels stall!) ----------
+const MET_N = 48;
+const metTarget = new Float32Array(MET_N * MET_N);
+const metLife = new Float32Array(MET_N * MET_N);
+const metNext = new Float32Array(MET_N * MET_N);
+let integrityPct = 100.0, healingFlux = 0.0, orbiumEnergy = 0.72;
+
+function initMetrics(spIdx) {
+  for (let y = 0; y < MET_N; y++) {
+    for (let x = 0; x < MET_N; x++) {
+      const px = (x + 0.5) / MET_N * 2 - 1;
+      const py = (y + 0.5) / MET_N * 2 - 1;
+      const r = Math.hypot(px, py), a = Math.atan2(py, px);
+      let env = 0;
+      if (spIdx === 0) env = smooth(0.86, 0.75, r);
+      else if (spIdx === 2) {
+        const pw = 0.5 + 0.5 * Math.cos(a * 8);
+        env = Math.max(smooth(0.30, 0.18, r), smooth(0.54 + 0.33 * Math.pow(pw, 1.35), 0.45 + 0.33 * Math.pow(pw, 1.35), r));
+      } else if (spIdx === 3) env = smooth(0.88, 0.76, r);
+      else env = smooth(0.90, 0.75, r) * 0.45;
+      metTarget[y * MET_N + x] = env;
+      metLife[y * MET_N + x] = env;
+    }
+  }
+  integrityPct = spIdx === 1 ? 96.0 : 99.6;
+  healingFlux = spIdx === 1 ? 0.34 : 0.04;
+  orbiumEnergy = 0.78;
+}
+
+function mirrorBrush(ax, ay, bx, by, rad, mode) {
+  if (speciesIdx === 1) {
+    if (mode === 1) { orbiumEnergy = Math.max(0.28, orbiumEnergy - 0.045); healingFlux = Math.min(1, healingFlux + 0.25); }
+    else if (mode === 2) { orbiumEnergy = Math.min(1.0, orbiumEnergy + 0.14); healingFlux = Math.min(1, healingFlux + 0.35); }
+    return;
+  }
+  const bax = bx - ax, bay = by - ay;
+  const ba2 = Math.max(bax * bax + bay * bay, 1e-6);
+  for (let y = 0; y < MET_N; y++) {
+    const vy = (y + 0.5) / MET_N;
+    for (let x = 0; x < MET_N; x++) {
+      const vx = (x + 0.5) / MET_N;
+      const h = clamp(((vx - ax) * bax + (vy - ay) * bay) / ba2, 0, 1);
+      const d = Math.hypot(vx - ax - bax * h, vy - ay - bay * h);
+      const i = y * MET_N + x;
+      if (mode === 1 && d < rad) {
+        const cut = smooth(rad, rad * 0.34, d);
+        metLife[i] *= (1 - cut * 0.98);
+      } else if (mode === 2 && d < rad) {
+        const sp = smooth(rad, 0, d);
+        metLife[i] = Math.max(metLife[i], sp * Math.max(metTarget[i], 0.75));
+      }
+    }
+  }
+}
+
+function stepMetrics(dt, pulseBoost = 0) {
+  if (speciesIdx === 1) {
+    orbiumEnergy = lerp(orbiumEnergy, 0.86, clamp(dt * 0.18, 0, 1));
+    integrityPct = clamp(orbiumEnergy * 100, 35, 99.5);
+    healingFlux = lerp(healingFlux, 0.36 + 0.14 * Math.sin(performance.now() * 0.002), clamp(dt * 1.4, 0, 1));
+    return;
+  }
+  let totT = 0, totL = 0, totFlux = 0;
+  const speed = (0.48 + 0.65 * pulseBoost) * dt;
+  for (let y = 0; y < MET_N; y++) {
+    for (let x = 0; x < MET_N; x++) {
+      const i = y * MET_N + x;
+      const t = metTarget[i], l = metLife[i];
+      totT += t;
+      let maxN = l;
+      if (x > 0) maxN = Math.max(maxN, metLife[i - 1]);
+      if (x < MET_N - 1) maxN = Math.max(maxN, metLife[i + 1]);
+      if (y > 0) maxN = Math.max(maxN, metLife[i - MET_N]);
+      if (y < MET_N - 1) maxN = Math.max(maxN, metLife[i + MET_N]);
+      let nl = l;
+      if (l < t && maxN > 0.12) {
+        const def = t - l;
+        const inc = Math.min(def, speed * smooth(0.06, 0.30, maxN));
+        nl = l + inc;
+        totFlux += inc / Math.max(dt, 0.001);
+      } else if (l > t) {
+        nl = lerp(l, t, clamp(dt * 1.6, 0, 1));
+      }
+      metNext[i] = nl;
+      totL += Math.min(nl, t);
+    }
+  }
+  metLife.set(metNext);
+  const rawPct = totT > 0 ? (totL / totT) * 100 : 100;
+  integrityPct = lerp(integrityPct, clamp(rawPct, 0, 100), clamp(dt * 8, 0, 1));
+  const targetFlux = clamp(totFlux * 0.022 + pulseBoost * 0.55, 0, 1);
+  healingFlux = lerp(healingFlux, targetFlux, clamp(dt * 5.5, 0, 1));
+}
+
+function stepSimOnce(dtStep, brushMode, orbSpawnVec = null) {
+  stepMat.uniforms.tState.value = stateA.texture;
+  stepMat.uniforms.uSpecies.value = speciesIdx;
+  stepMat.uniforms.uTime.value = simT;
+  stepMat.uniforms.uDt.value = dtStep;
+  stepMat.uniforms.uSeed.value = seedVal * 0.01;
+  stepMat.uniforms.uBrushMode.value = brushMode;
+  stepMat.uniforms.uBrushA.value.copy(brushUvA);
+  stepMat.uniforms.uBrushB.value.copy(brushUvB);
+  stepMat.uniforms.uBrushR.value = brushMode === 1 ? (scriptCut.active ? 0.098 : 0.078) : 0.062;
+  stepMat.uniforms.uPulseWave.value = pulseWaveR;
+  if (orbSpawnVec) stepMat.uniforms.uOrbSpawn.value.copy(orbSpawnVec);
+  else stepMat.uniforms.uOrbSpawn.value.set(-9, -9, 0, 0);
+
+  simQuad.material = stepMat;
+  renderer.setRenderTarget(stateB);
+  renderer.render(simScene, simCam);
+  [stateA, stateB] = [stateB, stateA];
+  renderer.setRenderTarget(null);
+}
+
+let simT = 0, pulseWaveR = -1.0, pulseFlash = 0;
+
+function resetSpecies(spIdx = speciesIdx) {
+  speciesIdx = spIdx;
+  simT = 0;
+  pulseWaveR = -1.0;
+  seedMat.uniforms.uSpecies.value = speciesIdx;
+  seedMat.uniforms.uSeed.value = seedVal * 0.01;
+  simQuad.material = seedMat;
+  renderer.setRenderTarget(stateA); renderer.render(simScene, simCam);
+  renderer.setRenderTarget(stateB); renderer.render(simScene, simCam);
+  renderer.setRenderTarget(null);
+  simQuad.material = stepMat;
+
+  // Pre-warm 90 steps for structural species (36 for Orbium) so frame 0 is lush, organic & iconic!
+  const warmSteps = speciesIdx === 1 ? 36 : 90;
+  const wDt = speciesIdx === 1 ? 0.016 : 0.042;
+  for (let i = 0; i < warmSteps; i++) {
+    simT += wDt;
+    stepSimOnce(wDt, 0, null);
+  }
+  initMetrics(speciesIdx);
+}
+
+// ---------- Deep Sunlit Ocean Backdrop Dome + Volumetric Light Shafts ----------
+const oceanDome = new THREE.Mesh(
+  new THREE.SphereGeometry(72, 32, 24),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: `varying vec3 vDir;void main(){vDir=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `
+      precision highp float;
+      uniform float uTime;
+      varying vec3 vDir;
+      void main(){
+        float h = clamp(vDir.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 abyss = vec3(0.008, 0.022, 0.050);
+        vec3 mid   = vec3(0.016, 0.068, 0.125);
+        vec3 surf  = vec3(0.048, 0.215, 0.315);
+        vec3 col = mix(abyss, mid, smoothstep(0.28, 0.64, h));
+        col = mix(col, surf, smoothstep(0.62, 0.98, h));
+        // Sunlit pelagic glow from overhead water surface
+        vec3 sunDir = normalize(vec3(0.32, 0.92, 0.22));
+        float sun = pow(max(dot(vDir, sunDir), 0.0), 8.0);
+        float ripple = 0.85 + 0.15 * sin(vDir.x * 16.0 + uTime * 0.55) * cos(vDir.z * 14.0 - uTime * 0.42);
+        col += vec3(0.08, 0.32, 0.42) * sun * ripple;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  })
+);
+scene.add(oceanDome);
+
+// Subtle volumetric sunlit water rays descending gently around the reef sculpture
+const rayGroup = new THREE.Group();
+const rayMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    precision highp float; uniform float uTime; varying vec2 vUv;
+    void main(){
+      float edge = sin(vUv.x * 3.14159265);
+      float vert = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.18, vUv.y);
+      float shimmer = 0.58 + 0.42 * sin(vUv.x * 12.0 + uTime * 0.45 + vUv.y * 2.5);
+      float a = pow(edge, 2.2) * vert * shimmer * 0.055;
+      gl_FragColor = vec4(vec3(0.24, 0.78, 0.92) * a, a);
+    }
+  `
+});
+for (let i = 0; i < 6; i++) {
+  const ang = (i / 6) * TAU + 0.35;
+  const g = new THREE.PlaneGeometry(3.4 + (i % 3) * 1.1, 18.0);
+  const m = new THREE.Mesh(g, rayMat);
+  const rad = 3.8 + (i % 2) * 2.4;
+  m.position.set(Math.cos(ang) * rad, 5.2, Math.sin(ang) * rad);
+  m.rotation.y = -ang + PI * 0.5;
+  m.rotation.z = -0.22;
+  rayGroup.add(m);
+}
+scene.add(rayGroup);
+
+// ---------- 220x220 Squircle-to-Disk 3D Sculpted Bioluminescent Coral Relief ----------
+const CORAL_R = 4.65;
+function domeY(nx, nz) {
+  const r2 = nx * nx + nz * nz;
+  const d = Math.max(0, 1.0 - r2 * 0.88);
+  return Math.pow(d, 0.78) * 1.18 - 0.12 + Math.sin(nx * 3.4) * Math.cos(nz * 3.4) * 0.045 * d;
+}
+
+const coralGeo = new THREE.PlaneGeometry(2, 2, 220, 220);
+{
+  const pos = coralGeo.attributes.position;
+  const uv = coralGeo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const gu = pos.getX(i);      // [-1..1]
+    const gv = -pos.getY(i);     // [-1..1] so CCW winding faces +Y cleanly!
+    // Exact Shirley-Chiu squircle-to-disk mapping: 100% triangles inside circle, zero corner discard!
+    const dx = gu * Math.sqrt(Math.max(0, 1.0 - 0.5 * gv * gv));
+    const dz = gv * Math.sqrt(Math.max(0, 1.0 - 0.5 * gu * gu));
+    pos.setXYZ(i, dx * CORAL_R, domeY(dx, dz), dz * CORAL_R);
+    uv.setXY(i, dx * 0.5 + 0.5, dz * 0.5 + 0.5);
+  }
+  coralGeo.computeVertexNormals();
+}
+
+const coralMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tState: { value: stateA.texture },
+    uTexel: { value: new THREE.Vector2(1 / SIM_RES, 1 / SIM_RES) },
+    uTime: { value: 0 },
+    uSpecies: { value: 0 },
+    uCutPos: { value: new THREE.Vector3(0, -99, 0) },
+    uCutActive: { value: 0 },
+    uBrushMode: { value: 1 },
+    uPulseWave: { value: -1.0 },
+  },
+  vertexShader: `
+    uniform sampler2D tState;
+    uniform vec2 uTexel;
+    uniform float uTime;
+    uniform int uSpecies;
+    varying vec2 vUv;
+    varying vec3 vWorld, vBaseNorm;
+    varying float vDisp;
+
+    // Smooth 9-tap organic Gaussian state filter -> fleshy rounded coral domes, zero vertical wall striping!
+    vec4 sampleSmooth(vec2 uv) {
+      vec2 t = uTexel * 1.55;
+      return texture2D(tState, uv) * 0.24
+           + (texture2D(tState, uv + vec2(t.x, 0.0))
+            + texture2D(tState, uv - vec2(t.x, 0.0))
+            + texture2D(tState, uv + vec2(0.0, t.y))
+            + texture2D(tState, uv - vec2(0.0, t.y))) * 0.12
+           + (texture2D(tState, uv + vec2(t.x, t.y))
+            + texture2D(tState, uv - vec2(t.x, t.y))
+            + texture2D(tState, uv + vec2(t.x, -t.y))
+            + texture2D(tState, uv - vec2(t.x, -t.y))) * 0.07;
+    }
+
+    void main(){
+      vUv = uv;
+      vec4 st = sampleSmooth(uv);
+      float life = clamp(st.r, 0.0, 1.0);
+      float morph = clamp(st.g, 0.0, 1.0);
+      float rDisk = length(uv * 2.0 - 1.0);
+      float edgeFade = smoothstep(0.995, 0.87, rDisk);
+
+      // Fleshy rounded terraced 3D relief (organic curved coral arches, no cookie-cutter cliff walls!)
+      float disp;
+      if (uSpecies == 1) {
+        disp = smoothstep(0.02, 0.96, life) * 0.28 + pow(life, 1.65) * 0.10;
+        disp -= 0.18 * (1.0 - rDisk * rDisk);
+      } else if (uSpecies == 2) {
+        float sway = 0.028 * sin(uTime * 2.4 - rDisk * 9.0) * smoothstep(0.15, 0.85, life);
+        disp = smoothstep(0.02, 0.94, life) * (0.20 + 0.62 * smoothstep(0.10, 0.88, morph)) + sway;
+      } else if (uSpecies == 3) {
+        // Mycelial Reef: low fleshy tubular neural tendrils hugging the dark reef bed!
+        disp = smoothstep(0.03, 0.92, life) * (0.08 + 0.42 * pow(morph, 0.78));
+      } else {
+        // Brain Coral: fleshy domed labyrinthine ridges & smooth sculptural valleys!
+        float breathe = 1.0 + 0.020 * sin(uTime * 2.0 - rDisk * 10.0);
+        disp = smoothstep(0.02, 0.94, life) * (0.14 + 0.56 * pow(morph, 0.76)) * breathe;
+      }
+      disp *= edgeFade;
+      vDisp = disp;
+
+      vec3 pos = position + normal * disp;
+      vec4 wp = modelMatrix * vec4(pos, 1.0);
+      vWorld = wp.xyz;
+      vBaseNorm = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tState;
+    uniform vec2 uTexel;
+    uniform float uTime, uCutActive, uPulseWave;
+    uniform int uSpecies, uBrushMode;
+    uniform vec3 uCutPos;
+    varying vec2 vUv;
+    varying vec3 vWorld, vBaseNorm;
+    varying float vDisp;
+
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float noise(vec2 p){
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                 mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+    }
+
+    // Delicate high-frequency sunlit ocean water caustics (no thick neon noodles!)
+    float caustics(vec2 p, float t) {
+      vec2 q = p * 17.5;
+      float a = sin(q.x + sin(q.y * 1.14 + t * 0.62) * 1.55 + t * 0.44);
+      float b = sin(q.y * 1.22 - cos(q.x * 0.94 - t * 0.54) * 1.48 - t * 0.36);
+      float c = 1.0 - abs(a + b) * 0.56;
+      return pow(clamp(c, 0.0, 1.0), 5.2);
+    }
+
+    void main(){
+      vec2 pDisk = vUv * 2.0 - 1.0;
+      float rDisk = length(pDisk);
+
+      vec4 st = texture2D(tState, vUv);
+      float life = clamp(st.r, 0.0, 1.0);
+      float morph = clamp(st.g, 0.0, 1.0);
+      float heal = clamp(st.b, 0.0, 1.0);
+      float mat = clamp(st.a, 0.0, 1.0);
+
+      // Exact GPU finite-difference 3D normals from stateTex + calcareous corallite micro-pores!
+      vec2 e = uTexel * 1.35;
+      vec4 sL = texture2D(tState, vUv - vec2(e.x, 0.0));
+      vec4 sR = texture2D(tState, vUv + vec2(e.x, 0.0));
+      vec4 sD = texture2D(tState, vUv - vec2(0.0, e.y));
+      vec4 sU = texture2D(tState, vUv + vec2(0.0, e.y));
+      float hL = uSpecies == 1 ? sL.r : sL.r * (0.20 + 0.80 * sL.g);
+      float hR = uSpecies == 1 ? sR.r : sR.r * (0.20 + 0.80 * sR.g);
+      float hD = uSpecies == 1 ? sD.r : sD.r * (0.20 + 0.80 * sD.g);
+      float hU = uSpecies == 1 ? sU.r : sU.r * (0.20 + 0.80 * sU.g);
+
+      float hScale = uSpecies == 1 ? 8.5 : 17.0;
+      float pGain = uSpecies == 1 ? 0.08 : 0.72 * smoothstep(0.08, 0.50, life);
+      float poreX = (noise(vUv * 116.0 + vec2(0.25, 0.0)) - noise(vUv * 116.0 - vec2(0.25, 0.0))) * pGain;
+      float poreZ = (noise(vUv * 116.0 + vec2(0.0, 0.25)) - noise(vUv * 116.0 - vec2(0.0, 0.25))) * pGain;
+      vec3 N = normalize(vBaseNorm + vec3((hL - hR) * hScale + poreX, 0.0, (hD - hU) * hScale + poreZ));
+
+      vec3 V = normalize(cameraPosition - vWorld);
+      vec3 L1 = normalize(vec3(0.46, 0.84, 0.34));  // overhead sunlit pelagic key
+      vec3 L2 = normalize(vec3(-0.74, 0.36, -0.56)); // cool cyan abyssal rim
+
+      float ndl1 = max(dot(N, L1), 0.0);
+      float wrap1 = clamp((dot(N, L1) + 0.34) / 1.34, 0.0, 1.0);
+      float ndl2 = max(dot(N, L2), 0.0);
+      float ndv = clamp(dot(N, V), 0.0, 1.0);
+      float fres = pow(1.0 - ndv, 3.0);
+      vec3 H1 = normalize(L1 + V);
+      float spec = pow(max(dot(N, H1), 0.0), 56.0);
+      float caust = caustics(vUv, uTime);
+
+      // 1) Deep Velvet Indigo-Obsidian Volcanic Basalt Seabed (dark mineral contrast!)
+      float rockTex = noise(vUv * 44.0) * 0.55 + noise(vUv * 124.0) * 0.45;
+      vec3 basalt = mix(vec3(0.008, 0.015, 0.032), vec3(0.026, 0.042, 0.068), rockTex);
+      vec3 rockCol = basalt * (0.36 + 0.78 * ndl1 + 0.28 * ndl2)
+                   + vec3(0.03, 0.26, 0.40) * caust * (0.18 + 0.32 * ndl1)
+                   + vec3(0.02, 0.10, 0.18) * fres * 0.40;
+
+      // 2) Deep Dark-Field Jewel Bioluminescent Marine Subsurface Scattering (ZERO bleached peach/white!)
+      vec3 valleyC, midC, crestC, sssC;
+      if (uSpecies == 0) {
+        // Brain Coral: abyssal indigo-teal valleys -> translucent jade walls -> rich coral-crimson & amber-gold crests!
+        valleyC = vec3(0.008, 0.048, 0.088);
+        midC    = vec3(0.015, 0.275, 0.325);
+        crestC  = mix(vec3(0.64, 0.085, 0.235), vec3(0.90, 0.42, 0.065), smoothstep(0.56, 0.94, morph));
+        sssC    = vec3(0.04, 0.52, 0.54);
+      } else if (uSpecies == 1) {
+        // Orbium Gliders: deep sapphire skirt -> luminous aqua membrane -> violet-orchid & warm amber inner nucleus!
+        valleyC = vec3(0.008, 0.09, 0.28);
+        midC    = vec3(0.02, 0.42, 0.64);
+        crestC  = mix(vec3(0.46, 0.13, 0.76), vec3(0.90, 0.36, 0.14), smoothstep(0.55, 0.94, life));
+        sssC    = vec3(0.05, 0.56, 0.78);
+      } else if (uSpecies == 2) {
+        // Anemone Mandala: abyssal sapphire base -> sea-jade flanks -> saturated coral-magenta & saffron-gold scalloped petals!
+        valleyC = vec3(0.012, 0.028, 0.098);
+        midC    = vec3(0.022, 0.32, 0.36);
+        crestC  = mix(vec3(0.70, 0.085, 0.31), vec3(0.92, 0.44, 0.09), smoothstep(0.50, 0.92, morph));
+        sssC    = vec3(0.58, 0.12, 0.32);
+      } else {
+        // Mycelial Reef: distinct bioluminescent emerald-teal -> electric orchid-violet hyphae & aquamarine synaptic sparks!
+        valleyC = vec3(0.008, 0.038, 0.088);
+        midC    = vec3(0.018, 0.38, 0.36);
+        crestC  = mix(vec3(0.32, 0.12, 0.78), vec3(0.76, 0.22, 0.68), smoothstep(0.45, 0.92, morph));
+        sssC    = vec3(0.06, 0.62, 0.58);
+      }
+
+      // Deep crevice ambient occlusion & fine calcareous polyp pores make every ridge pop in sculptural 3D!
+      float polyp = smoothstep(0.28, 0.84, noise(vUv * 104.0)) * 0.18;
+      float ridgeVal = uSpecies == 1 ? smoothstep(0.10, 0.92, life) : smoothstep(0.12, 0.88, morph);
+      float ao = clamp(0.14 + 0.86 * smoothstep(0.05, 0.65, ridgeVal * 0.75 + life * 0.25), 0.12, 1.0);
+
+      // Freshly regrown tissue shines translucent teal-jade before maturing to saturated coral-rose & warm amber-gold!
+      vec3 freshJade = vec3(0.018, 0.44, 0.42);
+      vec3 matureCol = mix(mix(valleyC, midC, smoothstep(0.06, 0.46, ridgeVal)), crestC, smoothstep(0.42, 0.90, ridgeVal));
+      vec3 albedo = mix(freshJade, matureCol, smoothstep(0.06, 0.82, mat)) * (0.88 + polyp);
+
+      // Translucent marine subsurface scattering (calibrated strictly below ACES desaturation knee!)
+      float backLight = pow(clamp(dot(-V, L1) * 0.5 + 0.5, 0.0, 1.0), 2.6);
+      float sss = (backLight * 0.22 + fres * 0.34) * smoothstep(0.08, 0.75, life);
+
+      vec3 tissueCol = albedo * (0.14 * ao + 0.68 * wrap1 + 0.24 * ndl2)
+                     + sssC * sss * (0.34 + 0.28 * (1.0 - mat))
+                     + crestC * pow(ridgeVal, 2.8) * 0.16 * ao
+                     + vec3(0.55, 0.86, 0.96) * spec * 0.24
+                     + vec3(0.03, 0.22, 0.30) * caust * 0.10 * ao;
+
+      // Mycelial Reef traveling bioluminescent synaptic waves along living hyphae
+      if (uSpecies == 3) {
+        float syn = pow(0.5 + 0.5 * sin(rDisk * 18.0 - uTime * 3.4 + atan(pDisk.y, pDisk.x) * 2.0), 6.0);
+        tissueCol += vec3(0.06, 0.88, 0.82) * syn * ridgeVal * life * 0.58;
+      }
+
+      // 3) RAZOR-CRISP INCANDESCENT ELECTRIC-CYAN HEALING-FRONT AURA (pure saturated cyan, ZERO white blowout!)
+      float healFront = smoothstep(0.18, 0.88, heal) * smoothstep(0.02, 0.22, life)
+                      * (uSpecies == 1 ? 0.68 : (1.0 - smoothstep(0.52, 0.90, mat) * 0.68));
+      vec3 healCyan = mix(vec3(0.01, 0.72, 0.98), vec3(0.08, 0.94, 1.12), smoothstep(0.52, 1.0, healFront));
+      // Subtle warm gold spark ONLY on the sharpest regenerating ridge lip!
+      vec3 healTip = vec3(0.92, 0.66, 0.16) * pow(healFront, 3.8) * 0.26;
+      tissueCol = mix(tissueCol, healCyan * (0.44 + 0.34 * ndl1 + 0.30 * fres), healFront * 0.50);
+      tissueCol += (healCyan * 0.38 + healTip) * pow(healFront, 1.85) * (0.48 + 0.42 * fres);
+
+      // Orbium bioluminescent swimming wake over bare volcanic reef basin
+      if (uSpecies == 1) {
+        float wakeGlow = smoothstep(0.05, 0.72, morph) * (1.0 - smoothstep(0.05, 0.22, life));
+        rockCol += vec3(0.015, 0.22, 0.34) * wakeGlow * 0.46;
+      }
+
+      // Blend bare volcanic basalt <-> sculpted living coral
+      float tissueMask = uSpecies == 1
+        ? smoothstep(0.04, 0.22, life)
+        : smoothstep(0.04, 0.16, life);
+      vec3 col = mix(rockCol, tissueCol, tissueMask);
+
+      // Regenerative Nutrient Pulse Wave expanding glowing ring
+      if (uPulseWave > 0.0) {
+        float pRing = exp(-pow((rDisk - uPulseWave) * 14.0, 2.0));
+        col += vec3(0.06, 0.84, 0.98) * pRing * 0.44;
+      }
+
+      // Delicate Cyan Surgical Reticle (SLICE) or Emerald Spore Reticle (SEED)
+      if (uCutActive > 0.01) {
+        float cd = length(vWorld - uCutPos);
+        float ring = exp(-pow((cd - 0.38) * 18.0, 2.0));
+        float dotC = exp(-cd * cd * 28.0);
+        vec3 curC = uBrushMode == 1 ? vec3(0.08, 0.94, 1.12) : vec3(0.18, 0.94, 0.62);
+        col += curC * (ring * 0.62 + dotC * 0.38) * uCutActive;
+      }
+
+      // Seamless volcanic rim transition into the dark stratified basalt pedestal
+      col = mix(col, basalt * 0.72, smoothstep(0.92, 0.995, rDisk));
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+
+const coralMesh = new THREE.Mesh(coralGeo, coralMat);
+coralMesh.castShadow = true;
+coralMesh.receiveShadow = true;
+scene.add(coralMesh);
+
+// ---------- Sculpted Stratified Dark-Basalt Floating Reef Pedestal ----------
+const plinthGeo = new THREE.CylinderGeometry(CORAL_R * 0.932, CORAL_R * 0.56, 2.40, 96, 14, false);
+{
+  const p = plinthGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const a = Math.atan2(z, x);
+    const yn = (y + 1.225) / 2.45; // 0 bottom -> 1 top
+    // Smoothly taper crags to zero at top rim so pedestal tucks 100% seamlessly under the circular coral disk!
+    const topPin = smooth(1.0, 0.72, yn);
+    const strata = 0.032 * Math.sin(yn * 18.0 + Math.sin(a * 5.0) * 1.2) * topPin;
+    const crag = 1.0 + (0.034 * Math.sin(a * 7.0 + yn * 3.0) + 0.018 * Math.cos(a * 13.0 - yn * 3.6)) * topPin + strata;
+    const taper = yn < 0.28 ? lerp(0.54, 1.0, smooth(0.0, 0.28, yn)) : 1.0;
+    p.setXYZ(i, x * crag * taper, y, z * crag * taper);
+  }
+  plinthGeo.computeVertexNormals();
+}
+const plinthMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `varying vec3 vWorld, vNorm;void main(){vec4 wp=modelMatrix*vec4(position,1.);vWorld=wp.xyz;vNorm=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*wp;}`,
+  fragmentShader: `
+    precision highp float; uniform float uTime; varying vec3 vWorld, vNorm;
+    float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+    void main(){
+      vec3 N = normalize(vNorm);
+      vec3 V = normalize(cameraPosition - vWorld);
+      float ndl = max(dot(N, normalize(vec3(0.42, 0.88, 0.34))), 0.0);
+      float ndl2 = max(dot(N, normalize(vec3(-0.74, 0.36, -0.56))), 0.0);
+      float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
+      float rock = noise(vWorld.xz * 2.4 + vWorld.y * 3.1) * 0.6 + noise(vWorld.xz * 7.5 - vWorld.y * 5.0) * 0.4;
+      vec3 base = mix(vec3(0.008, 0.016, 0.034), vec3(0.026, 0.044, 0.072), rock);
+      float caust = pow(clamp(1.0 - abs(noise(vWorld.xz * 1.4 + uTime * 0.22) - noise(vWorld.xz * 1.9 - uTime * 0.18)) * 2.5, 0.0, 1.0), 3.0);
+      vec3 col = base * (0.36 + 0.88 * ndl + 0.38 * ndl2)
+               + vec3(0.05, 0.32, 0.48) * caust * max(N.y * 0.6 + 0.4, 0.0) * 0.22
+               + vec3(0.05, 0.24, 0.36) * fres * 0.55;
+      col *= smoothstep(-2.75, -0.45, vWorld.y);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+});
+const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+plinth.position.y = -1.42;
+plinth.receiveShadow = true;
+scene.add(plinth);
+
+// ---------- Rising Plankton / Micro-Bubble Marine Motes (H.264-crisp!) ----------
+const MOTE_N = 440;
+const moteGeo = new THREE.BufferGeometry();
+{
+  const p = new Float32Array(MOTE_N * 3), a = new Float32Array(MOTE_N * 3);
+  for (let i = 0; i < MOTE_N; i++) {
+    const ang = rand() * TAU, rad = 1.4 + rand() * 12.0;
+    p[i * 3] = Math.cos(ang) * rad;
+    p[i * 3 + 1] = -3.0 + rand() * 11.5;
+    p[i * 3 + 2] = Math.sin(ang) * rad;
+    a[i * 3] = rand() * TAU;            // phase
+    a[i * 3 + 1] = 0.85 + rand() * 1.6; // size
+    a[i * 3 + 2] = rand();              // type: cyan plankton / warm biolum spore / bubble
+  }
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  moteGeo.setAttribute('aInfo', new THREE.BufferAttribute(a, 3));
+}
+const moteMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uTime: { value: 0 }, uPr: { value: PR }, uDemoBoost: { value: DEMO ? 1.25 : 1.0 } },
+  vertexShader: `
+    attribute vec3 aInfo;
+    uniform float uTime, uPr, uDemoBoost;
+    varying float vA, vType;
+    void main(){
+      vec3 p = position;
+      // Gentle rising ocean current + helical plankton drift
+      p.y = mod(p.y + uTime * (0.22 + 0.16 * aInfo.z) + 3.0, 11.5) - 3.0;
+      p.x += sin(uTime * 0.42 + aInfo.x + p.y * 0.35) * 0.55;
+      p.z += cos(uTime * 0.36 + aInfo.x * 1.3 - p.y * 0.28) * 0.55;
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_PointSize = clamp(aInfo.y * 44.0 * uPr * uDemoBoost / max(-mv.z, 1.2), 1.8, 9.0);
+      float edgeY = smoothstep(-3.0, -1.2, p.y) * smoothstep(8.5, 5.8, p.y);
+      vA = edgeY * (0.36 + 0.34 * sin(uTime * 2.1 + aInfo.x));
+      vType = aInfo.z;
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    precision highp float; varying float vA, vType;
+    void main(){
+      float r = length(gl_PointCoord - 0.5) * 2.0;
+      if (r > 1.0) discard;
+      float g = exp(-r * r * 3.2);
+      vec3 c = vType > 0.78 ? vec3(1.00, 0.78, 0.38) : (vType > 0.45 ? vec3(0.28, 0.94, 1.00) : vec3(0.68, 0.92, 1.00));
+      gl_FragColor = vec4(c * g * vA * 0.85, g * vA);
+    }
+  `
+});
+scene.add(new THREE.Points(moteGeo, moteMat));
+
+// ---------- 3D Surgical Spark & Regenerative Spore Burst Particles ----------
+const SPARK_N = 220;
+const sparkPos = new Float32Array(SPARK_N * 3);
+const sparkVel = new Float32Array(SPARK_N * 3);
+const sparkLife = new Float32Array(SPARK_N);
+const sparkCol = new Float32Array(SPARK_N);
+let sparkCursor = 0;
+
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+sparkGeo.setAttribute('aLife', new THREE.BufferAttribute(sparkLife, 1));
+sparkGeo.setAttribute('aTone', new THREE.BufferAttribute(sparkCol, 1));
+const sparkMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uPr: { value: PR } },
+  vertexShader: `
+    attribute float aLife, aTone; uniform float uPr; varying float vL, vT;
+    void main(){
+      vL = aLife; vT = aTone;
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = clamp((0.35 + aLife) * 68.0 * uPr / max(-mv.z, 1.0), 0.0, 14.0) * step(0.01, aLife);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    precision highp float; varying float vL, vT;
+    void main(){
+      if (vL <= 0.01) discard;
+      float r = length(gl_PointCoord - 0.5) * 2.0;
+      if (r > 1.0) discard;
+      float g = exp(-r * r * 3.0);
+      vec3 c = vT < 0.5 ? vec3(0.28, 1.15, 1.32) : vec3(1.18, 0.86, 0.36);
+      gl_FragColor = vec4(c * g * vL, g * vL);
+    }
+  `
+});
+scene.add(new THREE.Points(sparkGeo, sparkMat));
+
+function emitSparks(wx, wy, wz, count, isSeed) {
+  for (let k = 0; k < count; k++) {
+    const i = sparkCursor;
+    sparkCursor = (sparkCursor + 1) % SPARK_N;
+    sparkPos[i * 3] = wx + (Math.random() - 0.5) * 0.25;
+    sparkPos[i * 3 + 1] = wy + 0.08 + Math.random() * 0.2;
+    sparkPos[i * 3 + 2] = wz + (Math.random() - 0.5) * 0.25;
+    const ang = Math.random() * TAU, spd = 0.5 + Math.random() * 1.6;
+    sparkVel[i * 3] = Math.cos(ang) * spd;
+    sparkVel[i * 3 + 1] = 1.1 + Math.random() * 1.8;
+    sparkVel[i * 3 + 2] = Math.sin(ang) * spd;
+    sparkLife[i] = 0.55 + Math.random() * 0.55;
+    sparkCol[i] = isSeed ? (Math.random() < 0.7 ? 0.85 : 0.2) : (Math.random() < 0.68 ? 0.2 : 0.85);
+  }
+}
+
+function updateSparks(dt) {
+  for (let i = 0; i < SPARK_N; i++) {
+    if (sparkLife[i] <= 0) continue;
+    sparkLife[i] = Math.max(0, sparkLife[i] - dt * 1.15);
+    sparkVel[i * 3] *= Math.exp(-2.2 * dt);
+    sparkVel[i * 3 + 1] = sparkVel[i * 3 + 1] * Math.exp(-1.6 * dt) + 0.32 * dt; // buoyant rise in water!
+    sparkVel[i * 3 + 2] *= Math.exp(-2.2 * dt);
+    sparkPos[i * 3] += sparkVel[i * 3] * dt;
+    sparkPos[i * 3 + 1] += sparkVel[i * 3 + 1] * dt;
+    sparkPos[i * 3 + 2] += sparkVel[i * 3 + 2] * dt;
+  }
+  sparkGeo.attributes.position.needsUpdate = true;
+  sparkGeo.attributes.aLife.needsUpdate = true;
+  sparkGeo.attributes.aTone.needsUpdate = true;
+}
+
+// Delicate Translucent Cyan Surgical Beam (SLICE) / Emerald Spore Beam (SEED)
+const beamGeo = new THREE.CylinderGeometry(0.014, 0.042, 5.4, 12, 1, true);
+beamGeo.translate(0, 2.7, 0);
+const beamMat = new THREE.MeshBasicMaterial({
+  color: 0x38f2ff, transparent: true, opacity: 0.0,
+  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
+});
+const surgicalBeam = new THREE.Mesh(beamGeo, beamMat);
+scene.add(surgicalBeam);
+
+// ---------- Procedural Bioluminescent Marine WebAudio (User-Gesture Only!) ----------
+let audioCtx = null, masterGain = null, healOscGain = null, healOsc = null;
+let muted = false, audioReady = false, lastSfxT = 0;
+
+function initAudio() {
+  if (audioReady || DEMO) return;
+  audioReady = true;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = muted ? 0 : 0.28;
+    masterGain.connect(audioCtx.destination);
+
+    // Serene deep underwater harmonic pad (C2, G2, D3, E3 softly filtered)
+    const padFilter = audioCtx.createBiquadFilter();
+    padFilter.type = 'lowpass';
+    padFilter.frequency.value = 340;
+    padFilter.Q.value = 1.4;
+    padFilter.connect(masterGain);
+
+    [65.41, 98.0, 146.83, 164.81].forEach((freq, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = i < 2 ? 'sine' : 'triangle';
+      o.frequency.value = freq;
+      o.detune.value = (i - 1.5) * 4.5;
+      g.gain.value = i === 0 ? 0.14 : (i === 1 ? 0.075 : 0.032);
+      o.connect(g); g.connect(padFilter); o.start();
+    });
+
+    // Gentle rising shimmer harmonic driven live by active healingFlux!
+    healOsc = audioCtx.createOscillator();
+    healOsc.type = 'sine';
+    healOsc.frequency.value = 523.25;
+    healOscGain = audioCtx.createGain();
+    healOscGain.gain.value = 0.0;
+    const hFilter = audioCtx.createBiquadFilter();
+    hFilter.type = 'bandpass'; hFilter.frequency.value = 880; hFilter.Q.value = 1.6;
+    healOsc.connect(hFilter); hFilter.connect(healOscGain); healOscGain.connect(masterGain);
+    healOsc.start();
+  } catch (_) {}
+}
+
+function playHydroSfx(kind) {
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  if (kind !== 'pulse' && now - lastSfxT < 0.065) return;
+  lastSfxT = now;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  const f = audioCtx.createBiquadFilter();
+  if (kind === 'slice') {
+    // Crisp crystalline hydro-slice chirp
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(1180 + Math.random() * 240, now);
+    o.frequency.exponentialRampToValueAtTime(290, now + 0.11);
+    f.type = 'bandpass'; f.frequency.value = 1400; f.Q.value = 2.2;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.085, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.14);
+  } else if (kind === 'seed') {
+    // Shimmering aqua spore bloom
+    o.type = 'sine';
+    o.frequency.setValueAtTime(523.25, now);
+    o.frequency.exponentialRampToValueAtTime(784.0, now + 0.18);
+    f.type = 'lowpass'; f.frequency.value = 2200;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.075, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.22);
+  } else {
+    // Regenerative nutrient pulse chord swell
+    o.type = 'sine';
+    o.frequency.setValueAtTime(261.63, now);
+    o.frequency.exponentialRampToValueAtTime(523.25, now + 0.45);
+    f.type = 'lowpass'; f.frequency.value = 1600;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.65);
+  }
+  o.connect(f); f.connect(g); g.connect(masterGain);
+  o.start(now); o.stop(now + 0.7);
+}
+
+// ---------- In-Canvas HUD Overlay (Post-Composer, toneMapped: false!) ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+const hudMat = new THREE.MeshBasicMaterial({
+  map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false
+});
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+
+let hudW = 1, hudH = 1, hudButtons = [], hintAge = 0;
+let toolMode = 1; // 1=SLICE, 2=SEED, 3=ORBIT
+
+function resizeHud() {
+  hudW = Math.max(1, Math.floor(innerWidth * PR));
+  hudH = Math.max(1, Math.floor(innerHeight * PR));
+  hudCanvas.width = hudW;
+  hudCanvas.height = hudH;
+  hudMat.map.dispose();
+  const t = new THREE.CanvasTexture(hudCanvas);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.minFilter = THREE.LinearFilter;
+  hudMat.map = t;
+}
+
+function rrect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawHud(elapsed) {
+  const ctx = hudCtx;
+  const W = hudW, H = hudH, s = PR;
+  const compact = innerWidth < 720;
+  ctx.clearRect(0, 0, W, H);
+  hudButtons = [];
+  const alpha = clamp((elapsed - 0.05) / 0.55, 0, 1);
+  const padX = (compact ? 14 : 26) * s;
+  const padY = (compact ? 16 : 22) * s;
+
+  // Soft top readability gradient scrim
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const scrim = ctx.createLinearGradient(0, 0, 0, (compact ? 124 : 118) * s);
+  scrim.addColorStop(0, 'rgba(2, 9, 20, 0.72)');
+  scrim.addColorStop(1, 'rgba(2, 9, 20, 0.0)');
+  ctx.fillStyle = scrim;
+  ctx.fillRect(0, 0, W, (compact ? 124 : 118) * s);
+
+  // Spaced-caps Title
+  ctx.font = `600 ${(compact ? 14.5 : 20) * s}px "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = 'rgba(236, 250, 255, 0.96)';
+  ctx.shadowColor = 'rgba(0, 12, 24, 0.9)';
+  ctx.shadowBlur = 10 * s;
+  ctx.fillText('S E L F - H E A L I N G   C O R A L', padX, padY + 15 * s);
+  ctx.shadowBlur = 0;
+
+  // Live Species + Tissue Integrity % & Active Healing Flux Bars
+  const intY = padY + (compact ? 31 : 35) * s;
+  const isHealing = healingFlux > 0.14;
+  ctx.font = `600 ${(compact ? 9.5 : 10.6) * s}px ui-monospace, Consolas, monospace`;
+  ctx.fillStyle = isHealing ? '#58f8ff' : 'rgba(148, 224, 242, 0.90)';
+  const spLabel = `${SPECIES[speciesIdx].name} · 256² GPU LENIA`;
+  ctx.fillText(spLabel, padX, intY);
+
+  // Compact live telemetry meters
+  const mY = intY + (compact ? 11 : 13) * s;
+  const barW = (compact ? 78 : 106) * s, barH = 5.5 * s;
+
+  // Integrity bar
+  const intFrac = clamp(integrityPct / 100, 0, 1);
+  ctx.font = `600 ${(compact ? 8.8 : 9.6) * s}px ui-monospace, Consolas, monospace`;
+  ctx.fillStyle = 'rgba(196, 232, 246, 0.84)';
+  const intTxt = `INTEGRITY ${Math.round(integrityPct)}%`;
+  ctx.fillText(intTxt, padX, mY + 5 * s);
+  const bx1 = padX + ctx.measureText('INTEGRITY 100% ').width;
+  rrect(ctx, bx1, mY - 0.5 * s, barW, barH, 3 * s);
+  ctx.fillStyle = 'rgba(8, 24, 42, 0.85)'; ctx.fill();
+  rrect(ctx, bx1, mY - 0.5 * s, Math.max(2 * s, barW * intFrac), barH, 3 * s);
+  ctx.fillStyle = intFrac < 0.86 ? '#ff9d52' : '#40e8d0'; ctx.fill();
+
+  // Healing Flux bar
+  const fxLabelX = bx1 + barW + (compact ? 10 : 14) * s;
+  ctx.fillStyle = isHealing ? '#6cfaff' : 'rgba(164, 212, 230, 0.78)';
+  ctx.fillText(speciesIdx === 1 ? 'SOLITON FLUX' : 'HEALING FLUX', fxLabelX, mY + 5 * s);
+  const bx2 = fxLabelX + ctx.measureText('HEALING FLUX ').width;
+  rrect(ctx, bx2, mY - 0.5 * s, barW * 0.82, barH, 3 * s);
+  ctx.fillStyle = 'rgba(8, 24, 42, 0.85)'; ctx.fill();
+  rrect(ctx, bx2, mY - 0.5 * s, Math.max(2 * s, barW * 0.82 * clamp(healingFlux, 0.04, 1)), barH, 3 * s);
+  ctx.fillStyle = '#36f4ff'; ctx.fill();
+
+  // Fading 1-line controls hint
+  const hintFade = DEMO
+    ? clamp(1 - (elapsed - 7.5) / 2.2, 0.25, 0.82)
+    : clamp(1 - (hintAge - 8.0) / 2.5, 0, 0.86);
+  if (hintFade > 0.02) {
+    ctx.globalAlpha = alpha * hintFade;
+    ctx.font = `400 ${(compact ? 9.2 : 10.8) * s}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(198, 232, 246, 0.84)';
+    const hint = compact
+      ? 'Drag coral to slice & heal · 2-finger orbit/zoom · Tap pills below'
+      : 'Drag coral to slice wounds & watch live 3D regeneration · Shift+drag seed · Right-drag orbit · 1–4 species · Space pulse · R reset · M mute';
+    ctx.fillText(hint, padX, mY + (compact ? 19 : 22) * s);
+  }
+  ctx.restore();
+
+  // Helper to draw pill row cleanly
+  const drawPill = (x, y, w, h, label, stateStyle, id) => {
+    rrect(ctx, x, y, w, h, h * 0.5);
+    if (stateStyle === 'cyan') {
+      ctx.fillStyle = 'rgba(30, 186, 212, 0.38)';
+      ctx.strokeStyle = 'rgba(110, 246, 255, 0.88)';
+    } else if (stateStyle === 'emerald') {
+      ctx.fillStyle = 'rgba(34, 182, 134, 0.38)';
+      ctx.strokeStyle = 'rgba(104, 248, 198, 0.86)';
+    } else if (stateStyle === 'coral') {
+      ctx.fillStyle = 'rgba(222, 82, 114, 0.38)';
+      ctx.strokeStyle = 'rgba(255, 148, 174, 0.85)';
+    } else {
+      ctx.fillStyle = 'rgba(5, 16, 30, 0.76)';
+      ctx.strokeStyle = 'rgba(118, 182, 214, 0.34)';
+    }
+    ctx.fill();
+    ctx.lineWidth = 1.0 * s;
+    ctx.stroke();
+    ctx.fillStyle = stateStyle !== 'idle' ? '#f6feff' : 'rgba(204, 232, 246, 0.86)';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, x + w * 0.5, y + h * 0.64);
+    hudButtons.push({ id, x: x / s, y: y / s, w: w / s, h: h / s });
+  };
+
+  if (!compact) {
+    // Top-right Species 1-4 pills (desktop)
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `600 ${10.0 * s}px ui-monospace, Consolas, monospace`;
+    const chipH = 26 * s, gap = 6 * s;
+    const labels = SPECIES.map(sp => `${sp.key} ${sp.short}`);
+    const ws = labels.map(lb => ctx.measureText(lb).width + 20 * s);
+    let rx = W - padX - ws.reduce((a, b) => a + b, 0) - gap * (labels.length - 1);
+    const ry = padY;
+    SPECIES.forEach((sp, i) => {
+      drawPill(rx, ry, ws[i], chipH, labels[i], i === speciesIdx ? 'cyan' : 'idle', 'sp' + i);
+      rx += ws[i] + gap;
+    });
+    ctx.restore();
+
+    // Bottom-left tool & action pills (desktop)
+    const actions = [
+      { id: 't1', label: 'SLICE', st: toolMode === 1 ? 'cyan' : 'idle' },
+      { id: 't2', label: 'SEED', st: toolMode === 2 ? 'emerald' : 'idle' },
+      { id: 't3', label: 'ORBIT', st: toolMode === 3 ? 'coral' : 'idle' },
+      { id: 'pulse', label: 'PULSE', st: pulseWaveR > 0 ? 'cyan' : 'idle' },
+      { id: 'reset', label: 'R · REGROW', st: 'idle' },
+      { id: 'mute', label: muted ? 'M · MUTED' : 'M · AUDIO', st: !muted && audioReady ? 'emerald' : 'idle' },
+    ];
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `600 ${10.2 * s}px ui-monospace, Consolas, monospace`;
+    const chipH2 = 27 * s, gap2 = 7 * s;
+    let cx = padX;
+    const cy = H - chipH2 - 20 * s;
+    actions.forEach(a => {
+      const cw = ctx.measureText(a.label).width + 22 * s;
+      drawPill(cx, cy, cw, chipH2, a.label, a.st, a.id);
+      cx += cw + gap2;
+    });
+    ctx.restore();
+  } else {
+    // Compact 390x844 mobile portrait: 2 neat centered bottom rows!
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `600 ${9.4 * s}px ui-monospace, Consolas, monospace`;
+    const chipH = 26 * s, gap = 5 * s;
+
+    // Row 1 (Species 1-4)
+    const spLabels = SPECIES.map(sp => `${sp.key} ${sp.short}`);
+    const spW = spLabels.map(lb => ctx.measureText(lb).width + 15 * s);
+    let rx = (W - (spW.reduce((a, b) => a + b, 0) + gap * 3)) * 0.5;
+    const r1y = H - chipH * 2 - 24 * s;
+    SPECIES.forEach((sp, i) => {
+      drawPill(rx, r1y, spW[i], chipH, spLabels[i], i === speciesIdx ? 'cyan' : 'idle', 'sp' + i);
+      rx += spW[i] + gap;
+    });
+
+    // Row 2 (Tools + Actions)
+    const acts = [
+      { id: 't1', label: 'SLICE', st: toolMode === 1 ? 'cyan' : 'idle' },
+      { id: 't2', label: 'SEED', st: toolMode === 2 ? 'emerald' : 'idle' },
+      { id: 't3', label: 'ORBIT', st: toolMode === 3 ? 'coral' : 'idle' },
+      { id: 'pulse', label: 'PULSE', st: pulseWaveR > 0 ? 'cyan' : 'idle' },
+      { id: 'reset', label: 'R', st: 'idle' },
+      { id: 'mute', label: muted ? 'MUTE' : 'SFX', st: !muted && audioReady ? 'emerald' : 'idle' },
+    ];
+    const acW = acts.map(a => Math.max(30 * s, ctx.measureText(a.label).width + 14 * s));
+    let ax = (W - (acW.reduce((a, b) => a + b, 0) + gap * (acts.length - 1))) * 0.5;
+    const r2y = H - chipH - 16 * s;
+    acts.forEach((a, i) => {
+      drawPill(ax, r2y, acW[i], chipH, a.label, a.st, a.id);
+      ax += acW[i] + gap;
+    });
+    ctx.restore();
+  }
+  hudMat.map.needsUpdate = true;
+}
+
+// ---------- Camera, Raycasting, Surgical Cutting & Orbit Controls ----------
+let camAz = 0.52, camEl = 0.72, camDist = 11.4;
+let targetAz = camAz, targetEl = camEl, targetDist = camDist;
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+
+let brushActive = false;
+const brushUvA = new THREE.Vector2(-9, -9), brushUvB = new THREE.Vector2(-9, -9);
+const hoverWorld = new THREE.Vector3(0, -99, 0);
+let hoverOn = 0, pendingOrbSpawn = null;
+let lastSeedOrbT = 0;
+
+const scriptCut = { active: false, t: 0, p0: new THREE.Vector2(), p1: new THREE.Vector2(), prev: new THREE.Vector2(), mode: 1 };
+
+function uvToWorld(u, v) {
+  const nx = u * 2 - 1, nz = v * 2 - 1;
+  return new THREE.Vector3(nx * CORAL_R, domeY(nx, nz) + 0.44, nz * CORAL_R);
+}
+
+function startScriptCut(x0, y0, x1, y1, mode = 1) {
+  scriptCut.active = true; scriptCut.t = 0; scriptCut.mode = mode;
+  scriptCut.p0.set(x0, y0); scriptCut.p1.set(x1, y1); scriptCut.prev.set(x0, y0);
+}
+
+function triggerPulse() {
+  pulseWaveR = 0.02;
+  pulseFlash = 1.0;
+  playHydroSfx('pulse');
+  // In Orbium mode, also spawn a fresh swimming soliton near center-left if desired!
+  if (speciesIdx === 1) {
+    const ang = rand() * TAU;
+    pendingOrbSpawn = new THREE.Vector4(0.5 + Math.cos(ang) * 0.18, 0.5 + Math.sin(ang) * 0.18, ang + 1.4, 1.0);
+    const wp = uvToWorld(pendingOrbSpawn.x, pendingOrbSpawn.y);
+    emitSparks(wp.x, wp.y, wp.z, 26, true);
+  } else {
+    emitSparks(0, 1.5, 0, 24, true);
+  }
+}
+
+function rayCoral(clientX, clientY) {
+  ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObject(coralMesh, false);
+  if (hits.length && hits[0].uv) {
+    const r = Math.hypot(hits[0].uv.x * 2 - 1, hits[0].uv.y * 2 - 1);
+    if (r < 0.94) return { uv: hits[0].uv, pt: hits[0].point };
+  }
+  return null;
+}
+
+function handleAction(id) {
+  autoDemo = false;
+  initAudio();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  if (id.startsWith('sp')) {
+    resetSpecies(parseInt(id.slice(2), 10));
+    playHydroSfx('seed');
+  } else if (id === 't1') toolMode = 1;
+  else if (id === 't2') toolMode = 2;
+  else if (id === 't3') toolMode = 3;
+  else if (id === 'pulse') triggerPulse();
+  else if (id === 'reset') {
+    resetSpecies(speciesIdx);
+    targetAz = 0.52; targetEl = 0.72; targetDist = 11.4;
+    playHydroSfx('seed');
+  } else if (id === 'mute') {
+    muted = !muted;
+    if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.28, audioCtx.currentTime, 0.05);
+  }
+}
+
+const pointers = new Map();
+let dragging = false, orbiting = false, activeMode = 1, pinchDist = 0;
+
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  for (const b of hudButtons) {
+    if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) { handleAction(b.id); return; }
+  }
+  autoDemo = false;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { renderer.domElement.setPointerCapture(e.pointerId); } catch (_) {}
+
+  if (pointers.size === 1) {
+    dragging = true;
+    const hit = rayCoral(e.clientX, e.clientY);
+    activeMode = e.shiftKey ? 2 : toolMode;
+    orbiting = e.button === 2 || activeMode === 3 || !hit;
+    if (!orbiting && hit) {
+      brushActive = true;
+      brushUvA.copy(hit.uv); brushUvB.copy(hit.uv);
+      hoverWorld.copy(hit.pt); hoverOn = 1.0;
+      if (activeMode === 2 && speciesIdx === 1) {
+        pendingOrbSpawn = new THREE.Vector4(hit.uv.x, hit.uv.y, rand() * TAU, 1.0);
+        lastSeedOrbT = performance.now();
+        mirrorBrush(hit.uv.x, hit.uv.y, hit.uv.x, hit.uv.y, 0.08, 2);
+      }
+      emitSparks(hit.pt.x, hit.pt.y, hit.pt.z, 10, activeMode === 2);
+      playHydroSfx(activeMode === 2 ? 'seed' : 'slice');
+    }
+  } else if (pointers.size === 2) {
+    orbiting = true; brushActive = false;
+    const pts = [...pointers.values()];
+    pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!dragging && !isCoarse && !autoDemo) {
+    const h = rayCoral(e.clientX, e.clientY);
+    if (h) { hoverWorld.copy(h.pt); hoverOn = 0.24; } else hoverOn = 0;
+  }
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId);
+  const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pointers.size === 2) {
+    const pts = [...pointers.values()];
+    const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    if (pinchDist > 0) targetDist = clamp(targetDist * (pinchDist / Math.max(d, 1)), 6.0, 18.0);
+    pinchDist = d; targetAz -= dx * 0.0045;
+    return;
+  }
+  if (dragging) {
+    if (orbiting) {
+      targetAz -= dx * 0.0056;
+      targetEl = clamp(targetEl + dy * 0.0048, 0.24, 1.38);
+    } else {
+      const hit = rayCoral(e.clientX, e.clientY);
+      if (hit) {
+        brushActive = true;
+        brushUvA.copy(brushUvB); brushUvB.copy(hit.uv);
+        hoverWorld.copy(hit.pt); hoverOn = 1.0;
+        if (activeMode === 2 && speciesIdx === 1 && performance.now() - lastSeedOrbT > 260) {
+          const ang = Math.atan2(brushUvB.y - brushUvA.y, brushUvB.x - brushUvA.x);
+          pendingOrbSpawn = new THREE.Vector4(hit.uv.x, hit.uv.y, ang, 1.0);
+          lastSeedOrbT = performance.now();
+          mirrorBrush(hit.uv.x, hit.uv.y, hit.uv.x, hit.uv.y, 0.08, 2);
+        }
+        emitSparks(hit.pt.x, hit.pt.y, hit.pt.z, 4, activeMode === 2);
+        playHydroSfx(activeMode === 2 ? 'seed' : 'slice');
+      } else {
+        brushActive = false;
+      }
+    }
+  }
+});
+
+const endPtr = e => {
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) { dragging = false; orbiting = false; brushActive = false; hoverOn = 0; }
+};
+renderer.domElement.addEventListener('pointerup', endPtr);
+renderer.domElement.addEventListener('pointercancel', endPtr);
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault(); autoDemo = false;
+  targetDist = clamp(targetDist * (1 + e.deltaY * 0.001), 6.0, 18.0);
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === '1') handleAction('sp0');
+  else if (k === '2') handleAction('sp1');
+  else if (k === '3') handleAction('sp2');
+  else if (k === '4') handleAction('sp3');
+  else if (k === 's') handleAction('t2');
+  else if (k === 'o') handleAction('t3');
+  else if (k === 'x') handleAction('t1');
+  else if (k === ' ') { e.preventDefault(); handleAction('pulse'); }
+  else if (k === 'r') handleAction('reset');
+  else if (k === 'm') handleAction('mute');
+});
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h;
+  camera.fov = w < h ? 52 : 40;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(PR);
+  renderer.setSize(w, h);
+  composer.setPixelRatio(PR);
+  composer.setSize(w, h);
+  bloomPass.resolution.set(w, h);
+  moteMat.uniforms.uPr.value = PR;
+  sparkMat.uniforms.uPr.value = PR;
+  resizeHud();
+}
+addEventListener('resize', onResize);
+
+// Boot: initialize pre-warmed Brain Coral, size everything, compile shaders ONCE!
+resetSpecies(0);
+onResize();
+camera.position.set(5.2, 8.2, 8.4);
+camera.lookAt(0, 0.55, 0);
+renderer.compile(scene, camera);
+
+// ---------- ?demo Mode Choreography (14s: Pre-warmed Coral -> 2 Surgical Slices -> Full Regrowth -> Orbium Lenia!) ----------
+let demoStage = 0;
+function updateDemo(t) {
+  if (!autoDemo) return;
+  targetAz = 0.42 + t * 0.25;
+  targetEl = 0.72 + Math.sin(t * 0.50) * 0.11;
+  targetDist = lerp(11.3, 10.1, 0.5 + 0.5 * Math.sin(t * 0.42));
+
+  // t=1.6s: First dramatic diagonal surgical slice straight through the thriving Brain Coral!
+  if (t >= 1.6 && demoStage < 1) {
+    demoStage = 1;
+    startScriptCut(0.20, 0.24, 0.80, 0.76, 1);
+  }
+  // t=4.2s: Second cross-diagonal surgical slice carving an incandescent electric-cyan X-scar!
+  if (t >= 4.2 && demoStage < 2) {
+    demoStage = 2;
+    startScriptCut(0.78, 0.22, 0.22, 0.78, 1);
+  }
+  // t=5.4s: Regenerative nutrient pulse wave accents the electric-cyan healing wave right before poster!
+  if (t >= 5.4 && demoStage < 3) {
+    demoStage = 3;
+    pulseWaveR = 0.02; pulseFlash = 0.72;
+    emitSparks(0, 1.4, 0, 22, true);
+  }
+  // t=9.2s: Switch smoothly to genuine Bert Chan Orbium Lenia Gliders swimming & orbiting!
+  if (t >= 9.2 && demoStage < 4) {
+    demoStage = 4;
+    resetSpecies(1);
+  }
+  // t=11.4s: Spawn an extra Orbium soliton cleanly in open basin water + gentle pulse wave!
+  if (t >= 11.4 && demoStage < 5) {
+    demoStage = 5;
+    pendingOrbSpawn = new THREE.Vector4(0.50, 0.50, -0.85, 1.0);
+    const wp = uvToWorld(0.50, 0.50);
+    emitSparks(wp.x, wp.y, wp.z, 20, true);
+    pulseWaveR = 0.02; pulseFlash = 0.48;
+  }
+}
+
+// ---------- Main Loop ----------
+let lastT = performance.now(), startT = lastT;
+let fpsF = 0, fpsA = 0, readySet = false;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastT) / 1000, 0.001, 0.045);
+  lastT = now;
+  const elapsed = (now - startT) / 1000;
+  hintAge += dt;
+
+  // Adaptive DPR safeguard for lower-spec laptops
+  fpsF++; fpsA += dt;
+  if (fpsA >= 1.0) {
+    const fps = fpsF / fpsA;
+    if (elapsed > 3.5) {
+      if (fps < 46 && PR > 0.75) { PR = Math.max(0.75, +(PR * 0.82).toFixed(2)); onResize(); }
+      else if (fps > 57 && PR < PRMAX && ups < 2) { PR = Math.min(PRMAX, +(PR * 1.12).toFixed(2)); ups++; onResize(); }
+    }
+    fpsF = 0; fpsA = 0;
+  }
+
+  updateDemo(elapsed);
+
+  // Advance regenerative nutrient wave
+  let pulseActive = 0;
+  if (pulseWaveR > 0) {
+    pulseWaveR += dt * 0.95;
+    pulseActive = clamp(1.0 - pulseWaveR * 0.85, 0, 1);
+    if (pulseWaveR > 1.35) pulseWaveR = -1.0;
+  }
+  pulseFlash = Math.max(0, pulseFlash - dt * 1.8);
+
+  // Advance scripted surgical slice or live user brush
+  let stepMode = 0;
+  if (scriptCut.active) {
+    scriptCut.t += dt * 1.18;
+    const f = clamp(scriptCut.t, 0, 1);
+    const cx = lerp(scriptCut.p0.x, scriptCut.p1.x, f);
+    const cy = lerp(scriptCut.p0.y, scriptCut.p1.y, f);
+    brushUvA.copy(scriptCut.prev);
+    brushUvB.set(cx, cy);
+    scriptCut.prev.set(cx, cy);
+    stepMode = scriptCut.mode;
+    const wp = uvToWorld(cx, cy);
+    hoverWorld.copy(wp); hoverOn = 1.0;
+    surgicalBeam.position.copy(wp);
+    beamMat.color.setHex(0x38f2ff);
+    beamMat.opacity = 0.85 * Math.sin(f * PI);
+    emitSparks(wp.x, wp.y, wp.z, 5, false);
+    mirrorBrush(brushUvA.x, brushUvA.y, brushUvB.x, brushUvB.y, 0.098, 1);
+    if (f >= 1) { scriptCut.active = false; beamMat.opacity = 0; hoverOn = 0; }
+  } else if (brushActive) {
+    stepMode = activeMode === 2 && speciesIdx === 1 ? 0 : activeMode;
+    surgicalBeam.position.copy(hoverWorld);
+    beamMat.color.setHex(activeMode === 1 ? 0x38f2ff : 0x48f4b2);
+    beamMat.opacity = 0.68;
+    if (stepMode > 0) mirrorBrush(brushUvA.x, brushUvA.y, brushUvB.x, brushUvB.y, stepMode === 1 ? 0.078 : 0.062, stepMode);
+  } else {
+    beamMat.opacity = lerp(beamMat.opacity, 0, clamp(dt * 11, 0, 1));
+  }
+
+  // Step GPU Ping-Pong Lenia / Self-Healing Morphogenesis
+  simT += dt;
+  const substeps = speciesIdx === 1 ? 2 : 2;
+  const subDt = speciesIdx === 1 ? 0.016 : dt * 0.92;
+  for (let s = 0; s < substeps; s++) {
+    stepSimOnce(subDt, s === 0 ? stepMode : 0, s === 0 ? pendingOrbSpawn : null);
+  }
+  pendingOrbSpawn = null;
+  if (brushActive) brushUvA.copy(brushUvB);
+
+  // Sync lightweight integrity/healing metrics + WebAudio shimmer
+  stepMetrics(dt, pulseActive);
+  if (healOscGain && audioCtx && audioCtx.state === 'running') {
+    const tgtG = muted ? 0 : clamp(healingFlux * 0.055, 0, 0.055);
+    healOscGain.gain.setTargetAtTime(tgtG, audioCtx.currentTime, 0.08);
+    healOsc.frequency.setTargetAtTime(440 + healingFlux * 320, audioCtx.currentTime, 0.12);
+  }
+
+  updateSparks(dt);
+
+  // Update uniforms
+  coralMat.uniforms.tState.value = stateA.texture;
+  coralMat.uniforms.uTime.value = elapsed;
+  coralMat.uniforms.uSpecies.value = speciesIdx;
+  coralMat.uniforms.uCutPos.value.copy(hoverWorld);
+  coralMat.uniforms.uCutActive.value = hoverOn;
+  coralMat.uniforms.uBrushMode.value = scriptCut.active ? 1 : activeMode;
+  coralMat.uniforms.uPulseWave.value = pulseWaveR;
+
+  oceanDome.material.uniforms.uTime.value = elapsed;
+  rayMat.uniforms.uTime.value = elapsed;
+  plinthMat.uniforms.uTime.value = elapsed;
+  moteMat.uniforms.uTime.value = elapsed;
+  gradePass.uniforms.uTime.value = elapsed;
+  gradePass.uniforms.uPulse.value = pulseFlash;
+  gradePass.uniforms.uFade.value = clamp(elapsed / (DEMO ? 0.35 : 0.75), 0, 1);
+
+  // Smooth damped 3D orbit camera
+  camAz = lerp(camAz, targetAz, clamp(dt * 4.8, 0, 1));
+  camEl = lerp(camEl, targetEl, clamp(dt * 4.8, 0, 1));
+  camDist = lerp(camDist, targetDist, clamp(dt * 4.8, 0, 1));
+  const aspectZoom = camera.aspect < 1 ? 1.38 : 1.0;
+  const d = camDist * aspectZoom;
+  camera.position.set(
+    Math.cos(camEl) * Math.sin(camAz) * d,
+    0.55 + Math.sin(camEl) * d,
+    Math.cos(camEl) * Math.cos(camAz) * d
+  );
+  camera.lookAt(0, 0.50, 0);
+
+  renderer.clear();
+  composer.render();
+  drawHud(elapsed);
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (!readySet) { readySet = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

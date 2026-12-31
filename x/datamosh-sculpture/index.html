@@ -1,0 +1,1871 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Signal Drift — Real-Time Datamosh &amp; Shape-Aware ASCII Sculpture</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#06080c;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+const SEED = (() => {
+  const s = qs.get('seed');
+  if (!s) return 1997;
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
+  return h || 1997;
+})();
+const PI = Math.PI, TAU = PI * 2;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+function mulberry32(a) {
+  return () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rng = mulberry32(SEED);
+
+// ---------- Configuration & State ----------
+const MODES = [
+  { id: 0, key: '1', name: 'DATAMOSH', tag: 'P-FRAME MACROBLOCK ADVECTION' },
+  { id: 1, key: '2', name: 'ASCII',    tag: '6-REGION SHAPE-AWARE GLYPHS' },
+  { id: 2, key: '3', name: 'SPLIT',    tag: 'LIVE MARBLE // DATAMOSH + ASCII' },
+  { id: 3, key: '4', name: 'GALLERY',  tag: 'PURE CARRARA MARBLE STUDIO' }
+];
+const DRIFTS = [
+  { name: 'LOW',  decay: 0.145, gain: 0.95, thresh: 0.0022, block: 18.0, chroma: 0.65 },
+  { name: 'HIGH', decay: 0.052, gain: 1.50, thresh: 0.0010, block: 15.0, chroma: 1.05 },
+  { name: 'MELT', decay: 0.012, gain: 2.20, thresh: 0.0005, block: 12.0, chroma: 1.45 }
+];
+const PALETTES = [
+  {
+    name: 'CYAN-CORAL', short: 'CYAN',
+    accent: '#46f0e8', accent2: '#ff5d6c',
+    bgA: [0.042, 0.056, 0.082], bgB: [0.008, 0.011, 0.018],
+    keyCol: 0xfff0dc, rimCol: 0x4cd6ff, fillCol: 0xd88878,
+    moshA: [0.14, 0.95, 0.92], moshB: [1.0, 0.34, 0.44],
+    asciiInk: [0.92, 0.96, 1.0], asciiBg: [0.010, 0.014, 0.022], asciiTint: 0.60
+  },
+  {
+    name: 'PHOSPHOR AMBER', short: 'AMBER',
+    accent: '#ffb94d', accent2: '#ff6438',
+    bgA: [0.062, 0.044, 0.028], bgB: [0.011, 0.008, 0.005],
+    keyCol: 0xffe4bc, rimCol: 0xffa648, fillCol: 0x7aa0c4,
+    moshA: [1.0, 0.72, 0.24], moshB: [1.0, 0.34, 0.18],
+    asciiInk: [1.0, 0.79, 0.42], asciiBg: [0.014, 0.010, 0.005], asciiTint: 0.30
+  },
+  {
+    name: 'ACID CHROMATIC', short: 'ACID',
+    accent: '#c4ff4d', accent2: '#e84aff',
+    bgA: [0.048, 0.028, 0.072], bgB: [0.009, 0.006, 0.016],
+    keyCol: 0xf4efff, rimCol: 0xc2ff44, fillCol: 0xc858e8,
+    moshA: [0.76, 1.0, 0.28], moshB: [0.92, 0.28, 1.0],
+    asciiInk: [0.84, 1.0, 0.56], asciiBg: [0.012, 0.008, 0.020], asciiTint: 0.70
+  }
+];
+
+const DEFAULT_YAW = 0.26, DEFAULT_PITCH = 0.06, DEFAULT_DIST = 7.15;
+const state = {
+  mode: DEMO ? 3 : 0,
+  driftIdx: 1,
+  palIdx: 0,
+  smearTool: false,
+  holdFreeze: false,
+  muted: false,
+  splitX: 0.50,
+  targetSplitX: 0.50,
+  yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH, dist: DEFAULT_DIST,
+  targetYaw: DEFAULT_YAW, targetPitch: DEFAULT_PITCH, targetDist: DEFAULT_DIST,
+  iframeFlash: 0,
+  needRefresh: true,
+  flux: 0.18,
+  hintTimer: 10.0,
+  idleTimer: 0,
+  hoverPill: null,
+  statusMsg: '',
+  statusTimer: 0,
+  demoStage: -1,
+  lastHudDraw: -1,
+  hudDirty: true
+};
+
+// ---------- Renderer & Capability Probes ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = Math.min(devicePixelRatio || 1, 2);
+let W = innerWidth, H = innerHeight;
+renderer.setPixelRatio(PR);
+renderer.setSize(W, H);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+const hasHalfFloatRT = !!(renderer.capabilities.isWebGL2 && gl.getExtension('EXT_color_buffer_float'));
+const rtFloatType = hasHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType;
+const velSigned = hasHalfFloatRT ? 1.0 : 0.0;
+
+// ---------- Main 3D Scene & Camera ----------
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(35, W / H, 0.1, 60);
+const prevViewProj = new THREE.Matrix4();
+let hasPrevCam = false;
+
+// Rich Gallery Studio Lightbox PMREM (neutral silver walls + softbox strips so chrome ribbons gleam 360°)
+function buildStudioEnv() {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const es = new THREE.Scene();
+  es.background = new THREE.Color(0x1f2530);
+  const disp = [];
+  const addPanel = (w, h, pos, rot, col, mult) => {
+    const g = new THREE.PlaneGeometry(w, h);
+    const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(mult), side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(g, m);
+    mesh.position.set(...pos); mesh.rotation.set(...rot);
+    es.add(mesh); disp.push(g, m);
+  };
+  // Surrounding mid-tone museum gallery cyclorama bands (prevents pitch-black dead zones on chrome!)
+  const ring = new THREE.CylinderGeometry(12, 12, 12, 32, 1, true);
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x3b4454, side: THREE.BackSide });
+  es.add(new THREE.Mesh(ring, ringMat)); disp.push(ring, ringMat);
+  // Crisp gallery softbox strips
+  addPanel(7, 11, [7.5, 4.5, 5.5], [0, -0.88, 0], 0xfff0dc, 2.8);
+  addPanel(4.5, 10, [-8.0, 3.2, -2.0], [0, 1.32, 0], 0x62dcff, 2.9);
+  addPanel(5.5, 8, [1.5, 2.5, -8.5], [0, 0, 0], 0xff8470, 2.0);
+  addPanel(10, 10, [0, 9.5, 1.0], [PI / 2, 0, 0], 0xdce8fa, 1.9);
+  addPanel(14, 14, [0, -7.5, 0], [-PI / 2, 0, 0], 0x454e5e, 0.9);
+  const tex = pmrem.fromScene(es, 0.025).texture;
+  disp.forEach(d => d.dispose()); pmrem.dispose();
+  return tex;
+}
+scene.environment = buildStudioEnv();
+
+// ---------- Deep Obsidian Gallery Cyclorama ----------
+const bgUniforms = {
+  uA: { value: new THREE.Vector3(...PALETTES[0].bgA) },
+  uB: { value: new THREE.Vector3(...PALETTES[0].bgB) },
+  uAccent: { value: new THREE.Vector3(...PALETTES[0].moshA) }
+};
+const bgDome = new THREE.Mesh(
+  new THREE.SphereGeometry(28, 28, 18),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: bgUniforms,
+    vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying vec3 vD; uniform vec3 uA, uB, uAccent;
+      void main(){
+        float h = clamp(vD.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 col = mix(uB, uA, smoothstep(0.18, 0.78, h));
+        float cone = pow(max(0.0, 1.0 - abs(vD.x) * 1.55), 3.4) * smoothstep(0.14, 0.80, h);
+        col += (uA * 1.2 + uAccent * 0.035) * cone;
+        gl_FragColor = vec4(col, 1.0);
+      }`
+  })
+);
+bgDome.renderOrder = -10;
+scene.add(bgDome);
+
+// ---------- Chiaroscuro Museum Gallery Lights (constant .visible, crisp PCFShadowMap) ----------
+const hemiLight = new THREE.HemisphereLight(0xc8d8ee, 0x12151c, 0.28);
+scene.add(hemiLight);
+
+const keyLight = new THREE.DirectionalLight(PALETTES[0].keyCol, 1.82);
+keyLight.position.set(4.4, 4.6, 3.0);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 1.0;
+keyLight.shadow.camera.far = 16.0;
+keyLight.shadow.camera.left = -3.4; keyLight.shadow.camera.right = 3.4;
+keyLight.shadow.camera.top = 3.4; keyLight.shadow.camera.bottom = -3.4;
+keyLight.shadow.bias = -0.0005;
+keyLight.shadow.normalBias = 0.022;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(PALETTES[0].rimCol, 1.55);
+rimLight.position.set(-4.6, 2.8, -3.4);
+scene.add(rimLight);
+
+const fillLight = new THREE.DirectionalLight(PALETTES[0].fillCol, 0.42);
+fillLight.position.set(-2.8, 0.6, 3.4);
+scene.add(fillLight);
+
+// ---------- Rigid-Group Shared Velocity Pass (only 11 ShaderMaterials total -> instant <1.5s boot!) ----------
+const velGroups = [];
+const velMeshes = [];
+const tmpInvMat = new THREE.Matrix4();
+
+const VEL_VERT = `
+  uniform mat4 uDeltaWorld;
+  uniform mat4 uPrevViewProj;
+  varying vec4 vCurClip;
+  varying vec4 vPrevClip;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vec4 pwp = uDeltaWorld * wp;
+    vCurClip = projectionMatrix * viewMatrix * wp;
+    vPrevClip = uPrevViewProj * pwp;
+    gl_Position = vCurClip;
+  }
+`;
+const VEL_FRAG = `
+  uniform float uVelSigned;
+  uniform float uVelBoost;
+  varying vec4 vCurClip;
+  varying vec4 vPrevClip;
+  void main() {
+    vec2 curNDC = vCurClip.xy / max(0.0001, vCurClip.w);
+    vec2 prevNDC = vPrevClip.xy / max(0.0001, vPrevClip.w);
+    vec2 vel = (curNDC - prevNDC) * 0.5 * uVelBoost;
+    float mag = length(vel);
+    if (uVelSigned > 0.5) {
+      gl_FragColor = vec4(vel.x, vel.y, mag, 1.0);
+    } else {
+      gl_FragColor = vec4(clamp(vel * 2.5 + 0.5, 0.0, 1.0), clamp(mag * 4.0, 0.0, 1.0), 1.0);
+    }
+  }
+`;
+
+function registerVelGroup(rootObj, boost = 1.0) {
+  const vm = new THREE.ShaderMaterial({
+    vertexShader: VEL_VERT,
+    fragmentShader: VEL_FRAG,
+    uniforms: {
+      uDeltaWorld: { value: new THREE.Matrix4() },
+      uPrevViewProj: { value: prevViewProj },
+      uVelSigned: { value: velSigned },
+      uVelBoost: { value: boost }
+    }
+  });
+  vm.customProgramCacheKey = () => 'vel_pass_v1';
+  velGroups.push({ obj: rootObj, mat: vm, prevWorld: new THREE.Matrix4(), hasPrev: false });
+  rootObj.traverse(o => {
+    if (o.isMesh) {
+      o.userData.colorMat = o.material;
+      o.userData.velMat = vm;
+      velMeshes.push(o);
+    }
+  });
+}
+
+// ---------- Procedural Carrara Marble Material (shared compiled program + rich grey-gold veining) ----------
+function createMarbleMaterial(tint = 0xe8e2d8, veinStrength = 1.0, roughness = 0.38, clearcoat = 0.20) {
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: tint,
+    roughness,
+    metalness: 0.0,
+    clearcoat,
+    clearcoatRoughness: 0.38,
+    reflectivity: 0.55,
+    envMapIntensity: 0.62
+  });
+  mat.customProgramCacheKey = () => 'carrara_marble_v2';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uVeinStr = { value: veinStrength };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vObjPos;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvObjPos = position;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform float uVeinStr;
+        varying vec3 vObjPos;
+        float mHash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+        float mNoise(vec3 x){
+          vec3 i = floor(x), f = fract(x);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(mHash(i + vec3(0,0,0)), mHash(i + vec3(1,0,0)), f.x),
+                mix(mHash(i + vec3(0,1,0)), mHash(i + vec3(1,1,0)), f.x), f.y),
+            mix(mix(mHash(i + vec3(0,0,1)), mHash(i + vec3(1,0,1)), f.x),
+                mix(mHash(i + vec3(0,1,1)), mHash(i + vec3(1,1,1)), f.x), f.y), f.z);
+        }
+        float mFbm(vec3 p){
+          float v = 0.0, a = 0.52;
+          for(int i = 0; i < 4; i++){ v += a * mNoise(p); p = p * 2.06 + vec3(13.1, 7.4, 5.2); a *= 0.5; }
+          return v;
+        }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec3 mp = vObjPos * 2.25;
+        float warp = mFbm(mp + vec3(0.0, 1.2, 0.4));
+        float warp2 = mFbm(mp * 1.7 + vec3(warp * 2.5));
+        float band = abs(sin((mp.x * 1.55 + mp.y * 0.88 + mp.z * 0.72) * 2.5 + warp * 5.4 + warp2 * 2.9));
+        float fineVein = pow(1.0 - smoothstep(0.0, 0.24, band), 2.5);
+        float softCloud = smoothstep(0.24, 0.80, warp2);
+        vec3 carraraBase = diffuseColor.rgb * mix(vec3(0.93, 0.91, 0.88), vec3(1.03, 1.01, 0.98), softCloud);
+        vec3 veinCol = mix(vec3(0.40, 0.44, 0.50), vec3(0.62, 0.53, 0.42), smoothstep(0.35, 0.75, warp));
+        diffuseColor.rgb = mix(carraraBase, veinCol, fineVein * 0.52 * uVeinStr);
+        float gran = mNoise(vObjPos * 28.0) * 0.045 - 0.022;
+        diffuseColor.rgb *= (1.0 + gran);`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = clamp(roughnessFactor + fineVein * 0.14 - softCloud * 0.05, 0.20, 0.76);`);
+  };
+  return mat;
+}
+
+const marbleMat = createMarbleMaterial(0xeae4da, 1.0, 0.36, 0.20);
+const hairMarbleMat = createMarbleMaterial(0xdfd8cc, 1.20, 0.44, 0.12);
+const travertineMat = createMarbleMaterial(0xcfc5b6, 1.45, 0.62, 0.06);
+
+const goldMat = new THREE.MeshPhysicalMaterial({
+  color: 0xf2cb76, emissive: 0x241604, emissiveIntensity: 0.45,
+  metalness: 0.90, roughness: 0.24, clearcoat: 0.30, envMapIntensity: 1.45
+});
+
+const chromeMat = new THREE.MeshPhysicalMaterial({
+  color: 0xeaf2ff, metalness: 0.96, roughness: 0.09, clearcoat: 0.75, clearcoatRoughness: 0.08,
+  iridescence: 0.82, iridescenceIOR: 1.42,
+  iridescenceThicknessMinimum: 180, iridescenceThicknessMaximum: 560,
+  envMapIntensity: 1.45
+});
+
+const obsidianMat = new THREE.MeshPhysicalMaterial({
+  color: 0x151a24, metalness: 0.48, roughness: 0.22, clearcoat: 0.80, clearcoatRoughness: 0.12, envMapIntensity: 1.10
+});
+
+// Subtle matte dark gallery floor (no harsh bright reflection disc!)
+const floorMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  uniforms: { uCol: { value: new THREE.Color(0x0d1118) } },
+  vertexShader: `varying vec2 vP; void main(){ vP = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `varying vec2 vP; uniform vec3 uCol;
+    void main(){
+      float r = length(vP);
+      float a = smoothstep(5.4, 1.1, r) * 0.75;
+      float ao = smoothstep(0.75, 1.55, r);
+      gl_FragColor = vec4(uCol * mix(0.35, 1.0, ao), a);
+    }`
+});
+
+// ---------- Sculpted Classical Greco-Roman Marble Bust (Apollo Belvedere / Augustus proportions) ----------
+function buildClassicalHeadGeo() {
+  const g = new THREE.SphereGeometry(1, 136, 100);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const ux = p.getX(i), uy = p.getY(i), uz = p.getZ(i);
+    const phi = Math.atan2(ux, uz);
+    const front = Math.max(0, Math.cos(phi));
+    const frontSoft = smooth(-0.18, 0.55, Math.cos(phi));
+    const side = Math.abs(Math.sin(phi));
+    const fY = (uy + 1.0) * 0.5;
+
+    // Classical oval cranial proportion + architectural jawline
+    const jawTaper = uy < 0.08 ? lerp(1.0, 0.68, Math.pow(clamp((0.08 - uy) / 1.08, 0, 1), 1.26)) : lerp(1.0, 0.96, smooth(0.45, 1.0, uy));
+    const jawAngle = Math.exp(-Math.pow((side - 0.80) / 0.20, 2) - Math.pow((fY - 0.25) / 0.10, 2));
+    const frontPlane = 1.0 - front * 0.06 * smooth(-0.42, 0.44, uy);
+    let x = ux * 0.585 * jawTaper + Math.sign(ux) * jawAngle * 0.038;
+    let y = uy * 0.880 + 0.36;
+    let z = uz * 0.720 * lerp(1.0, 0.77, smooth(0.06, -0.95, uy)) * frontPlane;
+    if (uz < 0) z *= 1.0 + 0.10 * smooth(-0.25, 0.52, uy);
+
+    // 1. Crisp Hellenistic superciliary brow ridge & sculpted forehead planes
+    const browArc = (Math.exp(-Math.pow((x - 0.205) / 0.145, 2) - Math.pow((fY - 0.585 + Math.abs(x - 0.205) * 0.07) / 0.024, 2))
+                   + Math.exp(-Math.pow((x + 0.205) / 0.145, 2) - Math.pow((fY - 0.585 + Math.abs(x + 0.205) * 0.07) / 0.024, 2))) * front;
+    const glabella = Math.exp(-Math.pow(x / 0.088, 2) - Math.pow((fY - 0.588) / 0.028, 2)) * front;
+    const templeFlat = Math.exp(-Math.pow((Math.abs(x) - 0.44) / 0.12, 2) - Math.pow((fY - 0.61) / 0.11, 2));
+    z += browArc * 0.064 + glabella * 0.042;
+    x -= Math.sign(x) * templeFlat * 0.028;
+
+    // 2. Architectural orbital sockets, sharp upper/lower carved eyelids & incised Roman iris bevel!
+    const orbL = Math.exp(-Math.pow((x - 0.208) / 0.116, 2) - Math.pow((fY - 0.512) / 0.050, 2));
+    const orbR = Math.exp(-Math.pow((x + 0.208) / 0.116, 2) - Math.pow((fY - 0.512) / 0.050, 2));
+    z -= (orbL + orbR) * 0.086 * front;
+
+    // Smooth classical marble eyeball + subtle incised Roman iris groove
+    const eyeR_L = Math.hypot((x - 0.205) / 0.066, (fY - 0.506) / 0.028);
+    const eyeR_R = Math.hypot((x + 0.205) / 0.066, (fY - 0.506) / 0.028);
+    const eyeDome = (Math.exp(-eyeR_L * eyeR_L) + Math.exp(-eyeR_R * eyeR_R)) * front;
+    const irisGroove = (Math.exp(-Math.pow((Math.hypot((x - 0.202) / 0.030, (fY - 0.506) / 0.018) - 0.85) / 0.22, 2))
+                      + Math.exp(-Math.pow((Math.hypot((x + 0.202) / 0.030, (fY - 0.506) / 0.018) - 0.85) / 0.22, 2))) * front;
+    z += eyeDome * 0.056 - irisGroove * 0.014;
+
+    // Crisp carved eyelid folds (clean upper crease + sculpted almond lid rims)
+    const upCrease = (Math.exp(-Math.pow((x - 0.206) / 0.086, 2) - Math.pow((fY - 0.542 + Math.pow((x - 0.206) * 2.1, 2) * 0.012) / 0.008, 2))
+                    + Math.exp(-Math.pow((x + 0.206) / 0.086, 2) - Math.pow((fY - 0.542 + Math.pow((x + 0.206) * 2.1, 2) * 0.012) / 0.008, 2))) * front;
+    const upLid = (Math.exp(-Math.pow((x - 0.206) / 0.082, 2) - Math.pow((fY - 0.524 + Math.pow((x - 0.206) * 2.2, 2) * 0.011) / 0.0085, 2))
+                 + Math.exp(-Math.pow((x + 0.206) / 0.082, 2) - Math.pow((fY - 0.524 + Math.pow((x + 0.206) * 2.2, 2) * 0.011) / 0.0085, 2))) * front;
+    const loLid = (Math.exp(-Math.pow((x - 0.206) / 0.076, 2) - Math.pow((fY - 0.487 - Math.pow((x - 0.206) * 2.2, 2) * 0.008) / 0.008, 2))
+                 + Math.exp(-Math.pow((x + 0.206) / 0.076, 2) - Math.pow((fY - 0.487 - Math.pow((x + 0.206) * 2.2, 2) * 0.008) / 0.008, 2))) * front;
+    z += upLid * 0.040 + loLid * 0.022 - upCrease * 0.022;
+
+    // 3. Defined zygomatic cheekbone planes & hollow sub-malar cheeks
+    const chL = Math.exp(-Math.pow((x - 0.320) / 0.135, 2) - Math.pow((fY - 0.422) / 0.072, 2));
+    const chR = Math.exp(-Math.pow((x + 0.320) / 0.135, 2) - Math.pow((fY - 0.422) / 0.072, 2));
+    z += (chL + chR) * 0.048 * frontSoft;
+    x += Math.sign(x) * (chL + chR) * 0.022 * frontSoft;
+    const holL = Math.exp(-Math.pow((x - 0.290) / 0.115, 2) - Math.pow((fY - 0.295) / 0.078, 2));
+    const holR = Math.exp(-Math.pow((x + 0.290) / 0.115, 2) - Math.pow((fY - 0.295) / 0.078, 2));
+    z -= (holL + holR) * 0.036 * frontSoft;
+
+    // 4. Crisp Straight Hellenic Nose (narrow dorsum, sharp tip, carved alar wings & nostril shadow)
+    const nBridge = Math.exp(-Math.pow(x / 0.038, 2)) * smooth(0.33, 0.37, fY) * smooth(0.59, 0.48, fY) * front;
+    const nTip = Math.exp(-Math.pow(x / 0.048, 2) - Math.pow((fY - 0.368) / 0.028, 2)) * front;
+    const nWing = (Math.exp(-Math.pow((x - 0.072) / 0.030, 2) - Math.pow((fY - 0.355) / 0.019, 2))
+                 + Math.exp(-Math.pow((x + 0.072) / 0.030, 2) - Math.pow((fY - 0.355) / 0.019, 2))) * front;
+    const nUnder = Math.exp(-Math.pow(x / 0.068, 2) - Math.pow((fY - 0.326) / 0.014, 2)) * front;
+    z += nBridge * 0.150 + nTip * 0.115 + nWing * 0.036 - nUnder * 0.032;
+
+    // 5. Noble Serene Classical Lips (broader serene bow, clean parting crease, refined chin)
+    const philtrum = Math.exp(-Math.pow(x / 0.025, 2) - Math.pow((fY - 0.295) / 0.026, 2)) * front;
+    const lipEnv = Math.exp(-Math.pow(x / 0.195, 2));
+    const cupid = 0.009 * Math.cos(clamp(x / 0.088, -1, 1) * PI);
+    const uLip = Math.exp(-Math.pow((fY - (0.246 + cupid)) / 0.016, 2)) * lipEnv * front;
+    const lLip = Math.exp(-Math.pow((fY - 0.210) / 0.020, 2)) * Math.exp(-Math.pow(x / 0.172, 2)) * front;
+    const lipSeam = Math.exp(-Math.pow((fY - 0.228) / 0.006, 2)) * Math.exp(-Math.pow(x / 0.188, 2)) * front;
+    const lipCorner = (Math.exp(-Math.pow((x - 0.175) / 0.026, 2) - Math.pow((fY - 0.228) / 0.016, 2))
+                     + Math.exp(-Math.pow((x + 0.175) / 0.026, 2) - Math.pow((fY - 0.228) / 0.016, 2))) * front;
+    const subLip = Math.exp(-Math.pow(x / 0.130, 2) - Math.pow((fY - 0.164) / 0.025, 2)) * front;
+    const chin = Math.exp(-Math.pow(x / 0.135, 2) - Math.pow((fY - 0.095) / 0.052, 2)) * front;
+    z += uLip * 0.056 + lLip * 0.060 - lipSeam * 0.032 - lipCorner * 0.022 - philtrum * 0.014 - subLip * 0.036 + chin * 0.072;
+
+    p.setXYZ(i, x, y, z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+function buildClassicalEars(mat) {
+  const eg = new THREE.Group();
+  const earGeo = new THREE.TorusGeometry(0.112, 0.036, 12, 22, PI * 1.45);
+  const ep = earGeo.attributes.position;
+  for (let i = 0; i < ep.count; i++) ep.setXYZ(i, ep.getX(i) * 0.72, ep.getY(i) * 1.35, ep.getZ(i) * 0.62);
+  earGeo.computeVertexNormals();
+  for (const s of [-1, 1]) {
+    const ear = new THREE.Mesh(earGeo, mat);
+    ear.position.set(s * 0.54, 0.29, -0.02);
+    ear.rotation.set(0.08, s * 1.18, s * -0.18);
+    ear.castShadow = true; ear.receiveShadow = true;
+    eg.add(ear);
+  }
+  return eg;
+}
+
+// Flowing Swept-Back Hellenistic Curly Hair (Apollo Belvedere wave silhouette — zero blunt bangs!)
+function buildClassicalHair(mat) {
+  const hg = new THREE.Group();
+
+  // Sculpted high-relief wave hair cap seamlessly cradling the classical forehead
+  const cap = new THREE.SphereGeometry(1, 68, 48);
+  const cp = cap.attributes.position;
+  for (let i = 0; i < cp.count; i++) {
+    const ux = cp.getX(i), uy = cp.getY(i), uz = cp.getZ(i);
+    const phi = Math.atan2(ux, uz);
+    // Natural arched classical hairline (peaks gently at center part, sweeps around temples)
+    const centerPartDip = 0.05 * Math.exp(-Math.pow(ux / 0.16, 2));
+    const hairlineY = (0.46 - centerPartDip) * smooth(-0.18, 0.62, uz) - 0.52 * smooth(0.08, -0.58, uz);
+    const insideFace = smooth(hairlineY + 0.12, hairlineY - 0.12, uy) * smooth(-0.12, 0.36, uz);
+    let r = lerp(1.072, 0.74, insideFace);
+    if (uy < -0.50) r *= lerp(1.0, 0.80, smooth(-0.50, -0.92, uy));
+    // Sculpted Hellenistic chiseled hair grooves sweeping back from center part!
+    const sweep = Math.abs(phi) * 14.0 - uy * 11.0;
+    const wave = (Math.sin(sweep) * 0.024 + Math.cos(sweep * 1.9 + phi * 5.0) * 0.012) * (1.0 - insideFace);
+    const jawNarrow = uy < 0 ? lerp(1.0, 0.76, Math.pow(-uy, 1.3)) : 1.0;
+    cp.setXYZ(i, ux * 0.62 * jawNarrow * (r + wave), uy * 0.91 * r + 0.40, uz * 0.76 * (uz < 0 ? 1.13 : 1.0) * (r + wave) - 0.05);
+  }
+  cap.computeVertexNormals();
+  const capMesh = new THREE.Mesh(cap, mat);
+  capMesh.castShadow = true; capMesh.receiveShadow = true;
+  hg.add(capMesh);
+
+  const addLock = (pts, rad) => {
+    const curve = new THREE.CatmullRomCurve3(pts.map(v => new THREE.Vector3(...v)));
+    const geo = new THREE.TubeGeometry(curve, 24, rad, 10, false);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const ring = Math.floor(i / 11) / 24;
+      const seg = (i % 11) / 10;
+      const c = curve.getPoint(ring);
+      const tap = 0.25 + 0.90 * Math.sin(Math.pow(ring, 0.80) * PI);
+      const flute = 1.0 + 0.16 * Math.sin(seg * TAU * 4.0 + ring * 6.0);
+      const s = tap * flute;
+      pos.setXYZ(i, c.x + (pos.getX(i) - c.x) * s * 0.88, c.y + (pos.getY(i) - c.y) * s * 1.08, c.z + (pos.getZ(i) - c.z) * s * 0.82);
+    }
+    geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, mat);
+    m.castShadow = true; m.receiveShadow = true;
+    hg.add(m);
+  };
+
+  // Graceful parted Apollo-style swept waves bridging the center forehead smoothly!
+  for (const s of [-1, 1]) {
+    // Delicate central-part curls bridging the hairline arch seamlessly
+    addLock([
+      [s * 0.01, 1.15, 0.46],
+      [s * 0.11, 1.07, 0.58],
+      [s * 0.28, 1.02, 0.53],
+      [s * 0.46, 0.88, 0.34]
+    ], 0.076);
+    // Upper crest wave framing forehead cleanly
+    addLock([
+      [s * 0.03, 1.06, 0.56],
+      [s * 0.23, 1.07, 0.53],
+      [s * 0.46, 0.94, 0.35],
+      [s * 0.60, 0.68, 0.08],
+      [s * 0.56, 0.32, -0.22]
+    ], 0.094);
+    // Secondary upper-crown sweep
+    addLock([
+      [s * 0.08, 1.18, 0.40],
+      [s * 0.34, 1.12, 0.30],
+      [s * 0.58, 0.86, 0.02],
+      [s * 0.62, 0.46, -0.24],
+      [s * 0.48, 0.08, -0.42]
+    ], 0.102);
+    // Temple & behind-ear classical curls
+    for (let j = 0; j < 3; j++) {
+      const f = j / 2;
+      addLock([
+        [s * (0.38 + f * 0.14), 1.02 - f * 0.16, 0.22 - f * 0.24],
+        [s * (0.61 + f * 0.03), 0.72 - f * 0.14, 0.06 - f * 0.26],
+        [s * (0.60 - f * 0.05), 0.36 - f * 0.12, -0.14 - f * 0.22],
+        [s * (0.44 - f * 0.08), 0.02 - f * 0.10, -0.32 - f * 0.18]
+      ], 0.092);
+    }
+  }
+  // Sculpted rear crown & nape curls
+  for (let k = -3; k <= 3; k++) {
+    const a = PI + k * 0.28;
+    const x1 = Math.sin(a) * 0.56, z1 = Math.cos(a) * 0.72;
+    addLock([
+      [x1 * 0.52, 1.18, z1 * 0.50],
+      [x1 * 1.00, 0.76, z1 * 1.00],
+      [x1 * 1.05, 0.26, z1 * 1.04],
+      [x1 * 0.80, -0.16, z1 * 0.86]
+    ], 0.108);
+  }
+  return hg;
+}
+
+// Luminous Brushed-Gold Laurel Wreath Crown (flush lanceolate bay leaves curving gracefully upward!)
+function buildLaurelWreath(mat) {
+  const wg = new THREE.Group();
+  const leafGeo = new THREE.SphereGeometry(1, 10, 8);
+  const lp = leafGeo.attributes.position;
+  for (let i = 0; i < lp.count; i++) {
+    const x = lp.getX(i), y = lp.getY(i), z = lp.getZ(i);
+    const tap = 1.0 - Math.pow(Math.abs(y), 1.4) * 0.65;
+    lp.setXYZ(i, x * 0.036 * tap, y * 0.095, z * 0.010 + (1.0 - x * x) * 0.008);
+  }
+  leafGeo.computeVertexNormals();
+
+  for (const s of [-1, 1]) {
+    const stemPts = [];
+    for (let i = 0; i <= 18; i++) {
+      const t = i / 18;
+      const ang = lerp(PI * 0.92, 0.24, t);
+      const rx = 0.655 * lerp(0.95, 1.01, Math.sin(t * PI));
+      const rz = 0.790;
+      const y = lerp(0.52, 1.05, Math.pow(t, 0.84));
+      stemPts.push(new THREE.Vector3(s * Math.sin(ang) * rx, y, Math.cos(ang) * rz - 0.04));
+    }
+    const curve = new THREE.CatmullRomCurve3(stemPts);
+    const stem = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.013, 8, false), mat);
+    stem.castShadow = true;
+    wg.add(stem);
+
+    for (let i = 3; i <= 17; i += 2) {
+      const t = i / 18;
+      const pt = curve.getPoint(t);
+      const tan = curve.getTangent(t);
+      const outN = new THREE.Vector3(pt.x, 0.15, pt.z).normalize();
+      for (const sideLeaf of [-1, 1]) {
+        const leaf = new THREE.Mesh(leafGeo, mat);
+        leaf.position.copy(pt).addScaledVector(outN, 0.022);
+        // Orient leaf flat against the skull surface, sweeping forward along the stem!
+        const m4 = new THREE.Matrix4().lookAt(new THREE.Vector3(), tan, outN);
+        leaf.quaternion.setFromRotationMatrix(m4);
+        leaf.rotateX(PI * 0.5);
+        leaf.rotateZ(sideLeaf * 0.42);
+        leaf.rotateY(sideLeaf * 0.18);
+        leaf.scale.setScalar(lerp(0.72, 1.02, Math.sin(t * PI)));
+        leaf.castShadow = true;
+        wg.add(leaf);
+      }
+    }
+  }
+  return wg;
+}
+
+// Seamless Sculpted Anatomical Neck, Draped Classical Toga & Fibula Clasp (ZERO front seam!)
+function buildDrapedBustGeo() {
+  // thetaStart = PI puts CylinderGeometry's seam cleanly in the BACK instead of center chest!
+  const g = new THREE.CylinderGeometry(1, 1, 1, 104, 56, false, PI, TAU);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const ux = p.getX(i), uy = p.getY(i), uz = p.getZ(i);
+    const v = 0.5 - uy;
+    const ang = Math.atan2(ux, uz);
+    const front = Math.max(0, Math.cos(ang));
+    const side = Math.abs(Math.sin(ang));
+    const flare = smooth(0.26, 0.76, v);
+    const cutIn = smooth(0.76, 1.0, v);
+
+    let rx = lerp(0.24, 1.15, flare) * lerp(1.0, 0.50, Math.pow(cutIn, 1.35));
+    let rz = lerp(0.26, 0.52, flare) * lerp(1.0, 0.58, Math.pow(cutIn, 1.25));
+    let x = Math.sin(ang) * rx;
+    let z = Math.cos(ang) * rz - lerp(0.08, 0.02, flare);
+    let y = lerp(-0.18, -1.52, v);
+
+    // Anatomical sternocleidomastoid V-muscles, suprasternal notch & sculpted clavicles
+    const scm = Math.exp(-Math.pow((Math.abs(ang) - lerp(0.72, 0.24, smooth(0.0, 0.44, v))) / 0.20, 2)) * smooth(0.05, 0.22, v) * smooth(0.50, 0.34, v);
+    const notch = Math.exp(-Math.pow(ang / 0.20, 2) - Math.pow((v - 0.44) / 0.055, 2));
+    const clav = Math.exp(-Math.pow((v - 0.47) / 0.050, 2)) * smooth(0.18, 0.80, side) * front;
+    z += scm * 0.028 - notch * 0.036 + clav * 0.044;
+
+    // Carved Greco-Roman chlamys/toga linen pleats sweeping diagonally from left shoulder across chest
+    const diag = (x * 0.56 + (y + 1.02) * 0.83);
+    const togaMask = smooth(0.45, 0.65, v) * smooth(-0.38, 0.36, diag + 0.45);
+    const pleats = Math.sin(diag * 21.0 + z * 3.5) * 0.026 + Math.sin(diag * 38.0) * 0.010;
+    const shoulderFold = Math.exp(-Math.pow((x + 0.62) / 0.34, 2) - Math.pow((v - 0.56) / 0.14, 2));
+    z += (pleats * togaMask + shoulderFold * 0.052) * (0.45 + 0.55 * front);
+
+    p.setXYZ(i, x, y, z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+// Layered Sculpted Flat Linen Drapery Folds + Brushed-Gold Shoulder Fibula Clasp
+function buildTogaDrape(mat, claspMat) {
+  const tg = new THREE.Group();
+  const foldOffsets = [
+    { dy: 0.00, dz: 0.02, r: 0.072 },
+    { dy: -0.14, dz: 0.04, r: 0.068 },
+    { dy: -0.27, dz: 0.02, r: 0.058 }
+  ];
+  for (const fo of foldOffsets) {
+    const pts = [
+      new THREE.Vector3(-0.76, -0.76 + fo.dy * 0.4, -0.18),
+      new THREE.Vector3(-0.82, -0.73 + fo.dy * 0.6, 0.20 + fo.dz),
+      new THREE.Vector3(-0.36, -0.96 + fo.dy, 0.49 + fo.dz),
+      new THREE.Vector3(0.22, -1.18 + fo.dy * 0.9, 0.50 + fo.dz * 0.8),
+      new THREE.Vector3(0.76, -1.16 + fo.dy * 0.6, 0.24),
+      new THREE.Vector3(0.72, -1.14 + fo.dy * 0.5, -0.22)
+    ];
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const g = new THREE.TubeGeometry(curve, 44, fo.r, 12, false);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const ring = Math.floor(i / 13) / 44;
+      const c = curve.getPoint(ring);
+      const tap = 0.42 + 0.72 * Math.sin(ring * PI);
+      // Flatten into sculpted carved linen ribbon fold hugging the torso!
+      p.setXYZ(i, c.x + (p.getX(i) - c.x) * tap * 0.95, c.y + (p.getY(i) - c.y) * tap * 1.15, c.z + (p.getZ(i) - c.z) * tap * 0.46);
+    }
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(g, mat);
+    m.castShadow = true; m.receiveShadow = true;
+    tg.add(m);
+  }
+  // Sculpted gold Roman circular fibula clasp pinning the toga at left shoulder!
+  const fibula = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.092, 0.032, 24), claspMat);
+  fibula.position.set(-0.68, -0.74, 0.30);
+  fibula.rotation.set(0.88, -0.35, 0.42);
+  fibula.castShadow = true;
+  tg.add(fibula);
+  const fibRing = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.014, 10, 24), claspMat);
+  fibRing.position.copy(fibula.position);
+  fibRing.rotation.set(0.88 + PI * 0.5, -0.35, 0.42);
+  tg.add(fibRing);
+  return tg;
+}
+
+function buildSocleGeo() {
+  const prof = [
+    [0.00, -1.46], [0.46, -1.46], [0.46, -1.52], [0.33, -1.58], [0.27, -1.68],
+    [0.32, -1.76], [0.48, -1.86], [0.56, -1.94], [0.58, -2.02], [0.54, -2.08], [0.00, -2.08]
+  ].map(([r, y]) => new THREE.Vector2(r, y));
+  const g = new THREE.LatheGeometry(prof, 56);
+  g.computeVertexNormals();
+  return g;
+}
+
+function buildFlutedPlinthGroup() {
+  const pg = new THREE.Group();
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 0.86, 0.16, 48), travertineMat);
+  cap.position.y = -2.16; cap.castShadow = true; cap.receiveShadow = true;
+  pg.add(cap);
+  const neckMould = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.78, 0.08, 48), travertineMat);
+  neckMould.position.y = -2.28; neckMould.castShadow = true; neckMould.receiveShadow = true;
+  pg.add(neckMould);
+
+  const shaft = new THREE.CylinderGeometry(0.76, 0.80, 1.55, 120, 8, false);
+  const sp = shaft.attributes.position;
+  for (let i = 0; i < sp.count; i++) {
+    const x = sp.getX(i), y = sp.getY(i), z = sp.getZ(i);
+    const r = Math.hypot(x, z);
+    if (r > 0.2) {
+      const a = Math.atan2(x, z);
+      const flute = Math.pow(Math.max(0, Math.sin(a * 10.0) * 0.5 + 0.5), 1.6);
+      const endFade = smooth(0.77, 0.62, Math.abs(y));
+      const nr = r - (1.0 - flute) * 0.048 * endFade;
+      sp.setXYZ(i, Math.sin(a) * nr, y, Math.cos(a) * nr);
+    }
+  }
+  shaft.computeVertexNormals();
+  const shaftMesh = new THREE.Mesh(shaft, travertineMat);
+  shaftMesh.position.y = -3.08; shaftMesh.castShadow = true; shaftMesh.receiveShadow = true;
+  pg.add(shaftMesh);
+
+  // Subtle dark matte obsidian museum shadow plinth floor (no distracting reflection patch!)
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(6.0, 64), floorMat);
+  floor.rotation.x = -PI / 2;
+  floor.position.y = -3.86;
+  pg.add(floor);
+  return pg;
+}
+
+// ---------- Assemble Classical Sculpture ----------
+const sculptureRoot = new THREE.Group();
+sculptureRoot.position.y = 0.08;
+scene.add(sculptureRoot);
+
+const bustGroup = new THREE.Group();
+sculptureRoot.add(bustGroup);
+
+const headMesh = new THREE.Mesh(buildClassicalHeadGeo(), marbleMat);
+headMesh.castShadow = true; headMesh.receiveShadow = true;
+bustGroup.add(headMesh);
+bustGroup.add(buildClassicalEars(marbleMat));
+bustGroup.add(buildClassicalHair(hairMarbleMat));
+bustGroup.add(buildLaurelWreath(goldMat));
+
+const shouldersMesh = new THREE.Mesh(buildDrapedBustGeo(), marbleMat);
+shouldersMesh.castShadow = true; shouldersMesh.receiveShadow = true;
+bustGroup.add(shouldersMesh);
+bustGroup.add(buildTogaDrape(marbleMat, goldMat));
+
+const socleMesh = new THREE.Mesh(buildSocleGeo(), marbleMat);
+socleMesh.castShadow = true; socleMesh.receiveShadow = true;
+bustGroup.add(socleMesh);
+
+const plinthGroup = buildFlutedPlinthGroup();
+sculptureRoot.add(plinthGroup);
+
+// Register ONE shared velMat for the entire bustGroup and ONE for plinthGroup!
+registerVelGroup(bustGroup, 1.0);
+registerVelGroup(plinthGroup, 0.85);
+
+// ---------- Orbiting Liquid-Chrome Kinetic Möbius Ribbons ----------
+function buildKineticRibbonGeo(rx, rz, yAmp, twistHalfTurns, width, thick) {
+  const segU = 136, segV = 12;
+  const pos = [], uvs = [], idx = [];
+  const center = (u) => {
+    const t = u * TAU;
+    return new THREE.Vector3(Math.cos(t) * rx, Math.sin(t * 2.0) * yAmp, Math.sin(t) * rz);
+  };
+  for (let i = 0; i <= segU; i++) {
+    const u = i / segU;
+    const p0 = center(u);
+    const p1 = center(u + 0.002);
+    const tan = p1.sub(p0).normalize();
+    const side = new THREE.Vector3().crossVectors(tan, new THREE.Vector3(0, 1, 0)).normalize();
+    const binorm = new THREE.Vector3().crossVectors(side, tan).normalize();
+    const tw = u * PI * twistHalfTurns;
+    const ct = Math.cos(tw), st = Math.sin(tw);
+    const wDir = side.clone().multiplyScalar(ct).addScaledVector(binorm, st);
+    const tDir = side.clone().multiplyScalar(-st).addScaledVector(binorm, ct);
+    const wMod = width * (0.78 + 0.26 * Math.sin(u * TAU * 3.0));
+    for (let j = 0; j <= segV; j++) {
+      const a = (j / segV) * TAU;
+      const v = p0.clone().addScaledVector(wDir, Math.cos(a) * wMod).addScaledVector(tDir, Math.sin(a) * thick);
+      pos.push(v.x, v.y, v.z);
+      uvs.push(u * 4.0, j / segV);
+    }
+  }
+  const stride = segV + 1;
+  for (let i = 0; i < segU; i++) {
+    for (let j = 0; j < segV; j++) {
+      const a = i * stride + j, b = (i + 1) * stride + j, c = b + 1, d = a + 1;
+      idx.push(a, b, d, b, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+const ribbons = [];
+const ribbonSpecs = [
+  { rx: 1.78, rz: 1.54, yAmp: 0.44, twist: 2, w: 0.135, th: 0.018, tiltX: 0.34, tiltZ: -0.26, yOff: 0.12, spd: 0.62, mat: chromeMat },
+  { rx: 2.08, rz: 1.80, yAmp: 0.54, twist: 4, w: 0.102, th: 0.015, tiltX: -0.42, tiltZ: 0.36, yOff: -0.28, spd: -0.48, mat: chromeMat },
+  { rx: 1.56, rz: 1.42, yAmp: 0.34, twist: 2, w: 0.064, th: 0.014, tiltX: 0.62, tiltZ: 0.44, yOff: 0.34, spd: 0.82, mat: goldMat }
+];
+for (const sp of ribbonSpecs) {
+  const pivot = new THREE.Group();
+  pivot.position.y = sp.yOff;
+  pivot.rotation.set(sp.tiltX, 0, sp.tiltZ);
+  const m = new THREE.Mesh(buildKineticRibbonGeo(sp.rx, sp.rz, sp.yAmp, sp.twist, sp.w, sp.th), sp.mat);
+  m.castShadow = true; m.receiveShadow = true;
+  pivot.add(m);
+  sculptureRoot.add(pivot);
+  registerVelGroup(m, 1.45);
+  ribbons.push({ pivot, mesh: m, spec: sp });
+}
+
+// ---------- Levitating Obsidian & Brushed-Gold Geometric Satellites ----------
+const satellites = [];
+const octGeo = new THREE.OctahedronGeometry(0.145, 0);
+const ringGeo = new THREE.TorusGeometry(0.19, 0.022, 12, 36);
+for (let i = 0; i < 6; i++) {
+  const isRing = i % 2 === 1;
+  const m = new THREE.Mesh(isRing ? ringGeo : octGeo, isRing ? goldMat : obsidianMat);
+  m.scale.setScalar(0.84 + (i % 3) * 0.22);
+  m.castShadow = true;
+  sculptureRoot.add(m);
+  registerVelGroup(m, 1.65);
+  satellites.push({
+    mesh: m,
+    rad: 1.65 + (i % 3) * 0.42,
+    yBase: -0.82 + i * 0.38,
+    phase: (i / 6) * TAU + rng() * 0.4,
+    spd: (i % 2 === 0 ? 1 : -1) * (0.58 + i * 0.11)
+  });
+}
+
+// Floating museum spotlight dust motes
+const moteCount = 110;
+const motePos = new Float32Array(moteCount * 3);
+for (let i = 0; i < moteCount; i++) {
+  const a = rng() * TAU, r = 1.0 + rng() * 3.4;
+  motePos[i * 3] = Math.cos(a) * r;
+  motePos[i * 3 + 1] = (rng() - 0.5) * 4.8 - 0.3;
+  motePos[i * 3 + 2] = Math.sin(a) * r;
+}
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+const moteMat = new THREE.PointsMaterial({
+  color: 0xd8f0ff, size: DEMO ? 0.044 : 0.034, transparent: true, opacity: DEMO ? 0.48 : 0.32,
+  blending: THREE.AdditiveBlending, depthWrite: false
+});
+const motes = new THREE.Points(moteGeo, moteMat);
+sculptureRoot.add(motes);
+
+// ---------- Shape-Aware 6-Region ASCII Glyph Atlas (Codrops / Alex Harri) ----------
+const GLYPHS = [
+  ' ', '.', ',', ':', ';', '-', '_', '~', '^', '\'', '`', '/', '\\', '|',
+  '(', ')', 'L', '7', 'r', 'J', 'c', 'v', 'n', 'u', '+', '=', 'x', 'o',
+  'O', 'P', 'd', 'b', 'V', 'A', 'H', 'X', 'M', 'W', '#', '@'
+];
+const GLYPH_N = GLYPHS.length;
+
+function buildGlyphAtlas() {
+  const cw = 32, ch = 44;
+  const cvs = document.createElement('canvas');
+  cvs.width = cw * GLYPH_N; cvs.height = ch;
+  const ctx = cvs.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cvs.width, cvs.height);
+  ctx.fillStyle = '#fff';
+  ctx.font = '700 34px "JetBrains Mono","Cascadia Mono","Consolas","Courier New",monospace';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  const rawVecs = [];
+  let maxReg = 0.001;
+  for (let i = 0; i < GLYPH_N; i++) {
+    ctx.fillText(GLYPHS[i], i * cw + cw * 0.5, ch * 0.54);
+    const img = ctx.getImageData(i * cw, 0, cw, ch).data;
+    const regs = [0, 0, 0, 0, 0, 0], counts = [0, 0, 0, 0, 0, 0];
+    for (let y = 0; y < ch; y++) {
+      const ry = y < ch / 3 ? 0 : (y < (2 * ch) / 3 ? 1 : 2);
+      for (let x = 0; x < cw; x++) {
+        const k = ry * 2 + (x < cw / 2 ? 0 : 1);
+        regs[k] += img[(y * cw + x) * 4] / 255;
+        counts[k]++;
+      }
+    }
+    for (let k = 0; k < 6; k++) {
+      regs[k] /= Math.max(1, counts[k]);
+      if (regs[k] > maxReg) maxReg = regs[k];
+    }
+    rawVecs.push(regs);
+  }
+  const glyphTop = [], glyphBot = [];
+  for (let i = 0; i < GLYPH_N; i++) {
+    const v = rawVecs[i];
+    const n = (k) => clamp(Math.pow(v[k] / maxReg, 0.86), 0, 1);
+    glyphTop.push(new THREE.Vector3(n(0), n(1), n(2)));
+    glyphBot.push(new THREE.Vector3(n(3), n(4), n(5)));
+  }
+  const atlasTex = new THREE.CanvasTexture(cvs);
+  atlasTex.minFilter = THREE.LinearFilter; atlasTex.magFilter = THREE.LinearFilter; atlasTex.generateMipmaps = false;
+  return { atlasTex, glyphTop, glyphBot };
+}
+const { atlasTex: glyphAtlasTex, glyphTop: glyphTopVecs, glyphBot: glyphBotVecs } = buildGlyphAtlas();
+
+// ---------- Offscreen Render Targets (Strict Ping-Pong: Zero WebGL Feedback Loops) ----------
+let sceneRT, velRT, fbA, fbB, bloomA, bloomB;
+let fbRead, fbWrite;
+
+function makeRT(w, h, type, depth, filter) {
+  return new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), {
+    type, format: THREE.RGBAFormat, minFilter: filter, magFilter: filter,
+    depthBuffer: depth, stencilBuffer: false, generateMipmaps: false
+  });
+}
+
+function createRenderTargets() {
+  const pw = Math.max(1, Math.floor(W * PR)), ph = Math.max(1, Math.floor(H * PR));
+  const vw = Math.max(1, pw >> 1), vh = Math.max(1, ph >> 1);
+  const bw = Math.max(1, pw >> 2), bh = Math.max(1, ph >> 2);
+  [sceneRT, velRT, fbA, fbB, bloomA, bloomB].forEach(rt => rt && rt.dispose());
+  sceneRT = makeRT(pw, ph, rtFloatType, true, THREE.LinearFilter);
+  velRT   = makeRT(vw, vh, rtFloatType, true, THREE.NearestFilter);
+  fbA     = makeRT(pw, ph, rtFloatType, false, THREE.LinearFilter);
+  fbB     = makeRT(pw, ph, rtFloatType, false, THREE.LinearFilter);
+  bloomA  = makeRT(bw, bh, rtFloatType, false, THREE.LinearFilter);
+  bloomB  = makeRT(bw, bh, rtFloatType, false, THREE.LinearFilter);
+  fbRead = fbA; fbWrite = fbB;
+  state.needRefresh = true;
+}
+createRenderTargets();
+
+// ---------- Fullscreen Post-Processing Quads ----------
+const fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const fsGeo = new THREE.PlaneGeometry(2, 2);
+const FS_VERT = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+// 1. Energy-Conserving Quantized Macroblock Datamosh Shader (Zero White-Out Runaway!)
+const brushPos = new THREE.Vector2(-10, -10);
+const brushVel = new THREE.Vector2(0, 0);
+let brushStrength = 0;
+
+const moshUniforms = {
+  uCurTex:    { value: null },
+  uPrevTex:   { value: null },
+  uVelTex:    { value: null },
+  uRes:       { value: new THREE.Vector2(W * PR, H * PR) },
+  uVelSigned: { value: velSigned },
+  uTime:      { value: 0 },
+  uRefresh:   { value: 1.0 },
+  uFreeze:    { value: 0.0 },
+  uDecay:     { value: DRIFTS[1].decay },
+  uGain:      { value: DRIFTS[1].gain },
+  uThresh:    { value: DRIFTS[1].thresh },
+  uBlockPx:   { value: DRIFTS[1].block },
+  uChroma:    { value: DRIFTS[1].chroma },
+  uBrushPos:  { value: brushPos },
+  uBrushVel:  { value: brushVel },
+  uBrushStr:  { value: 0.0 },
+  uMoshA:     { value: new THREE.Vector3(...PALETTES[0].moshA) },
+  uMoshB:     { value: new THREE.Vector3(...PALETTES[0].moshB) }
+};
+
+const moshScene = new THREE.Scene();
+moshScene.add(new THREE.Mesh(fsGeo, new THREE.ShaderMaterial({
+  vertexShader: FS_VERT,
+  uniforms: moshUniforms,
+  depthTest: false, depthWrite: false,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uCurTex, uPrevTex, uVelTex;
+    uniform vec2 uRes, uBrushPos, uBrushVel;
+    uniform float uVelSigned, uTime, uRefresh, uFreeze, uDecay, uGain, uThresh, uBlockPx, uChroma, uBrushStr;
+    uniform vec3 uMoshA, uMoshB;
+
+    float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+
+    vec2 readVel(vec2 uv) {
+      vec4 raw = texture2D(uVelTex, clamp(uv, 0.001, 0.999));
+      return uVelSigned > 0.5 ? raw.xy : (raw.xy - 0.5) * 0.4;
+    }
+
+    void main() {
+      vec3 cur = texture2D(uCurTex, vUv).rgb;
+      if (uRefresh > 0.5) {
+        gl_FragColor = vec4(cur, 0.0);
+        return;
+      }
+
+      // Authentic multi-scale MPEG macroblock grid (16x16 base + 32x32 coarse + 8x8 shear pockets)
+      vec2 grid = max(vec2(16.0), floor(uRes / uBlockPx));
+      vec2 cellId = floor(vUv * grid);
+      vec2 blockUv = (cellId + 0.5) / grid;
+      vec2 localBlock = fract(vUv * grid);
+
+      vec2 coarseGrid = max(vec2(8.0), floor(grid * 0.5));
+      vec2 coarseUv = (floor(vUv * coarseGrid) + 0.5) / coarseGrid;
+      vec2 fineGrid = grid * 2.0;
+      vec2 fineUv = (floor(vUv * fineGrid) + 0.5) / fineGrid;
+
+      vec2 vBlock = readVel(blockUv);
+      vec2 vCoarse = readVel(coarseUv);
+      vec2 vFine = readVel(fineUv);
+      float bRand = hash21(cellId + floor(uTime * 6.0));
+      vec2 mv = mix(vBlock, vCoarse, step(0.72, bRand) * 0.60);
+      mv = mix(mv, vFine, step(bRand, 0.22) * 0.45) * uGain;
+
+      // Inject interactive Kinetic Smear Brush into macroblock velocity field!
+      float aspect = uRes.x / max(1.0, uRes.y);
+      vec2 dBrush = (blockUv - uBrushPos) * vec2(aspect, 1.0);
+      float brushFall = exp(-dot(dBrush, dBrush) / 0.024) * uBrushStr;
+      mv += uBrushVel * brushFall * 2.5;
+
+      float speed = length(mv);
+      vec2 clampedMv = speed > 0.12 ? (mv / speed) * 0.12 : mv;
+
+      // Quantized P-frame pixel advection with energy-conserving RGB chromatic slip
+      vec2 advUv = clamp(vUv - clampedMv, vec2(0.001), vec2(0.999));
+      vec2 chromaOff = clampedMv * (0.36 * uChroma);
+
+      vec4 prevC = texture2D(uPrevTex, advUv);
+      float prevR = texture2D(uPrevTex, clamp(advUv + chromaOff, vec2(0.001), vec2(0.999))).r;
+      float prevB = texture2D(uPrevTex, clamp(advUv - chromaOff, vec2(0.001), vec2(0.999))).b;
+      vec3 advCol = vec3(prevR, prevC.g, prevB);
+
+      float activeMotion = smoothstep(uThresh, uThresh * 7.0, speed);
+      float moshAge = clamp(max(prevC.a * (1.0 - uDecay * 0.78), activeMotion), 0.0, 1.0);
+
+      // Energy-conserving palette chroma-grade on actively tearing macroblock trails (NEVER runaway +=!)
+      float advLuma = dot(advCol, vec3(0.299, 0.587, 0.114));
+      float shearGate = smoothstep(0.009, 0.048, speed);
+      float seam = (step(0.93, localBlock.x) + step(0.93, localBlock.y)) * activeMotion;
+      vec3 palTint = mix(uMoshA, uMoshB, step(0.48, hash21(cellId + 3.7)));
+      // Mix smoothly toward palette-tinted luminance (preserves darks & prevents white-out!)
+      vec3 tintedBlock = mix(advCol, palTint * clamp(advLuma * 1.15 + 0.06, 0.0, 1.15), shearGate * 0.14 * uChroma);
+      tintedBlock = mix(tintedBlock, palTint * clamp(advLuma + 0.18, 0.0, 1.2), seam * 0.18 * uChroma);
+
+      // Crisp MPEG DCT posterization inside sheared blocks + gentle energy damping (0.992)
+      advCol = mix(tintedBlock, floor(tintedBlock * 24.0 + 0.5) / 24.0, activeMotion * 0.16 * uChroma) * 0.994;
+
+      // Persist advected P-frame blocks tightly where motion is active; keep face landmarks crisply readable!
+      float persist = mix(1.0 - uDecay, 0.980, activeMotion);
+      if (uFreeze > 0.5) persist = max(persist, 0.993);
+      float curLuma = dot(cur, vec3(0.299, 0.587, 0.114));
+      float landmarkInject = smoothstep(0.62, 1.32, curLuma) * 0.22 * activeMotion;
+      vec3 outCol = mix(cur, advCol, clamp(persist - landmarkInject, 0.0, 0.988));
+
+      outCol = clamp(outCol, vec3(0.0), vec3(1.75));
+      gl_FragColor = vec4(outCol, moshAge);
+    }
+  `
+})));
+
+// 2. Silky 2-Iteration Quarter-Res Separable Bloom (soft-knee threshold -> zero square pixel blocks!)
+const bloomUniforms = {
+  uTex: { value: null },
+  uDir: { value: new THREE.Vector2(1, 0) },
+  uThresh: { value: 1.0 }
+};
+const bloomScene = new THREE.Scene();
+bloomScene.add(new THREE.Mesh(fsGeo, new THREE.ShaderMaterial({
+  vertexShader: FS_VERT,
+  uniforms: bloomUniforms,
+  depthTest: false, depthWrite: false,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uTex;
+    uniform vec2 uDir;
+    uniform float uThresh;
+    vec3 sampleBloom(vec2 uv) {
+      vec3 c = texture2D(uTex, clamp(uv, 0.002, 0.998)).rgb;
+      if (uThresh > 0.0) {
+        float l = max(c.r, max(c.g, c.b));
+        float soft = smoothstep(uThresh, uThresh + 0.75, l);
+        return min(c, vec3(2.2)) * soft;
+      }
+      return c;
+    }
+    void main() {
+      vec3 sum = sampleBloom(vUv) * 0.227027;
+      sum += (sampleBloom(vUv + uDir * 1.3846) + sampleBloom(vUv - uDir * 1.3846)) * 0.316216;
+      sum += (sampleBloom(vUv + uDir * 3.2308) + sampleBloom(vUv - uDir * 3.2308)) * 0.070270;
+      gl_FragColor = vec4(sum, 1.0);
+    }
+  `
+})));
+
+// 3. Final Master Composite Shader (1: Datamosh · 2: Shape-Aware ASCII · 3: Hybrid Split · 4: Gallery)
+const compUniforms = {
+  uSceneTex:   { value: null },
+  uMoshTex:    { value: null },
+  uVelTex:     { value: null },
+  uBloomTex:   { value: null },
+  uGlyphAtlas: { value: glyphAtlasTex },
+  uGlyphTop:   { value: glyphTopVecs },
+  uGlyphBot:   { value: glyphBotVecs },
+  uRes:        { value: new THREE.Vector2(W * PR, H * PR) },
+  uCssRes:     { value: new THREE.Vector2(W, H) },
+  uMode:       { value: state.mode },
+  uSplitX:     { value: state.splitX },
+  uTime:       { value: 0 },
+  uFlash:      { value: 0 },
+  uVelSigned:  { value: velSigned },
+  uAsciiInk:   { value: new THREE.Vector3(...PALETTES[0].asciiInk) },
+  uAsciiBg:    { value: new THREE.Vector3(...PALETTES[0].asciiBg) },
+  uAsciiTint:  { value: PALETTES[0].asciiTint },
+  uAccent:     { value: new THREE.Vector3(...PALETTES[0].moshA) },
+  uAccent2:    { value: new THREE.Vector3(...PALETTES[0].moshB) }
+};
+
+const compScene = new THREE.Scene();
+compScene.add(new THREE.Mesh(fsGeo, new THREE.ShaderMaterial({
+  vertexShader: FS_VERT,
+  uniforms: compUniforms,
+  depthTest: false, depthWrite: false,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uSceneTex, uMoshTex, uVelTex, uBloomTex, uGlyphAtlas;
+    uniform vec3 uGlyphTop[${GLYPH_N}], uGlyphBot[${GLYPH_N}];
+    uniform vec2 uRes, uCssRes;
+    uniform int uMode;
+    uniform float uSplitX, uTime, uFlash, uVelSigned, uAsciiTint;
+    uniform vec3 uAsciiInk, uAsciiBg, uAccent, uAccent2;
+
+    const float N_GLYPHS = ${GLYPH_N}.0;
+
+    vec3 acesFilm(vec3 x) {
+      return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    }
+
+    float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+    vec2 readVel(vec2 uv) {
+      vec4 raw = texture2D(uVelTex, clamp(uv, 0.001, 0.999));
+      return uVelSigned > 0.5 ? raw.xy : (raw.xy - 0.5) * 0.4;
+    }
+
+    // Genuine 6-Region Shape-Aware ASCII Renderer (pure uniform vectors -> ZERO gradient warnings & instant compile!)
+    vec3 evalShapeAwareASCII(vec2 uv, float useMosh, float cellScale) {
+      vec2 cellCss = vec2(8.6, 13.0) * cellScale;
+      vec2 grid = max(vec2(26.0), floor(uCssRes / cellCss));
+      vec2 cellId = floor(uv * grid);
+      vec2 localUv = fract(uv * grid);
+      vec2 cellSize = 1.0 / grid;
+      vec2 baseUv = cellId * cellSize;
+
+      vec2 p0 = baseUv + cellSize * vec2(0.25, 0.82);
+      vec2 p1 = baseUv + cellSize * vec2(0.75, 0.82);
+      vec2 p2 = baseUv + cellSize * vec2(0.25, 0.50);
+      vec2 p3 = baseUv + cellSize * vec2(0.75, 0.50);
+      vec2 p4 = baseUv + cellSize * vec2(0.25, 0.18);
+      vec2 p5 = baseUv + cellSize * vec2(0.75, 0.18);
+
+      vec3 cTL = mix(texture2D(uSceneTex, p0).rgb, texture2D(uMoshTex, p0).rgb, useMosh);
+      vec3 cTR = mix(texture2D(uSceneTex, p1).rgb, texture2D(uMoshTex, p1).rgb, useMosh);
+      vec3 cML = mix(texture2D(uSceneTex, p2).rgb, texture2D(uMoshTex, p2).rgb, useMosh);
+      vec3 cMR = mix(texture2D(uSceneTex, p3).rgb, texture2D(uMoshTex, p3).rgb, useMosh);
+      vec3 cBL = mix(texture2D(uSceneTex, p4).rgb, texture2D(uMoshTex, p4).rgb, useMosh);
+      vec3 cBR = mix(texture2D(uSceneTex, p5).rgb, texture2D(uMoshTex, p5).rgb, useMosh);
+
+      vec3 avgCol = (cTL + cTR + cML + cMR + cBL + cBR) * 0.16667;
+      vec3 sTop = smoothstep(vec3(0.055), vec3(0.92), vec3(luma(acesFilm(cTL)), luma(acesFilm(cTR)), luma(acesFilm(cML))));
+      vec3 sBot = smoothstep(vec3(0.055), vec3(0.92), vec3(luma(acesFilm(cMR)), luma(acesFilm(cBL)), luma(acesFilm(cBR))));
+
+      float maxL = max(max(sTop.x, max(sTop.y, sTop.z)), max(sBot.x, max(sBot.y, sBot.z)));
+      float minL = min(min(sTop.x, min(sTop.y, sTop.z)), min(sBot.x, min(sBot.y, sBot.z)));
+      float spread = max(0.05, maxL - minL);
+      vec3 normTop = clamp(mix(sTop, pow(clamp((sTop - minL * 0.50) / max(0.14, maxL - minL * 0.50), 0.0, 1.0), vec3(1.75)) * maxL, smoothstep(0.04, 0.24, spread)) * 1.12, 0.0, 1.0);
+      vec3 normBot = clamp(mix(sBot, pow(clamp((sBot - minL * 0.50) / max(0.14, maxL - minL * 0.50), 0.0, 1.0), vec3(1.75)) * maxL, smoothstep(0.04, 0.24, spread)) * 1.12, 0.0, 1.0);
+
+      float mvMag = length(readVel(baseUv + cellSize * 0.5));
+      float bestIdx = 0.0;
+      float bestDist = 999.0;
+      for (int i = 0; i < ${GLYPH_N}; i++) {
+        vec3 d0 = normTop - uGlyphTop[i];
+        vec3 d1 = normBot - uGlyphBot[i];
+        float dist = dot(d0, d0) + dot(d1, d1);
+        if (dist < bestDist) { bestDist = dist; bestIdx = float(i); }
+      }
+
+      vec2 atlasUv = vec2((bestIdx + clamp(localUv.x, 0.02, 0.98)) / N_GLYPHS, clamp(localUv.y, 0.02, 0.98));
+      float mask = texture2D(uGlyphAtlas, atlasUv).r * step(0.025, maxL);
+
+      vec3 toneSrc = acesFilm(avgCol * 1.25);
+      vec3 glyphCol = mix(uAsciiInk * (0.28 + 0.92 * maxL), toneSrc * 1.28, uAsciiTint);
+      glyphCol = mix(glyphCol, mix(uAccent, uAccent2, fract(cellId.y * 0.13 + uTime)), smoothstep(0.012, 0.052, mvMag) * 0.72);
+      vec3 bg = uAsciiBg + toneSrc * 0.055 * step(0.025, maxL);
+      return mix(bg, glyphCol, mask);
+    }
+
+    void main() {
+      vec2 fOff = vec2(uFlash * 0.008, 0.0);
+      vec3 sceneCol = vec3(
+        texture2D(uSceneTex, clamp(vUv + fOff, 0.0, 1.0)).r,
+        texture2D(uSceneTex, vUv).g,
+        texture2D(uSceneTex, clamp(vUv - fOff, 0.0, 1.0)).b
+      );
+      vec4 moshSample = texture2D(uMoshTex, vUv);
+      vec3 moshCol = moshSample.rgb;
+      float moshAge = moshSample.a;
+      vec3 bloom = texture2D(uBloomTex, vUv).rgb;
+
+      vec3 col;
+      if (uMode == 0) {
+        col = acesFilm(moshCol + bloom * 0.18);
+      } else if (uMode == 1 || uMode == 2) {
+        float sc = (uMode == 1) ? (uCssRes.x < 640.0 ? 0.90 : 1.0) : 1.04;
+        vec3 aTone = evalShapeAwareASCII(vUv, uMode == 2 ? 1.0 : 0.0, sc);
+        if (uMode == 1) {
+          col = aTone + acesFilm(bloom) * 0.16;
+        } else {
+          float dx = vUv.x - uSplitX;
+          if (dx < 0.0) {
+            col = acesFilm(sceneCol + bloom * 0.18);
+          } else {
+            vec3 mTone = acesFilm(moshCol + bloom * 0.18);
+            float mv = length(readVel(vUv));
+            float asciiMask = clamp(smoothstep(0.005, 0.032, mv) * 0.78 + smoothstep(0.38, 0.90, moshAge) * 0.34, 0.0, 0.82);
+            col = mix(mTone, aTone, asciiMask);
+          }
+          float px = abs(dx) * uCssRes.x;
+          float line = smoothstep(1.8, 0.4, px);
+          float glow = exp(-px * 0.14) * 0.32;
+          float tick = step(0.92, fract(vUv.y * 36.0)) * smoothstep(7.0, 1.5, px) * 0.65;
+          col += uAccent * (line * 0.92 + glow + tick);
+        }
+      } else {
+        col = acesFilm(sceneCol + bloom * 0.18);
+      }
+
+      if (uFlash > 0.001) {
+        float scan = exp(-abs(vUv.y - (1.0 - uFlash)) * 18.0);
+        col += (vec3(0.95, 0.98, 1.0) * 0.24 + uAccent * 0.36) * (uFlash * 0.35 + scan * uFlash * 0.85);
+      }
+
+      vec2 vc = vUv * 2.0 - 1.0;
+      float vig = smoothstep(1.52, 0.32, dot(vc * vec2(0.76, 0.88), vc * vec2(0.76, 0.88)));
+      col *= mix(0.74, 1.02, vig);
+      float grain = (fract(sin(dot(vUv * uRes + uTime * 31.7, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.015;
+      col = pow(clamp(col + grain, 0.0, 1.0), vec3(1.0 / 2.2));
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `
+})));
+
+// ---------- Crisp In-Canvas HUD Overlay (CanvasTexture rendered AFTER all post-processing) ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.generateMipmaps = false;
+
+const hudScene = new THREE.Scene();
+hudScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+));
+
+let hudPills = [];
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawHUD(nowSec) {
+  const mobile = W < 640;
+  const hudPR = Math.min(PR, 2);
+  const tw = Math.max(1, Math.round(W * hudPR)), th = Math.max(1, Math.round(H * hudPR));
+  if (hudCanvas.width !== tw || hudCanvas.height !== th) { hudCanvas.width = tw; hudCanvas.height = th; }
+  const ctx = hudCtx;
+  ctx.setTransform(hudPR, 0, 0, hudPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  hudPills = [];
+
+  const pal = PALETTES[state.palIdx];
+  const mode = MODES[state.mode];
+  const drift = DRIFTS[state.driftIdx];
+  const pad = mobile ? 14 : 22;
+
+  // Subtle dark radial scrim behind top-left title so typography stays crisp over any chrome sweep
+  const scrim = ctx.createRadialGradient(pad + 95, pad + 32, 12, pad + 95, pad + 32, mobile ? 165 : 225);
+  scrim.addColorStop(0, 'rgba(5, 7, 11, 0.58)');
+  scrim.addColorStop(1, 'rgba(5, 7, 11, 0.0)');
+  ctx.fillStyle = scrim;
+  ctx.fillRect(0, 0, mobile ? 280 : 360, mobile ? 115 : 135);
+
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = 'rgba(248, 246, 242, 0.96)';
+  ctx.font = `600 ${mobile ? 17 : 21}px system-ui,-apple-system,"Segoe UI",sans-serif`;
+  ctx.shadowColor = 'rgba(0,0,0,0.75)'; ctx.shadowBlur = 10;
+  ctx.fillText('S I G N A L   D R I F T', pad, pad);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = pal.accent;
+  ctx.font = `700 ${mobile ? 9.5 : 10.5}px "JetBrains Mono","Consolas",monospace`;
+  ctx.fillText(`${mode.name}  //  ${mode.tag}`, pad, pad + (mobile ? 23 : 28));
+
+  const meterY = pad + (mobile ? 38 : 45);
+  const meterW = mobile ? 124 : 156;
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  roundRect(ctx, pad, meterY, meterW, 4, 2); ctx.fill();
+  const fFill = clamp(state.flux * 1.45, 0.04, 1.0);
+  const grad = ctx.createLinearGradient(pad, 0, pad + meterW, 0);
+  grad.addColorStop(0, pal.accent); grad.addColorStop(1, pal.accent2);
+  ctx.fillStyle = grad;
+  roundRect(ctx, pad, meterY, meterW * fFill, 4, 2); ctx.fill();
+  ctx.fillStyle = 'rgba(235,238,245,0.72)';
+  ctx.font = `600 ${mobile ? 9 : 9.5}px "JetBrains Mono","Consolas",monospace`;
+  ctx.fillText(`FLUX ${String(Math.round(clamp(state.flux * 140, 0, 99))).padStart(2, '0')}% · ${drift.name} · ${pal.short}`, pad, meterY + 8);
+
+  if (state.statusTimer > 0 && state.statusMsg) {
+    ctx.globalAlpha = clamp(state.statusTimer * 1.5, 0, 1);
+    ctx.fillStyle = pal.accent;
+    ctx.font = `700 10px "JetBrains Mono","Consolas",monospace`;
+    ctx.fillText(`> ${state.statusMsg}`, pad, meterY + 23);
+    ctx.globalAlpha = 1;
+  }
+
+  const drawPill = (id, label, x, y, h, active, accentCol = null) => {
+    ctx.font = `700 ${mobile ? 9.5 : 10.5}px system-ui,-apple-system,"Segoe UI",sans-serif`;
+    const padX = mobile ? 9 : 12;
+    const w = Math.ceil(ctx.measureText(label).width) + padX * 2;
+    const hovered = state.hoverPill === id;
+    ctx.save();
+    roundRect(ctx, x, y, w, h, h * 0.5);
+    if (active) {
+      ctx.fillStyle = accentCol || pal.accent;
+      ctx.fill();
+      ctx.fillStyle = '#07090d';
+    } else {
+      ctx.fillStyle = hovered ? 'rgba(26, 30, 40, 0.90)' : 'rgba(10, 12, 18, 0.76)';
+      ctx.fill();
+      ctx.strokeStyle = hovered ? pal.accent : 'rgba(240, 244, 255, 0.22)';
+      ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = 'rgba(244, 246, 252, 0.90)';
+    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w * 0.5, y + h * 0.52);
+    ctx.restore();
+    hudPills.push({ id, x, y, w, h });
+    return w;
+  };
+
+  const utilItems = [
+    { id: 'smear', label: state.smearTool ? 'SMEAR: ON' : 'SMEAR', active: state.smearTool, col: pal.accent2 },
+    { id: 'drift', label: `DRIFT: ${drift.name}`, active: state.driftIdx === 2 },
+    { id: 'pal',   label: pal.short, active: false },
+    { id: 'mute',  label: state.muted ? 'MUTED' : 'SOUND', active: !state.muted && audioReady },
+    { id: 'reset', label: 'RESET', active: false }
+  ];
+  const pillH = mobile ? 28 : 30;
+  const gap = mobile ? 5 : 7;
+
+  if (!DEMO) {
+    ctx.font = `700 ${mobile ? 9.5 : 10.5}px system-ui,-apple-system,"Segoe UI",sans-serif`;
+    const uPad = mobile ? 18 : 24;
+    const widths = utilItems.map(it => Math.ceil(ctx.measureText(it.label).width) + uPad);
+    const totalW = widths.reduce((a, b) => a + b, 0) + gap * (utilItems.length - 1);
+    let cx = mobile ? (W - totalW) * 0.5 : (W - pad - totalW);
+    const uy = mobile ? (H - pad - pillH * 2 - 12) : pad;
+    utilItems.forEach((it, idx) => { drawPill(it.id, it.label, cx, uy, pillH, it.active, it.col); cx += widths[idx] + gap; });
+  }
+
+  const dockItems = [
+    { id: 'm0', label: mobile ? '1 MOSH' : '1  DATAMOSH', active: state.mode === 0 },
+    { id: 'm1', label: mobile ? '2 ASCII' : '2  ASCII', active: state.mode === 1 },
+    { id: 'm2', label: mobile ? '3 SPLIT' : '3  SPLIT', active: state.mode === 2 },
+    { id: 'm3', label: mobile ? '4 MARBLE' : '4  GALLERY', active: state.mode === 3 },
+    { id: 'iframe', label: mobile ? 'I-FRAME' : 'SPACE · I-FRAME', active: state.iframeFlash > 0.25, col: pal.accent2 }
+  ];
+  ctx.font = `700 ${mobile ? 9.5 : 10.5}px system-ui,-apple-system,"Segoe UI",sans-serif`;
+  const padX = mobile ? 9 : 12;
+  const dWidths = dockItems.map(it => Math.ceil(ctx.measureText(it.label).width) + padX * 2);
+  const dTotal = dWidths.reduce((a, b) => a + b, 0) + gap * (dockItems.length - 1);
+  const dockY = H - pad - pillH;
+  ctx.fillStyle = 'rgba(7, 9, 14, 0.65)';
+  roundRect(ctx, (W - dTotal) * 0.5 - 6, dockY - 5, dTotal + 12, pillH + 10, (pillH + 10) * 0.5);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1; ctx.stroke();
+
+  let dx = (W - dTotal) * 0.5;
+  dockItems.forEach((it, idx) => { drawPill(it.id, it.label, dx, dockY, pillH, it.active, it.col); dx += dWidths[idx] + gap; });
+
+  if (state.hintTimer > 0) {
+    ctx.globalAlpha = clamp(state.hintTimer / 2.2, 0, 1) * 0.80;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.fillStyle = 'rgba(232, 236, 244, 0.92)';
+    ctx.shadowColor = 'rgba(0,0,0,0.85)'; ctx.shadowBlur = 6;
+    ctx.font = `500 ${mobile ? 10 : 11.5}px system-ui,-apple-system,"Segoe UI",sans-serif`;
+    const hintText = mobile
+      ? 'Drag to orbit · Tap SMEAR to melt marble · Tap I-FRAME to snap'
+      : 'Drag to orbit · Shift+drag to smear marble · 1–4 modes · Space I-frame · D drift · C palette · M mute';
+    ctx.fillText(hintText, W * 0.5, mobile ? (H - pad - pillH * 2 - 22) : (dockY - 14));
+    ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+  }
+
+  hudTex.needsUpdate = true;
+  state.hudDirty = false;
+  state.lastHudDraw = nowSec;
+}
+
+// ---------- Procedural Glitch-Tape WebAudio (Gesture-Gated, M toggles mute) ----------
+let actx = null, masterGain = null, fluxGain = null, fluxFilter = null;
+let audioReady = false;
+
+function ensureAudio() {
+  if (DEMO || audioReady) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  try {
+    actx = new AC();
+    masterGain = actx.createGain();
+    masterGain.gain.value = state.muted ? 0.0001 : 0.22;
+    masterGain.connect(actx.destination);
+
+    const droneLP = actx.createBiquadFilter();
+    droneLP.type = 'lowpass'; droneLP.frequency.value = 320;
+    const droneGain = actx.createGain(); droneGain.gain.value = 0.16;
+    droneLP.connect(droneGain); droneGain.connect(masterGain);
+
+    const oscA = actx.createOscillator(); oscA.type = 'triangle'; oscA.frequency.value = 110.0;
+    const oscB = actx.createOscillator(); oscB.type = 'sine'; oscB.frequency.value = 164.81;
+    const lfo = actx.createOscillator(); lfo.frequency.value = 0.29;
+    const lfoG = actx.createGain(); lfoG.gain.value = 1.2;
+    lfo.connect(lfoG); lfoG.connect(oscA.frequency); lfoG.connect(oscB.frequency);
+    oscA.connect(droneLP); oscB.connect(droneLP);
+    oscA.start(); oscB.start(); lfo.start();
+
+    const bufLen = actx.sampleRate * 2;
+    const nBuf = actx.createBuffer(1, bufLen, actx.sampleRate);
+    const ch = nBuf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < bufLen; i++) { if (i % 6 === 0) last = (Math.random() * 2 - 1) * 0.65; ch[i] = last; }
+    const nSrc = actx.createBufferSource();
+    nSrc.buffer = nBuf; nSrc.loop = true;
+    fluxFilter = actx.createBiquadFilter();
+    fluxFilter.type = 'bandpass'; fluxFilter.frequency.value = 900; fluxFilter.Q.value = 3.2;
+    fluxGain = actx.createGain(); fluxGain.gain.value = 0.001;
+    nSrc.connect(fluxFilter); fluxFilter.connect(fluxGain); fluxGain.connect(masterGain);
+    nSrc.start();
+
+    audioReady = true; state.hudDirty = true;
+  } catch (_) {}
+}
+
+function playSFX(kind) {
+  if (!audioReady || state.muted || !actx) return;
+  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  const t = actx.currentTime;
+  const o = actx.createOscillator(), g = actx.createGain();
+  if (kind === 'iframe') {
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(620, t); o.frequency.exponentialRampToValueAtTime(140, t + 0.09);
+    const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1400; f.Q.value = 2.0;
+    g.gain.setValueAtTime(0.30, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.14);
+    o.connect(f); f.connect(g); g.connect(masterGain);
+    o.start(t); o.stop(t + 0.15);
+  } else {
+    o.type = 'sine';
+    const f0 = ({ mode: 523.25, pal: 659.25, drift: 440.0, reset: 392.0 })[kind] || 493.88;
+    o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f0 * 1.18, t + 0.08);
+    g.gain.setValueAtTime(0.16, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.12);
+    o.connect(g); g.connect(masterGain);
+    o.start(t); o.stop(t + 0.13);
+  }
+}
+
+// ---------- State Actions ----------
+function showStatus(msg) { state.statusMsg = msg; state.statusTimer = 2.4; state.hudDirty = true; }
+function triggerIFrame(silent = false) {
+  state.needRefresh = true; state.iframeFlash = 1.0;
+  if (!silent) { playSFX('iframe'); showStatus('I-FRAME KEYFRAME SNAP'); }
+  state.hudDirty = true;
+}
+function setMode(idx, silent = false) {
+  state.mode = clamp(idx, 0, MODES.length - 1);
+  if (state.mode === 0 || state.mode === 2) state.needRefresh = true;
+  if (!silent) { playSFX('mode'); showStatus(`MODE: ${MODES[state.mode].name}`); }
+  state.hudDirty = true;
+}
+function cycleDrift(silent = false) {
+  state.driftIdx = (state.driftIdx + 1) % DRIFTS.length;
+  if (!silent) { playSFX('drift'); showStatus(`DRIFT: ${DRIFTS[state.driftIdx].name}`); }
+  state.hudDirty = true;
+}
+function cyclePalette(silent = false) {
+  state.palIdx = (state.palIdx + 1) % PALETTES.length;
+  if (!silent) { playSFX('pal'); showStatus(`PALETTE: ${PALETTES[state.palIdx].name}`); }
+  state.hudDirty = true;
+}
+function toggleMute() {
+  state.muted = !state.muted;
+  if (masterGain && actx) {
+    masterGain.gain.cancelScheduledValues(actx.currentTime);
+    masterGain.gain.setTargetAtTime(state.muted ? 0.0001 : 0.22, actx.currentTime, 0.03);
+  }
+  showStatus(state.muted ? 'AUDIO MUTED' : 'AUDIO ACTIVE');
+  state.hudDirty = true;
+}
+function resetExperience() {
+  state.targetYaw = DEFAULT_YAW; state.targetPitch = DEFAULT_PITCH; state.targetDist = DEFAULT_DIST;
+  state.targetSplitX = 0.50; state.smearTool = false; state.holdFreeze = false; state.driftIdx = 1;
+  triggerIFrame(true); playSFX('reset'); showStatus('VIEW & STREAM RESET');
+}
+function handlePillClick(id) {
+  ensureAudio();
+  if (id === 'm0') setMode(0);
+  else if (id === 'm1') setMode(1);
+  else if (id === 'm2') setMode(2);
+  else if (id === 'm3') setMode(3);
+  else if (id === 'iframe') triggerIFrame();
+  else if (id === 'drift') cycleDrift();
+  else if (id === 'pal') cyclePalette();
+  else if (id === 'smear') { state.smearTool = !state.smearTool; playSFX('drift'); showStatus(state.smearTool ? 'KINETIC SMEAR BRUSH ON' : 'ORBIT CAMERA MODE'); }
+  else if (id === 'mute') toggleMute();
+  else if (id === 'reset') resetExperience();
+}
+
+// ---------- Pointer, Touch & Keyboard Controls ----------
+const pointers = new Map();
+let dragKind = null, lastX = 0, lastY = 0, pinchDist = 0;
+
+function hitPill(cx, cy) {
+  for (let i = hudPills.length - 1; i >= 0; i--) {
+    const p = hudPills[i];
+    if (cx >= p.x - 3 && cx <= p.x + p.w + 3 && cy >= p.y - 3 && cy <= p.y + p.h + 3) return p.id;
+  }
+  return null;
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  ensureAudio(); state.idleTimer = 0;
+  const hit = hitPill(e.clientX, e.clientY);
+  if (hit) { handlePillClick(hit); return; }
+  renderer.domElement.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  lastX = e.clientX; lastY = e.clientY;
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+    dragKind = 'orbit';
+  } else if (state.mode === 2 && Math.abs(e.clientX / W - state.splitX) < 0.055) {
+    dragKind = 'split';
+  } else if (e.shiftKey || e.button === 2 || state.smearTool) {
+    dragKind = 'smear';
+    if (state.mode === 3) setMode(0, true);
+    brushPos.set(e.clientX / W, 1.0 - e.clientY / H);
+    brushStrength = 1.0;
+  } else {
+    dragKind = 'orbit';
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  const hit = hitPill(e.clientX, e.clientY);
+  if (hit !== state.hoverPill) {
+    state.hoverPill = hit;
+    renderer.domElement.style.cursor = hit ? 'pointer' : (state.smearTool ? 'crosshair' : 'grab');
+    state.hudDirty = true;
+  }
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  state.idleTimer = 0;
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDist > 4) state.targetDist = clamp(state.targetDist * (pinchDist / Math.max(10, d)), 3.8, 10.5);
+    pinchDist = d; return;
+  }
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  if (dragKind === 'split') {
+    state.targetSplitX = clamp(e.clientX / W, 0.08, 0.92);
+  } else if (dragKind === 'smear') {
+    brushPos.set(e.clientX / W, 1.0 - e.clientY / H);
+    brushVel.set(clamp(dx / W, -0.09, 0.09), clamp(-dy / H, -0.09, 0.09));
+    brushStrength = 1.0;
+    state.flux = clamp(state.flux + Math.hypot(dx, dy) * 0.006, 0, 1);
+  } else if (dragKind === 'orbit') {
+    state.targetYaw -= dx * 0.0075;
+    state.targetPitch = clamp(state.targetPitch + dy * 0.0055, -0.45, 0.65);
+  }
+});
+
+const endPointer = (e) => {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinchDist = 0;
+  if (pointers.size === 0) dragKind = null;
+};
+renderer.domElement.addEventListener('pointerup', endPointer);
+renderer.domElement.addEventListener('pointercancel', endPointer);
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+renderer.domElement.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  state.targetDist = clamp(state.targetDist + e.deltaY * 0.0034, 3.8, 10.5);
+}, { passive: false });
+
+window.addEventListener('keydown', (e) => {
+  ensureAudio();
+  if (e.code === 'Digit1') setMode(0);
+  else if (e.code === 'Digit2') setMode(1);
+  else if (e.code === 'Digit3') setMode(2);
+  else if (e.code === 'Digit4') setMode(3);
+  else if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) { triggerIFrame(); state.holdFreeze = true; } }
+  else if (e.code === 'KeyD') cycleDrift();
+  else if (e.code === 'KeyC') cyclePalette();
+  else if (e.code === 'KeyS') { state.smearTool = !state.smearTool; playSFX('drift'); showStatus(state.smearTool ? 'KINETIC SMEAR BRUSH ON' : 'ORBIT CAMERA MODE'); }
+  else if (e.code === 'KeyM') toggleMute();
+  else if (e.code === 'KeyR') resetExperience();
+});
+window.addEventListener('keyup', (e) => { if (e.code === 'Space') state.holdFreeze = false; });
+
+window.addEventListener('resize', () => {
+  W = innerWidth; H = innerHeight; PR = Math.min(devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(PR); renderer.setSize(W, H);
+  camera.aspect = W / H; camera.updateProjectionMatrix();
+  createRenderTargets();
+  moshUniforms.uRes.value.set(W * PR, H * PR);
+  compUniforms.uRes.value.set(W * PR, H * PR);
+  compUniforms.uCssRes.value.set(W, H);
+  state.hudDirty = true;
+});
+
+// ---------- Smooth Palette Interpolation & Camera ----------
+const curBgA = new THREE.Vector3(...PALETTES[0].bgA);
+const curBgB = new THREE.Vector3(...PALETTES[0].bgB);
+const curMoshA = new THREE.Vector3(...PALETTES[0].moshA);
+const curMoshB = new THREE.Vector3(...PALETTES[0].moshB);
+const curAsciiInk = new THREE.Vector3(...PALETTES[0].asciiInk);
+const curAsciiBg = new THREE.Vector3(...PALETTES[0].asciiBg);
+const tmpCol = new THREE.Color();
+
+function updateCamera() {
+  const aspect = W / H;
+  const mobileScale = aspect < 0.85 ? lerp(1.28, 1.08, smooth(0.42, 0.85, aspect)) : 1.0;
+  const d = state.dist * mobileScale;
+  const cx = Math.sin(state.yaw) * Math.cos(state.pitch) * d;
+  const cy = Math.sin(state.pitch) * d - 0.18;
+  const cz = Math.cos(state.yaw) * Math.cos(state.pitch) * d;
+  camera.position.set(cx, cy, cz);
+  camera.lookAt(0, -0.44, 0);
+  camera.updateMatrixWorld();
+}
+
+// Compile once at boot
+updateCamera();
+scene.updateMatrixWorld(true);
+renderer.compile(scene, camera);
+
+// ---------- Main Render Loop ----------
+let prevTime = performance.now() * 0.001;
+let elapsed = 0;
+let frameCount = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const now = performance.now() * 0.001;
+  const dt = Math.min(0.05, Math.max(0.001, now - prevTime));
+  prevTime = now; elapsed += dt; frameCount++;
+
+  if (DEMO) {
+    const cyc = elapsed % 14.0;
+    if (cyc < 1.2) {
+      if (state.demoStage !== 0) { state.demoStage = 0; state.mode = 3; state.palIdx = 0; state.driftIdx = 1; state.needRefresh = true; state.hudDirty = true; }
+      state.targetYaw = lerp(0.16, 0.34, cyc / 1.2);
+      state.targetPitch = 0.06;
+      state.targetDist = lerp(7.35, 6.95, cyc / 1.2);
+    } else if (cyc < 6.6) {
+      if (state.demoStage !== 1) { state.demoStage = 1; state.mode = 0; state.driftIdx = 1; state.needRefresh = true; state.iframeFlash = 0.55; state.hudDirty = true; }
+      const u = (cyc - 1.2) / 5.4;
+      state.targetYaw = 0.34 + Math.sin(u * PI * 1.4) * 0.72;
+      state.targetPitch = 0.06 + Math.sin(u * PI * 2.0) * 0.10;
+      state.targetDist = 6.90 - Math.sin(u * PI) * 0.25;
+      if (cyc > 3.85 && cyc < 3.92 && state.iframeFlash < 0.2) { state.needRefresh = true; state.iframeFlash = 0.80; }
+      if (cyc > 1.8 && cyc < 3.0) {
+        const su = (cyc - 1.8) / 1.2;
+        brushPos.set(lerp(0.36, 0.70, su), 0.56 + Math.sin(su * PI) * 0.06);
+        brushVel.set(0.036, -0.010 * Math.cos(su * PI));
+        brushStrength = Math.sin(su * PI) * 0.95;
+      } else if (cyc > 4.2 && cyc < 5.3) {
+        // Pull electric macroblock shear off the temple & chrome ribbons so the marble face stays hauntingly readable at the 5.6s poster!
+        const su = (cyc - 4.2) / 1.1;
+        brushPos.set(lerp(0.56, 0.78, su), lerp(0.68, 0.52, su));
+        brushVel.set(0.042, -0.014);
+        brushStrength = Math.sin(su * PI) * 1.00;
+      }
+    } else if (cyc < 10.3) {
+      if (state.demoStage !== 2) { state.demoStage = 2; state.mode = 2; state.driftIdx = 1; state.needRefresh = true; state.iframeFlash = 0.40; state.hudDirty = true; }
+      const u = (cyc - 6.6) / 3.7;
+      state.targetYaw = 0.22 + Math.sin(u * PI * 1.5) * 0.50;
+      state.targetPitch = 0.06 + Math.cos(u * PI) * 0.05;
+      state.targetDist = 7.00;
+      state.targetSplitX = 0.50 + Math.sin(u * TAU - 0.5) * 0.25;
+    } else {
+      if (state.demoStage !== 3) { state.demoStage = 3; state.mode = 1; state.palIdx = 1; state.hudDirty = true; }
+      const u = (cyc - 10.3) / 3.7;
+      state.targetYaw = -0.35 + u * 0.92;
+      state.targetPitch = 0.07 + Math.sin(u * PI) * 0.08;
+      state.targetDist = 6.85;
+    }
+  } else {
+    state.idleTimer += dt;
+    if (state.idleTimer > 3.5 && !dragKind) state.targetYaw += dt * 0.16;
+  }
+
+  const camEase = 1 - Math.exp(-dt * 6.5);
+  const prevYaw = state.yaw, prevPitch = state.pitch;
+  state.yaw = lerp(state.yaw, state.targetYaw, camEase);
+  state.pitch = lerp(state.pitch, state.targetPitch, camEase);
+  state.dist = lerp(state.dist, state.targetDist, camEase);
+  state.splitX = lerp(state.splitX, state.targetSplitX, 1 - Math.exp(-dt * 8.0));
+
+  const pal = PALETTES[state.palIdx];
+  const pEase = 1 - Math.exp(-dt * 4.5);
+  curBgA.lerp(new THREE.Vector3(...pal.bgA), pEase);
+  curBgB.lerp(new THREE.Vector3(...pal.bgB), pEase);
+  curMoshA.lerp(new THREE.Vector3(...pal.moshA), pEase);
+  curMoshB.lerp(new THREE.Vector3(...pal.moshB), pEase);
+  curAsciiInk.lerp(new THREE.Vector3(...pal.asciiInk), pEase);
+  curAsciiBg.lerp(new THREE.Vector3(...pal.asciiBg), pEase);
+
+  bgUniforms.uA.value.copy(curBgA); bgUniforms.uB.value.copy(curBgB); bgUniforms.uAccent.value.copy(curMoshA);
+  keyLight.color.lerp(tmpCol.setHex(pal.keyCol), pEase);
+  rimLight.color.lerp(tmpCol.setHex(pal.rimCol), pEase);
+  fillLight.color.lerp(tmpCol.setHex(pal.fillCol), pEase);
+
+  // Sculpture & kinetic orbits animation
+  bustGroup.rotation.y = Math.sin(elapsed * 0.52) * 0.22;
+  bustGroup.position.y = Math.sin(elapsed * 1.05) * 0.032;
+
+  const ribbonBoost = (state.mode === 0 || state.mode === 2) ? 1.25 : 0.85;
+  for (let i = 0; i < ribbons.length; i++) {
+    const r = ribbons[i];
+    r.mesh.rotation.y += dt * r.spec.spd * ribbonBoost;
+    r.pivot.rotation.z = r.spec.tiltZ + Math.sin(elapsed * 0.7 + i * 2.1) * 0.12;
+  }
+  for (let i = 0; i < satellites.length; i++) {
+    const s = satellites[i];
+    const a = elapsed * s.spd + s.phase;
+    s.mesh.position.set(Math.cos(a) * s.rad, s.yBase + Math.sin(a * 1.5 + i) * 0.34, Math.sin(a) * s.rad * 0.86);
+    s.mesh.rotation.x += dt * (0.9 + i * 0.15);
+    s.mesh.rotation.y += dt * (1.2 - i * 0.10);
+  }
+  motes.rotation.y = elapsed * 0.06;
+
+  updateCamera();
+  scene.updateMatrixWorld(true);
+
+  const camSpeed = Math.hypot(state.yaw - prevYaw, state.pitch - prevPitch) / dt;
+  const targetFlux = clamp(0.16 + camSpeed * 0.38 + brushStrength * 0.65 + (state.mode === 0 ? 0.14 : 0.0), 0.06, 1.0);
+  state.flux = lerp(state.flux, targetFlux, 1 - Math.exp(-dt * 7.0));
+
+  if (audioReady && fluxGain && fluxFilter && actx && !state.muted) {
+    const activeAudio = (state.mode === 0 || state.mode === 2) ? 1.0 : 0.32;
+    fluxGain.gain.setTargetAtTime(clamp(state.flux * 0.22 * activeAudio, 0.002, 0.24), actx.currentTime, 0.06);
+    fluxFilter.frequency.setTargetAtTime(480 + state.flux * 2200, actx.currentTime, 0.06);
+  }
+
+  // PASS 1: 3D Museum Scene -> sceneRT
+  renderer.setRenderTarget(sceneRT);
+  renderer.clear(true, true, false);
+  renderer.render(scene, camera);
+
+  // PASS 2: Shared-Group GPU Screen-Space Velocity Pass -> velRT
+  if (!hasPrevCam) { prevViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); hasPrevCam = true; }
+  bgDome.visible = false; motes.visible = false;
+  for (let i = 0; i < velGroups.length; i++) {
+    const vg = velGroups[i];
+    if (!vg.hasPrev) { vg.prevWorld.copy(vg.obj.matrixWorld); vg.hasPrev = true; }
+    tmpInvMat.copy(vg.obj.matrixWorld).invert();
+    vg.mat.uniforms.uDeltaWorld.value.multiplyMatrices(vg.prevWorld, tmpInvMat);
+  }
+  for (let i = 0; i < velMeshes.length; i++) velMeshes[i].material = velMeshes[i].userData.velMat;
+
+  renderer.setRenderTarget(velRT);
+  renderer.setClearColor(velSigned > 0.5 ? 0x000000 : 0x808000, 1);
+  renderer.clear(true, true, false);
+  renderer.render(scene, camera);
+
+  for (let i = 0; i < velMeshes.length; i++) velMeshes[i].material = velMeshes[i].userData.colorMat;
+  for (let i = 0; i < velGroups.length; i++) velGroups[i].prevWorld.copy(velGroups[i].obj.matrixWorld);
+  bgDome.visible = true; motes.visible = true;
+  prevViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+
+  // PASS 3: Strict Ping-Pong Datamosh Feedback (fbRead -> fbWrite)
+  const dr = DRIFTS[state.driftIdx];
+  moshUniforms.uCurTex.value = sceneRT.texture;
+  moshUniforms.uPrevTex.value = fbRead.texture;
+  moshUniforms.uVelTex.value = velRT.texture;
+  moshUniforms.uTime.value = elapsed;
+  moshUniforms.uRefresh.value = (state.needRefresh || frameCount <= 2) ? 1.0 : 0.0;
+  moshUniforms.uFreeze.value = state.holdFreeze ? 1.0 : 0.0;
+  moshUniforms.uDecay.value = dr.decay;
+  moshUniforms.uGain.value = dr.gain;
+  moshUniforms.uThresh.value = dr.thresh;
+  moshUniforms.uBlockPx.value = dr.block * PR;
+  moshUniforms.uChroma.value = dr.chroma;
+  moshUniforms.uBrushStr.value = brushStrength;
+  moshUniforms.uMoshA.value.copy(curMoshA);
+  moshUniforms.uMoshB.value.copy(curMoshB);
+
+  renderer.setRenderTarget(fbWrite);
+  renderer.render(moshScene, fsCam);
+  const tmpRT = fbRead; fbRead = fbWrite; fbWrite = tmpRT;
+  state.needRefresh = false;
+
+  brushStrength *= Math.exp(-dt * 9.5);
+  if (brushStrength < 0.005) { brushStrength = 0; brushVel.set(0, 0); }
+
+  // PASS 4: Silky 2-Iteration Quarter-Res Separable Bloom
+  const bW = Math.max(1, bloomA.width), bH = Math.max(1, bloomA.height);
+  bloomUniforms.uTex.value = (state.mode === 0) ? fbRead.texture : sceneRT.texture;
+  bloomUniforms.uDir.value.set(1.2 / bW, 0); bloomUniforms.uThresh.value = 1.12;
+  renderer.setRenderTarget(bloomA); renderer.render(bloomScene, fsCam);
+
+  bloomUniforms.uTex.value = bloomA.texture;
+  bloomUniforms.uDir.value.set(0, 1.2 / bH); bloomUniforms.uThresh.value = 0.0;
+  renderer.setRenderTarget(bloomB); renderer.render(bloomScene, fsCam);
+
+  bloomUniforms.uTex.value = bloomB.texture;
+  bloomUniforms.uDir.value.set(2.2 / bW, 0); bloomUniforms.uThresh.value = 0.0;
+  renderer.setRenderTarget(bloomA); renderer.render(bloomScene, fsCam);
+
+  bloomUniforms.uTex.value = bloomA.texture;
+  bloomUniforms.uDir.value.set(0, 2.2 / bH); bloomUniforms.uThresh.value = 0.0;
+  renderer.setRenderTarget(bloomB); renderer.render(bloomScene, fsCam);
+
+  // PASS 5: Final Master Composite -> Screen
+  compUniforms.uSceneTex.value = sceneRT.texture;
+  compUniforms.uMoshTex.value = fbRead.texture;
+  compUniforms.uVelTex.value = velRT.texture;
+  compUniforms.uBloomTex.value = bloomB.texture;
+  compUniforms.uMode.value = state.mode;
+  compUniforms.uSplitX.value = state.splitX;
+  compUniforms.uTime.value = elapsed;
+  compUniforms.uFlash.value = state.iframeFlash;
+  compUniforms.uAsciiInk.value.copy(curAsciiInk);
+  compUniforms.uAsciiBg.value.copy(curAsciiBg);
+  compUniforms.uAsciiTint.value = pal.asciiTint;
+  compUniforms.uAccent.value.copy(curMoshA);
+  compUniforms.uAccent2.value.copy(curMoshB);
+
+  renderer.setRenderTarget(null);
+  renderer.clear(true, true, false);
+  renderer.render(compScene, fsCam);
+
+  // PASS 6: Crisp In-Canvas HUD Overlay
+  state.iframeFlash = Math.max(0, state.iframeFlash - dt * 3.4);
+  if (state.hintTimer > 0) state.hintTimer = Math.max(0, state.hintTimer - dt);
+  if (state.statusTimer > 0) { state.statusTimer = Math.max(0, state.statusTimer - dt); state.hudDirty = true; }
+  if (state.hudDirty || (elapsed - state.lastHudDraw) > 0.075) drawHUD(elapsed);
+  renderer.clearDepth();
+  renderer.render(hudScene, fsCam);
+
+  if (frameCount === 1) window.__ready = true;
+}
+
+animate();
+</script>
+</body>
+</html>

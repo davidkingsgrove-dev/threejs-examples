@@ -1,0 +1,1314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Glass Mind — 3D Transformer Cathedral</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#070c18;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:"Segoe UI",system-ui,-apple-system,sans-serif}
+canvas{display:block;width:100%;height:100%;cursor:grab}canvas:active{cursor:grabbing}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+const PI = Math.PI, TAU = PI * 2;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+let _seed = (+(qs.get('seed') || 4096) >>> 0) || 1;
+const rand = () => {
+  _seed = (_seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(_seed ^ (_seed >>> 15), 1 | _seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const hashStr = s => { let h = 2166136261 >>> 0; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0; return h; };
+const hashF = (h, k) => { let x = (h ^ Math.imul(k + 1, 0x9e3779b1)) >>> 0; x = Math.imul(x ^ (x >>> 16), 0x85ebca6b) >>> 0; x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0; return ((x ^ (x >>> 16)) >>> 0) / 4294967296 * 2 - 1; };
+
+// ---- 1. 4-LAYER, 4-HEAD CAUSAL TRANSFORMER (D_MODEL=16, D_K=4, SwiGLU MLP) ----
+const MAX_SEQ = 10, N_LAYERS = 4, N_HEADS = 4, D_K = 4, D_MODEL = 16, H_MLP = 20, N_SPIRES = 8;
+const HEADS = [
+  { id: 'SYN', name: 'Syntax', hex: '#28e6ff', rgb: [0.06, 0.86, 1.00] },
+  { id: 'ENT', name: 'Entity', hex: '#ffb82e', rgb: [1.00, 0.68, 0.12] },
+  { id: 'CTX', name: 'Context', hex: '#f44ec8', rgb: [0.96, 0.24, 0.78] },
+  { id: 'FLW', name: 'Flow', hex: '#24e696', rgb: [0.10, 0.90, 0.56] },
+];
+const LAYER_LABELS = ['L1 · ATTN', 'L2 · QKV + MLP', 'L3 · SEMANTIC', 'L4 · LOGIT'];
+const TEMP_PRESETS = [0.30, 0.80, 1.60];
+
+const PROMPTS = [
+  { key: '1 POETIC', d: 0, t: ['The', 'glass', 'cat', 'leapt', 'over', 'the', 'moonlit'], c: [['roof', 3.45], ['garden', 2.92], ['wall', 2.50], ['river', 2.06], ['spire', 1.68], ['courtyard', 1.38], ['lantern', 1.12], ['shadow', 0.88]] },
+  { key: '2 SCI-FI', d: 1, t: ['Starship', 'engines', 'hummed', 'above', 'the', 'crimson'], c: [['nebula', 3.48], ['horizon', 2.90], ['station', 2.48], ['orbit', 2.08], ['citadel', 1.72], ['ring', 1.40], ['abyss', 1.14], ['void', 0.90]] },
+  { key: '3 CODE', d: 2, t: ['async', 'function', 'decode', '(', 'tokens', ')', '{'], c: [['const', 3.52], ['return', 2.96], ['let', 2.46], ['await', 2.06], ['if', 1.68], ['for', 1.38], ['try', 1.12], ['yield', 0.84]] },
+  { key: '4 RIDDLE', d: 3, t: ['Cities', 'without', 'houses', 'rivers', 'without', 'water', ':'], c: [['map', 3.56], ['atlas', 2.94], ['globe', 2.44], ['chart', 2.00], ['scroll', 1.64], ['dream', 1.36], ['mirror', 1.08], ['cipher', 0.82]] },
+];
+
+// Compact continuation grammar (coherent multi-step autoregressive sampling across all 4 domains)
+const G = {
+  pPrep: ['into', 'beneath', 'toward', 'across', 'above', 'past', 'beside', 'through'],
+  pAdj: ['silver', 'velvet', 'silent', 'amber', 'crystal', 'midnight', 'misty', 'golden'],
+  pNoun: ['mist', 'night', 'air', 'rain', 'dawn', 'light', 'silence', 'bells'],
+  pLink: ['where', 'while', 'as', 'until', 'before', 'softly', 'quietly', 'and'],
+  sLink: ['where', 'while', 'as', 'beyond', 'before', 'until', 'above', 'inside'],
+  sAdj: ['quantum', 'ancient', 'solar', 'silent', 'orbital', 'stellar', 'distant', 'radiant'],
+  sNoun: ['beacons', 'signals', 'gates', 'echoes', 'rings', 'relays', 'pulses', 'spires'],
+  sVerb: ['awaken', 'pulse', 'hum', 'burn', 'shimmer', 'drift', 'align', 'glow'],
+  cVar: ['logits', 'probs', 'scores', 'attn', 'state', 'hidden', 'next', 'cache'],
+  cCall: ['softmax', 'sample', 'await', 'forward', 'attend', 'norm', 'project', 'embed'],
+  cOp: ['=', '.', ')', ';', '+', '*', ',', '}'],
+  rVerb: ['folded', 'drawn', 'etched', 'kept', 'traced', 'opened', 'lit', 'bound'],
+  rPrep: ['in', 'upon', 'across', 'within', 'beneath', 'beside', 'with', 'through'],
+  rMat: ['ink', 'gold', 'parchment', 'glass', 'vellum', 'light', 'silver', 'linen'],
+};
+const NEXT_MAP = {};
+const mapGroup = (keys, arr) => keys.split(',').forEach(k => { NEXT_MAP[k] = arr; });
+mapGroup('roof,garden,wall,river,spire,courtyard,lantern,shadow', G.pPrep);
+mapGroup('into,beneath,toward,across,above,past,beside,through', G.pAdj);
+mapGroup('silver,velvet,silent,amber,crystal,midnight,misty,golden', G.pNoun);
+mapGroup('mist,night,air,rain,dawn,light,silence,bells', G.pLink);
+mapGroup('nebula,horizon,station,orbit,citadel,ring,abyss,void', G.sLink);
+mapGroup('where,while,as,beyond,before,until,inside,and', G.sAdj);
+mapGroup('quantum,ancient,solar,orbital,stellar,distant,radiant', G.sNoun);
+mapGroup('beacons,signals,gates,echoes,rings,relays,pulses,spires', G.sVerb);
+mapGroup('const,let,if,for,yield', G.cVar);
+mapGroup('return,await,try,=', G.cCall);
+mapGroup('logits,probs,scores,attn,state,hidden,next,cache', G.cOp);
+mapGroup('softmax,sample,forward,attend,norm,project,embed,(', ['(', 'tokens', 'logits', 'probs', 'state', 'attn', 'scores', 'next']);
+mapGroup('map,atlas,globe,chart,scroll,dream,mirror,cipher', G.rVerb);
+mapGroup('folded,drawn,etched,kept,traced,opened,lit,bound', G.rPrep);
+mapGroup('in,upon,within,with', G.rMat);
+const FALLBACK = [G.pAdj, G.sAdj, G.cCall, G.rMat];
+
+// Compact 12-dim semantic feature lexicon: [noun, verb, mod, func, poetic, scifi, code, riddle, entity, agent, space, abstract]
+const LEX = {};
+`the:0,0,1,10,4,3,0,2,2,0,3,2|glass:7,0,8,0,10,4,0,3,8,1,5,4|cat:10,0,0,0,9,1,0,2,11,10,4,1|leapt:0,10,1,0,9,2,0,1,6,8,9,2|over:0,2,2,9,7,3,0,3,3,1,10,2|moonlit:2,0,10,0,11,3,0,2,7,0,8,6|roof:10,0,0,0,10,1,0,2,9,0,10,2|garden:10,0,0,0,10,1,0,3,9,1,9,3|wall:10,0,0,0,8,2,0,3,8,0,9,2|river:10,0,0,0,9,2,0,8,9,2,10,3|spire:10,0,0,0,9,5,0,2,9,0,10,4|starship:10,0,0,0,1,11,0,1,11,6,8,2|engines:10,1,0,0,1,10,1,0,9,3,5,2|hummed:0,10,1,0,4,9,0,1,6,4,5,3|above:0,1,2,9,5,7,0,2,3,0,10,2|crimson:2,0,10,0,6,10,0,2,7,0,6,5|nebula:10,0,0,0,4,11,0,1,10,0,10,6|horizon:10,0,0,0,6,10,0,3,9,0,10,6|async:1,3,8,3,0,1,11,0,5,2,1,7|function:5,6,2,5,0,0,11,0,8,3,2,8|decode:4,10,0,0,0,2,11,4,10,5,3,8|(:0,0,0,11,0,0,11,0,3,0,4,5|tokens:10,0,0,0,0,2,11,2,11,2,4,8|):0,0,0,11,0,0,11,0,3,0,4,5|{:0,0,0,11,0,0,11,0,4,0,5,6|const:2,2,5,8,0,0,11,0,6,1,2,7|return:2,10,0,6,0,0,11,0,7,3,4,7|logits:10,0,0,0,0,1,11,1,10,1,4,9|softmax:7,7,0,0,0,1,11,1,9,2,4,9|cities:10,0,0,0,4,3,0,11,11,3,9,3|without:0,0,2,10,4,2,0,10,4,0,5,7|houses:10,0,0,0,4,1,0,10,10,2,8,2|rivers:10,0,0,0,6,2,0,11,11,2,10,3|water:10,0,0,0,6,2,0,10,10,1,8,3|::0,0,0,11,1,1,7,11,5,0,5,8|map:10,1,0,0,4,2,3,11,11,0,10,7|atlas:10,0,0,0,4,3,0,11,10,0,10,7|into:0,1,1,10,6,4,1,4,3,0,9,3|silver:3,0,10,0,10,5,0,4,7,0,5,5|quantum:3,0,10,0,1,11,3,1,8,0,6,9|mist:10,0,1,0,10,3,0,4,8,0,8,5`.split('|').forEach(r => {
+  const [w, n] = r.split(':'); LEX[w] = n.split(',').map(v => +v * 0.1);
+});
+
+function embedToken(word, pos) {
+  const k = word.toLowerCase(), v = new Float32Array(D_MODEL), base = LEX[k], h = hashStr(k);
+  if (base) { for (let i = 0; i < 12; i++) v[i] = base[i] + hashF(h, i) * 0.06; }
+  else {
+    const op = /^[^a-z0-9]+$/i.test(word);
+    v[0] = op ? -0.15 : 0.68 + hashF(h, 0) * 0.28;
+    v[1] = /(ed|ing|es|s)$/.test(k) && k.length > 4 ? 0.85 : 0.18 + hashF(h, 1) * 0.30;
+    v[2] = op ? 0 : 0.35 + hashF(h, 2) * 0.45;
+    v[3] = op || k.length <= 3 ? 0.92 : 0.12 + hashF(h, 3) * 0.28;
+    for (let i = 4; i < 12; i++) v[i] = hashF(h, i) * 0.85;
+    v[8] = Math.abs(v[8]) * 0.8 + 0.25;
+  }
+  v[12] = Math.sin(pos * 0.72); v[13] = Math.cos(pos * 0.72);
+  v[14] = Math.sin(pos * 1.58 + 0.35); v[15] = Math.cos(pos * 1.58 + 0.35);
+  return v;
+}
+
+// Deterministic 4-layer Transformer weights with asymmetric Q/K subspaces for rich off-diagonal causal attention
+const WEIGHTS = Array.from({ length: N_LAYERS }, (_, l) => {
+  const WQ = [], WK = [], WV = [];
+  for (let h = 0; h < N_HEADS; h++) {
+    const q = new Float32Array(D_K * D_MODEL), k = new Float32Array(D_K * D_MODEL), v = new Float32Array(D_K * D_MODEL);
+    for (let r = 0; r < D_K; r++) for (let c = 0; c < D_MODEL; c++) {
+      const own = c >= h * D_K && c < (h + 1) * D_K;
+      const diag = own && (c - h * D_K === r);
+      const rot = own && (c - h * D_K === (r + 1) % D_K);
+      q[r * D_MODEL + c] = (diag ? 0.95 + l * 0.08 : rot ? 0.42 : 0) + (rand() - 0.5) * (own ? 0.34 : 0.14);
+      k[r * D_MODEL + c] = (diag ? 0.88 + l * 0.08 : rot ? -0.35 : 0) + (rand() - 0.5) * (own ? 0.34 : 0.14);
+      v[r * D_MODEL + c] = (diag ? 0.90 : 0) + (rand() - 0.5) * 0.22;
+    }
+    if (h === 1) { q[8] += 0.85; k[0] += 1.05; k[8] += 0.95; }
+    if (h === 2) { for (let r = 0; r < 4; r++) { q[r * D_MODEL + 4 + r] += 0.68; k[r * D_MODEL + 4 + ((r + 1) & 3)] += 0.64; } }
+    WQ.push(q); WK.push(k); WV.push(v);
+  }
+  const WO = Float32Array.from({ length: D_MODEL * D_MODEL }, (_, idx) => ((idx / D_MODEL | 0) === idx % D_MODEL ? 0.66 : 0) + (rand() - 0.5) * 0.18);
+  const WG = Float32Array.from({ length: H_MLP * D_MODEL }, () => (rand() - 0.5) * 0.62);
+  const WU = Float32Array.from({ length: H_MLP * D_MODEL }, () => (rand() - 0.5) * 0.62);
+  const WD = Float32Array.from({ length: D_MODEL * H_MLP }, () => (rand() - 0.5) * 0.48);
+  return { WQ, WK, WV, WO, WG, WU, WD };
+});
+
+function layerNorm(x) {
+  let m = 0, s = 0;
+  for (let i = 0; i < D_MODEL; i++) m += x[i];
+  m /= D_MODEL;
+  for (let i = 0; i < D_MODEL; i++) { const d = x[i] - m; s += d * d; }
+  const inv = 1 / Math.sqrt(s / D_MODEL + 1e-5), out = new Float32Array(D_MODEL);
+  for (let i = 0; i < D_MODEL; i++) out[i] = (x[i] - m) * inv;
+  return out;
+}
+function matVec(M, rows, cols, x) {
+  const y = new Float32Array(rows);
+  for (let r = 0; r < rows; r++) { let s = 0, o = r * cols; for (let c = 0; c < cols; c++) s += M[o + c] * x[c]; y[r] = s; }
+  return y;
+}
+const silu = x => x / (1 + Math.exp(-clamp(x, -12, 12)));
+
+function softmaxTemp(logits, temp) {
+  const invT = 1 / Math.max(0.08, temp), mx = Math.max(...logits), probs = new Float32Array(logits.length);
+  let sum = 0, entropy = 0;
+  for (let i = 0; i < logits.length; i++) sum += (probs[i] = Math.exp((logits[i] - mx) * invT));
+  for (let i = 0; i < logits.length; i++) { probs[i] /= sum; if (probs[i] > 1e-7) entropy -= probs[i] * Math.log2(probs[i]); }
+  return { probs, entropy };
+}
+
+function runTransformer(tokens, pIdx, isInitial) {
+  const T = tokens.length, scale = 1 / Math.sqrt(D_K);
+  const embeds = tokens.map((w, i) => embedToken(w, i));
+  let X = embeds.map(e => new Float32Array(e));
+  const layerActs = [], attn = [], qkvEnergy = [], mlpActs = [];
+
+  for (let l = 0; l < N_LAYERS; l++) {
+    const W = WEIGHTS[l], Xn = X.map(layerNorm), lAttn = [];
+    const hOut = Array.from({ length: T }, () => new Float32Array(D_MODEL));
+    let qS = 0, kS = 0, vS = 0;
+
+    for (let h = 0; h < N_HEADS; h++) {
+      const Q = Xn.map(x => matVec(W.WQ[h], D_K, D_MODEL, x));
+      const K = Xn.map(x => matVec(W.WK[h], D_K, D_MODEL, x));
+      const V = Xn.map(x => matVec(W.WV[h], D_K, D_MODEL, x));
+      for (let i = 0; i < T; i++) for (let d = 0; d < D_K; d++) { qS += Math.abs(Q[i][d]); kS += Math.abs(K[i][d]); vS += Math.abs(V[i][d]); }
+      const hMat = [];
+      for (let i = 0; i < T; i++) {
+        const sc = new Float32Array(i + 1); let mx = -1e9;
+        for (let j = 0; j <= i; j++) {
+          let dot = 0; for (let d = 0; d < D_K; d++) dot += Q[i][d] * K[j][d];
+          const dist = i - j;
+          // Rich off-diagonal causal structure: suppress trivial self-loop (when i>0) so real token-to-token heads shine!
+          let sVal = dot * scale + (i > 0 && dist === 0 ? -1.55 : 0);
+          const entW = LEX[tokens[j].toLowerCase()]?.[8] || 0.35;
+          if (h === 0) sVal += dist === 1 ? 1.55 : dist === 2 ? 0.62 : -0.26 * dist;
+          else if (h === 1) sVal += entW * 1.65 + (j === 1 || j === 2 ? 0.35 : 0);
+          else if (h === 2) sVal += (dist >= 2 ? 0.45 + 0.16 * Math.min(dist, 5) : 0) + entW * 0.55;
+          else sVal += Math.cos(dist * 1.25 + l * 0.55) * 0.92 + (j === 0 && i > 2 ? 0.48 : 0);
+          sc[j] = sVal; if (sVal > mx) mx = sVal;
+        }
+        const row = new Float32Array(T); let sum = 0;
+        for (let j = 0; j <= i; j++) sum += (row[j] = Math.exp(sc[j] - mx));
+        for (let j = 0; j <= i; j++) row[j] /= sum;
+        hMat.push(row);
+        for (let d = 0; d < D_K; d++) { let a = 0; for (let j = 0; j <= i; j++) a += row[j] * V[j][d]; hOut[i][h * D_K + d] = a; }
+      }
+      lAttn.push(hMat);
+    }
+    attn.push(lAttn);
+    const nd = Math.max(1, T * N_HEADS * D_K);
+    qkvEnergy.push([clamp(qS / nd, 0.3, 1.4), clamp(kS / nd, 0.3, 1.4), clamp(vS / nd, 0.3, 1.4)]);
+
+    const Xn2 = [], lMlp = new Float32Array(H_MLP);
+    for (let i = 0; i < T; i++) {
+      const pr = matVec(W.WO, D_MODEL, D_MODEL, hOut[i]), mid = new Float32Array(D_MODEL);
+      for (let d = 0; d < D_MODEL; d++) mid[d] = X[i][d] + 0.52 * pr[d];
+      const mn = layerNorm(mid), g = matVec(W.WG, H_MLP, D_MODEL, mn), u = matVec(W.WU, H_MLP, D_MODEL, mn);
+      const hid = new Float32Array(H_MLP);
+      for (let m = 0; m < H_MLP; m++) { hid[m] = silu(g[m]) * u[m]; lMlp[m] += Math.abs(hid[m]) / T; }
+      const mlp = matVec(W.WD, D_MODEL, H_MLP, hid), out = new Float32Array(D_MODEL);
+      for (let d = 0; d < D_MODEL; d++) out[d] = clamp(mid[d] + 0.42 * mlp[d], -2.6, 2.6);
+      Xn2.push(out);
+    }
+    mlpActs.push(lMlp); layerActs.push(Xn2); X = Xn2;
+  }
+
+  const hF = layerNorm(X[T - 1]), last = tokens[T - 1].toLowerCase();
+  const baseZ = [3.48, 2.94, 2.48, 2.06, 1.70, 1.40, 1.12, 0.86];
+  let cands;
+  if (isInitial) {
+    cands = PROMPTS[pIdx].c.map(([w, z]) => {
+      const u = embedToken(w, T); let dot = 0; for (let d = 0; d < 12; d++) dot += hF[d] * u[d];
+      return { word: w, logit: z + clamp(dot * 0.045, -0.14, 0.14) };
+    });
+  } else {
+    const words = NEXT_MAP[last] || FALLBACK[PROMPTS[pIdx].d];
+    cands = words.slice(0, N_SPIRES).map((w, idx) => {
+      const u = embedToken(w, T); let dot = 0; for (let d = 0; d < 12; d++) dot += hF[d] * u[d];
+      return { word: w, logit: baseZ[idx] + clamp(dot * 0.07, -0.22, 0.22) };
+    });
+    cands.sort((a, b) => b.logit - a.logit);
+  }
+  return { tokens: tokens.slice(), embeds, layerActs, attn, qkvEnergy, mlpActs, cands };
+}
+
+// ---- 2. RENDERER, NOCTURNAL OBSIDIAN GALLERY & CALIBRATED HIGH-THRESHOLD BLOOM ----
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = Math.min(devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.96;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#060b16');
+scene.fog = new THREE.Fog('#060b16', 30, 70);
+const camera = new THREE.PerspectiveCamera(39, innerWidth / innerHeight, 0.2, 160);
+
+const gl = renderer.getContext();
+const hasHF = renderer.capabilities.isWebGL2 && !!(gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'));
+const rt = new THREE.WebGLRenderTarget(Math.max(1, innerWidth * PR), Math.max(1, innerHeight * PR), {
+  type: hasHF ? THREE.HalfFloatType : THREE.UnsignedByteType,
+  format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true, stencilBuffer: false,
+});
+const composer = new EffectComposer(renderer, rt);
+composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.16, 1.08);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uPulse: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `uniform sampler2D tDiffuse;uniform float uPulse;varying vec2 vUv;void main(){vec3 c=texture2D(tDiffuse,vUv).rgb;vec2 d=vUv-.5;c*=1.-dot(d,d)*.38;c+=vec3(.03,.05,.08)*uPulse*(1.-length(d));gl_FragColor=vec4(clamp(c,0.,1.),1.);}`,
+});
+composer.addPass(gradePass);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.42;
+pmrem.dispose();
+
+const studioDome = new THREE.Mesh(new THREE.SphereGeometry(82, 28, 18), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  vertexShader: `varying vec3 vD;void main(){vD=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `varying vec3 vD;void main(){float h=clamp(vD.y,-.3,1.);vec3 c=mix(vec3(.020,.032,.066),vec3(.044,.068,.128),smoothstep(-.12,.14,h));c=mix(c,vec3(.014,.024,.052),smoothstep(.12,.75,h));c+=vec3(.032,.050,.085)*smoothstep(.66,.99,vD.y)*smoothstep(.7,0.,abs(vD.x));c+=vec3(.055,.040,.020)*exp(-pow(vD.x-.32,2.)*3.6-pow(vD.y-.10,2.)*12.)*step(0.,-vD.z);gl_FragColor=vec4(c,1.);}`,
+}));
+scene.add(studioDome);
+
+const keyL = new THREE.DirectionalLight('#fff2df', 1.85);
+keyL.position.set(11, 20, 14); keyL.castShadow = true;
+keyL.shadow.mapSize.set(1024, 1024);
+keyL.shadow.camera.left = -13; keyL.shadow.camera.right = 13; keyL.shadow.camera.top = 12; keyL.shadow.camera.bottom = -10;
+keyL.shadow.camera.near = 2; keyL.shadow.camera.far = 44; keyL.shadow.bias = -0.0005;
+scene.add(keyL);
+const rimL = new THREE.DirectionalLight('#5cb8ff', 1.15); rimL.position.set(-14, 12, -12); scene.add(rimL);
+scene.add(new THREE.HemisphereLight('#84b8ff', '#0c1220', 0.54));
+const coreLight = new THREE.PointLight('#28e6ff', 1.8, 16, 1.6); coreLight.position.set(-2.1, 3.0, 0.3); scene.add(coreLight);
+const daisLight = new THREE.PointLight('#ffb82e', 2.4, 15, 1.6); daisLight.position.set(5.4, 2.5, -0.1); scene.add(daisLight);
+
+// Brushed-slate architectural grid floor + PCF shadow overlay
+const floorU = { uTime: { value: 0 }, uWave: { value: 0 }, uTopProb: { value: 0.46 }, uTempNorm: { value: 0.33 }, uHeadCol: { value: new THREE.Color('#28e6ff') } };
+const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(96, 96), new THREE.ShaderMaterial({
+  uniforms: floorU,
+  vertexShader: `varying vec3 vW;void main(){vec4 wp=modelMatrix*vec4(position,1.);vW=wp.xyz;gl_Position=projectionMatrix*viewMatrix*wp;}`,
+  fragmentShader: `
+    uniform float uTime,uWave,uTopProb,uTempNorm;uniform vec3 uHeadCol;varying vec3 vW;
+    float h21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float gLine(vec2 p,float s,float w){vec2 g=abs(fract(p/s-.5)-.5)/max(fwidth(p/s),vec2(.001));return 1.-smoothstep(0.,w,min(g.x,g.y));}
+    void main(){
+      vec2 p=vW.xz;float dist=length(p-vec2(.8,.4)),spot=exp(-dist*dist*.0095);
+      float br=(h21(floor(vec2(p.x*40.,p.y*4.5)))-.5)*.010;
+      vec3 base=mix(vec3(.020,.030,.062),vec3(.052,.076,.132),spot)+br*spot;
+      float gf=exp(-dist*dist*.0068);
+      base+=vec3(.048,.090,.155)*gLine(p,.5,1.15)*.22*gf+vec3(.12,.18,.28)*gLine(p,2.,1.45)*.38*gf;
+      vec2 f2=abs(fract(p*.5-.5)-.5)*2.;
+      float ch=clamp(step(f2.x,.042)*step(f2.y,.012)+step(f2.y,.042)*step(f2.x,.012),0.,1.);
+      base+=vec3(.42,.32,.14)*ch*.38*exp(-dist*dist*.013);
+      vec2 dM=(p-vec2(-2.25,0.))*vec2(.22,.50);
+      base+=mix(vec3(.08,.34,.52),uHeadCol*.48,.45)*exp(-dot(dM,dM)*1.1)*(.24+.14*sin(clamp(uWave/4.5,0.,1.)*3.14159));
+      vec2 dD=(p-vec2(5.35,-.10))*vec2(.28,.36);
+      base+=mix(vec3(.72,.50,.14),vec3(.68,.22,.58),uTempNorm*.52)*exp(-dot(dD,dD)*1.25)*(.20+.26*uTopProb);
+      float aoM=1.-.50*smoothstep(4.25,3.60,abs(p.x+2.25))*smoothstep(1.85,1.35,abs(p.y));
+      float aoD=1.-.48*smoothstep(3.05,2.25,length(p-vec2(5.35,-.10)));
+      gl_FragColor=vec4(mix(base*aoM*aoD,vec3(.020,.030,.062),smoothstep(18.,48.,dist)),1.);
+    }`,
+}));
+floorMesh.rotation.x = -PI * 0.5; scene.add(floorMesh);
+const shadowFloor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.ShadowMaterial({ opacity: 0.38 }));
+shadowFloor.rotation.x = -PI * 0.5; shadowFloor.position.y = 0.004; shadowFloor.receiveShadow = true; scene.add(shadowFloor);
+
+// ---- 3. 4-DECK FROSTED GLASS TRANSFORMER CATHEDRAL ----
+const matObsidian = new THREE.MeshStandardMaterial({ color: '#0b1224', metalness: 0.55, roughness: 0.24 });
+const matGold = new THREE.MeshStandardMaterial({ color: '#dcb25a', metalness: 0.88, roughness: 0.22 });
+const matGoldBright = new THREE.MeshStandardMaterial({ color: '#f2cf7c', emissive: '#8f5d10', emissiveIntensity: 0.28, metalness: 0.86, roughness: 0.20 });
+const matDarkSteel = new THREE.MeshStandardMaterial({ color: '#142038', metalness: 0.68, roughness: 0.28 });
+
+const MONO_X = -2.25, MONO_W = 7.9, MONO_D = 2.84;
+const SLAB_Y = [1.05, 2.38, 3.71, 5.04], RUNWAY_Z = 2.66;
+const DAIS_POS = new THREE.Vector3(5.35, 0.0, -0.10);
+
+const addBox = (p, w, h, d, m, x, y, z, sh = false) => {
+  const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+  o.position.set(x, y, z); if (sh) { o.castShadow = true; o.receiveShadow = true; } p.add(o); return o;
+};
+
+addBox(scene, MONO_W + 0.38, 0.18, MONO_D + 0.38, matObsidian, MONO_X, 0.09, 0, true);
+addBox(scene, MONO_W + 0.44, 0.036, MONO_D + 0.44, matGold, MONO_X, 0.02, 0);
+addBox(scene, MONO_W - 0.04, 0.14, 1.16, matObsidian, MONO_X, 0.07, RUNWAY_Z, true);
+addBox(scene, MONO_W + 0.02, 0.03, 1.22, matGold, MONO_X, 0.015, RUNWAY_Z);
+
+const pillarGeo = new THREE.CylinderGeometry(0.036, 0.044, 5.42, 12);
+const capGeo = new THREE.CylinderGeometry(0.072, 0.072, 0.06, 12);
+for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+  const px = MONO_X + sx * (MONO_W * 0.5 - 0.02), pz = sz * (MONO_D * 0.5 - 0.02);
+  const p = new THREE.Mesh(pillarGeo, matGold); p.position.set(px, 2.80, pz); p.castShadow = true; scene.add(p);
+  for (const sy of [0.18, ...SLAB_Y, 5.48]) { const c = new THREE.Mesh(capGeo, matGoldBright); c.position.set(px, sy, pz); scene.add(c); }
+}
+
+function makeLabelTex(w, h, fn) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d'); fn(ctx, w, h);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.minFilter = tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+  return { canvas: c, ctx, tex };
+}
+
+const QKV_COLORS = [
+  { rgb: new THREE.Color('#1cd8ff'), hex: '#28e6ff' },
+  { rgb: new THREE.Color('#ffb228'), hex: '#ffb82e' },
+  { rgb: new THREE.Color('#eb44c2'), hex: '#f44ec8' },
+];
+const slabUniforms = [], qkvUniforms = [];
+
+for (let l = 0; l < N_LAYERS; l++) {
+  const g = new THREE.Group(); g.position.set(MONO_X, SLAB_Y[l], 0); scene.add(g);
+  const u = { uTime: { value: 0 }, uWave: { value: 0 }, uLayer: { value: l }, uHeadFilter: { value: -1 } };
+  slabUniforms.push(u);
+
+  // Dark smoked-frosted sapphire glass deck so colored arcs & crystals pop with museum contrast!
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(MONO_W, 0.072, MONO_D), new THREE.ShaderMaterial({
+    uniforms: u, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: `varying vec3 vN,vV,vL;void main(){vL=position;vec4 wp=modelMatrix*vec4(position,1.);vN=normalize(mat3(modelMatrix)*normal);vV=normalize(cameraPosition-wp.xyz);gl_Position=projectionMatrix*viewMatrix*wp;}`,
+    fragmentShader: `
+      uniform float uTime,uWave,uLayer,uHeadFilter;varying vec3 vN,vV,vL;
+      void main(){
+        vec3 N=normalize(vN);if(!gl_FrontFacing)N=-N;vec3 V=normalize(vV);
+        float fres=pow(1.-clamp(abs(dot(N,V)),0.,1.),2.6);
+        vec2 uv=vL.xz/vec2(${(MONO_W * 0.5).toFixed(2)},${(MONO_D * 0.5).toFixed(2)});
+        float bev=smoothstep(.93,1.,max(abs(uv.x),abs(uv.y)));
+        float lane=smoothstep(.028,0.,abs(fract((uv.y*.5+.5)*4.)-.5)-.470);
+        float colL=smoothstep(.020,0.,abs(fract((uv.x*.5+.5)*10.)-.5)-.480);
+        float hit=exp(-pow(uWave-(uLayer+.55),2.)*3.8);
+        vec3 rim=mix(vec3(.16,.66,.95),vec3(.96,.72,.26),uLayer*.30);
+        vec3 col=vec3(.028,.055,.125)+rim*(fres*.32+bev*.48+lane*.14+colL*.09)+mix(vec3(.18,.78,.98),vec3(.98,.74,.30),uLayer*.33)*hit*(.20+bev*.46);
+        if(uHeadFilter>=0.){float bz=((uHeadFilter+.5)/4.)*1.25-.625;col+=vec3(.16,.38,.62)*exp(-pow((uv.y-bz)*5.4,2.))*.30;}
+        gl_FragColor=vec4(col,clamp(.24+fres*.26+bev*.36+hit*.10+lane*.06,.20,.68));
+      }`,
+  }));
+  slab.renderOrder = 2; g.add(slab);
+
+  addBox(g, MONO_W + 0.06, 0.048, 0.038, matGold, 0, 0, MONO_D * 0.5 + 0.01);
+  addBox(g, MONO_W + 0.06, 0.048, 0.038, matGold, 0, 0, -MONO_D * 0.5 - 0.01);
+  addBox(g, 0.038, 0.048, MONO_D + 0.06, matGold, -MONO_W * 0.5 - 0.01, 0, 0);
+  addBox(g, 0.038, 0.048, MONO_D + 0.06, matGold, MONO_W * 0.5 + 0.01, 0, 0);
+
+  // Q (cyan) / K (amber) / V (magenta) crystal projection matrix slabs
+  const lQkv = [];
+  for (let m = 0; m < 3; m++) {
+    const qu = { uTime: { value: 0 }, uWave: { value: 0 }, uLayer: { value: l }, uEnergy: { value: 0.7 }, uCol: { value: QKV_COLORS[m].rgb }, uSeed: { value: l * 3.1 + m * 1.7 } };
+    lQkv.push(qu);
+    const qSlab = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.10, 0.34), new THREE.ShaderMaterial({
+      uniforms: qu, transparent: true, depthWrite: false,
+      vertexShader: `varying vec2 vUv;varying vec3 vN,vV;void main(){vUv=uv;vec4 wp=modelMatrix*vec4(position,1.);vN=normalize(mat3(modelMatrix)*normal);vV=normalize(cameraPosition-wp.xyz);gl_Position=projectionMatrix*viewMatrix*wp;}`,
+      fragmentShader: `
+        uniform float uTime,uWave,uLayer,uEnergy,uSeed;uniform vec3 uCol;varying vec2 vUv;varying vec3 vN,vV;
+        float h21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+        void main(){
+          vec2 cell=floor(vUv*vec2(12.,4.)),f=fract(vUv*vec2(12.,4.));
+          float rnd=h21(cell+uSeed),pulse=.48+.52*sin(uTime*(1.6+rnd*2.4)+rnd*6.28+uLayer);
+          float box=smoothstep(.09,.19,f.x)*smoothstep(.09,.19,1.-f.x)*smoothstep(.12,.24,f.y)*smoothstep(.12,.24,1.-f.y);
+          float hit=exp(-pow(uWave-(uLayer+.45),2.)*3.8);
+          float fres=pow(1.-clamp(abs(dot(normalize(vN),normalize(vV))),0.,1.),2.2);
+          vec3 c=uCol*(.18+box*(.34+.46*pulse*uEnergy)+hit*.44+fres*.36);
+          gl_FragColor=vec4(c,clamp(.34+box*.44+fres*.20+hit*.14,.26,.86));
+        }`,
+    }));
+    qSlab.position.set(-2.08 + m * 2.18, 0.09, MONO_D * 0.5 - 0.28);
+    qSlab.renderOrder = 3; g.add(qSlab);
+  }
+  qkvUniforms.push(lQkv);
+
+  // Rear SwiGLU MLP crystal enclosure
+  const mlpShell = new THREE.Mesh(
+    new THREE.BoxGeometry(MONO_W - 0.72, 0.22, 0.42),
+    new THREE.MeshPhysicalMaterial({ color: '#142240', emissive: '#0c1c3e', emissiveIntensity: 0.25, roughness: 0.20, metalness: 0.25, transparent: true, opacity: 0.36, clearcoat: 0.8 })
+  );
+  mlpShell.position.set(0, 0.16, -MONO_D * 0.5 + 0.34); mlpShell.renderOrder = 3; g.add(mlpShell);
+
+  // High-contrast layer nameplate mounted cleanly along front-left gold rail (never clipped, never occluded!)
+  const tab = makeLabelTex(240, 56, (ctx, w, h) => {
+    ctx.beginPath(); ctx.roundRect(4, 5, w - 8, h - 10, 12);
+    ctx.fillStyle = 'rgba(7,12,26,0.95)'; ctx.fill();
+    ctx.strokeStyle = l === 3 ? '#f4be48' : '#32d8f8'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = l === 3 ? '#ffe599' : '#c6f4ff';
+    ctx.font = '700 22px "Segoe UI",system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(LAYER_LABELS[l], w * 0.5, h * 0.5 + 1);
+  });
+  const tm = new THREE.Mesh(new THREE.PlaneGeometry(1.14, 0.27), new THREE.MeshBasicMaterial({ map: tab.tex, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+  tm.position.set(-MONO_W * 0.5 + 0.64, -0.16, MONO_D * 0.5 + 0.08);
+  tm.rotation.x = -0.20; tm.renderOrder = 10; g.add(tm);
+
+  if (l === 0) {
+    for (let m = 0; m < 3; m++) {
+      const qt = makeLabelTex(128, 46, (ctx, w, h) => {
+        ctx.beginPath(); ctx.roundRect(4, 4, w - 8, h - 8, 10);
+        ctx.fillStyle = 'rgba(7,12,26,0.94)'; ctx.fill();
+        ctx.strokeStyle = QKV_COLORS[m].hex; ctx.lineWidth = 2.5; ctx.stroke();
+        ctx.fillStyle = QKV_COLORS[m].hex; ctx.font = '700 21px monospace';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(['Q MAT', 'K MAT', 'V MAT'][m], w * 0.5, h * 0.5 + 1);
+      });
+      const qm = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 0.24), new THREE.MeshBasicMaterial({ map: qt.tex, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+      qm.position.set(-2.08 + m * 2.18, -0.16, MONO_D * 0.5 + 0.08); qm.rotation.x = -0.20; g.add(qm);
+    }
+  }
+  if (l === 3) {
+    const mt = makeLabelTex(180, 46, (ctx, w, h) => {
+      ctx.beginPath(); ctx.roundRect(4, 4, w - 8, h - 8, 10);
+      ctx.fillStyle = 'rgba(7,12,26,0.92)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(130,180,255,0.74)'; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.fillStyle = '#cbe4ff'; ctx.font = '700 19px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('SwiGLU MLP', w * 0.5, h * 0.5 + 1);
+    });
+    const mm = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.25), new THREE.MeshBasicMaterial({ map: mt.tex, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    mm.position.set(MONO_W * 0.5 - 0.62, -0.16, MONO_D * 0.5 + 0.08); mm.rotation.x = -0.20; mm.renderOrder = 10; g.add(mm);
+  }
+}
+
+// ---- 4. INPUT TOKEN PLINTHS & VERTICAL EMBEDDING VECTOR COLUMNS ----
+const pedestalSlots = [], pickPedestals = [];
+const pedGlassGeo = new THREE.BoxGeometry(0.62, 0.20, 0.76);
+const pedTrimGeo = new THREE.BoxGeometry(0.66, 0.03, 0.80);
+const pedPlateGeo = new THREE.PlaneGeometry(0.72, 0.38);
+const pedFiberGeo = new THREE.CylinderGeometry(0.013, 0.013, 4.96, 6);
+const pedTraceGeo = new THREE.BoxGeometry(0.026, 0.016, 2.22);
+const pedRingGeo = new THREE.TorusGeometry(0.056, 0.012, 6, 16);
+const matPedGlass = new THREE.MeshPhysicalMaterial({ color: '#14223e', emissive: '#0a162e', emissiveIntensity: 0.25, roughness: 0.18, metalness: 0.28, clearcoat: 1.0, transparent: true, opacity: 0.88 });
+
+function drawPedestalLabel(slot, word, idx, active, hovered) {
+  const { ctx, canvas, tex } = slot.lbl, w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.beginPath(); ctx.roundRect(6, 6, w - 12, h - 12, 16);
+  ctx.fillStyle = active ? 'rgba(32,23,10,0.96)' : hovered ? 'rgba(14,32,56,0.96)' : 'rgba(9,16,34,0.94)'; ctx.fill();
+  ctx.strokeStyle = active ? '#f6c248' : hovered ? '#38e6ff' : 'rgba(130,180,238,0.56)'; ctx.lineWidth = active ? 5 : 3; ctx.stroke();
+  ctx.fillStyle = active ? '#f6c248' : hovered ? '#38e6ff' : 'rgba(84,174,238,0.62)'; ctx.fillRect(26, 12, w - 52, 5);
+  ctx.fillStyle = active ? 'rgba(248,214,120,0.92)' : 'rgba(150,186,226,0.76)';
+  ctx.font = '700 18px monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(`T${idx}`, 18, 22);
+  ctx.fillStyle = active ? '#fff2c4' : '#eef5ff';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  let fs = 44; ctx.font = `700 ${fs}px "Segoe UI",system-ui,sans-serif`;
+  while (ctx.measureText(word).width > w - 30 && fs > 18) ctx.font = `700 ${(fs -= 2)}px "Segoe UI",system-ui,sans-serif`;
+  ctx.fillText(word, w * 0.5, h * 0.60);
+  tex.needsUpdate = true;
+}
+
+for (let i = 0; i < MAX_SEQ; i++) {
+  const grp = new THREE.Group(); grp.visible = false; scene.add(grp);
+  const body = new THREE.Mesh(pedGlassGeo, matPedGlass); body.position.set(0, 0.18, RUNWAY_Z); body.castShadow = true; body.userData = { kind: 'token', index: i }; grp.add(body); pickPedestals.push(body);
+  const trim = new THREE.Mesh(pedTrimGeo, matGold); trim.position.set(0, 0.08, RUNWAY_Z); grp.add(trim);
+  const lbl = makeLabelTex(256, 128, () => {});
+  const plate = new THREE.Mesh(pedPlateGeo, new THREE.MeshBasicMaterial({ map: lbl.tex, transparent: true, depthWrite: false }));
+  plate.position.set(0, 0.40, RUNWAY_Z + 0.14); plate.rotation.x = -0.52; plate.userData = { kind: 'token', index: i }; grp.add(plate); pickPedestals.push(plate);
+  const traceMat = new THREE.MeshBasicMaterial({ color: '#2b86b8', transparent: true, opacity: 0.48 });
+  const trace = new THREE.Mesh(pedTraceGeo, traceMat); trace.position.set(0, 0.09, RUNWAY_Z * 0.5); grp.add(trace);
+  const fiberMat = new THREE.MeshBasicMaterial({ color: '#389ad2', transparent: true, opacity: 0.24, depthWrite: false });
+  const fiber = new THREE.Mesh(pedFiberGeo, fiberMat); fiber.position.set(0, 2.66, 0); grp.add(fiber);
+  const ringMat = new THREE.MeshBasicMaterial({ color: '#ffb82e', transparent: true, opacity: 0.82, blending: THREE.AdditiveBlending, depthWrite: false });
+  const ring = new THREE.Mesh(pedRingGeo, ringMat); ring.rotation.x = PI * 0.5; ring.position.set(0, 1.0, 0); grp.add(ring);
+  pedestalSlots.push({ grp, plate, traceMat, fiberMat, ring, ringMat, lbl, x: 0, targetX: 0, word: '', lift: 0 });
+}
+const tokenX = (idx, n) => n <= 1 ? MONO_X : MONO_X - Math.min(MONO_W - 1.1, (n - 1) * 0.94) * 0.5 + (idx / (n - 1)) * Math.min(MONO_W - 1.1, (n - 1) * 0.94);
+
+// ---- 5. POOLED INSTANCED EMBEDDING BARS, LAYER CRYSTALS & MLP FILAMENTS (CRISP JEWEL TONES, ZERO WHITE-OUT) ----
+const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _vA = new THREE.Vector3(), _vSc = new THREE.Vector3(), _col = new THREE.Color();
+
+const EMB_BARS = 8, MAX_EMB = MAX_SEQ * EMB_BARS;
+const embedMesh = new THREE.InstancedMesh(
+  new THREE.BoxGeometry(0.050, 0.40, 0.050),
+  new THREE.MeshBasicMaterial({ color: '#ffffff' }),
+  MAX_EMB
+);
+embedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); embedMesh.frustumCulled = false; scene.add(embedMesh);
+
+const MAX_VOXELS = N_LAYERS * MAX_SEQ * 8;
+const voxelMesh = new THREE.InstancedMesh(
+  new THREE.BoxGeometry(0.068, 0.16, 0.090),
+  new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.24, metalness: 0.25 }),
+  MAX_VOXELS
+);
+voxelMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); voxelMesh.frustumCulled = false; scene.add(voxelMesh);
+
+const MAX_MLP = N_LAYERS * H_MLP;
+const mlpMesh = new THREE.InstancedMesh(
+  new THREE.BoxGeometry(0.14, 0.16, 0.14),
+  new THREE.MeshBasicMaterial({ color: '#ffffff' }),
+  MAX_MLP
+);
+mlpMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); mlpMesh.frustumCulled = false; scene.add(mlpMesh);
+
+for (const [im, n] of [[embedMesh, MAX_EMB], [voxelMesh, MAX_VOXELS], [mlpMesh, MAX_MLP]]) {
+  for (let i = 0; i < n; i++) { _m4.compose(_vA.set(0, -30, 0), _q.identity(), _vSc.set(0, 0, 0)); im.setMatrixAt(i, _m4); im.setColorAt(i, _col.setHex(0x28e6ff)); }
+  im.instanceMatrix.needsUpdate = im.instanceColor.needsUpdate = true;
+}
+
+// ---- 6. POOLED JEWEL-TONED 3D BÉZIER ATTENTION ARCS + PHOTONS + LOGIT CONDUIT ----
+const MAX_ARCS = 150, ARC_SEGS = 18, ARC_SIDES = 5;
+const VPA = (ARC_SEGS + 1) * ARC_SIDES, IPA = ARC_SEGS * ARC_SIDES * 6;
+const arcPos = new Float32Array(MAX_ARCS * VPA * 3), arcCol = new Float32Array(MAX_ARCS * VPA * 3), arcMeta = new Float32Array(MAX_ARCS * VPA * 4);
+const arcIdx = new Uint32Array(MAX_ARCS * IPA);
+for (let a = 0; a < MAX_ARCS; a++) {
+  const vb = a * VPA; let io = a * IPA;
+  for (let s = 0; s < ARC_SEGS; s++) {
+    const r0 = vb + s * ARC_SIDES, r1 = r0 + ARC_SIDES;
+    for (let k = 0; k < ARC_SIDES; k++) { const kn = (k + 1) % ARC_SIDES; arcIdx[io++] = r0 + k; arcIdx[io++] = r1 + k; arcIdx[io++] = r0 + kn; arcIdx[io++] = r0 + kn; arcIdx[io++] = r1 + k; arcIdx[io++] = r1 + kn; }
+  }
+}
+const arcGeo = new THREE.BufferGeometry();
+arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPos, 3).setUsage(THREE.DynamicDrawUsage));
+arcGeo.setAttribute('aColor', new THREE.BufferAttribute(arcCol, 3).setUsage(THREE.DynamicDrawUsage));
+arcGeo.setAttribute('aMeta', new THREE.BufferAttribute(arcMeta, 4).setUsage(THREE.DynamicDrawUsage));
+arcGeo.setIndex(new THREE.BufferAttribute(arcIdx, 1)); arcGeo.setDrawRange(0, 0);
+
+// Alpha-blended jewel ribbons (NEVER white-out even when all 4 heads cross!) with crisp travelling HDR pulse
+const arcU = { uTime: { value: 0 }, uWave: { value: 0 }, uDemo: { value: DEMO ? 1.08 : 1.0 } };
+const arcMesh = new THREE.Mesh(arcGeo, new THREE.ShaderMaterial({
+  uniforms: arcU, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  vertexShader: `attribute vec3 aColor;attribute vec4 aMeta;varying vec3 vC;varying vec4 vM;void main(){vC=aColor;vM=aMeta;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    uniform float uTime,uWave,uDemo;varying vec3 vC;varying vec4 vM;
+    void main(){
+      float u=vM.x,w=vM.y,lay=vM.z,ph=vM.w;
+      float p1=fract(u-uTime*(.52+w*.40)+ph),pulse=exp(-pow(min(p1,1.-p1)*11.,2.));
+      float wb=1.+.45*exp(-pow(uWave-(lay+.6),2.)*3.8),ef=smoothstep(0.,.06,u)*smoothstep(1.,.94,u);
+      vec3 col=vC*(.55+.52*w+pulse*(.78+.48*w))*wb*uDemo;
+      gl_FragColor=vec4(col,clamp((.22+.52*w+pulse*.26)*ef,0.,.92));
+    }`,
+}));
+arcMesh.frustumCulled = false; arcMesh.renderOrder = 5; scene.add(arcMesh);
+
+const MAX_PHOTONS = 160;
+const photonMesh = new THREE.InstancedMesh(
+  new THREE.OctahedronGeometry(0.048, 0),
+  new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.94, blending: THREE.AdditiveBlending, depthWrite: false }),
+  MAX_PHOTONS
+);
+photonMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); photonMesh.frustumCulled = false; photonMesh.renderOrder = 7; scene.add(photonMesh);
+for (let i = 0; i < MAX_PHOTONS; i++) { _m4.compose(_vA.set(0, -30, 0), _q.identity(), _vSc.set(0, 0, 0)); photonMesh.setMatrixAt(i, _m4); photonMesh.setColorAt(i, _col.setHex(0xffb82e)); }
+photonMesh.instanceMatrix.needsUpdate = photonMesh.instanceColor.needsUpdate = true;
+
+let activeArcs = [];
+const _upY = new THREE.Vector3(0, 1, 0), _tN = new THREE.Vector3(), _tB = new THREE.Vector3(), _tT = new THREE.Vector3();
+function writeTube(posBuf, colBuf, metaBuf, slot, segs, sides, curve, rad, rgb, w, lay, ph) {
+  const vb = slot * (segs + 1) * sides;
+  for (let s = 0; s <= segs; s++) {
+    const u = s / segs; curve.getPoint(u, _vA); curve.getTangent(u, _tT).normalize();
+    _tN.crossVectors(_tT, _upY); if (_tN.lengthSq() < 1e-4) _tN.set(0, 0, 1); else _tN.normalize();
+    _tB.crossVectors(_tT, _tN).normalize();
+    const tp = rad * (0.68 + 0.45 * Math.sin(u * PI));
+    for (let k = 0; k < sides; k++) {
+      const ang = (k / sides) * TAU, ca = Math.cos(ang) * tp, sa = Math.sin(ang) * tp;
+      const vi = vb + s * sides + k, p3 = vi * 3;
+      posBuf[p3] = _vA.x + _tN.x * ca + _tB.x * sa; posBuf[p3 + 1] = _vA.y + _tN.y * ca + _tB.y * sa; posBuf[p3 + 2] = _vA.z + _tN.z * ca + _tB.z * sa;
+      if (colBuf) { colBuf[p3] = rgb[0]; colBuf[p3 + 1] = rgb[1]; colBuf[p3 + 2] = rgb[2]; }
+      if (metaBuf) { const m4 = vi * 4; metaBuf[m4] = u; metaBuf[m4 + 1] = w; metaBuf[m4 + 2] = lay; metaBuf[m4 + 3] = ph; }
+    }
+  }
+}
+
+// Pre-allocated Golden Logit -> Softmax Conduit (zero runtime geometry allocations!)
+const SYNTH_SEGS = 28, SYNTH_SIDES = 6;
+const synthPos = new Float32Array((SYNTH_SEGS + 1) * SYNTH_SIDES * 3), synthUv = new Float32Array((SYNTH_SEGS + 1) * SYNTH_SIDES * 2);
+const synthIdx = new Uint16Array(SYNTH_SEGS * SYNTH_SIDES * 6);
+for (let s = 0; s <= SYNTH_SEGS; s++) for (let k = 0; k < SYNTH_SIDES; k++) { const vi = s * SYNTH_SIDES + k; synthUv[vi * 2] = s / SYNTH_SEGS; synthUv[vi * 2 + 1] = k / SYNTH_SIDES; }
+let sio = 0;
+for (let s = 0; s < SYNTH_SEGS; s++) { const r0 = s * SYNTH_SIDES, r1 = r0 + SYNTH_SIDES; for (let k = 0; k < SYNTH_SIDES; k++) { const kn = (k + 1) % SYNTH_SIDES; synthIdx[sio++] = r0 + k; synthIdx[sio++] = r1 + k; synthIdx[sio++] = r0 + kn; synthIdx[sio++] = r0 + kn; synthIdx[sio++] = r1 + k; synthIdx[sio++] = r1 + kn; } }
+const synthGeo = new THREE.BufferGeometry();
+synthGeo.setAttribute('position', new THREE.BufferAttribute(synthPos, 3).setUsage(THREE.DynamicDrawUsage));
+synthGeo.setAttribute('uv', new THREE.BufferAttribute(synthUv, 2));
+synthGeo.setIndex(new THREE.BufferAttribute(synthIdx, 1));
+const synthMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uWave: { value: 0 } }, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `uniform float uTime,uWave;varying vec2 vUv;void main(){float p=fract(vUv.x-uTime*.68),pl=exp(-pow(min(p,1.-p)*9.,2.)),wh=exp(-pow(uWave-4.35,2.)*3.4);gl_FragColor=vec4(mix(vec3(.92,.66,.18),vec3(1.38,1.16,.52),pl*.75+wh*.45),clamp(.48+pl*.44+wh*.25,0.,.96));}`,
+});
+const synthMesh = new THREE.Mesh(synthGeo, synthMat); synthMesh.frustumCulled = false; synthMesh.renderOrder = 6; scene.add(synthMesh);
+let synthCurve = new THREE.CubicBezierCurve3(new THREE.Vector3(1.0, SLAB_Y[3] + 0.14, 0), new THREE.Vector3(2.4, 5.9, -0.1), new THREE.Vector3(2.75, 3.2, -0.2), new THREE.Vector3(3.05, 1.88, -0.18));
+
+function updateSynthConduit(lastX) {
+  synthCurve = new THREE.CubicBezierCurve3(
+    new THREE.Vector3(lastX, SLAB_Y[3] + 0.14, 0),
+    new THREE.Vector3(lerp(lastX, 3.05, 0.56), 5.96, -0.10),
+    new THREE.Vector3(2.78, 3.35, -0.18),
+    new THREE.Vector3(3.05, 1.88, -0.18)
+  );
+  writeTube(synthPos, null, null, 0, SYNTH_SEGS, SYNTH_SIDES, synthCurve, 0.034, null, 1, 4, 0);
+  synthGeo.attributes.position.needsUpdate = true;
+}
+
+// ---- 7. STEPPED 2-TIER PROBABILITY CATHEDRAL DAIS (8 ZERO-OVERLAP CRYSTAL SPIRES) ----
+const daisGroup = new THREE.Group(); daisGroup.position.copy(DAIS_POS); scene.add(daisGroup);
+const dLow = new THREE.Mesh(new THREE.CylinderGeometry(2.85, 3.02, 0.18, 8), matObsidian); dLow.position.y = 0.09; dLow.rotation.y = PI / 8; dLow.castShadow = true; dLow.receiveShadow = true; daisGroup.add(dLow);
+const dUp = new THREE.Mesh(new THREE.CylinderGeometry(2.50, 2.60, 0.14, 8), matDarkSteel); dUp.position.y = 0.24; dUp.rotation.y = PI / 8; dUp.receiveShadow = true; daisGroup.add(dUp);
+const dRing = new THREE.Mesh(new THREE.TorusGeometry(2.72, 0.03, 10, 48), matGoldBright); dRing.rotation.x = PI * 0.5; dRing.position.y = 0.19; daisGroup.add(dRing);
+
+const tempRingU = { uTime: { value: 0 }, uTempNorm: { value: 0.33 } };
+const tempRing = new THREE.Mesh(new THREE.RingGeometry(2.06, 2.44, 48), new THREE.ShaderMaterial({
+  uniforms: tempRingU, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  vertexShader: `varying vec2 vP;void main(){vP=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `uniform float uTime,uTempNorm;varying vec2 vP;void main(){float r=length(vP),rg=smoothstep(2.06,2.14,r)*smoothstep(2.44,2.34,r),tk=.55+.45*sin(atan(vP.y,vP.x)*20.-uTime*(1.2+uTempNorm*3.2));vec3 c=mix(mix(vec3(.28,.88,1.),vec3(1.,.72,.20),smoothstep(0.,.45,uTempNorm)),vec3(1.,.28,.72),smoothstep(.45,1.,uTempNorm));gl_FragColor=vec4(c*(.58+.46*tk),rg*(.42+.24*tk));}`,
+}));
+tempRing.rotation.x = -PI * 0.5; tempRing.position.y = 0.32; daisGroup.add(tempRing);
+
+const softmaxCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), new THREE.MeshStandardMaterial({ color: '#ffe59c', emissive: '#ffaa22', emissiveIntensity: 0.85, metalness: 0.35, roughness: 0.14 }));
+softmaxCore.position.set(3.05, 1.88, -0.18); scene.add(softmaxCore);
+const softmaxHalo = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.015, 8, 36), new THREE.MeshBasicMaterial({ color: '#ffb82e', transparent: true, opacity: 0.72 }));
+softmaxHalo.position.copy(softmaxCore.position); scene.add(softmaxHalo);
+
+const spireSlots = [], pickSpires = [];
+const spShellGeo = new THREE.BoxGeometry(0.36, 1, 0.36), spCoreGeo = new THREE.BoxGeometry(0.20, 1, 0.20);
+const spColGeo = new THREE.BoxGeometry(0.42, 0.08, 0.42), spCapGeo = new THREE.BoxGeometry(0.40, 0.052, 0.40);
+const SPIRE_HUES = ['#ffd258', '#38e2ff', '#58b4ff', '#7d92ff', '#a87eff', '#d46ef8', '#f062b4', '#38dea4'];
+
+function drawSpireLabel(slot, word, prob, isTop, hovered) {
+  const pct = Math.round(prob * 100), key = `${word}|${pct}|${isTop ? 1 : 0}|${hovered ? 1 : 0}`;
+  if (slot.lastKey === key) return; slot.lastKey = key;
+  const { ctx, canvas, tex } = slot.lbl, w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.beginPath(); ctx.roundRect(5, 5, w - 10, h - 10, 15);
+  ctx.fillStyle = isTop ? 'rgba(26,18,7,0.95)' : hovered ? 'rgba(12,28,50,0.95)' : 'rgba(7,13,28,0.93)'; ctx.fill();
+  ctx.strokeStyle = isTop ? '#f4be44' : hovered ? '#38e6ff' : 'rgba(124,174,234,0.58)'; ctx.lineWidth = isTop ? 4 : 2.5; ctx.stroke();
+  ctx.fillStyle = isTop ? '#fff0b8' : '#eef5ff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  let fs = 28; ctx.font = `700 ${fs}px "Segoe UI",system-ui,sans-serif`;
+  while (ctx.measureText(word).width > w - 26 && fs > 16) ctx.font = `700 ${(fs -= 2)}px "Segoe UI",system-ui,sans-serif`;
+  ctx.fillText(word, w * 0.5, 32);
+  ctx.fillStyle = isTop ? '#f6be44' : '#56e2ff'; ctx.font = '700 23px monospace'; ctx.fillText(`${pct}%`, w * 0.5, 62);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.beginPath(); ctx.roundRect(20, 77, w - 40, 6, 3); ctx.fill();
+  ctx.fillStyle = isTop ? '#f6be44' : '#38dcf8'; ctx.beginPath(); ctx.roundRect(20, 77, Math.max(5, (w - 40) * clamp(prob, 0, 1)), 6, 3); ctx.fill();
+  tex.needsUpdate = true;
+}
+
+// 8 spires on 2 wide staggered architectural tiers:
+// Front Tier (#0..#3): y=0.31, wide screen-right spacing (1.16u).
+// Back Elevated Mezzanine (#4..#7): y=1.38 (1.07u raised obsidian gallery step!), shifted +0.56u along screen-right & -1.32u back!
+const fanPts = [];
+for (let k = 0; k < N_SPIRES; k++) {
+  const isBack = k >= 4, idx = k % 4;
+  const sAlong = (idx - 1.5) * 1.10 + (isBack ? 0.72 : -0.28);
+  const sBack = isBack ? -1.10 : 0.74;
+  const rx = sAlong * 0.94 - sBack * 0.34;
+  const rz = sAlong * 0.34 + sBack * 0.94;
+  const baseY = isBack ? 1.32 : 0.31;
+
+  const g = new THREE.Group(); g.position.set(DAIS_POS.x + rx, baseY, DAIS_POS.z + rz); scene.add(g);
+  if (isBack) {
+    const ped = new THREE.Mesh(new THREE.BoxGeometry(0.46, 1.02, 0.46), matObsidian);
+    ped.position.y = -0.51; ped.castShadow = true; ped.receiveShadow = true; g.add(ped);
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.03, 0.50), matGold);
+    band.position.y = -0.02; g.add(band);
+  }
+  const col = new THREE.Mesh(spColGeo, k === 0 ? matGoldBright : matGold); col.position.y = 0.04; g.add(col);
+  const hue = SPIRE_HUES[k];
+  const shellMat = new THREE.MeshPhysicalMaterial({ color: k === 0 ? '#ffe6a0' : hue, emissive: k === 0 ? '#8c5a0c' : hue, emissiveIntensity: k === 0 ? 0.30 : 0.14, roughness: 0.16, metalness: 0.15, transparent: true, opacity: 0.48, clearcoat: 1.0 });
+  const shell = new THREE.Mesh(spShellGeo, shellMat); shell.position.y = 0.5; shell.castShadow = true; shell.userData = { kind: 'spire', index: k }; g.add(shell); pickSpires.push(shell);
+  const coreMat = new THREE.MeshBasicMaterial({ color: hue, transparent: true, opacity: 0.88 });
+  const core = new THREE.Mesh(spCoreGeo, coreMat); core.position.y = 0.5; g.add(core);
+  const capMat = new THREE.MeshStandardMaterial({ color: k === 0 ? '#ffe694' : '#a8dcff', emissive: hue, emissiveIntensity: k === 0 ? 0.85 : 0.38, metalness: 0.65, roughness: 0.18 });
+  const cap = new THREE.Mesh(spCapGeo, capMat); cap.position.y = 1.02; cap.userData = { kind: 'spire', index: k }; g.add(cap); pickSpires.push(cap);
+
+  const lbl = makeLabelTex(204, 92, () => {});
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: lbl.tex, transparent: true, depthWrite: false }));
+  sprite.scale.set(0.88, 0.40, 1); sprite.position.set(0, 1.44, 0); sprite.renderOrder = 12; g.add(sprite);
+
+  fanPts.push(softmaxCore.position.clone(), new THREE.Vector3(DAIS_POS.x + rx, baseY + 0.04, DAIS_POS.z + rz));
+  spireSlots.push({ grp: g, shell, shellMat, core, coreMat, cap, capMat, sprite, lbl, isBack, height: 0.4, targetHeight: 0.4, prob: 0.1, word: '', lastKey: '' });
+}
+// Delicate golden optical bus lines connecting the Softmax Prism Core to all 8 spire plinths
+scene.add(new THREE.LineSegments(
+  new THREE.BufferGeometry().setFromPoints(fanPts),
+  new THREE.LineBasicMaterial({ color: '#f2be4c', transparent: true, opacity: 0.32, depthWrite: false })
+));
+
+// Ambient gallery dust motes
+const MOTE_N = 72, mPos = new Float32Array(MOTE_N * 3), mPh = new Float32Array(MOTE_N);
+for (let i = 0; i < MOTE_N; i++) { mPos[i * 3] = (rand() - 0.5) * 21 + 0.8; mPos[i * 3 + 1] = 0.4 + rand() * 7.2; mPos[i * 3 + 2] = (rand() - 0.5) * 12; mPh[i] = rand() * TAU; }
+const mGeo = new THREE.BufferGeometry(); mGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3)); mGeo.setAttribute('aPh', new THREE.BufferAttribute(mPh, 1));
+const moteU = { uTime: { value: 0 }, uPR: { value: PR } };
+scene.add(new THREE.Points(mGeo, new THREE.ShaderMaterial({
+  uniforms: moteU, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `attribute float aPh;uniform float uTime,uPR;varying float vA;void main(){vec3 p=position+vec3(cos(uTime*.30+aPh*1.3)*.18,sin(uTime*.42+aPh)*.22,0.);vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(14.*uPR/max(1.,-mv.z),1.5,4.8);vA=.20+.18*sin(uTime*.85+aPh*2.);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `varying float vA;void main(){float a=smoothstep(1.,0.,length(gl_PointCoord-.5)*2.);gl_FragColor=vec4(vec3(.45,.75,1.),a*a*vA);}`,
+})));
+
+// ---- 8. STATE, ATTENTION GEOMETRY BUILDER & INTERACTION ----
+let promptIdx = 0, isInitial = true, curTokens = PROMPTS[0].t.slice();
+let temperature = 0.65, headFilter = -1, selectedToken = -1, hoveredToken = -1, hoveredSpire = -1;
+let modelState = null, curProbs = new Float32Array(N_SPIRES), curEntropy = 0;
+let wavePhase = 0, pulseFlash = 0, hudDirty = true, hintStart = performance.now(), demoBanner = '', demoBannerT = 0;
+
+function rebuildAttentionGeometry() {
+  if (!modelState) return;
+  const T = modelState.tokens.length, cands = [];
+  activeArcs = [];
+  for (let l = 0; l < N_LAYERS; l++) for (let h = 0; h < N_HEADS; h++) {
+    if (headFilter >= 0 && headFilter !== h) continue;
+    const mat = modelState.attn[l][h];
+    for (let i = 0; i < T; i++) for (let j = 0; j <= i; j++) {
+      if (i === j && i > 0) continue; // keep arches crisp token-to-token curves!
+      const w = mat[i][j];
+      const isFocus = selectedToken >= 0 ? (i === selectedToken || j === selectedToken) : (i === T - 1);
+      if (w < (isFocus ? 0.11 : 0.34)) continue;
+      const dim = selectedToken >= 0 && !isFocus;
+      cands.push({ l, h, i, j, w, dim, pr: (isFocus ? 2.4 : 0.72) * w });
+    }
+  }
+  cands.sort((a, b) => b.pr - a.pr);
+  const n = Math.min(MAX_ARCS, cands.length);
+  for (let k = 0; k < n; k++) {
+    const c = cands[k], x1 = tokenX(c.j, T), x2 = tokenX(c.i, T), by = SLAB_Y[c.l] + 0.08;
+    const zL = -0.44 + (c.h / (N_HEADS - 1)) * 1.10;
+    const apex = clamp(0.32 + Math.abs(x2 - x1) * 0.14 + c.w * 0.28 + (c.h % 2) * 0.07, 0.34, 1.06);
+    const zm = zL + (c.h - 1.5) * 0.05;
+    const curve = new THREE.CubicBezierCurve3(
+      new THREE.Vector3(x1, by, zL), new THREE.Vector3(lerp(x1, x2, 0.28), by + apex, zm),
+      new THREE.Vector3(lerp(x1, x2, 0.72), by + apex, zm), new THREE.Vector3(x2, by, zL)
+    );
+    const effW = c.dim ? c.w * 0.14 : c.w;
+    const ph = (c.l * 0.29 + c.h * 0.23 + c.i * 0.17 + c.j * 0.11) % 1;
+    writeTube(arcPos, arcCol, arcMeta, k, ARC_SEGS, ARC_SIDES, curve, (c.dim ? 0.007 : 0.011 + effW * 0.022) * (DEMO ? 1.12 : 1.0), HEADS[c.h].rgb, effW, c.l, ph);
+    if (!c.dim && c.w >= 0.16) activeArcs.push({ curve, head: c.h, weight: c.w, phase: ph });
+  }
+  arcGeo.attributes.position.needsUpdate = arcGeo.attributes.aColor.needsUpdate = arcGeo.attributes.aMeta.needsUpdate = true;
+  arcGeo.setDrawRange(0, n * IPA);
+}
+
+function updateProbabilities() {
+  if (!modelState) return;
+  const r = softmaxTemp(modelState.cands.map(c => c.logit), temperature);
+  curProbs = r.probs; curEntropy = r.entropy;
+  for (let k = 0; k < N_SPIRES; k++) {
+    const sp = spireSlots[k]; sp.word = modelState.cands[k].word; sp.prob = curProbs[k];
+    sp.targetHeight = 0.26 + Math.pow(curProbs[k], 0.85) * 4.55;
+    drawSpireLabel(sp, sp.word, sp.prob, k === 0, hoveredSpire === k);
+  }
+  floorU.uTopProb.value = curProbs[0];
+  floorU.uTempNorm.value = tempRingU.uTempNorm.value = clamp((temperature - 0.20) / 1.80, 0, 1);
+  hudDirty = true;
+}
+
+function syncModel(cascade = true, snapX = true) {
+  modelState = runTransformer(curTokens, promptIdx, isInitial);
+  const T = modelState.tokens.length;
+  if (selectedToken >= T) selectedToken = -1;
+  for (let i = 0; i < MAX_SEQ; i++) {
+    const s = pedestalSlots[i];
+    if (i < T) {
+      s.grp.visible = true; s.targetX = tokenX(i, T);
+      if (snapX || !s.word) s.x = s.targetX;
+      s.word = modelState.tokens[i];
+      drawPedestalLabel(s, s.word, i, selectedToken === i, hoveredToken === i);
+    } else { s.grp.visible = false; s.word = ''; }
+  }
+  for (let l = 0; l < N_LAYERS; l++) for (let m = 0; m < 3; m++) qkvUniforms[l][m].uEnergy.value = modelState.qkvEnergy[l][m];
+  updateSynthConduit(tokenX(T - 1, T));
+  rebuildAttentionGeometry(); updateProbabilities();
+  if (cascade) { wavePhase = 0; pulseFlash = 1; }
+  hudDirty = true;
+}
+
+function selectPrompt(idx, banner = '') {
+  promptIdx = ((idx % PROMPTS.length) + PROMPTS.length) % PROMPTS.length;
+  isInitial = true; selectedToken = -1; curTokens = PROMPTS[promptIdx].t.slice();
+  if (banner) { demoBanner = banner; demoBannerT = 1.9; }
+  syncModel(true, true); playCascade(false);
+}
+function generateNextToken(forcedIdx = -1, banner = '') {
+  if (!modelState) return;
+  let pick = forcedIdx;
+  if (pick < 0) { let r = Math.random(), acc = 0; pick = 0; for (let k = 0; k < curProbs.length; k++) if (r <= (acc += curProbs[k])) { pick = k; break; } }
+  curTokens.push(modelState.cands[pick].word); if (curTokens.length > MAX_SEQ) curTokens.shift();
+  isInitial = false; selectedToken = -1;
+  if (banner) { demoBanner = banner; demoBannerT = 1.9; }
+  syncModel(true, false); playCascade(true);
+}
+function setTemperature(t, sfx = false) {
+  const nt = clamp(Math.round(t * 100) / 100, 0.20, 2.00);
+  if (Math.abs(nt - temperature) < 1e-4) return;
+  temperature = nt; updateProbabilities();
+  if (sfx) playBell(300 + ((temperature - 0.2) / 1.8) * 460, 0, 0.08, 0.28);
+}
+const cycleTemperature = () => setTemperature(TEMP_PRESETS.find(p => p > temperature + 0.08) ?? TEMP_PRESETS[0], true);
+function cycleHead(next = null) {
+  headFilter = next !== null ? next : (headFilter >= N_HEADS - 1 ? -1 : headFilter + 1);
+  floorU.uHeadCol.value.set(headFilter >= 0 ? HEADS[headFilter].hex : '#28e6ff');
+  for (const u of slabUniforms) u.uHeadFilter.value = headFilter;
+  rebuildAttentionGeometry(); hudDirty = true;
+  playBell([293.66, 349.23, 392.00, 440.00, 523.25][headFilter + 1], 0, 0.09, 0.36);
+}
+function selectToken(idx) {
+  selectedToken = selectedToken === idx ? -1 : idx;
+  for (let i = 0; i < modelState.tokens.length; i++) drawPedestalLabel(pedestalSlots[i], modelState.tokens[i], i, selectedToken === i, hoveredToken === i);
+  rebuildAttentionGeometry(); hudDirty = true;
+  if (selectedToken >= 0) playBell([293.66, 329.63, 392, 440, 523.25, 587.33, 659.25, 783.99][selectedToken % 8], 0, 0.10, 0.42);
+}
+function resetExperience() {
+  temperature = 0.65; headFilter = -1; selectedToken = -1;
+  floorU.uHeadCol.value.set('#28e6ff'); for (const u of slabUniforms) u.uHeadFilter.value = -1;
+  tgtAz = -0.30; tgtEl = 0.28; tgtDist = 14.9; selectPrompt(promptIdx);
+}
+
+// ---- 9. CRYSTALLINE GLASS-ARP WEBAUDIO SYNTH (USER-GESTURE UNLOCKED) ----
+let AC = null, masterGain = null, muted = false;
+function initAudio() {
+  if (DEMO || AC) return;
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = AC.createGain(); masterGain.gain.value = muted ? 0 : 0.20;
+    const dl = AC.createDelay(0.6); dl.delayTime.value = 0.21;
+    const fb = AC.createGain(); fb.gain.value = 0.25;
+    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2800;
+    masterGain.connect(AC.destination); masterGain.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl); lp.connect(AC.destination);
+  } catch {}
+}
+function playBell(freq, delay = 0, vol = 0.11, dur = 0.68) {
+  if (muted || !AC) return;
+  if (AC.state === 'suspended') AC.resume().catch(() => {});
+  const t = AC.currentTime + delay, o1 = AC.createOscillator(), o2 = AC.createOscillator(), g = AC.createGain(), g2 = AC.createGain();
+  o1.type = 'sine'; o1.frequency.setValueAtTime(freq, t);
+  o2.type = 'triangle'; o2.frequency.setValueAtTime(freq * 2.003, t); g2.gain.value = 0.22;
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.014); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o1.connect(g); o2.connect(g2); g2.connect(g); g.connect(masterGain);
+  o1.start(t); o2.start(t); o1.stop(t + dur + 0.03); o2.stop(t + dur + 0.03);
+}
+function playCascade(lock) {
+  [261.63, 329.63, 392.00, 493.88, 587.33, 783.99].forEach((f, i) => playBell(f, i * 0.055, 0.095, 0.62));
+  if (lock) { playBell(523.25, 0.36, 0.11, 0.85); playBell(1046.50, 0.38, 0.07, 0.78); }
+}
+function toggleMute() { muted = !muted; if (masterGain && AC) masterGain.gain.setTargetAtTime(muted ? 0 : 0.20, AC.currentTime, 0.04); hudDirty = true; }
+
+// ---- 10. ORBIT / TOUCH / 3D PICKING & KEYBOARD ----
+let camAz = -0.30, camEl = 0.28, camDist = 14.9, tgtAz = camAz, tgtEl = camEl, tgtDist = camDist;
+const camLook = new THREE.Vector3(0.55, 2.05, 0.26);
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), ptrs = new Map();
+let dragging = false, downX = 0, downY = 0, lastX = 0, lastY = 0, pinchD0 = 0, pinchC0 = 14.6, hudButtons = [];
+
+const cvs = renderer.domElement;
+cvs.addEventListener('contextmenu', e => e.preventDefault());
+const hitHUD = (x, y) => hudButtons.find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) || null;
+function ray3D(cx, cy) {
+  ndc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1); raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects([...pickPedestals.filter(m => m.parent.visible), ...pickSpires], false);
+  return hits.length ? hits[0].object.userData : null;
+}
+
+cvs.addEventListener('pointerdown', e => {
+  initAudio(); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { dragging = false; const [a, b] = [...ptrs.values()]; pinchD0 = Math.hypot(a.x - b.x, a.y - b.y); pinchC0 = tgtDist; lastX = (a.x + b.x) * 0.5; lastY = (a.y + b.y) * 0.5; return; }
+  const btn = hitHUD(e.clientX, e.clientY); if (btn) { btn.action(); return; }
+  dragging = true; downX = lastX = e.clientX; downY = lastY = e.clientY;
+});
+addEventListener('pointermove', e => {
+  if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchD0 > 10) tgtDist = clamp(pinchC0 * (pinchD0 / Math.max(10, d)), 8, 28);
+    const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
+    tgtAz -= (mx - lastX) * 0.006; tgtEl = clamp(tgtEl + (my - lastY) * 0.005, 0.08, 1.15); lastX = mx; lastY = my; return;
+  }
+  if (dragging) { tgtAz -= (e.clientX - lastX) * 0.0065; tgtEl = clamp(tgtEl + (e.clientY - lastY) * 0.0055, 0.08, 1.15); lastX = e.clientX; lastY = e.clientY; return; }
+  if (e.pointerType === 'mouse') {
+    const over = !!hitHUD(e.clientX, e.clientY), hit = over ? null : ray3D(e.clientX, e.clientY);
+    cvs.style.cursor = (over || hit) ? 'pointer' : 'grab';
+    const nt = hit && hit.kind === 'token' ? hit.index : -1, ns = hit && hit.kind === 'spire' ? hit.index : -1;
+    if (nt !== hoveredToken) { const p = hoveredToken; hoveredToken = nt; if (p >= 0 && p < modelState.tokens.length) drawPedestalLabel(pedestalSlots[p], modelState.tokens[p], p, selectedToken === p, false); if (nt >= 0 && nt < modelState.tokens.length) drawPedestalLabel(pedestalSlots[nt], modelState.tokens[nt], nt, selectedToken === nt, true); }
+    if (ns !== hoveredSpire) { const p = hoveredSpire; hoveredSpire = ns; if (p >= 0) drawSpireLabel(spireSlots[p], spireSlots[p].word, spireSlots[p].prob, p === 0, false); if (ns >= 0) drawSpireLabel(spireSlots[ns], spireSlots[ns].word, spireSlots[ns].prob, ns === 0, true); }
+  }
+});
+const endPtr = e => {
+  const click = dragging && Math.hypot(e.clientX - downX, e.clientY - downY) < 7;
+  ptrs.delete(e.pointerId); dragging = false;
+  if (click) { const hit = ray3D(e.clientX, e.clientY); if (hit && hit.kind === 'token') selectToken(hit.index); else if (hit && hit.kind === 'spire') generateNextToken(hit.index); else if (selectedToken >= 0) selectToken(selectedToken); }
+};
+addEventListener('pointerup', endPtr); addEventListener('pointercancel', endPtr);
+cvs.addEventListener('wheel', e => { e.preventDefault(); initAudio(); if (e.shiftKey) setTemperature(temperature - Math.sign(e.deltaY) * 0.12, true); else tgtDist = clamp(tgtDist + Math.sign(e.deltaY) * 0.95, 8, 28); }, { passive: false });
+
+addEventListener('keydown', e => {
+  initAudio(); const c = e.code;
+  if (c >= 'Digit1' && c <= 'Digit4') selectPrompt(+c[5] - 1);
+  else if (c === 'Space') { e.preventDefault(); generateNextToken(); }
+  else if (c === 'KeyH') cycleHead();
+  else if (c === 'KeyT') cycleTemperature();
+  else if (c === 'BracketLeft' || c === 'Minus') setTemperature(temperature - 0.15, true);
+  else if (c === 'BracketRight' || c === 'Equal') setTemperature(temperature + 0.15, true);
+  else if (c === 'KeyR') resetExperience();
+  else if (c === 'KeyM') toggleMute();
+  else if (c === 'ArrowRight' || c === 'Tab') { e.preventDefault(); const T = modelState.tokens.length; selectToken(selectedToken < 0 ? T - 1 : (selectedToken + 1) % T); }
+  else if (c === 'ArrowLeft') { e.preventDefault(); const T = modelState.tokens.length; selectToken(selectedToken < 0 ? T - 1 : (selectedToken - 1 + T) % T); }
+});
+
+// ---- 11. POST-BLOOM CRISP IN-CANVAS HUD + LIVE N×N CAUSAL ATTENTION HEATMAP ----
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter = hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace; hudTex.generateMipmaps = false;
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })));
+
+const boxPill = (ctx, x, y, w, h, r, fill, stroke, lw = 1) => {
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+};
+
+function drawAttentionHeatmap(ctx, x, y, cardW, cardH, mob) {
+  if (!modelState) return;
+  const T = modelState.tokens.length, activeLayer = clamp(Math.floor(wavePhase), 0, N_LAYERS - 1);
+  const headLbl = headFilter < 0 ? (mob ? 'ALL' : 'ALL HEADS') : `H${headFilter + 1} ${HEADS[headFilter].id}`;
+  const accent = headFilter >= 0 ? HEADS[headFilter].rgb : [0.16, 0.90, 1.0];
+  const accentHex = headFilter >= 0 ? HEADS[headFilter].hex : '#28e6ff';
+
+  boxPill(ctx, x, y, cardW, cardH, 14, 'rgba(7,12,26,0.88)', 'rgba(130,180,238,0.38)', 1.1);
+  ctx.fillStyle = '#eaf3ff'; ctx.font = `700 ${mob ? 9 : 10.5}px monospace`;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(mob ? `ATTN · L${activeLayer + 1} · ${headLbl}` : `CAUSAL ATTN · L${activeLayer + 1} · ${headLbl}`, x + 10, y + 8, cardW - 20);
+
+  const padL = mob ? 28 : 38, padB = mob ? 15 : 18, topOff = mob ? 24 : 28;
+  const gridS = Math.min(cardW - padL - 10, cardH - topOff - padB - 6);
+  const gx = x + padL + 2, gy = y + topOff, cell = gridS / T;
+
+  for (let i = 0; i < T; i++) {
+    for (let j = 0; j < T; j++) {
+      const cx = gx + j * cell, cy = gy + i * cell;
+      if (j > i) { ctx.fillStyle = 'rgba(18,28,50,0.40)'; ctx.fillRect(cx + 0.7, cy + 0.7, cell - 1.4, cell - 1.4); continue; }
+      let wVal = 0;
+      if (headFilter >= 0) wVal = modelState.attn[activeLayer][headFilter][i][j];
+      else { for (let h = 0; h < N_HEADS; h++) wVal += modelState.attn[activeLayer][h][i][j]; wVal /= N_HEADS; }
+      const boost = clamp(Math.pow(wVal * 2.4, 0.76), 0.08, 1);
+      ctx.fillStyle = `rgba(${Math.round(lerp(18, accent[0] * 255, boost))},${Math.round(lerp(32, accent[1] * 255, boost))},${Math.round(lerp(62, accent[2] * 255, boost))},${(0.30 + boost * 0.68).toFixed(2)})`;
+      ctx.fillRect(cx + 0.7, cy + 0.7, cell - 1.4, cell - 1.4);
+    }
+    const tok = modelState.tokens[i], shortTok = tok.length > 5 ? tok.slice(0, 4) + '…' : tok;
+    ctx.fillStyle = (selectedToken === i || (selectedToken < 0 && i === T - 1)) ? '#ffe082' : 'rgba(184,210,244,0.82)';
+    ctx.font = `600 ${mob ? 7.5 : 8.5}px monospace`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ctx.fillText(shortTok, gx - 4, gy + (i + 0.5) * cell);
+  }
+  const fIdx = selectedToken >= 0 ? selectedToken : T - 1;
+  ctx.strokeStyle = '#ffb82e'; ctx.lineWidth = 1.4;
+  ctx.strokeRect(gx + 0.5, gy + fIdx * cell + 0.5, (fIdx + 1) * cell - 1, cell - 1);
+
+  ctx.fillStyle = accentHex; ctx.font = `600 ${mob ? 8 : 9.5}px monospace`; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+  ctx.fillText(`T=${temperature.toFixed(2)} · H=${curEntropy.toFixed(2)}b`, x + 10, y + cardH - 6);
+  ctx.fillStyle = 'rgba(164,192,230,0.72)'; ctx.textAlign = 'right'; ctx.fillText('K →', gx + gridS, y + cardH - 6);
+}
+
+let lastHudDraw = -1, lastHudLayer = -1;
+function drawHUD(now) {
+  const hintAge = (now - hintStart) * 0.001, activeLayer = clamp(Math.floor(wavePhase), 0, N_LAYERS - 1);
+  const fading = (!DEMO && hintAge > 5.8 && hintAge < 9.8) || demoBannerT > 0.01;
+  if (!hudDirty && !fading && activeLayer === lastHudLayer && now - lastHudDraw < 220) return;
+  hudDirty = false; lastHudDraw = now; lastHudLayer = activeLayer;
+
+  const w = innerWidth, h = innerHeight, mob = w < 640;
+  const cw = Math.max(1, Math.round(w * PR)), ch = Math.max(1, Math.round(h * PR));
+  if (hudCanvas.width !== cw || hudCanvas.height !== ch) { hudCanvas.width = cw; hudCanvas.height = ch; }
+  const ctx = hudCtx; ctx.setTransform(PR, 0, 0, PR, 0, 0); ctx.clearRect(0, 0, w, h);
+
+  const topCand = modelState ? modelState.cands[0].word : 'roof', topPct = Math.round((curProbs[0] || 0.46) * 100);
+  const promptText = curTokens.join(' '), headLbl = headFilter < 0 ? 'ALL' : `H${headFilter + 1} ${HEADS[headFilter].id}`;
+
+  const tg = ctx.createLinearGradient(0, 0, 0, 106); tg.addColorStop(0, 'rgba(6,11,22,0.76)'); tg.addColorStop(1, 'rgba(6,11,22,0)');
+  ctx.fillStyle = tg; ctx.fillRect(0, 0, w, 106);
+
+  ctx.save();
+  if (mob) {
+    ctx.font = '700 14px "Segoe UI",system-ui,sans-serif'; ctx.fillStyle = '#f4f8ff'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('G L A S S   M I N D', 14, 14);
+    ctx.font = '600 9.5px monospace'; ctx.fillStyle = 'rgba(145,212,252,0.84)'; ctx.fillText('4L · 4H · TRANSFORMER', 14, 33);
+    drawAttentionHeatmap(ctx, w - 148, 10, 138, 136, true);
+
+    const pw = w - 170;
+    boxPill(ctx, 12, 52, pw, 54, 12, 'rgba(8,14,28,0.88)', 'rgba(95,154,230,0.38)');
+    ctx.fillStyle = '#cfe2fa'; ctx.font = '500 10.5px "Segoe UI",system-ui,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    let disp = promptText; while (ctx.measureText(disp).width > pw - 16 && disp.length > 8) disp = '…' + disp.slice(2);
+    ctx.fillText(disp, 20, 60);
+    const pTxt = `→ ${topCand} ${topPct}%`; ctx.font = '700 11px "Segoe UI",system-ui,sans-serif'; const pW = ctx.measureText(pTxt).width + 14;
+    boxPill(ctx, 20, 78, pW, 22, 11, 'rgba(255,184,46,0.20)', 'rgba(255,184,46,0.80)');
+    ctx.fillStyle = '#ffe290'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(pTxt, 20 + pW * 0.5, 89.5);
+  } else {
+    ctx.font = '700 21px "Segoe UI",system-ui,sans-serif'; ctx.fillStyle = '#f6faff'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText('G L A S S   M I N D', 24, 16);
+    ctx.font = '600 10.5px monospace'; ctx.fillStyle = 'rgba(145,214,252,0.84)'; ctx.fillText('4L · 4H · d16 CAUSAL SELF-ATTENTION', 24, 41);
+    const rg = ctx.createLinearGradient(24, 0, 260, 0); rg.addColorStop(0, '#ffb82e'); rg.addColorStop(1, 'rgba(255,184,46,0)');
+    ctx.fillStyle = rg; ctx.fillRect(24, 57, 236, 1.5);
+
+    const activeTokIdx = selectedToken >= 0 ? selectedToken : curTokens.length - 1;
+    ctx.font = '500 13px "Segoe UI",system-ui,sans-serif';
+    const leadText = curTokens.slice(0, activeTokIdx).join(' '), hiText = curTokens[activeTokIdx] || '', trailText = curTokens.slice(activeTokIdx + 1).join(' ');
+    const fullW = Math.min(520, ctx.measureText(promptText).width + 16), pStr = `→ ${topCand}  ${topPct}%`;
+    ctx.font = '700 12.5px "Segoe UI",system-ui,sans-serif'; const bW = ctx.measureText(pStr).width + 20;
+    boxPill(ctx, 22, 66, fullW + bW + 30, 32, 16, 'rgba(8,15,30,0.86)', 'rgba(116,174,238,0.36)');
+    let tx = 34; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.font = '500 13px "Segoe UI",system-ui,sans-serif';
+    if (leadText) { ctx.fillStyle = '#c0d6f6'; ctx.fillText(leadText + ' ', tx, 82.5); tx += ctx.measureText(leadText + ' ').width; }
+    const hiW = ctx.measureText(hiText).width + 10;
+    boxPill(ctx, tx - 4, 71, hiW, 22, 7, 'rgba(40,230,255,0.18)', 'rgba(40,230,255,0.68)');
+    ctx.fillStyle = '#eefaff'; ctx.font = '700 13px "Segoe UI",system-ui,sans-serif'; ctx.fillText(hiText, tx + 1, 82.5); tx += hiW + 2;
+    if (trailText) { ctx.fillStyle = '#c0d6f6'; ctx.font = '500 13px "Segoe UI",system-ui,sans-serif'; ctx.fillText(trailText, tx, 82.5); }
+    boxPill(ctx, 44 + fullW, 70, bW, 24, 12, 'rgba(255,184,46,0.20)', 'rgba(255,184,46,0.84)');
+    ctx.fillStyle = '#ffe698'; ctx.font = '700 12.5px "Segoe UI",system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.fillText(pStr, 44 + fullW + bW * 0.5, 82.5);
+
+    if (selectedToken >= 0 && modelState) {
+      const tok = modelState.tokens[selectedToken], hI = headFilter >= 0 ? headFilter : 1, T = modelState.tokens.length, pairs = [];
+      if (selectedToken === 0 && T > 1) { for (let q = 1; q < T; q++) pairs.push([q, modelState.attn[3][hI][q][0]]); }
+      else { for (let j = 0; j <= selectedToken; j++) pairs.push([j, modelState.attn[3][hI][selectedToken][j]]); }
+      pairs.sort((a, b) => b[1] - a[1]);
+      const fTxt = `FOCUS "${tok}" (T${selectedToken})  ${selectedToken === 0 && T > 1 ? '→' : '←'}  ${pairs.slice(0, 3).map(([j, v]) => `${modelState.tokens[j]} ${Math.round(v * 100)}%`).join(' · ')}`;
+      ctx.font = '600 11px monospace'; boxPill(ctx, 22, 104, ctx.measureText(fTxt).width + 20, 22, 11, 'rgba(28,20,9,0.92)', 'rgba(255,184,46,0.72)');
+      ctx.fillStyle = '#ffe084'; ctx.textAlign = 'left'; ctx.fillText(fTxt, 32, 115.5);
+    }
+
+    const hmW = 216, hmH = 200, hmX = w - 22 - hmW, hmY = 14;
+    drawAttentionHeatmap(ctx, hmX, hmY, hmW, hmH, false);
+    let lx = w - 24; ctx.font = '600 10px "Segoe UI",system-ui,sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (let k = N_HEADS - 1; k >= 0; k--) {
+      const hm = HEADS[k], lw = ctx.measureText(hm.id).width;
+      ctx.globalAlpha = (headFilter < 0 || headFilter === k) ? 0.94 : 0.34;
+      ctx.fillStyle = '#dceaff'; ctx.fillText(hm.id, lx, hmY + hmH + 14);
+      ctx.beginPath(); ctx.arc(lx - lw - 7, hmY + hmH + 14, 3.3, 0, TAU); ctx.fillStyle = hm.hex; ctx.fill();
+      lx -= lw + 22;
+    }
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+
+  if (demoBannerT > 0.02 && demoBanner) {
+    ctx.save(); ctx.globalAlpha = clamp(demoBannerT, 0, 1);
+    ctx.font = `700 ${mob ? 10.5 : 12}px "Segoe UI",system-ui,sans-serif`;
+    const bw = ctx.measureText(demoBanner).width + 28, by = mob ? 152 : 104;
+    boxPill(ctx, (w - bw) * 0.5, by, bw, 27, 13.5, 'rgba(9,15,30,0.92)', '#ffb82e', 1.2);
+    ctx.fillStyle = '#ffe59c'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(demoBanner, w * 0.5, by + 14);
+    ctx.restore();
+  }
+
+  hudButtons = [];
+  const drawPill = (lbl, act, hero, x, y, bw, bh, action, acc = null) => {
+    boxPill(ctx, x, y, bw, bh, bh * 0.5, hero ? 'rgba(255,184,46,0.95)' : act ? 'rgba(34,158,228,0.36)' : 'rgba(10,17,34,0.88)', hero ? '#fff2be' : acc || (act ? '#4ceeff' : 'rgba(148,184,230,0.30)'), hero ? 1.5 : 1);
+    ctx.fillStyle = hero ? '#0b101e' : act ? '#f6fbff' : '#d6e6fc'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(lbl, x + bw * 0.5, y + bh * 0.5 + 0.5);
+    hudButtons.push({ x, y, w: bw, h: bh, action });
+  };
+
+  ctx.save(); ctx.font = `700 ${mob ? 10 : 10.5}px "Segoe UI",system-ui,sans-serif`;
+  const bh = mob ? 30 : 30, gap = 6, headAcc = headFilter >= 0 ? HEADS[headFilter].hex : null;
+  const headBtn = `HEAD ${headLbl}`, tempBtn = `T ${temperature.toFixed(2)}`;
+  if (mob) {
+    const r2Y = h - bh - 14, r1Y = r2Y - bh - 8;
+    const rows = [
+      [r1Y, [[`PROMPT ${promptIdx + 1}/4 ▸`, 0, 0, 108, () => selectPrompt(promptIdx + 1)], [headBtn, headFilter >= 0, 0, 92, () => cycleHead(), headAcc], [tempBtn, 0, 0, 66, () => cycleTemperature()], [muted ? 'MUTE' : 'SFX', !muted && !!AC, 0, 52, () => { initAudio(); toggleMute(); }]]],
+      [r2Y, [['T−', 0, 0, 46, () => setTemperature(temperature - 0.15, true)], ['T+', 0, 0, 46, () => setTemperature(temperature + 0.15, true)], ['STEP TOKEN', 0, 1, 134, () => generateNextToken()], ['RESET', 0, 0, 60, () => resetExperience()]]],
+    ];
+    for (const [ry, row] of rows) { let x = (w - (row.reduce((s, b) => s + b[3], 0) + (row.length - 1) * gap)) * 0.5; for (const [l, a, hr, bw, fn, ac] of row) { drawPill(l, a, hr, x, ry, bw, bh, fn, ac); x += bw + gap; } }
+  } else {
+    const items = [
+      ...PROMPTS.map((p, i) => [p.key, isInitial && promptIdx === i, 0, 76, () => selectPrompt(i)]),
+      [headBtn, headFilter >= 0, 0, 90, () => cycleHead(), headAcc],
+      ['T−', 0, 0, 32, () => setTemperature(temperature - 0.15, true)],
+      [tempBtn, 0, 0, 60, () => cycleTemperature()],
+      ['T+', 0, 0, 32, () => setTemperature(temperature + 0.15, true)],
+      ['STEP TOKEN', 0, 1, 100, () => generateNextToken()],
+      ['RESET', 0, 0, 54, () => resetExperience()],
+      [muted ? 'MUTE' : 'SFX', !muted && !!AC, 0, 46, () => { initAudio(); toggleMute(); }],
+    ];
+    const tot = items.reduce((s, b) => s + b[3], 0) + (items.length - 1) * gap, by = h - bh - 14;
+    let bx = (w - tot) * 0.5;
+    boxPill(ctx, bx - 9, by - 5, tot + 18, bh + 10, (bh + 10) * 0.5, 'rgba(6,11,22,0.78)', 'rgba(130,178,236,0.26)');
+    for (const [l, a, hr, bw, fn, ac] of items) { drawPill(l, a, hr, bx, by, bw, bh, fn, ac); bx += bw + gap; }
+
+    const hA = DEMO ? 0.84 : clamp(1 - smooth(5.8, 9.2, hintAge), 0, 0.88);
+    if (hA > 0.02) {
+      ctx.globalAlpha = hA;
+      const hint = DEMO
+        ? '4-Layer 4-Head Causal Transformer · Live Q·K·V Attention Arcs · SwiGLU MLP · Temperature-Scaled Next-Token Spires'
+        : 'Space: Step Token · 1–4: Prompts · H: Isolate Head · T / [ ]: Temperature · Click token or spire · Drag: Orbit · R: Reset · M: Mute';
+      ctx.font = '500 10.5px "Segoe UI",system-ui,sans-serif';
+      const hw = Math.min(w - 28, ctx.measureText(hint).width + 24), hy = by - 31;
+      boxPill(ctx, (w - hw) * 0.5, hy, hw, 22, 11, 'rgba(7,12,24,0.78)');
+      ctx.fillStyle = '#dcebff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(hint, w * 0.5, hy + 11.5, hw - 14);
+    }
+  }
+  ctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+// ---- 12. CHOREOGRAPHED 14s ?DEMO MODE ----
+let demoStep = 0;
+function updateDemo(t) {
+  const cyc = t % 14.0;
+  tgtAz = -0.30 + Math.sin(t * 0.34) * 0.18;
+  tgtEl = 0.28 + Math.sin(t * 0.26) * 0.04;
+  tgtDist = 14.8 + Math.cos(t * 0.30) * 0.42;
+
+  if (cyc < 2.8) {
+    if (demoStep !== 1) { demoStep = 1; headFilter = -1; for (const u of slabUniforms) u.uHeadFilter.value = -1; floorU.uHeadCol.value.set('#28e6ff'); setTemperature(0.60); if (promptIdx !== 0 || !isInitial) selectPrompt(0); }
+  } else if (cyc < 5.1) {
+    if (demoStep !== 2) { demoStep = 2; generateNextToken(0, 'STEP TOKEN · SAMPLED "roof"'); }
+  } else if (cyc < 7.2) {
+    if (demoStep !== 3) { demoStep = 3; setTemperature(0.45); generateNextToken(0, 'AUTOREGRESSIVE STEP · SAMPLED "into"'); }
+  } else if (cyc < 9.8) {
+    if (demoStep !== 4) { demoStep = 4; demoBanner = 'TEMPERATURE T: 0.30 → 1.65 · SPIRES MORPH'; demoBannerT = 2.4; }
+    setTemperature(lerp(0.30, 1.65, smooth(7.2, 9.4, cyc)));
+  } else if (cyc < 11.8) {
+    if (demoStep !== 5) { demoStep = 5; setTemperature(0.65); cycleHead(1); demoBanner = 'ISOLATE HEAD 2 · ENTITY ATTENTION'; demoBannerT = 1.9; }
+  } else {
+    if (demoStep !== 6) { demoStep = 6; cycleHead(-1); setTemperature(0.55); selectPrompt(1, 'SCI-FI · CRIMSON → NEBULA'); }
+  }
+}
+
+// ---- 13. PER-FRAME VISUAL SYNC (EMBEDDING BARS, VOXELS, MLP, PHOTONS, 8 SPIRES) ----
+function updateVisuals(t, dt) {
+  if (!modelState) return;
+  const T = modelState.tokens.length;
+  const ringY = lerp(0.24, SLAB_Y[3] + 0.24, clamp(wavePhase / 4.2, 0, 1));
+  const ringA = wavePhase < 4.5 ? Math.sin(clamp(wavePhase / 4.5, 0, 1) * PI) : 0;
+
+  let ei = 0;
+  for (let i = 0; i < T; i++) {
+    const s = pedestalSlots[i];
+    s.x = lerp(s.x, s.targetX, Math.min(1, dt * 10));
+    s.lift = lerp(s.lift, selectedToken === i ? 0.14 : hoveredToken === i ? 0.07 : 0, Math.min(1, dt * 10));
+    s.grp.position.set(s.x, s.lift, 0);
+    const active = selectedToken === i || (selectedToken < 0 && i === T - 1);
+    s.fiberMat.opacity = active ? 0.64 : 0.20; s.fiberMat.color.set(active ? '#ffd978' : '#3296cc');
+    s.traceMat.opacity = active ? 0.84 : 0.30; s.traceMat.color.set(active ? '#ffb82e' : '#2678a8');
+    s.ring.position.y = ringY; s.ringMat.opacity = ringA * (active ? 0.86 : 0.26); s.ringMat.color.set(active ? '#ffb82e' : '#28e6ff');
+
+    const emb = modelState.embeds[i], embBoost = 1 + 0.34 * Math.exp(-Math.pow(wavePhase - 0.35, 2) * 5.0);
+    for (let b = 0; b < EMB_BARS; b++) {
+      const val = emb[b * 2], hVal = clamp((0.18 + Math.abs(val) * 0.86) * (0.92 + 0.08 * Math.sin(t * 2.8 + i + b)), 0.12, 1.24);
+      _m4.compose(_vA.set(s.x + (b - 3.5) * 0.072, 0.24 + hVal * 0.20 + s.lift, RUNWAY_Z - 0.44), _q.identity(), _vSc.set(1, hVal, 1));
+      embedMesh.setMatrixAt(ei, _m4);
+      const br = (active ? 0.88 : 0.56) * embBoost;
+      if (val >= 0) _col.setRGB(0.08 * br, 0.84 * br, 1.00 * br);
+      else _col.setRGB(0.96 * br, 0.30 * br, 0.64 * br);
+      embedMesh.setColorAt(ei++, _col);
+    }
+  }
+  for (let i = ei; i < MAX_EMB; i++) { _m4.compose(_vA.set(0, -30, 0), _q.identity(), _vSc.set(0, 0, 0)); embedMesh.setMatrixAt(i, _m4); }
+  embedMesh.instanceMatrix.needsUpdate = embedMesh.instanceColor.needsUpdate = true;
+
+  let vi = 0;
+  for (let l = 0; l < N_LAYERS; l++) {
+    const ly = SLAB_Y[l] + 0.045, wp = Math.exp(-Math.pow(wavePhase - (l + 0.55), 2) * 3.8);
+    for (let i = 0; i < T; i++) {
+      const tx = pedestalSlots[i].x, act = modelState.layerActs[l][i], td = (selectedToken >= 0 && selectedToken !== i) ? 0.28 : 1.0;
+      for (let k = 0; k < 8; k++) {
+        const h = k >> 1, sub = k & 1, hd = (headFilter >= 0 && headFilter !== h) ? 0.16 : 1.0;
+        const mag = Math.min(1.25, Math.abs(act[k * 2]) * 0.65 + Math.abs(act[k * 2 + 1]) * 0.35);
+        const hs = clamp((0.18 + mag * 0.82 + wp * 0.35) * hd * td, 0.08, 1.45);
+        const zL = -0.44 + (h / (N_HEADS - 1)) * 1.10;
+        _m4.compose(_vA.set(tx + (sub - 0.5) * 0.11, ly + hs * 0.08, zL), _q.identity(), _vSc.set(1, hs, 1));
+        voxelMesh.setMatrixAt(vi, _m4);
+        const hm = HEADS[h].rgb, br = (0.36 + mag * 0.42 + wp * 0.40) * hd * td;
+        voxelMesh.setColorAt(vi++, _col.setRGB(hm[0] * br, hm[1] * br, hm[2] * br));
+      }
+    }
+  }
+  for (let i = vi; i < MAX_VOXELS; i++) { _m4.compose(_vA.set(0, -30, 0), _q.identity(), _vSc.set(0, 0, 0)); voxelMesh.setMatrixAt(i, _m4); }
+  voxelMesh.instanceMatrix.needsUpdate = voxelMesh.instanceColor.needsUpdate = true;
+
+  let mi = 0;
+  for (let l = 0; l < N_LAYERS; l++) {
+    const ly = SLAB_Y[l] + 0.06, wp = Math.exp(-Math.pow(wavePhase - (l + 0.72), 2) * 3.8), mArr = modelState.mlpActs[l];
+    for (let m = 0; m < H_MLP; m++) {
+      const mag = clamp(mArr[m] * 1.35, 0.15, 1.25), sh = 0.86 + 0.14 * Math.sin(t * 3.2 + l * 1.7 + m * 0.65);
+      const hs = clamp(0.24 + mag * 0.84 * sh + wp * 0.42, 0.14, 1.32);
+      const mx = MONO_X + ((m + 0.5) / H_MLP - 0.5) * (MONO_W - 1.15);
+      _m4.compose(_vA.set(mx, ly + hs * 0.08, -MONO_D * 0.5 + 0.34), _q.identity(), _vSc.set(1, hs, 1));
+      mlpMesh.setMatrixAt(mi, _m4);
+      const br = 0.36 + mag * 0.42 + wp * 0.44;
+      _col.setRGB((0.26 + l * 0.16) * br, (0.64 + wp * 0.12) * br, (0.98 - l * 0.14) * br);
+      mlpMesh.setColorAt(mi++, _col);
+    }
+  }
+  mlpMesh.instanceMatrix.needsUpdate = mlpMesh.instanceColor.needsUpdate = true;
+
+  let pi = 0;
+  const dSc = DEMO ? 1.20 : 1.0, nA = activeArcs.length;
+  const per = nA ? Math.max(1, Math.min(2, Math.floor((MAX_PHOTONS - 14) / nA))) : 0;
+  for (let a = 0; a < nA && pi < MAX_PHOTONS - 14; a++) {
+    const rec = activeArcs[a], hm = HEADS[rec.head].rgb, spd = 0.50 + rec.weight * 0.45;
+    for (let k = 0; k < per && pi < MAX_PHOTONS - 14; k++) {
+      const u = (t * spd + rec.phase + k * 0.5) % 1;
+      rec.curve.getPoint(u, _vA); rec.curve.getTangent(u, _tT).normalize(); _q.setFromUnitVectors(_upY, _tT);
+      const sz = (0.64 + rec.weight * 0.80) * (0.45 + 0.55 * Math.sin(u * PI)) * dSc, hdr = 1.22 + rec.weight * 0.48;
+      _m4.compose(_vA, _q, _vSc.set(sz * 0.65, sz * 1.65, sz * 0.65)); photonMesh.setMatrixAt(pi, _m4);
+      photonMesh.setColorAt(pi++, _col.setRGB(hm[0] * hdr, hm[1] * hdr, hm[2] * hdr));
+    }
+  }
+  for (let k = 0; k < 12 && pi < MAX_PHOTONS; k++) {
+    const u = (t * 0.66 + k / 12) % 1; synthCurve.getPoint(u, _vA); synthCurve.getTangent(u, _tT).normalize(); _q.setFromUnitVectors(_upY, _tT);
+    const sz = (0.90 + 0.30 * Math.sin(u * PI)) * dSc;
+    _m4.compose(_vA, _q, _vSc.set(sz * 0.7, sz * 1.80, sz * 0.7)); photonMesh.setMatrixAt(pi, _m4);
+    photonMesh.setColorAt(pi++, _col.setRGB(1.55, 1.18, 0.36));
+  }
+  for (let i = pi; i < MAX_PHOTONS; i++) { _m4.compose(_vA.set(0, -30, 0), _q.identity(), _vSc.set(0, 0, 0)); photonMesh.setMatrixAt(i, _m4); }
+  photonMesh.instanceMatrix.needsUpdate = photonMesh.instanceColor.needsUpdate = true;
+
+  const spK = Math.min(1, dt * 8.5), tNorm = clamp((temperature - 0.20) / 1.80, 0, 1), wOut = Math.exp(-Math.pow(wavePhase - 4.45, 2) * 3.2);
+  for (let k = 0; k < N_SPIRES; k++) {
+    const sp = spireSlots[k]; sp.height = lerp(sp.height, sp.targetHeight, spK);
+    const hv = Math.max(0.20, sp.height);
+    sp.shell.scale.y = hv; sp.shell.position.y = hv * 0.5 + 0.04;
+    sp.core.scale.y = hv * 0.94; sp.core.position.y = hv * 0.5 + 0.04;
+    sp.coreMat.opacity = k === 0 ? 0.88 : 0.34 + sp.prob * 0.62;
+    sp.cap.position.y = hv + 0.072;
+    sp.sprite.position.y = hv + 0.38 + (sp.isBack ? 0.14 : 0);
+    sp.capMat.emissiveIntensity = (k === 0 ? 0.95 : 0.32 + sp.prob * 0.85) + wOut * 0.40;
+    sp.shellMat.emissiveIntensity = (k === 0 ? 0.30 : 0.14 + sp.prob * 0.42) + wOut * 0.18;
+  }
+  softmaxCore.rotation.y += dt * (0.85 + tNorm * 3.2); softmaxCore.rotation.x = Math.sin(t * 1.1) * 0.32;
+  softmaxHalo.rotation.z = t * 0.92; softmaxHalo.rotation.x = 1.12 + Math.sin(t * 0.8) * 0.22;
+  daisLight.intensity = 2.0 + (curProbs[0] || 0.45) * 1.8;
+}
+
+// ---- 14. BOOT, ONE-TIME COMPILE, RESIZE & MAIN LOOP ----
+syncModel(false, true); wavePhase = 2.1;
+for (const sp of spireSlots) sp.height = sp.targetHeight;
+updateVisuals(0.4, 0.016);
+renderer.compile(scene, camera);
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  camera.fov = w / h < 0.85 ? 46 : 39; camera.aspect = w / h; camera.updateProjectionMatrix();
+  renderer.setPixelRatio(PR); renderer.setSize(w, h); composer.setPixelRatio(PR); composer.setSize(w, h); bloomPass.setSize(w, h);
+  moteU.uPR.value = PR; hudDirty = true;
+}
+addEventListener('resize', resize); resize();
+
+let simTime = 0, lastNow = performance.now(), firstFrame = true, fpsAcc = 0, fpsCount = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), raw = Math.min((now - lastNow) * 0.001, 0.05), dt = Math.max(0.001, raw);
+  lastNow = now; simTime += dt;
+  if (DEMO) updateDemo(simTime);
+
+  wavePhase = (wavePhase + dt * 1.05) % 5.4;
+  pulseFlash = Math.max(0, pulseFlash - dt * 2.4); demoBannerT = Math.max(0, demoBannerT - dt * 0.72);
+  floorU.uTime.value = arcU.uTime.value = synthMat.uniforms.uTime.value = tempRingU.uTime.value = moteU.uTime.value = simTime;
+  floorU.uWave.value = arcU.uWave.value = synthMat.uniforms.uWave.value = wavePhase;
+  for (let l = 0; l < N_LAYERS; l++) {
+    slabUniforms[l].uTime.value = simTime; slabUniforms[l].uWave.value = wavePhase;
+    for (let m = 0; m < 3; m++) { qkvUniforms[l][m].uTime.value = simTime; qkvUniforms[l][m].uWave.value = wavePhase; }
+  }
+  gradePass.uniforms.uPulse.value = pulseFlash;
+  updateVisuals(simTime, dt);
+
+  const ck = Math.min(1, dt * 5.2);
+  camAz = lerp(camAz, tgtAz, ck); camEl = lerp(camEl, tgtEl, ck); camDist = lerp(camDist, tgtDist, ck);
+  const asp = camera.aspect, isMob = asp < 1;
+  const effDist = isMob ? camDist * (1 + (1 - asp) * 3.05) : camDist;
+  const lx = isMob ? 0.52 : camLook.x, ly = isMob ? 2.15 : camLook.y;
+  camera.position.set(lx + Math.sin(camAz) * Math.cos(camEl) * effDist, ly + Math.sin(camEl) * effDist, camLook.z + Math.cos(camAz) * Math.cos(camEl) * effDist);
+  camera.lookAt(lx, ly, camLook.z);
+  studioDome.position.copy(camera.position);
+
+  composer.render(); drawHUD(now); renderer.clearDepth(); renderer.render(hudScene, hudCam);
+  if (firstFrame) { firstFrame = false; window.__ready = true; }
+  fpsAcc += raw; if (++fpsCount >= 120) { if (fpsAcc / fpsCount > 1 / 42 && PR > 1) { PR = Math.max(1, PR - 0.25); resize(); } fpsAcc = fpsCount = 0; }
+});
+</script>
+</body>
+</html>
