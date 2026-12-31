@@ -1,0 +1,1862 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Ether Harp: Brass Theremin</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;overflow:hidden;background:#070507;touch-action:none;user-select:none;-webkit-user-select:none;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+const seedStr = qs.get('seed') || '1928';
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+function mulberry32(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return () => {
+    h = (h + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rng = mulberry32(seedStr);
+
+// ---------- Mood Presets ----------
+const MOODS = [
+  {
+    id: 'classic', name: 'CLASSIC HETERODYNE', short: 'CLASSIC',
+    fieldA: new THREE.Color(0x26f0be), fieldB: new THREE.Color(0xffc966),
+    arcCol: new THREE.Color(0x70ffe8), crtRgb: [48, 255, 140], crtBg: 'rgba(2,14,8,0.34)',
+    crtBase: '#020c07', crtHex: '#32ff8e', rimCol: new THREE.Color(0x76c4ff),
+    fieldLight: new THREE.Color(0x28e6b4), bgHex: 0x080609, velTint: new THREE.Color(0x200d15),
+    waveHarm: 0.22, filtMul: 4.8, accentCss: '#46f5b6', strokeCss: 'rgba(70,245,182,0.52)'
+  },
+  {
+    id: 'tesla', name: 'TESLA VIOLET', short: 'TESLA',
+    fieldA: new THREE.Color(0xb462ff), fieldB: new THREE.Color(0x4ed4ff),
+    arcCol: new THREE.Color(0xdfa4ff), crtRgb: [192, 124, 255], crtBg: 'rgba(10,4,20,0.34)',
+    crtBase: '#080312', crtHex: '#c482ff', rimCol: new THREE.Color(0xa67eff),
+    fieldLight: new THREE.Color(0xb05cff), bgHex: 0x060410, velTint: new THREE.Color(0x150d26),
+    waveHarm: 0.44, filtMul: 6.3, accentCss: '#c888ff', strokeCss: 'rgba(200,136,255,0.55)'
+  },
+  {
+    id: 'amber', name: 'AMBER TUBE', short: 'AMBER',
+    fieldA: new THREE.Color(0xffaa38), fieldB: new THREE.Color(0xffe696),
+    arcCol: new THREE.Color(0xffd67a), crtRgb: [255, 184, 68], crtBg: 'rgba(18,10,2,0.34)',
+    crtBase: '#100701', crtHex: '#ffb848', rimCol: new THREE.Color(0xffc785),
+    fieldLight: new THREE.Color(0xff9c34), bgHex: 0x0b0705, velTint: new THREE.Color(0x24130b),
+    waveHarm: 0.32, filtMul: 3.9, accentCss: '#ffbc4e', strokeCss: 'rgba(255,188,78,0.54)'
+  }
+];
+
+const SCALES = [
+  { name: 'PENTATONIC', short: 'PENTA',   notes: [50, 53, 55, 57, 60, 62, 65, 67, 69, 72, 74, 77, 79, 81, 84, 86] },
+  { name: 'AEOLIAN',    short: 'AEOLIAN', notes: [50, 52, 53, 55, 57, 58, 60, 62, 64, 65, 67, 69, 70, 72, 74, 76, 77, 79, 81, 82, 84, 86] },
+  { name: 'GLISSANDO',  short: 'GLISS',   notes: null }
+];
+const NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const midiToFreq = m => 440 * Math.pow(2, (m - 69) / 12);
+const freqToNote = f => {
+  const m = Math.round(69 + 12 * Math.log2(Math.max(f, 40) / 440));
+  return NOTE_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+};
+
+// ---------- Renderer & Post-Processing ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+let curDpr = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+renderer.setPixelRatio(curDpr);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x080609);
+scene.fog = new THREE.FogExp2(0x080609, 0.036);
+const camera = new THREE.PerspectiveCamera(39, innerWidth / innerHeight, 0.15, 80);
+
+// Warm Studio Museum PMREM Environment (controlled studio softboxes for liquid brass & lacquer reflections)
+{
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x0c090c);
+  const addPanel = (col, x, y, z, w, h, rx, ry) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide })
+    );
+    m.position.set(x, y, z); m.rotation.set(rx, ry, 0);
+    envScene.add(m);
+  };
+  addPanel(0xffe9c8, 0, 10.0, 3.0, 8.5, 4.5, Math.PI / 2, 0);      // Overhead warm softbox (tighter to avoid flat wash)
+  addPanel(0xffcfa0, -9.0, 4.2, 6.2, 5.8, 4.8, 0, Math.PI / 3);   // Front-left warm tungsten key reflector
+  addPanel(0xffdfa8, 9.0, 3.6, 5.5, 5.0, 4.4, 0, -Math.PI / 3);   // Front-right golden fill reflector
+  addPanel(0x74b8ff, 0, 4.4, -9.5, 11, 3.6, 0, 0);                // Cool studio rim strip behind antennas
+  addPanel(0xff7e28, 0, 1.8, -5.2, 4.5, 1.4, 0, 0);               // Warm tube amber bounce strip
+  addPanel(0x2d1712, 0, -6, 0, 22, 22, -Math.PI / 2, 0);          // Deep mahogany/velvet floor bounce
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(envScene, 0.035).texture;
+  scene.environmentIntensity = 0.98;
+  pmrem.dispose();
+}
+
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(curDpr);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+
+// Selective high-threshold bloom: filaments, corona tips & plasma arcs glow cleanly; CRT & brass stay razor sharp
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.25, 0.16, 0.92);
+if (bloomPass.bloomFactors) bloomPass.bloomFactors = [1.0, 0.52, 0.20, 0.07, 0.02];
+composer.addPass(bloomPass);
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime; varying vec2 vUv;
+    void main(){
+      vec2 p = vUv - 0.5;
+      float r2 = dot(p, p);
+      vec3 col = max(texture2D(tDiffuse, vUv).rgb, 0.0);
+      col *= (1.0 - smoothstep(0.20, 0.80, r2) * 0.30);
+      float lum = dot(col, vec3(0.299, 0.587, 0.114));
+      float g = fract(sin(dot(vUv * vec2(1280.0, 720.0) + fract(uTime) * 73.1, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      col += g * (0.002 + 0.006 * sqrt(clamp(lum, 0.0, 1.0)));
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- Post-Bloom Crisp Canvas HUD ----------
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+let hudTex = null;
+const hudMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+let hudButtons = [];
+
+function resizeHud() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  hudCanvas.width = Math.max(1, Math.floor(innerWidth * d));
+  hudCanvas.height = Math.max(1, Math.floor(innerHeight * d));
+  hudCtx.setTransform(d, 0, 0, d, 0, 0);
+  if (hudTex) hudTex.dispose();
+  hudTex = new THREE.CanvasTexture(hudCanvas);
+  hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = THREE.LinearFilter;
+  hudTex.magFilter = THREE.LinearFilter;
+  hudMat.map = hudTex;
+  hudMat.needsUpdate = true;
+}
+resizeHud();
+
+// ---------- Constant Light Rig (Zero Toggles) ----------
+const keyLight = new THREE.SpotLight(0xffebd0, 36, 28, Math.PI * 0.30, 0.55, 1.45);
+keyLight.position.set(-2.8, 7.2, 6.8);
+keyLight.target.position.set(0.1, 1.35, 0);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 2.5;
+keyLight.shadow.camera.far = 20;
+keyLight.shadow.bias = -0.0005;
+keyLight.shadow.normalBias = 0.018;
+scene.add(keyLight, keyLight.target);
+
+const fillLight = new THREE.DirectionalLight(0xffd2a0, 0.92);
+fillLight.position.set(5.2, 3.6, 5.4);
+scene.add(fillLight);
+
+const rimLight = new THREE.DirectionalLight(0x76c4ff, 1.5);
+rimLight.position.set(0.6, 5.2, -6.5);
+scene.add(rimLight);
+
+const tubeLight = new THREE.PointLight(0xff741c, 2.8, 4.8, 1.8);
+tubeLight.position.set(0, 2.56, -0.08);
+scene.add(tubeLight);
+
+const fieldLight = new THREE.PointLight(0x28e6b4, 2.6, 8.2, 1.7);
+fieldLight.position.set(2.35, 2.35, 0.4);
+scene.add(fieldLight);
+
+// Positioned just outside/below the CRT hood so it casts warm phosphor spill onto the bezel & mahogany without glass hotspot
+const crtLight = new THREE.PointLight(0x32ff8e, 0.62, 2.2, 2.1);
+crtLight.position.set(-0.62, 0.88, 1.04);
+scene.add(crtLight);
+
+const hemiLight = new THREE.HemisphereLight(0x46322b, 0x0b080a, 0.82);
+scene.add(hemiLight);
+
+// ---------- Procedural Museum Materials & Textures ----------
+function makeWoodTextures() {
+  const S = 512;
+  const cCol = document.createElement('canvas'), cRough = document.createElement('canvas'), cBump = document.createElement('canvas');
+  cCol.width = cRough.width = cBump.width = S;
+  cCol.height = cRough.height = cBump.height = S;
+  const gC = cCol.getContext('2d'), gR = cRough.getContext('2d'), gB = cBump.getContext('2d');
+  const iC = gC.createImageData(S, S), iR = gR.createImageData(S, S), iB = gB.createImageData(S, S);
+  const ph1 = rng() * 6.28, ph2 = rng() * 6.28;
+  const hash = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+  const vnoise = (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    return lerp(lerp(hash(xi, yi), hash(xi + 1, yi), u), lerp(hash(xi, yi + 1), hash(xi + 1, yi + 1), u), v);
+  };
+  const fbm = (x, y) => vnoise(x, y) * 0.54 + vnoise(x * 2.1, y * 2.1) * 0.29 + vnoise(x * 4.3, y * 4.3) * 0.17;
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = x / S, v = y / S;
+      const warp = fbm(u * 4.0 + ph1, v * 2.2 + ph2) * 2.5;
+      const burl = Math.pow(fbm(u * 7.8 + warp, v * 5.8 - warp * 0.65), 1.35);
+      const ring = 0.5 + 0.5 * Math.sin((u * 15.0 + warp * 3.0 + Math.sin(v * 6.28 + ph1) * 0.55) * Math.PI);
+      const pore = vnoise(u * 64, v * 12) * 0.15;
+      const g = clamp(ring * 0.54 + burl * 0.42 - pore, 0, 1);
+
+      // Rich visible French-polished auburn burled mahogany
+      const r = Math.round(lerp(56, 174, g));
+      const gr = Math.round(lerp(16, 62, g * g * 0.65 + g * 0.35));
+      const b = Math.round(lerp(10, 28, g * 0.62));
+      const idx = (y * S + x) * 4;
+      iC.data[idx] = r; iC.data[idx + 1] = gr; iC.data[idx + 2] = b; iC.data[idx + 3] = 255;
+
+      const rough = Math.round(clamp(62 + (1 - g) * 56 + pore * 60, 44, 152));
+      iR.data[idx] = iR.data[idx + 1] = iR.data[idx + 2] = rough; iR.data[idx + 3] = 255;
+
+      const bump = Math.round(clamp(128 + (ring - 0.5) * 52 - pore * 120, 0, 255));
+      iB.data[idx] = iB.data[idx + 1] = iB.data[idx + 2] = bump; iB.data[idx + 3] = 255;
+    }
+  }
+  gC.putImageData(iC, 0, 0); gR.putImageData(iR, 0, 0); gB.putImageData(iB, 0, 0);
+  const mk = (cv, srgb) => {
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    return t;
+  };
+  return { map: mk(cCol, true), roughnessMap: mk(cRough, false), bumpMap: mk(cBump, false) };
+}
+
+function makeBrushedBrassTex() {
+  const S = 256, c = document.createElement('canvas'); c.width = c.height = S;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#5c5c5c'; ctx.fillRect(0, 0, S, S);
+  for (let y = 0; y < S; y++) {
+    const v = 64 + Math.floor(rng() * 52);
+    ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fillRect(0, y, S, 1);
+  }
+  for (let i = 0; i < 400; i++) {
+    const v = 42 + Math.floor(rng() * 88);
+    ctx.fillStyle = `rgba(${v},${v},${v},0.35)`; ctx.fillRect(rng() * S, rng() * S, 24 + rng() * 90, 1);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 2);
+  return t;
+}
+
+function makeGrilleTex() {
+  const W = 512, H = 192, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#140d09'; ctx.fillRect(0, 0, W, H);
+  // Recessed brass Art-Deco diamond ventilator lattice
+  ctx.strokeStyle = '#6f5128'; ctx.lineWidth = 3;
+  for (let x = -H; x < W + H; x += 22) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + H, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x, H); ctx.lineTo(x + H, 0); ctx.stroke();
+  }
+  ctx.strokeStyle = '#b98d44'; ctx.lineWidth = 5;
+  ctx.strokeRect(6, 6, W - 12, H - 12);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+function makeFaceplateTex() {
+  const W = 1024, H = 450, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  // Deep burled mahogany front panel overlay with gold-leaf Art-Deco pinstripe inlay & crisp engraved control legends
+  ctx.drawImage(woodTex.map.image, 0, 0, W, H);
+  ctx.fillStyle = 'rgba(26, 9, 6, 0.34)'; ctx.fillRect(0, 0, W, H);
+
+  // Subtle gold Art-Deco border & corner geometric steps
+  ctx.strokeStyle = 'rgba(232,190,110,0.68)'; ctx.lineWidth = 3;
+  ctx.strokeRect(18, 18, W - 36, H - 36);
+  ctx.strokeStyle = 'rgba(232,190,110,0.34)'; ctx.lineWidth = 1.5;
+  ctx.strokeRect(28, 28, W - 56, H - 56);
+  for (const [cx, cy, sx, sy] of [[34, 34, 1, 1], [W - 34, 34, -1, 1], [34, H - 34, 1, -1], [W - 34, H - 34, -1, -1]]) {
+    ctx.beginPath(); ctx.moveTo(cx, cy + sy * 28); ctx.lineTo(cx, cy); ctx.lineTo(cx + sx * 28, cy); ctx.stroke();
+  }
+
+  // Engraved brass dial tick marks & legends mapped accurately to front panel coords (width=3.04, height=1.34, center y=1.14)
+  const toPx = (wx, wy) => [(wx / 3.04 + 0.5) * W, (0.5 - (wy - 1.14) / 1.34) * H];
+  const drawLegend = (wx, wy, txt) => {
+    const [px, py] = toPx(wx, wy);
+    ctx.fillStyle = '#efd08a';
+    ctx.font = '700 16px ui-monospace, Consolas, monospace';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(txt, px, py);
+  };
+  const drawDialTicks = (wx, wy) => {
+    const [px, py] = toPx(wx, wy);
+    ctx.strokeStyle = 'rgba(238,200,118,0.75)'; ctx.lineWidth = 2.2;
+    for (let i = 0; i <= 10; i++) {
+      const a = lerp(-Math.PI * 1.25, Math.PI * 0.25, i / 10);
+      ctx.beginPath();
+      ctx.moveTo(px + Math.cos(a) * 66, py + Math.sin(a) * 66);
+      ctx.lineTo(px + Math.cos(a) * 76, py + Math.sin(a) * 76);
+      ctx.stroke();
+    }
+  };
+  drawDialTicks(0.92, 1.15); drawLegend(0.92, 0.935, 'PITCH ZERO');
+  drawDialTicks(0.42, 0.72); drawLegend(0.42, 0.535, 'TIMBRE');
+  drawDialTicks(0.98, 0.72); drawLegend(0.98, 0.535, 'VIBRATO');
+  drawLegend(1.30, 0.74, 'POWER');
+  drawLegend(0.28, 0.92, 'RF µA');
+
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+function makeNameplateTex() {
+  const W = 512, H = 128, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const gr = ctx.createLinearGradient(0, 0, W, H);
+  gr.addColorStop(0, '#d6a64e'); gr.addColorStop(0.46, '#f2cf80'); gr.addColorStop(0.56, '#c2903c'); gr.addColorStop(1, '#e6bc66');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = '#241409'; ctx.lineWidth = 5; ctx.strokeRect(10, 10, W - 20, H - 20);
+  ctx.lineWidth = 2; ctx.strokeRect(18, 18, W - 36, H - 36);
+  ctx.fillStyle = '#1b0d05'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '700 30px Georgia, "Times New Roman", serif';
+  ctx.fillText('ETHER HARP · MODEL 1928', W / 2, 52);
+  ctx.font = '600 15px ui-monospace, Consolas, monospace';
+  ctx.fillStyle = '#3a200d';
+  ctx.fillText('HETERODYNE ELECTRO-MAGNETIC INSTRUMENT', W / 2, 86);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+function makeVelvetTex() {
+  const S = 256, c = document.createElement('canvas'); c.width = c.height = S;
+  const ctx = c.getContext('2d'), img = ctx.createImageData(S, S);
+  for (let i = 0; i < S * S; i++) {
+    const n = 115 + Math.floor(rng() * 55);
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = n; img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(16, 16);
+  return t;
+}
+
+const woodTex = makeWoodTextures();
+const brassBrush = makeBrushedBrassTex();
+const velvetBump = makeVelvetTex();
+
+const matMahogany = new THREE.MeshPhysicalMaterial({
+  map: woodTex.map, roughnessMap: woodTex.roughnessMap, bumpMap: woodTex.bumpMap, bumpScale: 0.015,
+  roughness: 0.44, metalness: 0.02, clearcoat: 0.68, clearcoatRoughness: 0.20, envMapIntensity: 0.92
+});
+const matDarkMahogany = new THREE.MeshPhysicalMaterial({
+  map: woodTex.map, color: new THREE.Color(0x884c3c), roughnessMap: woodTex.roughnessMap,
+  roughness: 0.48, metalness: 0.02, clearcoat: 0.52, clearcoatRoughness: 0.24, envMapIntensity: 0.85
+});
+const matFaceplate = new THREE.MeshPhysicalMaterial({
+  map: makeFaceplateTex(), roughnessMap: woodTex.roughnessMap, bumpMap: woodTex.bumpMap, bumpScale: 0.010,
+  roughness: 0.42, metalness: 0.06, clearcoat: 0.55, clearcoatRoughness: 0.22, envMapIntensity: 0.85
+});
+const matBrass = new THREE.MeshStandardMaterial({
+  color: 0xe6bc6c, metalness: 0.93, roughness: 0.24,
+  roughnessMap: brassBrush, bumpMap: brassBrush, bumpScale: 0.004, envMapIntensity: 1.25
+});
+const matPolishedBrass = new THREE.MeshStandardMaterial({
+  color: 0xf4cf84, metalness: 0.96, roughness: 0.12, envMapIntensity: 1.45
+});
+const matDarkBronze = new THREE.MeshStandardMaterial({
+  color: 0x2c1f15, metalness: 0.82, roughness: 0.46, roughnessMap: brassBrush, envMapIntensity: 0.82
+});
+const matGrille = new THREE.MeshStandardMaterial({
+  map: makeGrilleTex(), metalness: 0.72, roughness: 0.48, envMapIntensity: 0.8
+});
+const matBakelite = new THREE.MeshPhysicalMaterial({
+  color: 0x161110, roughness: 0.24, metalness: 0.05, clearcoat: 0.85, clearcoatRoughness: 0.14
+});
+const matPorcelain = new THREE.MeshPhysicalMaterial({
+  color: 0xf4ede2, roughness: 0.12, metalness: 0.02, clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.15
+});
+const matAnode = new THREE.MeshStandardMaterial({ color: 0x25272d, metalness: 0.76, roughness: 0.46, side: THREE.DoubleSide });
+
+// Crystal-clear Borosilicate Vacuum-Tube Glass Shader with Authentic Silver Getter Cap & Crisp Rim Fresnel
+const matClearTubeGlass = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.FrontSide,
+  vertexShader: `
+    varying vec3 vN, vW, vLoc;
+    void main(){
+      vLoc = position;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vW = wp.xyz;
+      vN = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vN, vW, vLoc;
+    void main(){
+      vec3 N = normalize(vN), V = normalize(cameraPosition - vW);
+      float ndv = max(dot(N, V), 0.0);
+      float fres = pow(1.0 - ndv, 2.8);
+      vec3 L1 = normalize(vec3(-0.45, 0.72, 0.65));
+      vec3 L2 = normalize(vec3(0.55, 0.50, -0.60));
+      float sp1 = pow(max(dot(reflect(-L1, N), V), 0.0), 64.0);
+      float sp2 = pow(max(dot(reflect(-L2, N), V), 0.0), 36.0);
+      // Iconic silver-mercury getter mirror flash inside the top dome of vintage vacuum tubes!
+      float getter = smoothstep(0.62, 0.78, vLoc.y);
+      vec3 glassCol = vec3(0.95, 0.90, 0.84) * (fres * 0.55 + sp1 * 1.15 + sp2 * 0.45);
+      vec3 silverCol = mix(vec3(0.38, 0.40, 0.46), vec3(0.95, 0.92, 0.88), fres + sp1 * 0.9);
+      vec3 col = mix(glassCol, silverCol, getter * 0.82);
+      float alpha = clamp(0.05 + fres * 0.44 + sp1 * 0.62 + sp2 * 0.25 + getter * 0.58, 0.0, 0.86);
+      gl_FragColor = vec4(col, alpha);
+    }`
+});
+
+// Razor-Clear Curved CRT Glass Overlay (Zero Center Milkiness — Pure Glass Bevel Glint!)
+const matCrtGlass = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  vertexShader: `
+    varying vec3 vN, vW; varying vec2 vUv;
+    void main(){
+      vUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vW = wp.xyz;
+      vN = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    varying vec3 vN, vW; varying vec2 vUv;
+    void main(){
+      vec3 N = normalize(vN), V = normalize(cameraPosition - vW);
+      float fres = pow(1.0 - max(dot(N, V), 0.0), 3.4);
+      vec3 L = normalize(vec3(-0.55, 0.78, 0.62));
+      float glint = pow(max(dot(reflect(-L, N), V), 0.0), 72.0) * 0.42;
+      float alpha = clamp(fres * 0.28 + glint, 0.0, 0.48);
+      gl_FragColor = vec4(vec3(0.94, 0.98, 0.96), alpha);
+    }`
+});
+
+// ---------- Studio Velvet Console Table & Art-Deco Fluted Backdrop ----------
+const studioGroup = new THREE.Group();
+scene.add(studioGroup);
+
+const velvetMat = new THREE.MeshStandardMaterial({
+  color: 0x200d15, roughness: 0.92, metalness: 0.04,
+  bumpMap: velvetBump, bumpScale: 0.012, envMapIntensity: 0.30
+});
+const tableTop = new THREE.Mesh(new THREE.CylinderGeometry(8.8, 9.2, 0.36, 64), velvetMat);
+tableTop.position.y = -0.18;
+tableTop.receiveShadow = true;
+studioGroup.add(tableTop);
+
+for (const r of [3.55, 3.66, 6.2]) {
+  const ring = new THREE.Mesh(new THREE.RingGeometry(r, r + 0.026, 72), matBrass);
+  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.004;
+  studioGroup.add(ring);
+}
+
+// Fluted Art-Deco Dark Walnut Acoustic Studio Screen
+const screenGroup = new THREE.Group();
+screenGroup.position.set(0, 3.3, -5.8);
+studioGroup.add(screenGroup);
+const fluteGeo = new THREE.CylinderGeometry(0.24, 0.24, 8.2, 12);
+const fluteMat = new THREE.MeshStandardMaterial({ color: 0x180e0d, roughness: 0.64, metalness: 0.14 });
+for (let i = -14; i <= 14; i++) {
+  const ang = i * 0.072;
+  const f = new THREE.Mesh(fluteGeo, fluteMat);
+  f.position.set(Math.sin(ang) * 7.8, 0, (1 - Math.cos(ang)) * 3.6);
+  screenGroup.add(f);
+  if (i % 4 === 0) {
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 7.6, 0.04), matDarkBronze);
+    strip.position.set(Math.sin(ang) * 7.62, 0, (1 - Math.cos(ang)) * 3.6 + 0.24);
+    screenGroup.add(strip);
+  }
+}
+
+// ---------- Hero 1928 Brass & Mahogany Theremin Cabinet ----------
+const theremin = new THREE.Group();
+scene.add(theremin);
+
+function roundedRectShape(w, h, r) {
+  const s = new THREE.Shape(), hw = w / 2, hh = h / 2;
+  s.moveTo(-hw + r, -hh);
+  s.lineTo(hw - r, -hh); s.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  s.lineTo(hw, hh - r); s.quadraticCurveTo(hw, hh, hw - r, hh);
+  s.lineTo(-hw + r, hh); s.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  s.lineTo(-hw, -hh + r); s.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+  return s;
+}
+
+// Stepped Art-Deco Plinth & Solid Brass Bun Feet
+const footGeo = new THREE.LatheGeometry([
+  new THREE.Vector2(0.01, 0), new THREE.Vector2(0.14, 0), new THREE.Vector2(0.18, 0.04),
+  new THREE.Vector2(0.15, 0.11), new THREE.Vector2(0.19, 0.15)
+], 20);
+for (const [fx, fz] of [[-1.56, 0.56], [1.56, 0.56], [-1.56, -0.56], [1.56, -0.56]]) {
+  const ft = new THREE.Mesh(footGeo, matBrass);
+  ft.position.set(fx, 0, fz); ft.castShadow = true; ft.receiveShadow = true;
+  theremin.add(ft);
+}
+
+const plinthGeo = new THREE.ExtrudeGeometry(roundedRectShape(3.66, 1.48, 0.14), { depth: 0.15, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 3 });
+plinthGeo.rotateX(Math.PI / 2);
+const plinth = new THREE.Mesh(plinthGeo, matDarkMahogany);
+plinth.position.y = 0.29; plinth.castShadow = true; plinth.receiveShadow = true;
+theremin.add(plinth);
+
+// Thin brass base inlay fillet around plinth perimeter (non-solid so mahogany crown shows cleanly)
+const plinthRimGeo = new THREE.BoxGeometry(3.72, 0.036, 1.54);
+const baseTrim = new THREE.Mesh(plinthRimGeo, matDarkBronze);
+baseTrim.position.y = 0.30;
+theremin.add(baseTrim);
+
+// Main Bevelled Art-Deco Mahogany Cabinet Body
+const cabGeo = new THREE.ExtrudeGeometry(roundedRectShape(3.38, 1.62, 0.12), { depth: 1.22, bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.06, bevelSegments: 4 });
+cabGeo.translate(0, 0, -0.61);
+const cabinet = new THREE.Mesh(cabGeo, matMahogany);
+cabinet.position.y = 1.15; cabinet.castShadow = true; cabinet.receiveShadow = true;
+theremin.add(cabinet);
+
+// Stepped Mahogany Crown Molding (rich dark mahogany wood top, NOT blown-out flat brass slab!)
+const crownGeo = new THREE.ExtrudeGeometry(roundedRectShape(3.54, 1.40, 0.12), { depth: 0.09, bevelEnabled: true, bevelThickness: 0.024, bevelSize: 0.024, bevelSegments: 3 });
+crownGeo.rotateX(Math.PI / 2);
+const crown = new THREE.Mesh(crownGeo, matMahogany);
+crown.position.y = 2.045; crown.castShadow = true; crown.receiveShadow = true;
+theremin.add(crown);
+
+// Delicate inlaid brass crown trim lip around the crown perimeter
+for (const sz of [-0.715, 0.715]) {
+  const b = new THREE.Mesh(new THREE.BoxGeometry(3.48, 0.026, 0.026), matBrass);
+  b.position.set(0, 2.02, sz); theremin.add(b);
+}
+for (const sx of [-1.785, 1.785]) {
+  const b = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.026, 1.38), matBrass);
+  b.position.set(sx, 2.02, 0); theremin.add(b);
+}
+
+// Front Recessed Engraved Mahogany Faceplate
+const frontPanel = new THREE.Mesh(new THREE.BoxGeometry(3.04, 1.34, 0.04), matFaceplate);
+frontPanel.position.set(0, 1.14, 0.665);
+theremin.add(frontPanel);
+
+// Fluted Art-Deco Brass Pilasters on Left & Right Front Corners
+for (const sx of [-1, 1]) {
+  for (let k = 0; k < 3; k++) {
+    const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 1.54, 12), matBrass);
+    pil.position.set(sx * (1.58 + k * 0.036), 1.14, 0.675 - k * 0.014);
+    theremin.add(pil);
+  }
+}
+for (const ty of [1.825, 0.46]) {
+  const tr = new THREE.Mesh(new THREE.BoxGeometry(3.16, 0.026, 0.028), matBrass);
+  tr.position.set(0, ty, 0.682); theremin.add(tr);
+}
+
+// Engraved Brass Nameplate (`ETHER HARP · MODEL 1928`)
+const nameplate = new THREE.Mesh(
+  new THREE.BoxGeometry(1.18, 0.28, 0.022),
+  [matBrass, matBrass, matBrass, matBrass, new THREE.MeshStandardMaterial({ map: makeNameplateTex(), metalness: 0.70, roughness: 0.28 }), matBrass]
+);
+nameplate.position.set(0.68, 1.58, 0.688);
+theremin.add(nameplate);
+for (const [rx, ry] of [[-0.53, 0.1], [0.53, 0.1], [-0.53, -0.1], [0.53, -0.1]]) {
+  const riv = new THREE.Mesh(new THREE.SphereGeometry(0.016, 10, 8), matPolishedBrass);
+  riv.position.set(0.68 + rx, 1.58 + ry, 0.702); theremin.add(riv);
+}
+
+// Side Brass Ventilation Louvers
+for (const sx of [-1, 1]) {
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.72, 0.62), matDarkBronze);
+  plate.position.set(sx * 1.755, 1.12, 0); theremin.add(plate);
+  for (let j = -3; j <= 3; j++) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.026, 0.54), matBrass);
+    slat.position.set(sx * 1.762, 1.12 + j * 0.085, 0); slat.rotation.z = sx * 0.35;
+    theremin.add(slat);
+  }
+}
+
+// ---------- Embedded Razor-Crisp Live Green Phosphor CRT Oscilloscope ----------
+const crtCanvas = document.createElement('canvas');
+crtCanvas.width = crtCanvas.height = 256;
+const crtCtx = crtCanvas.getContext('2d');
+crtCtx.fillStyle = '#020c07'; crtCtx.fillRect(0, 0, 256, 256);
+const crtTex = new THREE.CanvasTexture(crtCanvas);
+crtTex.colorSpace = THREE.SRGBColorSpace;
+crtTex.anisotropy = 4;
+
+const crtGroup = new THREE.Group();
+crtGroup.position.set(-0.62, 1.14, 0.685);
+theremin.add(crtGroup);
+
+// Spun Brass Bezel + Deep Anti-Glare Conical Sun-Hood
+const bezelLathe = new THREE.LatheGeometry([
+  new THREE.Vector2(0.455, 0), new THREE.Vector2(0.56, 0), new THREE.Vector2(0.57, 0.04),
+  new THREE.Vector2(0.53, 0.09), new THREE.Vector2(0.485, 0.175), new THREE.Vector2(0.455, 0.175),
+  new THREE.Vector2(0.44, 0.02)
+], 48);
+bezelLathe.rotateX(Math.PI / 2);
+const crtBezel = new THREE.Mesh(bezelLathe, matBrass);
+crtBezel.castShadow = true;
+crtGroup.add(crtBezel);
+
+for (let i = 0; i < 8; i++) {
+  const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+  const sc = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.03, 10), matPolishedBrass);
+  sc.rotation.x = Math.PI / 2; sc.position.set(Math.cos(a) * 0.525, Math.sin(a) * 0.525, 0.04);
+  crtGroup.add(sc);
+}
+
+// Slightly convex CRT phosphor screen with planar frontal UVs (true horizontal oscilloscope trace & centered Lissajous!)
+const crtScreenGeo = new THREE.SphereGeometry(0.95, 36, 26, 0, Math.PI * 2, 0, 0.49);
+crtScreenGeo.rotateX(Math.PI / 2);
+{
+  const pos = crtScreenGeo.attributes.position, uv = crtScreenGeo.attributes.uv;
+  const maxR = 0.95 * Math.sin(0.49);
+  for (let i = 0; i < pos.count; i++) {
+    uv.setXY(i, pos.getX(i) / (maxR * 2) + 0.5, pos.getY(i) / (maxR * 2) + 0.5);
+  }
+  uv.needsUpdate = true;
+}
+const crtScreen = new THREE.Mesh(crtScreenGeo, new THREE.MeshBasicMaterial({ map: crtTex, color: 0xe6efe9, toneMapped: false }));
+crtScreen.position.z = -0.805;
+crtGroup.add(crtScreen);
+
+// Crystal-clear curved glass rim highlight (zero fog/milkiness!)
+const crtGlass = new THREE.Mesh(crtScreenGeo, matCrtGlass);
+crtGlass.position.z = -0.790;
+crtGroup.add(crtGlass);
+
+// ---------- Tactile Front Controls: Analog VU Meter, 3 Bakelite Tuning Dials, Toggle Switch & Pilot Jewel ----------
+const vuCanvas = document.createElement('canvas'); vuCanvas.width = vuCanvas.height = 128;
+const vuCtx = vuCanvas.getContext('2d');
+const vuTex = new THREE.CanvasTexture(vuCanvas); vuTex.colorSpace = THREE.SRGBColorSpace;
+const vuGroup = new THREE.Group();
+vuGroup.position.set(0.28, 1.15, 0.69);
+theremin.add(vuGroup);
+vuGroup.add(new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.026, 14, 32), matBrass));
+const vuFace = new THREE.Mesh(new THREE.CircleGeometry(0.198, 32), new THREE.MeshBasicMaterial({ map: vuTex, color: 0xe0d6be }));
+vuFace.position.z = 0.004;
+vuGroup.add(vuFace);
+
+const knobs = [];
+const knobPositions = [[0.92, 1.15], [0.42, 0.72], [0.98, 0.72]];
+const knobBodyGeo = new THREE.CylinderGeometry(0.112, 0.136, 0.11, 20);
+knobBodyGeo.rotateX(Math.PI / 2);
+for (let i = 0; i < 3; i++) {
+  const [kx, ky] = knobPositions[i];
+  const kg = new THREE.Group();
+  kg.position.set(kx, ky, 0.69);
+  const skirt = new THREE.Mesh(new THREE.RingGeometry(0.14, 0.188, 32), matBrass);
+  skirt.position.z = 0.004; kg.add(skirt);
+  const knobPivot = new THREE.Group();
+  const body = new THREE.Mesh(knobBodyGeo, matBakelite);
+  body.position.z = 0.055; body.castShadow = true; knobPivot.add(body);
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.066, 0.02, 20), matPolishedBrass);
+  cap.rotation.x = Math.PI / 2; cap.position.z = 0.112; knobPivot.add(cap);
+  const ptr = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.092, 0.022), matPolishedBrass);
+  ptr.position.set(0, 0.046, 0.115); knobPivot.add(ptr);
+  kg.add(knobPivot);
+  theremin.add(kg);
+  knobs.push(knobPivot);
+}
+
+const swGroup = new THREE.Group();
+swGroup.position.set(1.30, 0.92, 0.69);
+theremin.add(swGroup);
+const swNut = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.04, 6), matBrass);
+swNut.rotation.x = Math.PI / 2; swGroup.add(swNut);
+const swBat = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.022, 0.14, 12), matPolishedBrass);
+swBat.position.set(0, 0.045, 0.06); swBat.rotation.x = 0.45; swGroup.add(swBat);
+
+const jewelBezel = new THREE.Mesh(new THREE.TorusGeometry(0.050, 0.014, 10, 20), matBrass);
+jewelBezel.position.set(1.30, 1.18, 0.69); theremin.add(jewelBezel);
+const jewelMat = new THREE.MeshStandardMaterial({
+  color: 0xff5a18, emissive: 0xff4c12, emissiveIntensity: 3.0, roughness: 0.12, metalness: 0.1
+});
+const pilotJewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.046, 2), jewelMat);
+pilotJewel.position.set(1.30, 1.18, 0.698); theremin.add(pilotJewel);
+
+// ---------- Top Recessed Perforated Bronze Chassis & 3 Museum-Grade Triode Vacuum Tubes ----------
+const deckPlate = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.036, 0.92), matGrille);
+deckPlate.position.set(0, 2.065, -0.05);
+theremin.add(deckPlate);
+
+// Sleek Art-Deco Brass Guard Gallery Rail around the Tube Deck (clean perimeter, no awkward arch intersections)
+for (const rz of [-0.46, 0.36]) {
+  const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 2.66, 12), matBrass);
+  rail.rotation.z = Math.PI / 2; rail.position.set(0, 2.25, rz); theremin.add(rail);
+  for (let p = -3; p <= 3; p++) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.020, 0.19, 10), matBrass);
+    post.position.set(p * 0.42, 2.155, rz); theremin.add(post);
+    const fin = new THREE.Mesh(new THREE.SphereGeometry(0.022, 10, 8), matPolishedBrass);
+    fin.position.set(p * 0.42, 2.258, rz); theremin.add(fin);
+  }
+}
+for (const rx of [-1.32, 1.32]) {
+  const sideRail = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.82, 12), matBrass);
+  sideRail.rotation.x = Math.PI / 2; sideRail.position.set(rx, 2.25, -0.05); theremin.add(sideRail);
+}
+
+// 3 Sculpted Vintage ST-Shoulder Glass Triode Vacuum Tubes with Cutaway Anode, Twin Filaments & Silver Getter Dome
+const tubeProfile = [
+  new THREE.Vector2(0.001, 0.0), new THREE.Vector2(0.185, 0.0), new THREE.Vector2(0.198, 0.18),
+  new THREE.Vector2(0.218, 0.35), new THREE.Vector2(0.205, 0.50), new THREE.Vector2(0.145, 0.64),
+  new THREE.Vector2(0.125, 0.74), new THREE.Vector2(0.068, 0.82), new THREE.Vector2(0.018, 0.86),
+  new THREE.Vector2(0.001, 0.88)
+];
+const tubeBulbGeo = new THREE.LatheGeometry(tubeProfile, 32);
+const tubeFilaments = [];
+const tubeGlowSprites = [];
+
+function makeGlowSpriteTex(r, g, b) {
+  const S = 128, c = document.createElement('canvas'); c.width = c.height = S;
+  const ctx = c.getContext('2d'), gr = ctx.createRadialGradient(S/2, S/2, 2, S/2, S/2, S/2);
+  gr.addColorStop(0, `rgba(255,250,224,1)`);
+  gr.addColorStop(0.24, `rgba(${r},${g},${b},0.80)`);
+  gr.addColorStop(0.58, `rgba(${r},${g},${b},0.18)`);
+  gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, S, S);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const warmGlowTex = makeGlowSpriteTex(255, 118, 26);
+
+for (let i = 0; i < 3; i++) {
+  const tx = (i - 1) * 0.76;
+  const tg = new THREE.Group();
+  tg.position.set(tx, 2.08, -0.05);
+  theremin.add(tg);
+
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.255, 0.06, 24), matBrass);
+  collar.position.y = 0.03; tg.add(collar);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.198, 0.16, 24), matBakelite);
+  base.position.y = 0.13; tg.add(base);
+
+  // Twin left/right anode plates (leaves front +Z cutaway window straight to the glowing orange tungsten filaments!)
+  for (const sa of [-1, 1]) {
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.098, 0.39, 12, 1, true, sa * Math.PI * 0.5 - 0.86, 1.72), matAnode);
+    plate.position.y = 0.43; tg.add(plate);
+  }
+  // Fine horizontal grid support rings & mica spacers
+  for (const my of [0.23, 0.63]) {
+    const mica = new THREE.Mesh(new THREE.CylinderGeometry(0.128, 0.128, 0.012, 16), matDarkBronze);
+    mica.position.y = my; tg.add(mica);
+  }
+  for (let r = 0; r < 4; r++) {
+    const grRing = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.0045, 6, 16), matBrass);
+    grRing.rotation.x = Math.PI / 2; grRing.position.y = 0.31 + r * 0.08; tg.add(grRing);
+  }
+
+  // Vivid Incandescent Twin Tungsten Filament & Heated Cathode Core
+  const filMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.1, 1.12, 0.18) });
+  for (const fx of [-0.026, 0.026]) {
+    const fRod = new THREE.Mesh(new THREE.CylinderGeometry(0.010, 0.012, 0.44, 8), filMat);
+    fRod.position.set(fx, 0.45, 0.01); tg.add(fRod);
+  }
+  const filCore = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.022, 0.38, 10), filMat);
+  filCore.position.y = 0.44; tg.add(filCore);
+  const tipFil = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 10), filMat);
+  tipFil.position.y = 0.65; tg.add(tipFil);
+  tubeFilaments.push(filMat);
+
+  // Subtle Warm Amber Filament Core Glow
+  const spMat = new THREE.SpriteMaterial({ map: warmGlowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.62, depthWrite: false });
+  const sp = new THREE.Sprite(spMat);
+  sp.position.y = 0.46; sp.scale.set(0.54, 0.72, 1);
+  tg.add(sp);
+  tubeGlowSprites.push(spMat);
+
+  // Crystal-clear Borosilicate Bulb with Silver Getter Mirror Top
+  const bulb = new THREE.Mesh(tubeBulbGeo, matClearTubeGlass);
+  bulb.position.y = 0.19; tg.add(bulb);
+}
+
+// ---------- Vertical Pitch Antenna (Right Side — Glazed Porcelain Insulator + Tapered Brass Rod) ----------
+const PITCH_ROD_X = 2.04;
+const PITCH_ROD_BASE_Y = 1.62;
+const PITCH_ROD_TOP_Y = 4.02;
+
+const pitchGroup = new THREE.Group();
+theremin.add(pitchGroup);
+
+const mountElbow = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.36, 18), matBrass);
+mountElbow.rotation.z = -Math.PI / 2; mountElbow.position.set(1.86, 1.48, 0);
+pitchGroup.add(mountElbow);
+
+const insProfile = [
+  new THREE.Vector2(0.01, 0), new THREE.Vector2(0.14, 0), new THREE.Vector2(0.16, 0.04),
+  new THREE.Vector2(0.10, 0.07), new THREE.Vector2(0.15, 0.11), new THREE.Vector2(0.095, 0.15),
+  new THREE.Vector2(0.14, 0.19), new THREE.Vector2(0.085, 0.23), new THREE.Vector2(0.11, 0.27),
+  new THREE.Vector2(0.06, 0.31)
+];
+const insulator = new THREE.Mesh(new THREE.LatheGeometry(insProfile, 24), matPorcelain);
+insulator.position.set(PITCH_ROD_X, 1.36, 0); insulator.castShadow = true;
+pitchGroup.add(insulator);
+
+const pitchCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.082, 0.12, 20), matBrass);
+pitchCollar.position.set(PITCH_ROD_X, 1.69, 0);
+pitchGroup.add(pitchCollar);
+
+const rodHeight = PITCH_ROD_TOP_Y - PITCH_ROD_BASE_Y;
+const pitchRod = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.046, rodHeight, 24), matPolishedBrass);
+pitchRod.position.set(PITCH_ROD_X, PITCH_ROD_BASE_Y + rodHeight / 2, 0);
+pitchRod.castShadow = true;
+pitchGroup.add(pitchRod);
+
+const rodFinial = new THREE.Mesh(new THREE.SphereGeometry(0.068, 20, 16), matPolishedBrass);
+rodFinial.position.set(PITCH_ROD_X, PITCH_ROD_TOP_Y + 0.02, 0);
+pitchGroup.add(rodFinial);
+
+// Pure neutral-white radial corona texture so mood tinting is 100% pure across Classic, Tesla & Amber!
+const coronaTex = makeGlowSpriteTex(255, 255, 255);
+const coronaMat = new THREE.SpriteMaterial({ map: coronaTex, color: 0x58ffd8, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.72, depthWrite: false });
+const coronaSprite = new THREE.Sprite(coronaMat);
+coronaSprite.position.set(PITCH_ROD_X, PITCH_ROD_TOP_Y + 0.03, 0);
+coronaSprite.scale.set(0.60, 0.60, 1);
+pitchGroup.add(coronaSprite);
+
+// ---------- Horizontal Volume Loop Antenna (Left Side — Porcelain Standoffs + Swept Brass Loop) ----------
+const VOL_LOOP_Y = 1.06;
+for (const sz of [-0.26, 0.26]) {
+  const so = new THREE.Mesh(new THREE.LatheGeometry(insProfile, 18), matPorcelain);
+  so.rotation.z = Math.PI / 2; so.scale.setScalar(0.66);
+  so.position.set(-1.68, VOL_LOOP_Y, sz); theremin.add(so);
+}
+
+const loopCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-1.82, VOL_LOOP_Y, -0.26),
+  new THREE.Vector3(-2.36, VOL_LOOP_Y, -0.44),
+  new THREE.Vector3(-2.96, VOL_LOOP_Y, -0.28),
+  new THREE.Vector3(-3.12, VOL_LOOP_Y,  0.00),
+  new THREE.Vector3(-2.96, VOL_LOOP_Y,  0.28),
+  new THREE.Vector3(-2.36, VOL_LOOP_Y,  0.44),
+  new THREE.Vector3(-1.82, VOL_LOOP_Y,  0.26)
+]);
+const volumeLoop = new THREE.Mesh(new THREE.TubeGeometry(loopCurve, 56, 0.034, 16, false), matPolishedBrass);
+volumeLoop.castShadow = true;
+theremin.add(volumeLoop);
+
+// ---------- Silky Scientific Volumetric Standing-Wave EM Field Shells (Custom GLSL) ----------
+const fieldUniforms = {
+  uTime: { value: 0 },
+  uPitch: { value: 0.55 },
+  uVol: { value: 0.72 },
+  uFieldScale: { value: 1.0 },
+  uColA: { value: MOODS[0].fieldA.clone() },
+  uColB: { value: MOODS[0].fieldB.clone() },
+  uProbeR: { value: new THREE.Vector3(3.0, 2.75, 0.25) },
+  uProbeL: { value: new THREE.Vector3(-2.50, 2.05, 0.05) }
+};
+
+// Smooth Dipole Field Shells: silky geometry silhouette + RAZOR-CRISP harmonic standing-wave nodal rings!
+const pitchFieldMat = new THREE.ShaderMaterial({
+  uniforms: { ...fieldUniforms, uLayer: { value: 0 } },
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    uniform float uTime, uPitch, uVol, uLayer;
+    uniform vec3 uProbeR;
+    varying vec3 vW, vN;
+    varying vec2 vUv;
+    varying float vPinch;
+    void main(){
+      vUv = uv;
+      vec3 p = position;
+      // Gentle smooth breath (never jagged accordion edges!)
+      float breath = sin(uv.y * 3.14159 * 2.0 - uTime * 2.4 + uLayer * 1.1) * 0.025 * (0.5 + uVol);
+      vec3 wp0 = (modelMatrix * vec4(p, 1.0)).xyz;
+      float dProbe = length(wp0 - uProbeR);
+      vPinch = exp(-dProbe * dProbe * 1.35);
+      p.xz *= (1.0 + breath + vPinch * 0.05);
+      vec4 wp = modelMatrix * vec4(p, 1.0);
+      vW = wp.xyz;
+      vN = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform float uTime, uPitch, uVol, uFieldScale, uLayer;
+    uniform vec3 uColA, uColB, uProbeR;
+    varying vec3 vW, vN;
+    varying vec2 vUv;
+    varying float vPinch;
+    void main(){
+      vec3 N = normalize(vN);
+      vec3 V = normalize(cameraPosition - vW);
+      float fres = pow(1.0 - abs(dot(N, V)), 2.25);
+      float poleFade = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
+
+      // Standing-wave harmonic nodal rings that visibly compress & multiply as pitch rises!
+      float k = mix(5.0, 17.0, uPitch);
+      float waveArg = vUv.y * 3.14159 * k - uTime * (2.2 + uPitch * 3.2);
+      float nodalRing = pow(0.5 + 0.5 * cos(waveArg * 2.0), 8.0);
+      float softBand  = pow(0.5 + 0.5 * cos(waveArg * 2.0), 2.2) * 0.24;
+
+      // Delicate magnetic dipole meridian field lines
+      float meridians = pow(abs(cos(vUv.x * 3.14159 * 8.0 + uTime * 0.35 - uLayer * 0.8)), 16.0) * 0.55;
+
+      // Capacitive probe interference ripples (focused & translucent so probe stays crystal clear!)
+      float dP = length(vW - uProbeR);
+      float pRing = pow(0.5 + 0.5 * cos(dP * 20.0 - uTime * 7.5), 5.0) * vPinch;
+
+      vec3 col = mix(uColA, uColB, clamp(nodalRing * 0.65 + pRing * 0.75 + uLayer * 0.24, 0.0, 1.0));
+      float rim = fres * (0.34 + 0.82 * nodalRing + softBand);
+      float lines = (nodalRing * 0.34 + meridians * (0.28 + 0.65 * fres) + pRing * 0.62);
+      float alpha = (rim + lines) * poleFade * (0.18 + 0.38 * uVol) * uFieldScale * (1.0 - uLayer * 0.25);
+      gl_FragColor = vec4(col * alpha * 1.15, clamp(alpha, 0.0, 0.68));
+    }`
+});
+
+const pitchShells = new THREE.Group();
+pitchShells.position.set(PITCH_ROD_X, PITCH_ROD_BASE_Y + rodHeight * 0.5, 0);
+scene.add(pitchShells);
+
+for (let l = 0; l < 3; l++) {
+  const rad = 0.38 + l * 0.32;
+  const h = rodHeight * (1.02 + l * 0.07);
+  const pts = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = i / 40;
+    const lobe = Math.pow(Math.sin(t * Math.PI), 0.78);
+    pts.push(new THREE.Vector2(Math.max(0.025, rad * lobe), (t - 0.5) * h));
+  }
+  const mat = pitchFieldMat.clone();
+  mat.uniforms = { ...fieldUniforms, uLayer: { value: l } };
+  pitchShells.add(new THREE.Mesh(new THREE.LatheGeometry(pts, 48), mat));
+}
+
+// Volume Loop: 4 Ultra-Crisp Rising Harmonic Flux Rings + 1 Silky Thin Fresnel Envelope
+const volRingGroup = new THREE.Group();
+volRingGroup.position.set(-2.50, VOL_LOOP_Y, 0);
+scene.add(volRingGroup);
+
+const volRingMat = new THREE.ShaderMaterial({
+  uniforms: { ...fieldUniforms },
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `varying vec3 vN, vW; void main(){ vec4 wp=modelMatrix*vec4(position,1.0); vW=wp.xyz; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `
+    uniform float uTime, uVol, uFieldScale; uniform vec3 uColA, uColB;
+    varying vec3 vN, vW;
+    void main(){
+      vec3 N = normalize(vN), V = normalize(cameraPosition - vW);
+      float core = pow(max(abs(dot(N, V)), 0.0), 0.65);
+      float pulse = 0.72 + 0.28 * sin(uTime * 4.2 - vW.y * 5.0);
+      vec3 col = mix(uColB, uColA, clamp((vW.y - 1.0) * 0.65, 0.0, 1.0));
+      float a = core * pulse * (0.28 + 0.55 * uVol) * uFieldScale;
+      gl_FragColor = vec4(col * a * 1.25, clamp(a, 0.0, 0.82));
+    }`
+});
+
+const volFluxRings = [];
+for (let r = 0; r < 4; r++) {
+  const tg = new THREE.TorusGeometry(0.60 - r * 0.055, 0.015, 12, 64);
+  tg.rotateX(Math.PI / 2);
+  const rm = new THREE.Mesh(tg, volRingMat);
+  rm.scale.set(1.12, 1.0, 0.76);
+  volRingGroup.add(rm);
+  volFluxRings.push(rm);
+}
+
+// Delicate Thin Fresnel Flux Veil Over Volume Loop
+const volVeilMat = new THREE.ShaderMaterial({
+  uniforms: { ...fieldUniforms },
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  vertexShader: `varying vec3 vW, vN; varying vec2 vUv; void main(){ vUv=uv; vec4 wp=modelMatrix*vec4(position,1.0); vW=wp.xyz; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `
+    uniform float uTime, uVol, uFieldScale; uniform vec3 uColA, uColB;
+    varying vec3 vW, vN; varying vec2 vUv;
+    void main(){
+      vec3 N = normalize(vN), V = normalize(cameraPosition - vW);
+      float fres = pow(1.0 - abs(dot(N, V)), 2.4);
+      float wave = pow(0.5 + 0.5 * cos(vUv.y * 3.14159 * 10.0 - uTime * 3.6), 4.0);
+      float fade = smoothstep(0.0, 0.24, vUv.y) * smoothstep(1.0, 0.42, vUv.y);
+      vec3 col = mix(uColB, uColA, vUv.y);
+      float a = (fres * 0.48 + wave * 0.20) * fade * (0.12 + 0.32 * uVol) * uFieldScale;
+      gl_FragColor = vec4(col * a * 1.1, clamp(a, 0.0, 0.48));
+    }`
+});
+const volVeilPts = [];
+for (let i = 0; i <= 16; i++) {
+  const s = i / 16;
+  volVeilPts.push(new THREE.Vector2(lerp(0.66, 0.34, Math.pow(s, 0.85)) + Math.sin(s * Math.PI) * 0.08, s * 1.45));
+}
+const volVeil = new THREE.Mesh(new THREE.LatheGeometry(volVeilPts, 40), volVeilMat);
+volVeil.position.y = 0.02; volVeil.scale.set(1.12, 1.0, 0.76);
+volRingGroup.add(volVeil);
+
+// Standing-Wave Concentric Velvet Tabletop Interference Projection
+const floorAuraMat = new THREE.ShaderMaterial({
+  uniforms: { ...fieldUniforms },
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `varying vec3 vW; void main(){ vec4 wp=modelMatrix*vec4(position,1.0); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `
+    uniform float uTime, uPitch, uVol, uFieldScale;
+    uniform vec3 uColA, uColB;
+    varying vec3 vW;
+    void main(){
+      float dR = length(vW.xz - vec2(2.04, 0.0));
+      float dL = length(vW.xz - vec2(-2.50, 0.0));
+      float k = mix(5.5, 13.5, uPitch);
+      float wR = pow(0.5 + 0.5 * sin(dR * k - uTime * 3.6), 5.0) * exp(-dR * 0.56);
+      float wL = pow(0.5 + 0.5 * sin(dL * 6.5 - uTime * 2.8), 5.0) * exp(-dL * 0.64);
+      float inter = pow(0.5 + 0.5 * sin((dR - dL) * (k * 0.62) - uTime * 2.2), 6.0) * exp(-length(vW.xz) * 0.34);
+      vec3 col = uColA * (wR + inter * 0.55) + uColB * (wL + inter * 0.45);
+      float a = (wR * 0.52 + wL * 0.42 + inter * 0.35) * (0.14 + 0.34 * uVol) * uFieldScale;
+      gl_FragColor = vec4(col * a, clamp(a, 0.0, 0.52));
+    }`
+});
+const floorAura = new THREE.Mesh(new THREE.CircleGeometry(6.1, 64), floorAuraMat);
+floorAura.rotation.x = -Math.PI / 2; floorAura.position.y = 0.008;
+scene.add(floorAura);
+
+// ---------- Sculptural Jewelry-Grade Art-Deco Astrolabe "Ether Probes" ----------
+function makeEtherProbe(scale) {
+  const g = new THREE.Group();
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0x8affec });
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.088 * scale, 2), coreMat);
+  g.add(core);
+  const auraMat = new THREE.SpriteMaterial({ map: coronaTex, color: 0x58ffd8, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.68, depthWrite: false });
+  const aura = new THREE.Sprite(auraMat);
+  aura.scale.set(0.68 * scale, 0.68 * scale, 1);
+  g.add(aura);
+
+  // Dark bronze inner contrast meridian + twin polished gold Art-Deco gimbal rings
+  const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.145 * scale, 0.012 * scale, 10, 36), matDarkBronze);
+  innerRing.rotation.y = Math.PI * 0.25;
+  const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.205 * scale, 0.016 * scale, 12, 40), matPolishedBrass);
+  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.275 * scale, 0.013 * scale, 12, 40), matBrass);
+  ring2.rotation.x = Math.PI * 0.36;
+  g.add(innerRing, ring1, ring2);
+
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.020 * scale, 0.075 * scale, 8), matPolishedBrass);
+    tip.position.set(Math.cos(a) * 0.275 * scale, Math.sin(a) * 0.275 * scale, 0);
+    tip.rotation.z = a - Math.PI / 2;
+    ring2.add(tip);
+  }
+  return { group: g, coreMat, auraMat, ring1, ring2 };
+}
+
+const rightProbe = makeEtherProbe(1.12);
+const leftProbe = makeEtherProbe(1.02);
+scene.add(rightProbe.group, leftProbe.group);
+
+// ---------- Dynamic Ionized Plasma Filament Ribbons (Camera-Facing Width) ----------
+const ARC_COUNT = 7;
+const ARC_SEGS = 22;
+const arcRibbons = [];
+
+function createArcRibbon() {
+  const verts = new Float32Array((ARC_SEGS + 1) * 2 * 3);
+  const uvs = new Float32Array((ARC_SEGS + 1) * 2 * 2);
+  const idx = [];
+  for (let i = 0; i <= ARC_SEGS; i++) {
+    const u = i / ARC_SEGS;
+    uvs[i * 4] = u; uvs[i * 4 + 1] = 0;
+    uvs[i * 4 + 2] = u; uvs[i * 4 + 3] = 1;
+    if (i < ARC_SEGS) {
+      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+      idx.push(a, b, c, b, d, c);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uCol: { value: MOODS[0].arcCol.clone() }, uAlpha: { value: 0.9 } },
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader: `
+      uniform vec3 uCol; uniform float uAlpha; varying vec2 vUv;
+      void main(){
+        float d = abs(vUv.y - 0.5) * 2.0;
+        float core = exp(-d * d * 8.5);
+        float halo = exp(-d * d * 2.2) * 0.52;
+        float ends = smoothstep(0.0, 0.07, vUv.x) * smoothstep(1.0, 0.93, vUv.x);
+        vec3 col = mix(uCol, vec3(1.0, 0.99, 1.0), core * 0.88);
+        float a = (core + halo) * ends * uAlpha;
+        gl_FragColor = vec4(col * a * 1.45, clamp(a, 0.0, 1.0));
+      }`
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  return { mesh, geo, mat, seed: rng() * 100 };
+}
+for (let i = 0; i < ARC_COUNT; i++) arcRibbons.push(createArcRibbon());
+
+const _pA = new THREE.Vector3(), _pB = new THREE.Vector3(), _dir = new THREE.Vector3(), _side = new THREE.Vector3(), _camDir = new THREE.Vector3(), _cur = new THREE.Vector3();
+function updateArcRibbon(arc, p0, p1, t, width, jitter, alpha, col) {
+  arc.mat.uniforms.uAlpha.value = alpha;
+  arc.mat.uniforms.uCol.value.copy(col);
+  if (alpha < 0.01) return;
+  const pos = arc.geo.attributes.position.array;
+  _dir.subVectors(p1, p0).normalize();
+  for (let i = 0; i <= ARC_SEGS; i++) {
+    const s = i / ARC_SEGS;
+    const env = Math.sin(s * Math.PI);
+    _cur.lerpVectors(p0, p1, s);
+    const f1 = Math.sin(s * 14.0 + t * 22.0 + arc.seed);
+    const f2 = Math.cos(s * 29.0 - t * 31.0 + arc.seed * 1.7) * 0.5;
+    const f3 = Math.sin(s * 7.0 + t * 9.0 + arc.seed * 0.6) * 0.8;
+    _cur.x += (f1 * 0.4 + f2 * 0.35) * jitter * env;
+    _cur.y += (f3 * 0.62 + f2 * 0.42) * jitter * env;
+    _cur.z += (Math.cos(s * 17.0 + t * 19.0 + arc.seed * 2.1) * 0.52) * jitter * env;
+
+    _camDir.subVectors(camera.position, _cur).normalize();
+    _side.crossVectors(_dir, _camDir).normalize();
+    const w = width * (0.45 + 0.55 * env);
+    const o = i * 6;
+    pos[o]     = _cur.x + _side.x * w; pos[o + 1] = _cur.y + _side.y * w; pos[o + 2] = _cur.z + _side.z * w;
+    pos[o + 3] = _cur.x - _side.x * w; pos[o + 4] = _cur.y - _side.y * w; pos[o + 5] = _cur.z - _side.z * w;
+  }
+  arc.geo.attributes.position.needsUpdate = true;
+}
+
+// ---------- Ionized Helical Ether Spark Particles ----------
+const SPARK_N = 360;
+const sparkData = [];
+const sparkPos = new Float32Array(SPARK_N * 3);
+const sparkSize = new Float32Array(SPARK_N);
+const sparkMix = new Float32Array(SPARK_N);
+for (let i = 0; i < SPARK_N; i++) {
+  const isLoop = i >= 240;
+  sparkData.push({
+    isLoop,
+    ang: rng() * Math.PI * 2,
+    rad: isLoop ? (0.34 + rng() * 0.68) : (0.18 + rng() * 1.12),
+    yPhase: rng(),
+    spd: (0.45 + rng() * 1.25) * (rng() < 0.5 ? 1 : -1),
+    vSpd: 0.08 + rng() * 0.18
+  });
+  sparkSize[i] = 2.8 + Math.pow(rng(), 2.2) * 4.4;
+  sparkMix[i] = rng();
+}
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+sparkGeo.setAttribute('aSize', new THREE.BufferAttribute(sparkSize, 1));
+sparkGeo.setAttribute('aMix', new THREE.BufferAttribute(sparkMix, 1));
+const sparkMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: {
+    uPr: { value: curDpr }, uColA: { value: MOODS[0].fieldA.clone() },
+    uColB: { value: MOODS[0].fieldB.clone() }, uAlpha: { value: 0.85 }
+  },
+  vertexShader: `
+    attribute float aSize, aMix; uniform float uPr; varying float vMix;
+    void main(){
+      vMix = aMix;
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * mv;
+      gl_PointSize = aSize * uPr * (8.8 / max(-mv.z, 2.0));
+    }`,
+  fragmentShader: `
+    uniform vec3 uColA, uColB; uniform float uAlpha; varying float vMix;
+    void main(){
+      vec2 p = gl_PointCoord - 0.5;
+      float r2 = dot(p, p) * 4.0;
+      if (r2 > 1.0) discard;
+      float core = exp(-r2 * 4.0);
+      vec3 c = mix(mix(uColA, uColB, vMix), vec3(1.0), core * 0.65);
+      gl_FragColor = vec4(c * core * uAlpha, core * uAlpha);
+    }`
+});
+scene.add(new THREE.Points(sparkGeo, sparkMat));
+
+// ---------- Interactive State & Demo Melody Engine ----------
+const state = {
+  moodIdx: 0, scaleIdx: 0, autoPlay: DEMO, fieldFull: true, orbitMode: false, muted: DEMO, audioReady: false,
+  pitchNorm: 0.56, tPitchNorm: 0.56, volNorm: 0.72, tVolNorm: 0.72,
+  freqHz: 440, vibrato: 0, pointerDown: false, pointerActive: false,
+  bannerText: '', bannerAge: 9.0, hintAlpha: 1.0, demoMoodPhase: 0
+};
+
+const cam = {
+  az: 0.24, el: 0.20, dist: 8.15,
+  tAz: 0.24, tEl: 0.20, tDist: 8.15,
+  lookX: -0.05, lookY: 1.84, lookZ: 0.0,
+  tLookX: -0.05, tLookY: 1.84, tLookZ: 0.0,
+  px: 0, py: 0
+};
+
+function showBanner(txt) { state.bannerText = txt; state.bannerAge = 0; }
+
+const MELODY = [
+  [62, 0.95, 0.74], [69, 0.85, 0.84], [70, 0.55, 0.88], [72, 0.75, 0.82],
+  [74, 1.15, 0.92], [77, 0.95, 0.96], [76, 0.70, 0.86], [74, 0.90, 0.78],
+  [72, 0.75, 0.72], [69, 1.05, 0.82], [65, 0.80, 0.68], [67, 0.75, 0.76],
+  [69, 1.00, 0.86], [74, 0.85, 0.92], [79, 1.10, 0.96], [77, 0.95, 0.84],
+  [74, 1.25, 0.76], [69, 0.95, 0.65]
+];
+const MELODY_LEN = MELODY.reduce((s, n) => s + n[1], 0);
+const melodyOffset = (rng() * 0.35) * MELODY_LEN;
+
+function sampleAutoMelody(t) {
+  let u = (t + (DEMO ? 0.4 : melodyOffset)) % MELODY_LEN;
+  let idx = 0;
+  while (idx < MELODY.length - 1 && u >= MELODY[idx][1]) { u -= MELODY[idx][1]; idx++; }
+  const cur = MELODY[idx], nxt = MELODY[(idx + 1) % MELODY.length];
+  const frac = u / cur[1];
+  const glide = smoothstep(0.76, 1.0, frac);
+  const midi = lerp(cur[0], nxt[0], glide);
+  const swell = cur[2] * (0.86 + 0.16 * Math.sin(frac * Math.PI));
+  return { pitchNorm: clamp((midi - 50) / 36, 0.04, 0.96), volNorm: clamp(swell, 0.25, 0.96) };
+}
+
+function quantizePitch(norm) {
+  const sc = SCALES[state.scaleIdx];
+  const rawMidi = 50 + clamp(norm, 0, 1) * 36;
+  if (!sc.notes) return rawMidi;
+  let best = sc.notes[0], bestD = 99;
+  for (const n of sc.notes) {
+    const d = Math.abs(n - rawMidi);
+    if (d < bestD) { bestD = d; best = n; }
+  }
+  return lerp(rawMidi, best, 0.84);
+}
+
+// ---------- Synthesized WebAudio Heterodyne Theremin ----------
+let audioCtx = null, osc1 = null, osc2 = null, oscSub = null, lfo = null, lfoGain = null;
+let vca = null, lpFilter = null, masterGain = null;
+
+function initAudio() {
+  if (DEMO || audioCtx) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  audioCtx = new AC();
+
+  osc1 = audioCtx.createOscillator(); osc1.type = 'sine';
+  osc2 = audioCtx.createOscillator(); osc2.type = 'triangle';
+  oscSub = audioCtx.createOscillator(); oscSub.type = 'sine';
+  const g1 = audioCtx.createGain(); g1.gain.value = 0.72;
+  const g2 = audioCtx.createGain(); g2.gain.value = 0.24;
+  const gSub = audioCtx.createGain(); gSub.gain.value = 0.14;
+
+  lfo = audioCtx.createOscillator(); lfo.frequency.value = 5.6;
+  lfoGain = audioCtx.createGain(); lfoGain.gain.value = 5.5;
+  lfo.connect(lfoGain); lfoGain.connect(osc1.frequency); lfoGain.connect(osc2.frequency);
+
+  const shaper = audioCtx.createWaveShaper();
+  const curve = new Float32Array(256);
+  for (let i = 0; i < 256; i++) { const x = (i * 2) / 256 - 1; curve[i] = Math.tanh(x * 1.45) * 0.92 + 0.06 * x * x; }
+  shaper.curve = curve;
+
+  lpFilter = audioCtx.createBiquadFilter(); lpFilter.type = 'lowpass'; lpFilter.frequency.value = 2100; lpFilter.Q.value = 1.4;
+  vca = audioCtx.createGain(); vca.gain.value = 0.0001;
+
+  const dL = audioCtx.createDelay(1.0); dL.delayTime.value = 0.23;
+  const dR = audioCtx.createDelay(1.0); dR.delayTime.value = 0.34;
+  const fbL = audioCtx.createGain(); fbL.gain.value = 0.32;
+  const fbR = audioCtx.createGain(); fbR.gain.value = 0.28;
+  const damp = audioCtx.createBiquadFilter(); damp.type = 'lowpass'; damp.frequency.value = 1650;
+  const wetGain = audioCtx.createGain(); wetGain.gain.value = 0.30;
+
+  masterGain = audioCtx.createGain(); masterGain.gain.value = state.muted ? 0.0001 : 0.42;
+  const humOsc = audioCtx.createOscillator(); humOsc.type = 'sine'; humOsc.frequency.value = 60;
+  const humGain = audioCtx.createGain(); humGain.gain.value = 0.011;
+  humOsc.connect(humGain); humGain.connect(masterGain);
+
+  osc1.connect(g1); osc2.connect(g2); oscSub.connect(gSub);
+  g1.connect(shaper); g2.connect(shaper); gSub.connect(shaper);
+  shaper.connect(lpFilter); lpFilter.connect(vca);
+  vca.connect(masterGain);
+  vca.connect(dL); dL.connect(damp); damp.connect(fbL); fbL.connect(dR);
+  dR.connect(fbR); fbR.connect(dL);
+  dL.connect(wetGain); dR.connect(wetGain); wetGain.connect(masterGain);
+  masterGain.connect(audioCtx.destination);
+
+  osc1.start(); osc2.start(); oscSub.start(); lfo.start(); humOsc.start();
+  state.audioReady = true;
+}
+
+function playSwitchClick() {
+  if (DEMO || state.muted || !audioCtx) return;
+  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  const now = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(920, now); o.frequency.exponentialRampToValueAtTime(240, now + 0.045);
+  g.gain.setValueAtTime(0.09, now); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+  o.connect(g); g.connect(audioCtx.destination); o.start(now); o.stop(now + 0.055);
+}
+
+// ---------- Mode & Control Actions ----------
+function setMood(i, announce = true) {
+  state.moodIdx = ((i % MOODS.length) + MOODS.length) % MOODS.length;
+  playSwitchClick();
+  if (announce) showBanner(`MOOD · ${MOODS[state.moodIdx].name}`);
+}
+function cycleScale() { state.scaleIdx = (state.scaleIdx + 1) % SCALES.length; playSwitchClick(); showBanner(`PITCH MODE · ${SCALES[state.scaleIdx].name}`); }
+function toggleAutoPlay() { state.autoPlay = !state.autoPlay; playSwitchClick(); showBanner(state.autoPlay ? 'AUTO-PLAY PERFORMANCE · ACTIVE' : 'LIVE HAND CONTROL · MOVE POINTER TO PLAY'); }
+function toggleField() { state.fieldFull = !state.fieldFull; playSwitchClick(); showBanner(state.fieldFull ? 'EM FIELD · FULL STANDING-WAVE SHELLS' : 'EM FIELD · SUBTLE STUDIO'); }
+function toggleOrbit() { state.orbitMode = !state.orbitMode; playSwitchClick(); showBanner(state.orbitMode ? 'ORBIT MODE · DRAG TO INSPECT CABINET' : 'PLAY MODE · POINTER DRIVES PITCH & VOLUME'); }
+function toggleMute() {
+  initAudio();
+  state.muted = !state.muted;
+  if (audioCtx && audioCtx.state === 'suspended' && !state.muted) audioCtx.resume().catch(() => {});
+  if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(state.muted ? 0.0001 : 0.42, audioCtx.currentTime, 0.04);
+  showBanner(state.muted ? 'AUDIO · MUTED' : 'AUDIO · HETERODYNE SYNTH LIVE');
+}
+function resetView() {
+  cam.tAz = 0.24; cam.tEl = 0.20; cam.tDist = 8.15;
+  cam.tLookX = -0.05; cam.tLookY = 1.84; cam.tLookZ = 0;
+  state.tPitchNorm = 0.56; state.tVolNorm = 0.72;
+  playSwitchClick(); showBanner('TUNING & CAMERA RESET');
+}
+
+// ---------- Pointer, Touch & Keyboard Input ----------
+let isOrbitDrag = false, dragX = 0, dragY = 0;
+function driveFromPointer(clientX, clientY) {
+  state.tPitchNorm = clamp((clientX / Math.max(innerWidth, 1) - 0.12) / 0.76, 0, 1);
+  state.tVolNorm = clamp(1 - (clientY / Math.max(innerHeight, 1) - 0.12) / 0.74, 0, 1);
+  state.pointerActive = true;
+}
+
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  if (audioCtx && audioCtx.state === 'suspended' && !state.muted) audioCtx.resume().catch(() => {});
+  const r = renderer.domElement.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  for (const b of hudButtons) {
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.action(); return; }
+  }
+  state.pointerDown = true; dragX = e.clientX; dragY = e.clientY;
+  isOrbitDrag = (e.button === 2) || state.orbitMode;
+  if (!isOrbitDrag) {
+    if (state.autoPlay && !DEMO) state.autoPlay = false;
+    driveFromPointer(e.clientX, e.clientY);
+  }
+});
+
+window.addEventListener('pointermove', e => {
+  const r = renderer.domElement.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  let overBtn = false;
+  for (const b of hudButtons) {
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { overBtn = true; break; }
+  }
+  renderer.domElement.style.cursor = overBtn ? 'pointer' : (state.orbitMode ? 'grab' : 'crosshair');
+  cam.px = (e.clientX / Math.max(innerWidth, 1) - 0.5) * 2;
+  cam.py = (e.clientY / Math.max(innerHeight, 1) - 0.5) * 2;
+
+  if (state.pointerDown && isOrbitDrag) {
+    const dx = e.clientX - dragX, dy = e.clientY - dragY;
+    dragX = e.clientX; dragY = e.clientY;
+    cam.tAz -= dx * 0.0065; cam.tEl = clamp(cam.tEl + dy * 0.005, -0.02, 1.05);
+  } else if (!DEMO && !state.autoPlay && !state.orbitMode && (e.pointerType === 'mouse' || state.pointerDown)) {
+    driveFromPointer(e.clientX, e.clientY);
+  }
+});
+
+window.addEventListener('pointerup', () => { state.pointerDown = false; isOrbitDrag = false; });
+window.addEventListener('wheel', e => { cam.tDist = clamp(cam.tDist + e.deltaY * 0.004, 5.2, 13.0); }, { passive: true });
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); toggleAutoPlay(); }
+  else if (k === 'q') cycleScale();
+  else if (k === '1') setMood(0);
+  else if (k === '2') setMood(1);
+  else if (k === '3') setMood(2);
+  else if (k === 'v') setMood(state.moodIdx + 1);
+  else if (k === 'f') toggleField();
+  else if (k === 'o') toggleOrbit();
+  else if (k === 'r') resetView();
+  else if (k === 'm') toggleMute();
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  curDpr = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+  renderer.setPixelRatio(curDpr); renderer.setSize(innerWidth, innerHeight);
+  composer.setPixelRatio(curDpr); composer.setSize(innerWidth, innerHeight);
+  bloomPass.setSize(innerWidth, innerHeight);
+  sparkMat.uniforms.uPr.value = curDpr;
+  hudDirty = true;
+  resizeHud();
+});
+
+// ---------- Razor-Crisp Live CRT Oscilloscope & Analog VU Meter ----------
+let crtFrameSkip = 0, hudDirty = true;
+function drawCRT(t, mood) {
+  const ctx = crtCtx, S = 256, cx = 128, cy = 128;
+  ctx.fillStyle = mood.crtBg;
+  ctx.fillRect(0, 0, S, S);
+
+  ctx.save();
+  ctx.strokeStyle = `rgba(${mood.crtRgb[0]},${mood.crtRgb[1]},${mood.crtRgb[2]},0.24)`;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(18, cy); ctx.lineTo(S - 18, cy);
+  ctx.moveTo(cx, 18); ctx.lineTo(cx, S - 18);
+  ctx.arc(cx, cy, 92, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 46, 0, Math.PI * 2);
+  ctx.stroke();
+  for (let i = -4; i <= 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(cx + i * 22, cy - 5); ctx.lineTo(cx + i * 22, cy + 5);
+    ctx.moveTo(cx - 5, cy + i * 22); ctx.lineTo(cx + 5, cy + i * 22);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  const amp = 20 + state.volNorm * 62;
+  const cycles = 1.8 + state.pitchNorm * 4.8;
+  const phase = t * (4.2 + state.pitchNorm * 7.5);
+  const vib = state.vibrato * 0.42;
+
+  // 1) Crisp Geometric Harmonic Lissajous Trace
+  ctx.save();
+  ctx.strokeStyle = `rgba(${mood.crtRgb[0]},${mood.crtRgb[1]},${mood.crtRgb[2]},0.48)`;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  const ratioA = 2 + Math.floor(state.pitchNorm * 3);
+  const ratioB = ratioA + 1;
+  for (let i = 0; i <= 96; i++) {
+    const a = (i / 96) * Math.PI * 2;
+    const lx = cx + Math.sin(a * ratioA + t * 1.35) * (amp * 0.88);
+    const ly = cy + Math.sin(a * ratioB + t * 2.05 + vib) * (amp * 0.72);
+    if (i === 0) ctx.moveTo(lx, ly); else ctx.lineTo(lx, ly);
+  }
+  ctx.stroke();
+
+  // 2) Fast Dual-Stroke Phosphor Glow Heterodyne Waveform Beam (zero CPU shadowBlur stall!)
+  ctx.beginPath();
+  let scanX = cx, scanY = cy;
+  const scanU = (t * 0.65) % 1.0;
+  for (let i = 0; i <= 104; i++) {
+    const u = i / 104;
+    const x = 18 + u * (S - 36);
+    const win = Math.sin(u * Math.PI);
+    const th = u * Math.PI * 2 * cycles + phase;
+    const y = cy + (Math.sin(th) + mood.waveHarm * Math.sin(th * 2.0 + 0.5) + 0.14 * Math.sin(th * 3.0 - t * 3.0)) * amp * 0.72 * (0.30 + 0.70 * win);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    if (Math.abs(u - scanU) < 0.014) { scanX = x; scanY = y; }
+  }
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.strokeStyle = `rgba(${mood.crtRgb[0]},${mood.crtRgb[1]},${mood.crtRgb[2]},0.28)`;
+  ctx.lineWidth = 7.5; ctx.stroke();
+  ctx.strokeStyle = `rgba(${mood.crtRgb[0]},${mood.crtRgb[1]},${mood.crtRgb[2]},0.98)`;
+  ctx.lineWidth = 3.0; ctx.stroke();
+  ctx.strokeStyle = 'rgba(242,255,248,0.92)';
+  ctx.lineWidth = 1.2; ctx.stroke();
+
+  // Moving phosphor electron scan dot + soft halo
+  ctx.fillStyle = `rgba(${mood.crtRgb[0]},${mood.crtRgb[1]},${mood.crtRgb[2]},0.45)`;
+  ctx.beginPath(); ctx.arc(scanX, scanY, 7.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(scanX, scanY, 2.8, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  const vg = ctx.createRadialGradient(cx, cy, 86, cx, cy, 128);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.92)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, S, S);
+  crtTex.needsUpdate = true;
+}
+
+function drawVUMeter(vol) {
+  const ctx = vuCtx, S = 128, cx = 64, cy = 78;
+  const bg = ctx.createRadialGradient(cx, 54, 8, cx, 64, 68);
+  bg.addColorStop(0, '#f8e6be'); bg.addColorStop(0.7, '#d4af6c'); bg.addColorStop(1, '#785626');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, S, S);
+  ctx.strokeStyle = '#2d1a0b'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(cx, cy, 44, -Math.PI * 0.82, -Math.PI * 0.18); ctx.stroke();
+  for (let i = 0; i <= 8; i++) {
+    const a = lerp(-Math.PI * 0.82, -Math.PI * 0.18, i / 8);
+    ctx.strokeStyle = i >= 6 ? '#a82210' : '#261408';
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * 38, cy + Math.sin(a) * 38);
+    ctx.lineTo(cx + Math.cos(a) * 46, cy + Math.sin(a) * 46);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#331c0b'; ctx.font = '700 11px Georgia,serif'; ctx.textAlign = 'center';
+  ctx.fillText('RF µA', cx, 98);
+  const ang = lerp(-Math.PI * 0.80, -Math.PI * 0.20, clamp(vol, 0, 1));
+  ctx.strokeStyle = '#140905'; ctx.lineWidth = 2.4;
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(ang) * 44, cy + Math.sin(ang) * 44); ctx.stroke();
+  ctx.fillStyle = '#3a2210'; ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
+  vuTex.needsUpdate = true;
+}
+
+// ---------- Simulation & Demo Choreography Step ----------
+const curColA = MOODS[0].fieldA.clone();
+const curColB = MOODS[0].fieldB.clone();
+const curArcCol = MOODS[0].arcCol.clone();
+const curRimCol = MOODS[0].rimCol.clone();
+const curFieldLight = MOODS[0].fieldLight.clone();
+const curVelCol = MOODS[0].velTint.clone();
+const curBgCol = new THREE.Color(MOODS[0].bgHex);
+let curFieldScale = 1.0;
+
+function stepSim(dt, t) {
+  state.bannerAge += dt;
+  const hintFadeAt = DEMO ? 2.4 : 7.5;
+  if (state.hintAlpha > 0 && t > hintFadeAt) state.hintAlpha = Math.max(0, state.hintAlpha - dt * 0.45);
+
+  if (DEMO) {
+    const phase = t < 4.7 ? 0 : (t < 9.3 ? 1 : 2);
+    if (phase !== state.demoMoodPhase) { state.demoMoodPhase = phase; setMood(phase, true); }
+    const u = (t % 14.0) / 14.0;
+    cam.tAz = 0.24 - 0.50 * Math.sin(u * Math.PI * 1.35) + 0.12 * Math.sin(u * Math.PI * 2.0);
+    cam.tEl = 0.19 + 0.13 * Math.sin(u * Math.PI * 1.6);
+    cam.tDist = 8.15 - 0.85 * Math.sin(u * Math.PI) + 0.28 * Math.cos(u * Math.PI * 2.0);
+    cam.tLookX = -0.05 + 0.26 * Math.sin(u * Math.PI * 1.4);
+    cam.tLookY = 1.84 + 0.18 * Math.sin(u * Math.PI);
+  }
+
+  if (state.autoPlay) {
+    const m = sampleAutoMelody(t);
+    state.tPitchNorm = m.pitchNorm;
+    state.tVolNorm = m.volNorm;
+  }
+
+  const sp = Math.min(1, dt * 9.5);
+  state.pitchNorm = lerp(state.pitchNorm, state.tPitchNorm, sp);
+  state.volNorm = lerp(state.volNorm, state.tVolNorm, sp);
+
+  const qMidi = quantizePitch(state.pitchNorm);
+  state.vibrato = Math.sin(t * 35.0) * (0.28 + state.volNorm * 0.72);
+  state.freqHz = midiToFreq(qMidi + state.vibrato * 0.16);
+
+  const mood = MOODS[state.moodIdx];
+  const mc = Math.min(1, dt * 4.2);
+  curColA.lerp(mood.fieldA, mc); curColB.lerp(mood.fieldB, mc);
+  curArcCol.lerp(mood.arcCol, mc); curRimCol.lerp(mood.rimCol, mc);
+  curFieldLight.lerp(mood.fieldLight, mc); curVelCol.lerp(mood.velTint, mc);
+  curBgCol.lerp(new THREE.Color(mood.bgHex), mc);
+  curFieldScale = lerp(curFieldScale, state.fieldFull ? 1.0 : 0.32, Math.min(1, dt * 5));
+
+  scene.background.copy(curBgCol);
+  scene.fog.color.copy(curBgCol);
+  velvetMat.color.copy(curVelCol);
+  rimLight.color.copy(curRimCol);
+  fieldLight.color.copy(curFieldLight);
+  fieldLight.intensity = (1.3 + state.volNorm * 3.4) * (0.45 + 0.55 * curFieldScale);
+  crtLight.color.setRGB(mood.crtRgb[0] / 255, mood.crtRgb[1] / 255, mood.crtRgb[2] / 255);
+  crtLight.intensity = 0.52 + state.volNorm * 0.38;
+  tubeLight.intensity = 2.4 + state.volNorm * 1.05 + Math.sin(t * 17.0) * 0.12;
+
+  for (let i = 0; i < 3; i++) {
+    const pulse = 1.0 + state.volNorm * 0.32 + Math.sin(t * 8.0 + i * 2.1) * 0.06;
+    tubeFilaments[i].color.setRGB(2.85 * pulse, 1.02 * pulse, 0.18 * pulse);
+    tubeGlowSprites[i].opacity = 0.48 + state.volNorm * 0.28;
+  }
+  jewelMat.emissiveIntensity = 2.5 + Math.sin(t * 4.5) * 0.4 + state.volNorm * 1.3;
+
+  knobs[0].rotation.z = -lerp(-1.4, 1.4, state.pitchNorm);
+  knobs[1].rotation.z = -lerp(-1.2, 1.2, state.moodIdx / 2);
+  knobs[2].rotation.z = -lerp(-1.1, 1.1, state.volNorm);
+
+  // Twin Sculptural Ether Probes
+  const rx = lerp(3.82, 2.74, state.pitchNorm);
+  const ry = 2.15 + state.pitchNorm * 1.22 + Math.sin(t * 6.2) * 0.045;
+  const rz = 0.26 + Math.sin(t * 2.1) * 0.18;
+  rightProbe.group.position.set(rx, ry, rz);
+  rightProbe.ring1.rotation.y = t * (1.2 + state.pitchNorm * 2.5);
+  rightProbe.ring1.rotation.x = Math.sin(t * 1.7) * 0.5;
+  rightProbe.ring2.rotation.z = -t * (1.6 + state.volNorm * 2.2);
+  rightProbe.coreMat.color.copy(curArcCol);
+  rightProbe.auraMat.color.copy(curColA);
+  rightProbe.auraMat.opacity = 0.52 + state.volNorm * 0.42;
+
+  const lx = -2.52 + Math.sin(t * 1.8) * 0.10;
+  const ly = lerp(1.42, 2.66, state.volNorm) + Math.cos(t * 5.2) * 0.03;
+  const lz = 0.14 + Math.cos(t * 1.9) * 0.12;
+  leftProbe.group.position.set(lx, ly, lz);
+  leftProbe.ring1.rotation.y = -t * (1.1 + state.volNorm * 2.4);
+  leftProbe.ring2.rotation.x = Math.PI * 0.4 + t * 1.4;
+  leftProbe.coreMat.color.copy(curColB);
+  leftProbe.auraMat.color.copy(curColB);
+  leftProbe.auraMat.opacity = 0.46 + state.volNorm * 0.44;
+
+  // Animate rising Volume Loop Harmonic Flux Rings
+  for (let r = 0; r < volFluxRings.length; r++) {
+    const phase = ((t * (0.45 + state.volNorm * 0.55) + r / volFluxRings.length) % 1.0);
+    const maxH = 0.35 + state.volNorm * 1.15;
+    volFluxRings[r].position.y = 0.06 + phase * maxH;
+    const sc = 1.02 - phase * 0.28 + state.volNorm * 0.08;
+    volFluxRings[r].scale.set(1.12 * sc, 1.0, 0.76 * sc);
+  }
+  volVeil.scale.set(1.12, 0.42 + state.volNorm * 0.88, 0.76);
+  volVeil.position.y = 0.02;
+
+  coronaMat.color.copy(curArcCol);
+  const corScale = (0.46 + state.pitchNorm * 0.52 + state.volNorm * 0.30) * (0.65 + 0.35 * curFieldScale);
+  coronaSprite.scale.set(corScale, corScale, 1);
+  coronaMat.opacity = (0.44 + state.pitchNorm * 0.44) * (0.5 + 0.5 * curFieldScale);
+
+  fieldUniforms.uTime.value = t;
+  fieldUniforms.uPitch.value = state.pitchNorm;
+  fieldUniforms.uVol.value = state.volNorm;
+  fieldUniforms.uFieldScale.value = curFieldScale;
+  fieldUniforms.uColA.value.copy(curColA);
+  fieldUniforms.uColB.value.copy(curColB);
+  fieldUniforms.uProbeR.value.copy(rightProbe.group.position);
+  fieldUniforms.uProbeL.value.copy(leftProbe.group.position);
+
+  // Ionized Plasma Arcs
+  const arcBoost = state.moodIdx === 1 ? 1.24 : 1.0;
+  for (let i = 0; i < 5; i++) {
+    const frac = i / 4;
+    _pA.set(PITCH_ROD_X, lerp(2.05, PITCH_ROD_TOP_Y, frac * 0.85 + 0.15), 0);
+    _pB.copy(rightProbe.group.position);
+    const active = state.fieldFull ? (0.38 + 0.62 * state.volNorm) * (0.55 + 0.45 * state.pitchNorm) : 0.24 * state.volNorm;
+    const flicker = 0.70 + 0.30 * Math.sin(t * (16 + i * 7) + i * 3.1);
+    updateArcRibbon(arcRibbons[i], _pA, _pB, t, (0.020 + 0.015 * state.volNorm) * arcBoost, 0.10 + 0.14 * (1 - state.pitchNorm), active * flicker * arcBoost, curArcCol);
+  }
+  for (let i = 0; i < 2; i++) {
+    const ang = t * 1.4 + i * Math.PI;
+    _pA.set(-2.50 + Math.cos(ang) * 0.56, VOL_LOOP_Y + 0.02, Math.sin(ang) * 0.36);
+    _pB.copy(leftProbe.group.position);
+    const active = (state.fieldFull ? 0.62 : 0.22) * (0.35 + 0.65 * state.volNorm);
+    updateArcRibbon(arcRibbons[5 + i], _pA, _pB, t, 0.019 * arcBoost, 0.11, active, curColB);
+  }
+
+  // Helical Ionized Ether Sparks
+  const spArr = sparkGeo.attributes.position.array;
+  const spinMul = 0.6 + state.pitchNorm * 1.8 + state.volNorm * 0.9;
+  for (let i = 0; i < SPARK_N; i++) {
+    const s = sparkData[i];
+    s.ang += dt * s.spd * spinMul;
+    s.yPhase = (s.yPhase + dt * s.vSpd * (0.6 + state.volNorm)) % 1.0;
+    if (!s.isLoop) {
+      const lobe = Math.sin(s.yPhase * Math.PI);
+      const r = s.rad * (0.38 + 0.70 * lobe) * (1.0 - state.pitchNorm * 0.22);
+      spArr[i * 3]     = PITCH_ROD_X + Math.cos(s.ang) * r;
+      spArr[i * 3 + 1] = PITCH_ROD_BASE_Y + s.yPhase * (rodHeight + 0.25);
+      spArr[i * 3 + 2] = Math.sin(s.ang) * r;
+    } else {
+      const r = s.rad * (0.85 + 0.24 * state.volNorm);
+      spArr[i * 3]     = -2.50 + Math.cos(s.ang) * r * 1.15;
+      spArr[i * 3 + 1] = VOL_LOOP_Y + s.yPhase * (0.55 + state.volNorm * 1.25);
+      spArr[i * 3 + 2] = Math.sin(s.ang) * r * 0.82;
+    }
+  }
+  sparkGeo.attributes.position.needsUpdate = true;
+  sparkMat.uniforms.uColA.value.copy(curColA);
+  sparkMat.uniforms.uColB.value.copy(curColB);
+  sparkMat.uniforms.uAlpha.value = (0.45 + 0.52 * state.volNorm) * (0.45 + 0.55 * curFieldScale);
+
+  if (audioCtx && state.audioReady && !state.muted) {
+    const now = audioCtx.currentTime;
+    const targetVol = state.autoPlay || state.pointerActive ? Math.pow(state.volNorm, 1.55) * 0.42 : 0.0001;
+    osc1.frequency.setTargetAtTime(state.freqHz, now, 0.025);
+    osc2.frequency.setTargetAtTime(state.freqHz * 1.0018, now, 0.025);
+    oscSub.frequency.setTargetAtTime(state.freqHz * 2.0, now, 0.025);
+    lpFilter.frequency.setTargetAtTime(clamp(state.freqHz * mood.filtMul, 420, 6800), now, 0.05);
+    lfoGain.gain.setTargetAtTime(state.freqHz * 0.014 * (0.4 + state.volNorm * 0.8), now, 0.06);
+    vca.gain.setTargetAtTime(targetVol, now, 0.035);
+  }
+
+  drawCRT(t, mood);
+  if ((crtFrameSkip++ & 1) === 0) drawVUMeter(state.volNorm);
+
+  const cs = Math.min(1, dt * 4.5);
+  cam.az = lerp(cam.az, cam.tAz + (DEMO ? 0 : cam.px * 0.05), cs);
+  cam.el = lerp(cam.el, cam.tEl - (DEMO ? 0 : cam.py * 0.03), cs);
+  cam.dist = lerp(cam.dist, cam.tDist, cs);
+  cam.lookX = lerp(cam.lookX, cam.tLookX, cs);
+  cam.lookY = lerp(cam.lookY, cam.tLookY, cs);
+  cam.lookZ = lerp(cam.lookZ, cam.tLookZ, cs);
+
+  // Generous balanced portrait auto-framing so 390x844 mobile frames BOTH antennas & probes with symmetrical margins!
+  const aspect = innerWidth / Math.max(innerHeight, 1);
+  const portraitBoost = aspect < 1.0 ? (1.0 / Math.max(aspect, 0.38)) * 1.08 : 1.0;
+  const cd = cam.dist * clamp(portraitBoost, 1.0, 2.58);
+  const pLookX = aspect < 0.85 ? cam.lookX + 0.02 : cam.lookX;
+  const pLookY = aspect < 0.85 ? cam.lookY + 0.20 : cam.lookY;
+  camera.position.set(
+    pLookX + Math.sin(cam.az) * Math.cos(cam.el) * cd,
+    pLookY + Math.sin(cam.el) * cd,
+    cam.lookZ + Math.cos(cam.az) * Math.cos(cam.el) * cd
+  );
+  camera.lookAt(pLookX, pLookY, cam.lookZ);
+  gradePass.uniforms.uTime.value = t;
+}
+
+// ---------- Post-Bloom Art-Deco Telemetry HUD ----------
+function drawHud(fpsNow) {
+  const w = innerWidth, h = innerHeight, mobile = w < 640;
+  const ctx = hudCtx;
+  ctx.clearRect(0, 0, w, h);
+  hudButtons = [];
+  const mood = MOODS[state.moodIdx];
+  const pad = mobile ? 14 : 22;
+
+  const scR = mobile ? 235 : 340;
+  const sc = ctx.createRadialGradient(0, 0, 12, 0, 0, scR);
+  sc.addColorStop(0, 'rgba(6,4,8,0.72)'); sc.addColorStop(0.58, 'rgba(6,4,8,0.26)'); sc.addColorStop(1, 'rgba(6,4,8,0)');
+  ctx.fillStyle = sc; ctx.fillRect(0, 0, scR, scR);
+
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#f8ead0';
+  ctx.font = `600 ${mobile ? 17 : 23}px Georgia, "Times New Roman", serif`;
+  ctx.fillText('E T H E R   H A R P', pad, pad);
+
+  ctx.fillStyle = mood.accentCss;
+  ctx.font = `600 ${mobile ? 9.2 : 11}px ui-monospace, Consolas, monospace`;
+  ctx.fillText(`1928 BRASS THEREMIN  ·  ${mood.name}`, pad, pad + (mobile ? 23 : 29));
+
+  const barY = pad + (mobile ? 41 : 49), barW = mobile ? 132 : 196;
+  ctx.fillStyle = 'rgba(255,235,195,0.14)'; ctx.fillRect(pad, barY, barW, 4);
+  ctx.fillStyle = mood.accentCss; ctx.fillRect(pad, barY, barW * state.pitchNorm, 4);
+  ctx.fillStyle = 'rgba(255,235,195,0.14)'; ctx.fillRect(pad, barY + 8, barW, 4);
+  ctx.fillStyle = '#f2c777'; ctx.fillRect(pad, barY + 8, barW * state.volNorm, 4);
+
+  ctx.fillStyle = '#f3e4c6';
+  ctx.font = `600 ${mobile ? 9.8 : 11.2}px ui-monospace, Consolas, monospace`;
+  ctx.fillText(`${freqToNote(state.freqHz).padEnd(3, ' ')} ${Math.round(state.freqHz)} Hz  ·  VOL ${Math.round(state.volNorm * 100)}%`, pad, barY + 18);
+
+  const trW = mobile ? 124 : 178, trX = w - pad - trW, trH = mobile ? 54 : 62;
+  ctx.fillStyle = 'rgba(10,7,12,0.72)'; ctx.strokeStyle = mood.strokeCss; ctx.lineWidth = 1.1;
+  ctx.beginPath(); ctx.roundRect(trX, pad, trW, trH, 8); ctx.fill(); ctx.stroke();
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = mood.accentCss;
+  ctx.font = `600 ${mobile ? 9.6 : 11}px ui-monospace, Consolas, monospace`;
+  ctx.fillText(`SCALE  ${SCALES[state.scaleIdx].short}`, w - pad - 10, pad + 9);
+  ctx.fillStyle = '#f3cf88';
+  ctx.fillText(`FIELD  ${state.fieldFull ? 'FULL EM' : 'SUBTLE'}`, w - pad - 10, pad + (mobile ? 24 : 27));
+  ctx.fillStyle = 'rgba(235,222,202,0.82)';
+  const audTag = DEMO ? 'DEMO' : (state.muted ? 'MUTE' : (state.audioReady ? 'LIVE' : 'CLICK'));
+  ctx.fillText(`${audTag} · ${Math.round(fpsNow)} FPS`, w - pad - 10, pad + (mobile ? 39 : 45));
+
+  if (state.bannerAge < 2.6 && state.bannerText) {
+    const ba = state.bannerAge < 0.2 ? state.bannerAge / 0.2 : clamp(1 - (state.bannerAge - 2.0) / 0.6, 0, 1);
+    ctx.save(); ctx.globalAlpha = ba;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `600 ${mobile ? 9.6 : 11.5}px ui-monospace, Consolas, monospace`;
+    const tw = ctx.measureText(state.bannerText).width + 28;
+    const by = mobile ? pad + 88 : pad + 20;
+    ctx.fillStyle = 'rgba(10,7,12,0.82)'; ctx.strokeStyle = mood.strokeCss; ctx.lineWidth = 1.1;
+    ctx.beginPath(); ctx.roundRect(w * 0.5 - tw * 0.5, by - 13, tw, 26, 13); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fdf3df'; ctx.fillText(state.bannerText, w * 0.5, by + 0.5);
+    ctx.restore();
+  }
+
+  const chips = [
+    { label: state.autoPlay ? 'AUTO-PLAY ON' : 'AUTO-PLAY', active: state.autoPlay, action: toggleAutoPlay },
+    { label: SCALES[state.scaleIdx].short, active: state.scaleIdx !== 2, action: cycleScale },
+    { label: 'CLASSIC', active: state.moodIdx === 0, action: () => setMood(0) },
+    { label: 'TESLA',   active: state.moodIdx === 1, action: () => setMood(1) },
+    { label: 'AMBER',   active: state.moodIdx === 2, action: () => setMood(2) },
+    { label: state.fieldFull ? 'FIELD: FULL' : 'FIELD: LOW', active: state.fieldFull, action: toggleField },
+    { label: state.orbitMode ? 'ORBIT' : 'PLAY', active: state.orbitMode, action: toggleOrbit },
+    { label: state.muted ? 'UNMUTE' : 'MUTE', active: !state.muted && !DEMO, action: toggleMute },
+    { label: 'RESET', active: false, action: resetView }
+  ];
+
+  const fontSz = mobile ? 8.8 : 10.6;
+  ctx.font = `600 ${fontSz}px ui-monospace, Consolas, monospace`;
+  const chH = mobile ? 26 : 30, gap = mobile ? 5 : 7;
+  const widths = chips.map(c => ctx.measureText(c.label).width + (mobile ? 11 : 18));
+  const totW = widths.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
+  const cy = h - pad - chH;
+
+  const drawChip = (x, y, cw, ch, c) => {
+    ctx.fillStyle = c.active ? 'rgba(42,30,18,0.84)' : 'rgba(10,7,12,0.72)';
+    ctx.strokeStyle = c.active ? mood.accentCss : 'rgba(228,186,112,0.34)';
+    ctx.lineWidth = c.active ? 1.5 : 1;
+    ctx.beginPath(); ctx.roundRect(x, y, cw, ch, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = c.active ? '#fff9eb' : '#dfd2ba';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(c.label, x + cw * 0.5, y + ch * 0.5 + 0.5);
+    hudButtons.push({ x, y, w: cw, h: ch, action: c.action });
+  };
+
+  let hintY = cy - 10;
+  if (totW > w - 20) {
+    const r1 = chips.slice(0, 5), r2 = chips.slice(5);
+    [r1, r2].forEach((row, rIdx) => {
+      const rw = row.map(c => ctx.measureText(c.label).width + 11);
+      const rt = rw.reduce((a, b) => a + b, 0) + gap * (row.length - 1);
+      let rx = (w - rt) * 0.5, ry = cy - (1 - rIdx) * (chH + 6);
+      row.forEach((c, i) => { drawChip(rx, ry, rw[i], chH, c); rx += rw[i] + gap; });
+    });
+    hintY = cy - chH - 14;
+  } else {
+    let cx = (w - totW) * 0.5;
+    chips.forEach((c, i) => { drawChip(cx, cy, widths[i], chH, c); cx += widths[i] + gap; });
+  }
+
+  if (state.hintAlpha > 0.02) {
+    ctx.save(); ctx.globalAlpha = state.hintAlpha * 0.90;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.font = `500 ${mobile ? 9.4 : 11.4}px system-ui,-apple-system,Segoe UI,sans-serif`;
+    const ht = mobile
+      ? 'Drag across screen to play Pitch (X) & Volume (Y) · Tap pills for Moods, Scale & Orbit'
+      : 'Move pointer across stage to play Pitch (X) & Volume (Y) · Right-drag Orbit · Space Auto-Play · Q Scale · 1/2/3 Moods · F Field · M Mute';
+    ctx.fillStyle = 'rgba(0,0,0,0.85)'; ctx.fillText(ht, w * 0.5 + 1, hintY + 1);
+    ctx.fillStyle = '#e9dcc4'; ctx.fillText(ht, w * 0.5, hintY);
+    ctx.restore();
+  }
+  hudTex.needsUpdate = true;
+}
+
+// ---------- Compile Warm-up & Main Render Loop ----------
+drawVUMeter(state.volNorm);
+drawCRT(0, MOODS[0]);
+stepSim(0.016, 0);
+renderer.compile(scene, camera);
+
+let lastT = performance.now(), startT = lastT, fpsSmooth = 60, lowFrames = 0, readyFired = false, hudTick = 0;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastT) * 0.001, 0.05);
+  lastT = now;
+  const t = (now - startT) * 0.001;
+  if (dt > 0) fpsSmooth = fpsSmooth * 0.92 + (1 / dt) * 0.08;
+  if (t > 3.0 && fpsSmooth < 46 && curDpr > 1.0) {
+    lowFrames++;
+    if (lowFrames > 30) {
+      curDpr = Math.max(1.0, curDpr * 0.8);
+      renderer.setPixelRatio(curDpr); composer.setPixelRatio(curDpr);
+      sparkMat.uniforms.uPr.value = curDpr;
+      lowFrames = 0;
+    }
+  } else lowFrames = 0;
+
+  stepSim(dt, t);
+  composer.render();
+  if (hudDirty || (hudTick++ & 1) === 0) { drawHud(fpsSmooth); hudDirty = false; }
+  renderer.autoClear = false;
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+  renderer.autoClear = true;
+
+  if (!readyFired) { readyFired = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

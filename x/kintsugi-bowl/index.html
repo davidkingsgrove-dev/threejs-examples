@@ -1,0 +1,1681 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Kintsugi: Golden Seam</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#110d0a;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let autoDemo = DEMO;
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 407;
+let rng = seedVal | 0;
+const setSeed = s => { rng = (s | 0) || 1; };
+const rand = () => {
+  rng = (rng + 0x6D2B79F5) | 0;
+  let t = Math.imul(rng ^ (rng >>> 15), 1 | rng);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const easeInOutCubic = t => { t = clamp(t, 0, 1); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
+const V3 = THREE.Vector3;
+
+// ---------- Renderer & Post-Processing ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+let PR = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x110d0a);
+scene.fog = new THREE.FogExp2(0x140f0b, 0.032);
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.12, 60);
+
+const composerRT = new THREE.WebGLRenderTarget(
+  Math.max(1, Math.floor(innerWidth * PR)),
+  Math.max(1, Math.floor(innerHeight * PR)),
+  { type: THREE.HalfFloatType, samples: 4 }
+);
+const composer = new EffectComposer(renderer, composerRT);
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.24, 0.30, 1.06);
+composer.addPass(bloomPass);
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFlash: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime, uFlash;
+    varying vec2 vUv;
+    float h12(vec2 p){vec3 p3=fract(vec3(p.xyx)*0.1031);p3+=dot(p3,p3.yzx+33.33);return fract((p3.x+p3.y)*p3.z);}
+    vec3 filmic(vec3 x){
+      x = max(x, vec3(0.0));
+      return clamp((x*(x+0.0245786)-0.000090537)/(x*(0.983729*x+0.432951)+0.238081), 0.0, 1.0);
+    }
+    void main(){
+      vec3 c = max(texture2D(tDiffuse, vUv).rgb, vec3(0.0));
+      c += vec3(1.0, 0.85, 0.54) * uFlash * 0.20;
+      c = filmic(c * 1.18);
+      vec3 sc = c * c * (3.0 - 2.0 * c);
+      c = mix(c, sc, 0.14);
+      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c = mix(vec3(lum), c, 1.12);
+      vec2 d = vUv - 0.5;
+      c *= clamp(1.0 - dot(d, d) * 0.44, 0.56, 1.0);
+      c += (h12(gl_FragCoord.xy + fract(uTime) * 131.7) - 0.5) * 0.006;
+      gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+    }
+  `
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- Procedural Warm Kyoto Studio PMREM Environment ----------
+function buildStudioEnv() {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const es = new THREE.Scene();
+  es.background = new THREE.Color(0x0b0806);
+  const panel = (w, h, col, pos, rot) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }));
+    m.position.set(...pos); m.rotation.set(...rot); es.add(m);
+  };
+  panel(7.5, 9.5, new THREE.Color(4.5, 3.9, 3.0), [-8.5, 6.2, 5.2], [0.42, 0.92, 0]);
+  panel(2.4, 8.5, new THREE.Color(3.8, 3.3, 2.5), [-3.2, 8.2, -4.6], [0.76, 0.24, 0]);
+  panel(6.5, 5.2, new THREE.Color(3.6, 2.3, 1.05), [8.2, 4.4, -5.6], [0.3, -2.25, 0]);
+  panel(11.0, 11.0, new THREE.Color(0.82, 0.94, 1.15), [0, 11.5, 0], [Math.PI / 2, 0, 0]);
+  panel(14.0, 14.0, new THREE.Color(0.36, 0.22, 0.13), [0, -6.5, 0], [-Math.PI / 2, 0, 0]);
+  panel(4.8, 4.2, new THREE.Color(1.45, 1.18, 0.90), [7.5, 3.4, 6.0], [0.2, -0.8, 0]);
+  const rt = pmrem.fromScene(es, 0.032);
+  pmrem.dispose();
+  return rt.texture;
+}
+scene.environment = buildStudioEnv();
+
+// ---------- Constant Kyoto Workshop Lights ----------
+const keyLight = new THREE.DirectionalLight(0xffebd4, 2.6);
+keyLight.position.set(-4.6, 6.8, 3.6);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.near = 1.0; keyLight.shadow.camera.far = 20.0;
+keyLight.shadow.camera.left = -4.2; keyLight.shadow.camera.right = 4.2;
+keyLight.shadow.camera.top = 4.2; keyLight.shadow.camera.bottom = -4.2;
+keyLight.shadow.bias = -0.0005; keyLight.shadow.normalBias = 0.022;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0xffce8a, 1.5);
+rimLight.position.set(4.8, 4.2, -4.6);
+scene.add(rimLight);
+
+scene.add(new THREE.HemisphereLight(0xcdd8e4, 0x352216, 0.40));
+
+// Soft elevated molten-gold bounce light (high enough to never make a harsh yellow dot inside the bowl!)
+const goldLight = new THREE.PointLight(0xffb838, 0.0, 9.0, 1.7);
+goldLight.position.set(0.3, 2.8, 1.6);
+scene.add(goldLight);
+
+// ---------- Procedural Walnut Bench & Woven Linen Craft Mat ----------
+function makeWalnutTextures() {
+  const c = document.createElement('canvas'), b = document.createElement('canvas');
+  c.width = b.width = 512; c.height = b.height = 512;
+  const x = c.getContext('2d'), bx = b.getContext('2d');
+  x.fillStyle = '#20150e'; x.fillRect(0, 0, 512, 512);
+  bx.fillStyle = '#808080'; bx.fillRect(0, 0, 512, 512);
+  for (let p = 0; p < 4; p++) {
+    const py = p * 128, tone = [0, 6, -4, 3][p];
+    for (let i = 0; i < 128; i++) {
+      const y = py + i;
+      const g1 = Math.sin(i * 0.24 + p * 2.1) * 0.5 + Math.sin(i * 0.07 + p * 4.7) * 0.5;
+      const r = clamp(34 + tone + g1 * 11, 16, 62) | 0;
+      const g = clamp(22 + tone * 0.7 + g1 * 7, 10, 44) | 0;
+      const bl = clamp(15 + tone * 0.5 + g1 * 5, 7, 32) | 0;
+      x.fillStyle = `rgb(${r},${g},${bl})`; x.fillRect(0, y, 512, 1);
+      const bv = clamp(128 + g1 * 20, 96, 168) | 0;
+      bx.fillStyle = `rgb(${bv},${bv},${bv})`; bx.fillRect(0, y, 512, 1);
+    }
+    for (let s = 0; s < 34; s++) {
+      const sy = py + (s * 3.6) % 126, amp = 2 + (s % 5) * 1.3;
+      x.strokeStyle = s % 3 === 0 ? 'rgba(12,7,4,0.36)' : 'rgba(60,38,24,0.20)';
+      x.lineWidth = 1 + (s % 2) * 0.7;
+      x.beginPath();
+      for (let xx = 0; xx <= 512; xx += 16) {
+        const wy = sy + Math.sin(xx * 0.014 + s * 1.3 + p) * amp;
+        xx === 0 ? x.moveTo(xx, wy) : x.lineTo(xx, wy);
+      }
+      x.stroke();
+    }
+    x.fillStyle = 'rgba(6,4,2,0.8)'; x.fillRect(0, py, 512, 2);
+    bx.fillStyle = '#303030'; bx.fillRect(0, py, 512, 2);
+  }
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping; map.repeat.set(3.2, 2.5);
+  const bump = new THREE.CanvasTexture(b); bump.wrapS = bump.wrapT = THREE.RepeatWrapping; bump.repeat.set(3.2, 2.5);
+  return { map, bump };
+}
+
+function makeLinenTextures() {
+  const c = document.createElement('canvas'), b = document.createElement('canvas');
+  c.width = b.width = 512; c.height = b.height = 512;
+  const x = c.getContext('2d'), bx = b.getContext('2d');
+  x.fillStyle = '#473f36'; x.fillRect(0, 0, 512, 512);
+  bx.fillStyle = '#808080'; bx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 512; i += 4) {
+    const slub = Math.sin(i * 0.37) * 6 + Math.cos(i * 1.13) * 4;
+    const v1 = clamp(76 + slub, 54, 100) | 0;
+    x.fillStyle = `rgba(${v1},${(v1 * 0.89) | 0},${(v1 * 0.78) | 0},0.46)`;
+    x.fillRect(0, i, 512, 2); x.fillRect(i, 0, 2, 512);
+    const bv = clamp(148 + slub * 3, 110, 196) | 0;
+    bx.fillStyle = `rgba(${bv},${bv},${bv},0.55)`;
+    bx.fillRect(0, i, 512, 2); bx.fillRect(i, 0, 2, 512);
+  }
+  const bd = 26;
+  x.strokeStyle = 'rgba(22, 18, 15, 0.56)'; x.lineWidth = 6;
+  x.strokeRect(bd, bd, 512 - bd * 2, 512 - bd * 2);
+  x.strokeStyle = 'rgba(198, 158, 92, 0.36)'; x.lineWidth = 1.6;
+  x.setLineDash([7, 5]); x.strokeRect(bd - 10, bd - 10, 512 - (bd - 10) * 2, 512 - (bd - 10) * 2); x.setLineDash([]);
+  const rg = x.createRadialGradient(256, 256, 55, 256, 256, 330);
+  rg.addColorStop(0, 'rgba(255,244,225,0.06)'); rg.addColorStop(1, 'rgba(16,12,9,0.30)');
+  x.fillStyle = rg; x.fillRect(0, 0, 512, 512);
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
+  return { map, bump: new THREE.CanvasTexture(b) };
+}
+
+// ---------- Kyoto Workbench Environment & Artisan Props ----------
+const envGroup = new THREE.Group();
+scene.add(envGroup);
+
+const walnutTex = makeWalnutTextures();
+const deskMat = new THREE.MeshStandardMaterial({
+  map: walnutTex.map, bumpMap: walnutTex.bump, bumpScale: 0.015,
+  roughnessMap: walnutTex.bump, roughness: 0.82, metalness: 0.02, envMapIntensity: 0.34
+});
+const deskMesh = new THREE.Mesh(new THREE.BoxGeometry(28, 0.6, 22), deskMat);
+deskMesh.position.set(0, -0.3, -0.5); deskMesh.receiveShadow = true;
+envGroup.add(deskMesh);
+
+const linenTex = makeLinenTextures();
+const matGeo = new THREE.PlaneGeometry(5.8, 4.2, 32, 24);
+matGeo.rotateX(-Math.PI / 2);
+{
+  const p = matGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const px = p.getX(i), pz = p.getZ(i);
+    const edge = Math.max(smoothstep(2.45, 2.9, Math.abs(px)), smoothstep(1.70, 2.1, Math.abs(pz)));
+    const w = (Math.sin(px * 3.1 + pz * 1.8) * 0.0038 + Math.cos(px * 5.2 - pz * 3.7) * 0.0022) * (1 - edge * 0.6);
+    p.setY(i, Math.max(0.003, 0.015 * (1 - edge * 0.65) + w));
+  }
+  matGeo.computeVertexNormals();
+}
+const craftMat = new THREE.Mesh(matGeo, new THREE.MeshStandardMaterial({
+  map: linenTex.map, bumpMap: linenTex.bump, bumpScale: 0.012,
+  roughness: 0.88, metalness: 0.0, envMapIntensity: 0.45
+}));
+craftMat.receiveShadow = true;
+envGroup.add(craftMat);
+const MAT_Y = 0.016;
+
+// Enclosed Kyoto room + warm sunlit Shoji lattice screen
+const wallMat = new THREE.MeshStandardMaterial({ color: 0x1a1410, roughness: 0.90, metalness: 0.03 });
+const addWall = (w, h, d, pos) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat); m.position.set(...pos); envGroup.add(m); };
+addWall(28, 12, 0.4, [0, 5.2, -5.8]);
+addWall(0.4, 12, 24, [-10.5, 5.2, 0]);
+addWall(0.4, 12, 24, [10.5, 5.2, 0]);
+addWall(28, 12, 0.4, [0, 5.2, 11.0]);
+
+const shojiGroup = new THREE.Group();
+shojiGroup.position.set(-2.2, 2.8, -5.54);
+shojiGroup.add(new THREE.Mesh(new THREE.PlaneGeometry(6.8, 4.8), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.88, 0.72, 0.50) })));
+const cedarMat = new THREE.MeshStandardMaterial({ color: 0x241811, roughness: 0.75 });
+for (let i = -3; i <= 3; i++) {
+  const b = new THREE.Mesh(new THREE.BoxGeometry(0.06, 4.9, 0.08), cedarMat);
+  b.position.set(i * 1.12, 0, 0.03); shojiGroup.add(b);
+}
+for (let j = -2; j <= 2; j++) {
+  const b = new THREE.Mesh(new THREE.BoxGeometry(6.9, 0.06, 0.08), cedarMat);
+  b.position.set(0, j * 1.18, 0.03); shojiGroup.add(b);
+}
+envGroup.add(shojiGroup);
+
+// Artisan Props: 1) Red Urushi Saucer of 24k Gold Dust (Kinfun)
+const urushiRedMat = new THREE.MeshPhysicalMaterial({
+  color: 0x300e0b, roughness: 0.14, metalness: 0.05, clearcoat: 1.0, clearcoatRoughness: 0.08, envMapIntensity: 1.25
+});
+const goldDustMat = new THREE.MeshStandardMaterial({
+  color: 0xffd154, emissive: 0x3b2103, emissiveIntensity: 0.42,
+  metalness: 0.96, roughness: 0.24, envMapIntensity: 1.85
+});
+const saucerGroup = new THREE.Group();
+saucerGroup.position.set(-2.15, 0.015, -0.82);
+const saucerMesh = new THREE.Mesh(new THREE.LatheGeometry([
+  new THREE.Vector2(0, 0.02), new THREE.Vector2(0.28, 0), new THREE.Vector2(0.42, 0.04),
+  new THREE.Vector2(0.54, 0.14), new THREE.Vector2(0.57, 0.18), new THREE.Vector2(0.53, 0.19),
+  new THREE.Vector2(0.41, 0.10), new THREE.Vector2(0.22, 0.055), new THREE.Vector2(0, 0.052)
+], 36), urushiRedMat);
+saucerMesh.castShadow = saucerMesh.receiveShadow = true;
+saucerGroup.add(saucerMesh);
+const goldDustGeo = new THREE.SphereGeometry(0.35, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
+goldDustGeo.scale(1, 0.34, 1);
+{
+  const p = goldDustGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) + 0.007 * Math.sin(p.getX(i) * 38 + p.getZ(i) * 29));
+  goldDustGeo.computeVertexNormals();
+}
+const goldDustMesh = new THREE.Mesh(goldDustGeo, goldDustMat);
+goldDustMesh.position.y = 0.048; saucerGroup.add(goldDustMesh);
+envGroup.add(saucerGroup);
+
+// 2) Fine Bamboo Makie Gold Brush (Kebo) on ceramic rest
+const brushGroup = new THREE.Group();
+brushGroup.position.set(-1.92, 0.02, 1.12); brushGroup.rotation.y = 0.38;
+const restMesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.42), new THREE.MeshPhysicalMaterial({ color: 0x201e1c, roughness: 0.22, clearcoat: 0.8 }));
+restMesh.position.set(0.32, 0.045, 0); restMesh.castShadow = restMesh.receiveShadow = true;
+brushGroup.add(restMesh);
+const brushShaft = new THREE.Group(); brushShaft.position.set(-0.08, 0.11, 0); brushShaft.rotation.z = -0.045;
+const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.036, 1.82, 16), new THREE.MeshStandardMaterial({ color: 0x5c3e24, roughness: 0.36 }));
+shaft.rotation.z = Math.PI / 2; shaft.castShadow = true; brushShaft.add(shaft);
+const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.14, 16), new THREE.MeshStandardMaterial({ color: 0xe6b84c, metalness: 0.95, roughness: 0.22 }));
+ferrule.rotation.z = Math.PI / 2; ferrule.position.x = 0.94; brushShaft.add(ferrule);
+const bristleGeo = new THREE.LatheGeometry([
+  new THREE.Vector2(0.001, 0.26), new THREE.Vector2(0.016, 0.17), new THREE.Vector2(0.028, 0.08), new THREE.Vector2(0.024, 0)
+], 16);
+bristleGeo.rotateZ(-Math.PI / 2);
+const bristles = new THREE.Mesh(bristleGeo, new THREE.MeshStandardMaterial({ color: 0xe8d9be, roughness: 0.72 }));
+bristles.position.x = 1.01; bristles.castShadow = true; brushShaft.add(bristles);
+const goldTip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.095, 14), goldDustMat);
+goldTip.rotation.z = -Math.PI / 2; goldTip.position.x = 1.235; brushShaft.add(goldTip);
+brushGroup.add(brushShaft); envGroup.add(brushGroup);
+
+// 3) Urushi Lacquer Jar + Lid + Cypress Hera Spatula
+const jarGroup = new THREE.Group();
+jarGroup.position.set(2.35, 0.015, -0.88);
+const jarBody = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.29, 0.35, 28), urushiRedMat);
+jarBody.position.y = 0.175; jarBody.castShadow = jarBody.receiveShadow = true; jarGroup.add(jarBody);
+const jarRim = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.012, 10, 32), new THREE.MeshStandardMaterial({ color: 0xf4c44e, metalness: 0.96, roughness: 0.2 }));
+jarRim.rotation.x = Math.PI / 2; jarRim.position.y = 0.348; jarGroup.add(jarRim);
+const jarLid = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.075, 28), urushiRedMat);
+jarLid.position.set(-0.54, 0.038, 0.32); jarLid.castShadow = jarLid.receiveShadow = true; jarGroup.add(jarLid);
+const hera = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.024, 0.105), new THREE.MeshStandardMaterial({ color: 0x9c764e, roughness: 0.54 }));
+hera.position.set(-0.14, 0.02, 0.88); hera.rotation.y = -0.62; hera.castShadow = true; jarGroup.add(hera);
+envGroup.add(jarGroup);
+
+// ---------- 3 Artisan Stoneware Glazes ----------
+const GLAZES = [
+  {
+    name: 'TENMOKU OBSIDIAN', short: 'TENMOKU',
+    baseCol: new THREE.Color(0x0a0b10), midCol: new THREE.Color(0x18141a), rimCol: new THREE.Color(0x5c361d),
+    footCol: new THREE.Color(0x4f4034), clayCol: new THREE.Color(0x5c5047),
+    roughness: 0.09, clearcoat: 1.0, clearcoatRough: 0.055, crackle: 0.0, oilSpot: 1.0, flecks: 0.0,
+  },
+  {
+    name: 'KYOTO CELADON', short: 'CELADON',
+    baseCol: new THREE.Color(0x3a645a), midCol: new THREE.Color(0x639185), rimCol: new THREE.Color(0x9bc4b7),
+    footCol: new THREE.Color(0x887766), clayCol: new THREE.Color(0x9b9184),
+    roughness: 0.12, clearcoat: 1.0, clearcoatRough: 0.075, crackle: 1.0, oilSpot: 0.0, flecks: 0.05,
+  },
+  {
+    name: 'HAGI CREAM', short: 'HAGI',
+    baseCol: new THREE.Color(0xcab49d), midCol: new THREE.Color(0xe5d8c5), rimCol: new THREE.Color(0xf3eadc),
+    footCol: new THREE.Color(0x9b7758), clayCol: new THREE.Color(0xb6997e),
+    roughness: 0.22, clearcoat: 0.65, clearcoatRough: 0.16, crackle: 0.42, oilSpot: 0.0, flecks: 1.0,
+  }
+];
+let glazeIdx = 0;
+
+const glazeU = {
+  uBaseCol: { value: GLAZES[0].baseCol.clone() },
+  uMidCol: { value: GLAZES[0].midCol.clone() },
+  uRimCol: { value: GLAZES[0].rimCol.clone() },
+  uFootCol: { value: GLAZES[0].footCol.clone() },
+  uCrackle: { value: GLAZES[0].crackle },
+  uOilSpot: { value: GLAZES[0].oilSpot },
+  uFlecks: { value: GLAZES[0].flecks },
+};
+
+const ceramicGlazeMat = new THREE.MeshPhysicalMaterial({
+  color: 0xffffff, roughness: GLAZES[0].roughness, metalness: 0.04,
+  clearcoat: GLAZES[0].clearcoat, clearcoatRoughness: GLAZES[0].clearcoatRough, envMapIntensity: 1.42,
+});
+ceramicGlazeMat.onBeforeCompile = shader => {
+  Object.assign(shader.uniforms, glazeU);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute vec3 aOrigPos;\nvarying vec3 vOrigPos;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvOrigPos = aOrigPos;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      uniform vec3 uBaseCol, uMidCol, uRimCol, uFootCol;
+      uniform float uCrackle, uOilSpot, uFlecks;
+      varying vec3 vOrigPos;
+      float kh(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+      float kn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(kh(i),kh(i+vec2(1.,0.)),f.x),mix(kh(i+vec2(0.,1.)),kh(i+vec2(1.,1.)),f.x),f.y);}
+      float kfbm(vec2 p){float v=0.,a=.5;for(int i=0;i<4;i++){v+=a*kn(p);p=p*2.03+vec2(11.3,23.7);a*=.5;}return v;}
+      float crk3(vec3 p){
+        vec3 n=floor(p),f=fract(p);float d1=8.,d2=8.;
+        for(int k=-1;k<=1;k++)for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+          vec3 g=vec3(float(i),float(j),float(k));
+          vec3 o=vec3(kh((n+g).xy+(n+g).z*19.1),kh((n+g).yz+(n+g).x*37.3),kh((n+g).zx+(n+g).y*53.7));
+          vec3 r=g+o-f;float d=dot(r,r);if(d<d1){d2=d1;d1=d;}else if(d<d2){d2=d;}
+        }
+        return sqrt(d2)-sqrt(d1);
+      }
+    `)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      vec3 op = vOrigPos;
+      float y = op.y;
+      float cloud = kfbm(op.xz * 3.1 + vec2(y * 1.9, -y * 1.3));
+      float rib = sin(y * 50.0 + cloud * 1.3) * 0.5 + 0.5;
+      float hF = clamp((y - 0.16) / 1.24, 0.0, 1.0);
+      vec3 gCol = mix(uBaseCol, uMidCol, clamp(hF * 0.72 + cloud * 0.34, 0.0, 1.0));
+      gCol *= mix(0.92, 1.06, rib);
+      gCol = mix(gCol, uRimCol, smoothstep(1.26, 1.40, y) * 0.85);
+      if (uOilSpot > 0.01) {
+        float streak = kfbm(vec2(atan(op.z, op.x) * 10.0, y * 4.2 + cloud * 0.5));
+        float spots = smoothstep(0.68, 0.84, kn(op.xz * 15.0 + y * 10.0));
+        vec3 oil = mix(vec3(0.32, 0.18, 0.09), vec3(0.14, 0.22, 0.34), kn(op.xz * 4.2 + y * 3.6));
+        gCol += oil * (streak * 0.14 + spots * 0.24) * uOilSpot * smoothstep(0.24, 0.55, y);
+      }
+      if (uCrackle > 0.01) {
+        float line = 1.0 - smoothstep(0.014, 0.042, crk3(op * 8.2));
+        gCol = mix(gCol, gCol * 0.66, line * 0.40 * uCrackle);
+      }
+      if (uFlecks > 0.01) {
+        // Fine authentic Hagi kiln blush & tiny pinpoint iron mineral grains
+        float fl = smoothstep(0.91, 0.96, kn(op.xz * 62.0 + y * 54.0));
+        float blush = smoothstep(0.32, 0.78, kfbm(op.xz * 1.5 + vec2(0.0, y * 1.2)));
+        gCol = mix(gCol, gCol * vec3(1.03, 0.94, 0.87), blush * 0.42 * uFlecks);
+        gCol = mix(gCol, vec3(0.30, 0.21, 0.14), fl * 0.55 * uFlecks);
+      }
+      float dw = 0.044 * sin(atan(op.z, op.x) * 4.0 + 0.7) + 0.025 * cos(atan(op.z, op.x) * 7.0 - 1.1) + (cloud - 0.5) * 0.05;
+      float footM = (1.0 - smoothstep(0.16 + dw, 0.21 + dw, y)) * (y < 0.178 ? 1.0 : step(0.55, length(op.xz)));
+      vec3 fCol = uFootCol * (0.86 + 0.26 * kn(op.xz * 48.0 + y * 36.0));
+      gCol *= (1.0 - smoothstep(0.036, 0.0, abs(y - (0.19 + dw))) * 0.16);
+      diffuseColor.rgb = mix(gCol, fCol, footM);
+    `)
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      float dw2 = 0.044 * sin(atan(vOrigPos.z, vOrigPos.x) * 4.0 + 0.7) + 0.025 * cos(atan(vOrigPos.z, vOrigPos.x) * 7.0 - 1.1);
+      float fm2 = (1.0 - smoothstep(0.16 + dw2, 0.21 + dw2, vOrigPos.y)) * (vOrigPos.y < 0.178 ? 1.0 : step(0.55, length(vOrigPos.xz)));
+      roughnessFactor = mix(roughnessFactor, 0.88, fm2);
+    `);
+};
+
+const clayU = { uClayCol: { value: GLAZES[0].clayCol.clone() }, uHasGoldResidue: { value: 0.0 } };
+const rawClayMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.04, envMapIntensity: 0.85 });
+rawClayMat.onBeforeCompile = shader => {
+  Object.assign(shader.uniforms, clayU);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute vec3 aOrigPos;\nattribute float aEdgeRim;\nvarying vec3 vOrigPos;\nvarying float vEdgeRim;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvOrigPos = aOrigPos;\nvEdgeRim = aEdgeRim;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      uniform vec3 uClayCol; uniform float uHasGoldResidue;
+      varying vec3 vOrigPos; varying float vEdgeRim;
+      float ch(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+      float cn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(ch(i),ch(i+vec2(1.,0.)),f.x),mix(ch(i+vec2(0.,1.)),ch(i+vec2(1.,1.)),f.x),f.y);}
+    `)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      float gr = cn(vOrigPos.xy * 55.0 + vOrigPos.z * 37.0) * 0.65 + cn(vOrigPos.yz * 110.0) * 0.35;
+      float gb = smoothstep(0.62, 0.96, vEdgeRim) * uHasGoldResidue;
+      diffuseColor.rgb = mix(uClayCol * (0.78 + 0.42 * gr), vec3(0.98, 0.78, 0.28), gb);
+    `)
+    .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.16, smoothstep(0.62, 0.96, vEdgeRim) * uHasGoldResidue);')
+    .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = mix(metalnessFactor, 0.96, smoothstep(0.62, 0.96, vEdgeRim) * uHasGoldResidue);');
+};
+
+// ---------- Handcrafted Japanese Tea Bowl (Chawan) Parametric Profile ----------
+const OUTER_CTRL = [
+  [0.00, 0.00, 0.046], [0.13, 0.44, 0.042], [0.18, 0.52, 0.006], [0.23, 0.60, 0.000],
+  [0.29, 0.68, 0.095], [0.37, 0.87, 0.235], [0.50, 1.11, 0.460], [0.64, 1.24, 0.745],
+  [0.78, 1.28, 1.030], [0.91, 1.245, 1.265], [1.00, 1.205, 1.385],
+];
+const INNER_CTRL = [
+  [0.00, 0.00, 0.185], [0.15, 0.38, 0.194], [0.28, 0.63, 0.258], [0.42, 0.89, 0.405],
+  [0.56, 1.075, 0.620], [0.70, 1.165, 0.885], [0.85, 1.165, 1.165], [1.00, 1.128, 1.385],
+];
+
+function evalProfile(ctrl, s) {
+  s = clamp(s, 0, 1);
+  let i = 0;
+  while (i < ctrl.length - 2 && s > ctrl[i + 1][0]) i++;
+  const p0 = ctrl[Math.max(0, i - 1)], p1 = ctrl[i], p2 = ctrl[Math.min(ctrl.length - 1, i + 1)], p3 = ctrl[Math.min(ctrl.length - 1, i + 2)];
+  const t = clamp((s - p1[0]) / Math.max(1e-5, p2[0] - p1[0]), 0, 1), t2 = t * t, t3 = t2 * t;
+  const cr = (v0, v1, v2, v3) => 0.5 * ((2 * v1) + (-v0 + v2) * t + (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 + (-v0 + 3 * v1 - 3 * v2 + v3) * t3);
+  return [Math.max(0, cr(p0[1], p1[1], p2[1], p3[1])), cr(p0[2], p1[2], p2[2], p3[2])];
+}
+
+function evalSurface(px, pz, inner) {
+  const r = Math.min(1, Math.hypot(px, pz));
+  const th = r > 1e-6 ? Math.atan2(pz, px) : 0;
+  const [baseR, baseY] = evalProfile(inner ? INNER_CTRL : OUTER_CTRL, r);
+  const wMul = 1.0 + (0.014 * Math.sin(2 * th + 0.55) + 0.008 * Math.cos(3 * th - 0.65) + 0.004 * Math.sin(5 * th + 1.2)) * smoothstep(0.24, 0.85, r);
+  const rib = (inner ? 0.0020 : 0.0042) * Math.sin(r * 58.0) * smoothstep(0.28, 0.42, r) * (1 - smoothstep(0.92, 1.0, r));
+  const rimWave = (0.018 * Math.sin(2 * th - 0.35) + 0.011 * Math.cos(3 * th + 1.15)) * smoothstep(0.58, 1.0, r);
+  const R = Math.max(0, (baseR + rib) * wMul);
+  return new V3(R * Math.cos(th), baseY + rimWave, R * Math.sin(th));
+}
+
+function evalNormal(px, pz, inner) {
+  const r = Math.min(1, Math.hypot(px, pz));
+  if (r < 0.01) return new V3(0, inner ? 1 : -1, 0);
+  const th = Math.atan2(pz, px), dr = 0.003, dth = 0.006;
+  const r0 = Math.max(0, r - dr), r1 = Math.min(1, r + dr);
+  const tr = evalSurface(r1 * Math.cos(th), r1 * Math.sin(th), inner).sub(evalSurface(r0 * Math.cos(th), r0 * Math.sin(th), inner));
+  const tt = evalSurface(r * Math.cos(th + dth), r * Math.sin(th + dth), inner).sub(evalSurface(r * Math.cos(th - dth), r * Math.sin(th - dth), inner));
+  const n = new V3().crossVectors(tr, tt).normalize();
+  return inner ? n.negate() : n;
+}
+
+// ---------- Exact Watertight 3D Voronoi Ceramic Fracture Engine ----------
+const bowlRoot = new THREE.Group();
+bowlRoot.position.y = MAT_Y;
+scene.add(bowlRoot);
+
+let shards = [], seamMesh = null, seamCount = 0;
+const MAX_SHARDS = 16;
+const shardHomeArr = new Float32Array(MAX_SHARDS);
+const seamU = {
+  uTime: { value: 0 }, uGlobalFlow: { value: 0 },
+  uShardHome: { value: shardHomeArr },
+  uBrushPos: { value: new V3(0, -10, 0) }, uBrushGlow: { value: 0 },
+};
+
+const goldSeamMat = new THREE.MeshPhysicalMaterial({
+  color: 0xffd24c, metalness: 1.0, roughness: 0.14,
+  clearcoat: 0.72, clearcoatRoughness: 0.09, envMapIntensity: 2.25,
+});
+goldSeamMat.onBeforeCompile = shader => {
+  Object.assign(shader.uniforms, seamU);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>
+      attribute float aFlowDist; attribute vec2 aShardPair; attribute float aAcross;
+      varying float vFlowDist, vAcross; varying vec2 vShardPair; varying vec3 vWPos;
+    `)
+    .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
+      vFlowDist = aFlowDist; vShardPair = aShardPair; vAcross = aAcross;
+      vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+    `);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      uniform float uTime, uGlobalFlow, uBrushGlow;
+      uniform float uShardHome[${MAX_SHARDS}];
+      uniform vec3 uBrushPos;
+      varying float vFlowDist, vAcross; varying vec2 vShardPair; varying vec3 vWPos;
+      float gh(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    `)
+    .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+      int sA = int(vShardPair.x + 0.5), sB = int(vShardPair.y + 0.5);
+      float hA = 0.0, hB = 0.0;
+      for (int i = 0; i < ${MAX_SHARDS}; i++) {
+        if (i == sA) hA = uShardHome[i];
+        if (i == sB) hB = uShardHome[i];
+      }
+      float pairReady = min(hA, hB);
+      float localProg = max(pairReady * 1.28 - 0.14, 0.0) * (0.45 + 0.55 * uGlobalFlow);
+      float front = localProg * 1.24 - vFlowDist * 0.90;
+      if (front < 0.0 || pairReady < 0.20) discard;
+    `)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      // Authentic dark urushi lacquer contact hairline at seam borders (makes 24k gold pop on Hagi & Celadon!)
+      float urushiEdge = smoothstep(0.76, 1.0, abs(vAcross));
+      diffuseColor.rgb = mix(vec3(1.0, 0.84, 0.30), vec3(0.18, 0.07, 0.025), urushiEdge);
+    `)
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      float sp = gh(floor(vWPos.xz * 260.0 + vWPos.y * 190.0));
+      roughnessFactor = clamp(roughnessFactor + (sp - 0.5) * 0.10, 0.07, 0.30);
+    `)
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      float molten = smoothstep(0.32, 0.0, front) * smoothstep(0.0, 0.035, front);
+      float trail = smoothstep(0.85, 0.0, front) * 0.55;
+      float bWave = smoothstep(0.65, 0.0, length(vWPos - uBrushPos)) * uBrushGlow;
+      float glint = pow(gh(floor(vWPos.xz * 190.0 + vWPos.y * 150.0 + floor(uTime * 1.4) * 0.01)), 12.0) * 0.85;
+      float coreMask = 1.0 - smoothstep(0.74, 1.0, abs(vAcross));
+      totalEmissiveRadiance += (vec3(4.6, 2.35, 0.34) * molten
+                              + vec3(1.25, 0.72, 0.12) * trail
+                              + vec3(3.0, 1.75, 0.35) * bWave
+                              + vec3(0.55, 0.34, 0.06) * (0.55 + glint)) * coreMask;
+    `);
+};
+
+// Bulletproof edge-start tagged Sutherland-Hodgman clipper: vertex a carries nb for edge a -> next!
+function clipPoly(poly, mx, mz, nx, nz, clipNb) {
+  const n = poly.length;
+  if (n < 3) return [];
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a = poly[i], b = poly[(i + 1) % n];
+    const da = (a.x - mx) * nx + (a.z - mz) * nz;
+    const db = (b.x - mx) * nx + (b.z - mz) * nz;
+    const inA = da <= 1e-7, inB = db <= 1e-7;
+    if (inA && inB) {
+      out.push({ x: a.x, z: a.z, nb: a.nb });
+    } else if (inA && !inB) {
+      out.push({ x: a.x, z: a.z, nb: a.nb });
+      const t = da / (da - db);
+      out.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, nb: clipNb });
+    } else if (!inA && inB) {
+      const t = da / (da - db);
+      out.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, nb: a.nb });
+    }
+  }
+  const clean = [];
+  for (let i = 0; i < out.length; i++) {
+    const p = out[i], q = out[(i + 1) % out.length];
+    if (Math.hypot(q.x - p.x, q.z - p.z) > 1e-4) clean.push(p);
+  }
+  return clean;
+}
+
+// Canonical bit-exact shared organic ceramic crack path between shard idA and shard idB
+function subdivideSharedEdge(ax, az, bx, bz, idA, idB) {
+  const len = Math.hypot(bx - ax, bz - az);
+  if (idB < 0) {
+    const steps = Math.max(1, Math.round(len / 0.055));
+    const a0 = Math.atan2(az, ax), a1 = Math.atan2(bz, bx);
+    let da = a1 - a0;
+    if (da > Math.PI) da -= Math.PI * 2;
+    if (da < -Math.PI) da += Math.PI * 2;
+    const pts = [];
+    for (let k = 0; k <= steps; k++) {
+      const ang = a0 + da * (k / steps);
+      pts.push([Math.cos(ang), Math.sin(ang)]);
+    }
+    return pts;
+  }
+  const steps = Math.max(4, Math.round(len / 0.055));
+  const swap = (ax > bx) || (Math.abs(ax - bx) < 1e-7 && az > bz);
+  const p0x = swap ? bx : ax, p0z = swap ? bz : az;
+  const p1x = swap ? ax : bx, p1z = swap ? az : bz;
+  const dx = p1x - p0x, dz = p1z - p0z;
+  const px = -dz / Math.max(1e-6, len), pz = dx / Math.max(1e-6, len);
+  const eSeed = Math.min(idA, idB) * 97 + Math.max(idA, idB) * 311 + (seedVal & 1023) * 13;
+  const amp = Math.min(0.024, len * 0.082);
+  const pts = [];
+  for (let k = 0; k <= steps; k++) {
+    const t = k / steps;
+    let off = 0;
+    if (k > 0 && k < steps) {
+      off = (Math.sin(eSeed * 1.17 + k * 2.73) * 0.62 + Math.cos(eSeed * 2.41 - k * 4.19) * 0.38) * amp * Math.sin(Math.PI * t);
+    }
+    let rx = p0x + dx * t + px * off, rz = p0z + dz * t + pz * off;
+    const rr = Math.hypot(rx, rz);
+    if (rr > 0.999) { rx /= rr; rz /= rr; }
+    pts.push([rx, rz]);
+  }
+  if (swap) pts.reverse();
+  return pts;
+}
+
+function buildVoronoiBowl() {
+  for (const s of shards) { s.mesh.geometry.dispose(); bowlRoot.remove(s.group); }
+  shards = [];
+  if (seamMesh) { seamMesh.geometry.dispose(); bowlRoot.remove(seamMesh); seamMesh = null; }
+
+  setSeed(seedVal);
+  const sites = [];
+  const aBase = rand() * Math.PI * 2;
+  sites.push({ x: Math.cos(aBase) * (0.06 + rand() * 0.10), z: Math.sin(aBase) * (0.06 + rand() * 0.10) });
+  const nMid = 5, aMid = rand() * Math.PI * 2;
+  for (let i = 0; i < nMid; i++) {
+    const a = aMid + (i / nMid) * Math.PI * 2 + (rand() - 0.5) * 0.30;
+    const r = 0.44 + (rand() - 0.5) * 0.10;
+    sites.push({ x: Math.cos(a) * r, z: Math.sin(a) * r });
+  }
+  const nOuter = 7, aOut = rand() * Math.PI * 2;
+  for (let i = 0; i < nOuter; i++) {
+    const a = aOut + (i / nOuter) * Math.PI * 2 + (rand() - 0.5) * 0.24;
+    const r = 0.80 + (rand() - 0.5) * 0.09;
+    sites.push({ x: Math.cos(a) * r, z: Math.sin(a) * r });
+  }
+
+  const baseDisk = [];
+  const DISK_N = 72;
+  for (let i = 0; i < DISK_N; i++) {
+    const a = (i / DISK_N) * Math.PI * 2;
+    baseDisk.push({ x: Math.cos(a), z: Math.sin(a), nb: -1 });
+  }
+
+  const computeCells = () => sites.map((si, i) => {
+    let poly = baseDisk.map(p => ({ ...p }));
+    for (let j = 0; j < sites.length; j++) {
+      if (i === j) continue;
+      const sj = sites[j];
+      poly = clipPoly(poly, (si.x + sj.x) * 0.5, (si.z + sj.z) * 0.5, sj.x - si.x, sj.z - si.z, j);
+    }
+    return poly;
+  });
+
+  let cells = computeCells();
+  for (let iter = 0; iter < 2; iter++) {
+    for (let i = 0; i < sites.length; i++) {
+      const poly = cells[i];
+      if (!poly.length) continue;
+      let cx = 0, cz = 0;
+      for (const p of poly) { cx += p.x; cz += p.z; }
+      cx /= poly.length; cz /= poly.length;
+      const rr = Math.hypot(cx, cz);
+      if (rr > 0.88) { cx *= 0.88 / rr; cz *= 0.88 / rr; }
+      sites[i].x = lerp(sites[i].x, cx, 0.55);
+      sites[i].z = lerp(sites[i].z, cz, 0.55);
+    }
+    cells = computeCells();
+  }
+
+  const uniqueSeams = new Map();
+  const pushTri = (arr, pA, pB, pC, nA, nB, nC, oA, oB, oC, refN, eA = 0, eB = 0, eC = 0) => {
+    const fn = new V3().subVectors(pB, pA).cross(new V3().subVectors(pC, pA));
+    if (fn.dot(refN) < 0) {
+      [pB, pC] = [pC, pB]; [nB, nC] = [nC, nB]; [oB, oC] = [oC, oB]; [eB, eC] = [eC, eB];
+    }
+    arr.pos.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z, pC.x, pC.y, pC.z);
+    arr.nrm.push(nA.x, nA.y, nA.z, nB.x, nB.y, nB.z, nC.x, nC.y, nC.z);
+    arr.orig.push(oA.x, oA.y, oA.z, oB.x, oB.y, oB.z, oC.x, oC.y, oC.z);
+    arr.erim.push(eA, eB, eC);
+  };
+
+  for (let i = 0; i < cells.length; i++) {
+    const poly = cells[i];
+    if (poly.length < 3) continue;
+    let cx = 0, cz = 0;
+    for (const p of poly) { cx += p.x; cz += p.z; }
+    cx /= poly.length; cz /= poly.length;
+
+    const bPts = [];
+    for (let e = 0; e < poly.length; e++) {
+      const a = poly[e], b = poly[(e + 1) % poly.length];
+      const nb = a.nb; // Edge-start tag: exact neighbor for segment a -> b!
+      const sub = subdivideSharedEdge(a.x, a.z, b.x, b.z, i, nb);
+      if (nb >= 0 && i < nb) {
+        const key = `${i}_${nb}`;
+        if (!uniqueSeams.has(key)) uniqueSeams.set(key, { i, j: nb, pts: sub });
+      }
+      for (let k = 0; k < sub.length - 1; k++) bPts.push({ x: sub[k][0], z: sub[k][1], nb });
+    }
+    const M = bPts.length;
+    if (M < 3) continue;
+
+    const RINGS = 7;
+    const cOut = evalSurface(cx, cz, false), cOutN = evalNormal(cx, cz, false);
+    const cIn = evalSurface(cx, cz, true), cInN = evalNormal(cx, cz, true);
+    const rOut = [], rOutN = [], rIn = [], rInN = [];
+    for (let rg = 1; rg <= RINGS; rg++) {
+      const t = rg / RINGS;
+      const oR = [], oNR = [], iR = [], iNR = [];
+      for (let m = 0; m < M; m++) {
+        const px = lerp(cx, bPts[m].x, t), pz = lerp(cz, bPts[m].z, t);
+        oR.push(evalSurface(px, pz, false)); oNR.push(evalNormal(px, pz, false));
+        iR.push(evalSurface(px, pz, true)); iNR.push(evalNormal(px, pz, true));
+      }
+      rOut.push(oR); rOutN.push(oNR); rIn.push(iR); rInN.push(iNR);
+    }
+
+    const com = new V3(), avgN = new V3();
+    let cnt = 2; com.add(cOut).add(cIn); avgN.add(cOutN);
+    for (let rg = 0; rg < RINGS; rg++) for (let m = 0; m < M; m++) {
+      com.add(rOut[rg][m]).add(rIn[rg][m]); avgN.add(rOutN[rg][m]); cnt += 2;
+    }
+    com.divideScalar(cnt); avgN.normalize();
+
+    const glazeB = { pos: [], nrm: [], orig: [], erim: [] };
+    const clayB = { pos: [], nrm: [], orig: [], erim: [] };
+    const loc = p => new V3().subVectors(p, com);
+
+    for (let m = 0; m < M; m++) {
+      const mn = (m + 1) % M;
+      const refO = new V3().add(cOutN).add(rOutN[0][m]).add(rOutN[0][mn]).normalize();
+      pushTri(glazeB, loc(cOut), loc(rOut[0][m]), loc(rOut[0][mn]), cOutN, rOutN[0][m], rOutN[0][mn], cOut, rOut[0][m], rOut[0][mn], refO);
+      const refI = new V3().add(cInN).add(rInN[0][m]).add(rInN[0][mn]).normalize();
+      pushTri(glazeB, loc(cIn), loc(rIn[0][mn]), loc(rIn[0][m]), cInN, rInN[0][mn], rInN[0][m], cIn, rIn[0][mn], rIn[0][m], refI);
+    }
+    for (let rg = 0; rg < RINGS - 1; rg++) {
+      for (let m = 0; m < M; m++) {
+        const mn = (m + 1) % M;
+        const oa = rOut[rg][m], ob = rOut[rg][mn], oc = rOut[rg + 1][mn], od = rOut[rg + 1][m];
+        const ona = rOutN[rg][m], onb = rOutN[rg][mn], onc = rOutN[rg + 1][mn], ond = rOutN[rg + 1][m];
+        const refO = new V3().add(ona).add(onb).add(onc).add(ond).normalize();
+        pushTri(glazeB, loc(oa), loc(od), loc(oc), ona, ond, onc, oa, od, oc, refO);
+        pushTri(glazeB, loc(oa), loc(oc), loc(ob), ona, onc, onb, oa, oc, ob, refO);
+
+        const ia = rIn[rg][m], ib = rIn[rg][mn], ic = rIn[rg + 1][mn], id = rIn[rg + 1][m];
+        const ina = rInN[rg][m], inb = rInN[rg][mn], inc = rInN[rg + 1][mn], ind = rInN[rg + 1][m];
+        const refI = new V3().add(ina).add(inb).add(inc).add(ind).normalize();
+        pushTri(glazeB, loc(ia), loc(ic), loc(id), ina, inc, ind, ia, ic, id, refI);
+        pushTri(glazeB, loc(ia), loc(ib), loc(ic), ina, inb, inc, ia, ib, ic, refI);
+      }
+    }
+
+    const bOut = rOut[RINGS - 1], bIn = rIn[RINGS - 1];
+    for (let m = 0; m < M; m++) {
+      const mn = (m + 1) % M;
+      const o0 = bOut[m], o1 = bOut[mn], i0 = bIn[m], i1 = bIn[mn];
+      if (bPts[m].nb < 0) {
+        const ARC = 4;
+        const mid0 = new V3().addVectors(o0, i0).multiplyScalar(0.5), mid1 = new V3().addVectors(o1, i1).multiplyScalar(0.5);
+        const rad0 = new V3().subVectors(o0, mid0), rad1 = new V3().subVectors(o1, mid1);
+        let p0 = o0, p1 = o1, n0 = rOutN[RINGS - 1][m], n1 = rOutN[RINGS - 1][mn];
+        for (let k = 1; k <= ARC; k++) {
+          const ang = (k / ARC) * Math.PI, ca = Math.cos(ang), sa = Math.sin(ang);
+          const c0 = k === ARC ? i0 : mid0.clone().addScaledVector(rad0, ca).add(new V3(0, 0.030 * sa, 0));
+          const c1 = k === ARC ? i1 : mid1.clone().addScaledVector(rad1, ca).add(new V3(0, 0.030 * sa, 0));
+          const cn0 = k === ARC ? rInN[RINGS - 1][m] : rad0.clone().normalize().multiplyScalar(ca).add(new V3(0, sa, 0)).normalize();
+          const cn1 = k === ARC ? rInN[RINGS - 1][mn] : rad1.clone().normalize().multiplyScalar(ca).add(new V3(0, sa, 0)).normalize();
+          const refR = new V3().add(n0).add(cn0).add(n1).add(cn1).normalize();
+          pushTri(glazeB, loc(p0), loc(p1), loc(c1), n0, n1, cn1, p0, p1, c1, refR);
+          pushTri(glazeB, loc(p0), loc(c1), loc(c0), n0, cn1, cn0, p0, c1, c0, refR);
+          p0 = c0; p1 = c1; n0 = cn0; n1 = cn1;
+        }
+      } else {
+        const edgeMid = new V3().add(o0).add(o1).add(i0).add(i1).multiplyScalar(0.25);
+        let sideN = new V3().subVectors(o1, o0).cross(new V3().subVectors(i0, o0)).normalize();
+        if (sideN.dot(new V3().subVectors(edgeMid, com)) < 0) sideN.negate();
+        const m0 = new V3().lerpVectors(o0, i0, 0.5), m1 = new V3().lerpVectors(o1, i1, 0.5);
+        pushTri(clayB, loc(o0), loc(o1), loc(m1), sideN, sideN, sideN, o0, o1, m1, sideN, 1, 1, 0);
+        pushTri(clayB, loc(o0), loc(m1), loc(m0), sideN, sideN, sideN, o0, m1, m0, sideN, 1, 0, 0);
+        pushTri(clayB, loc(m0), loc(m1), loc(i1), sideN, sideN, sideN, m0, m1, i1, sideN, 0, 0, 1);
+        pushTri(clayB, loc(m0), loc(i1), loc(i0), sideN, sideN, sideN, m0, i1, i0, sideN, 0, 1, 1);
+      }
+    }
+
+    const gV = glazeB.pos.length / 3, cV = clayB.pos.length / 3;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([...glazeB.pos, ...clayB.pos], 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute([...glazeB.nrm, ...clayB.nrm], 3));
+    geo.setAttribute('aOrigPos', new THREE.Float32BufferAttribute([...glazeB.orig, ...clayB.orig], 3));
+    geo.setAttribute('aEdgeRim', new THREE.Float32BufferAttribute([...glazeB.erim, ...clayB.erim], 1));
+    geo.addGroup(0, gV, 0); geo.addGroup(gV, cV, 1);
+    geo.computeBoundingSphere();
+
+    const mesh = new THREE.Mesh(geo, [ceramicGlazeMat, rawClayMat]);
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.userData.shardIdx = shards.length;
+    const group = new THREE.Group();
+    group.position.copy(com); group.add(mesh); bowlRoot.add(group);
+
+    // Exact resting quaternion & flush height on woven linen mat
+    const flipUp = (shards.length % 3 === 0);
+    const alignQ = new THREE.Quaternion().setFromUnitVectors(avgN, new V3(0, flipUp ? 1 : -1, 0));
+    const restQuat = new THREE.Quaternion().setFromAxisAngle(new V3(0, 1, 0), rand() * Math.PI * 2).multiply(alignQ);
+    let minY = Infinity;
+    const pA = geo.attributes.position, tv = new V3();
+    for (let k = 0; k < pA.count; k += 2) { tv.fromBufferAttribute(pA, k).applyQuaternion(restQuat); if (tv.y < minY) minY = tv.y; }
+    const restY = Math.max(0.02, -minY + 0.004);
+
+    shards.push({
+      idx: shards.length, group, mesh,
+      homePos: com.clone(), pos: com.clone(), vel: new V3(),
+      quat: new THREE.Quaternion(), angVel: new V3(),
+      restQuat, restY, startPos: com.clone(), startQuat: new THREE.Quaternion(),
+      state: 'home', homeT: 1, mendDur: 1, mendDelay: 0, bounces: 0, hoverLift: 0,
+    });
+  }
+
+  buildGoldSeamNetwork(uniqueSeams);
+  seamCount = uniqueSeams.size;
+  shardHomeArr.fill(0);
+}
+
+function buildGoldSeamNetwork(uniqueSeams) {
+  const pos = [], nrm = [], flow = [], pair = [], across = [];
+  const impactRef = new V3(0.45, 0.85, 0.68);
+  // Auto-oriented triangle emitter: GUARANTEES outward front-facing winding matching refN!
+  const push = (a, b, c, na, nb, nc, fa, fb, fc, sA, sB, xa, xb, xc, refN) => {
+    const fn = new V3().subVectors(b, a).cross(new V3().subVectors(c, a));
+    if (refN && fn.dot(refN) < 0) {
+      [b, c] = [c, b]; [nb, nc] = [nc, nb]; [fb, fc] = [fc, fb]; [xb, xc] = [xc, xb];
+    }
+    pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    nrm.push(na.x, na.y, na.z, nb.x, nb.y, nb.z, nc.x, nc.y, nc.z);
+    flow.push(fa, fb, fc);
+    pair.push(sA, sB, sA, sB, sA, sB);
+    across.push(xa, xb, xc);
+  };
+
+  const addRibbon = (pts3, norms3, sA, sB, baseHW, proudH) => {
+    const N = pts3.length;
+    if (N < 2) return;
+    const ARC = 4;
+    const rings = [], rN = [], rF = [], rX = [];
+    for (let k = 0; k < N; k++) {
+      const p = pts3[k], up = norms3[k];
+      const tan = (k === 0 ? new V3().subVectors(pts3[1], pts3[0])
+                 : k === N - 1 ? new V3().subVectors(pts3[N - 1], pts3[N - 2])
+                 : new V3().subVectors(pts3[k + 1], pts3[k - 1])).normalize();
+      const side = new V3().crossVectors(tan, up).normalize();
+      const u = k / (N - 1);
+      const endSwell = 1.0 + 0.24 * Math.pow(Math.abs(u * 2 - 1), 3.0);
+      const wave = 1.0 + 0.16 * Math.sin(k * 1.85 + sA * 2.1 + sB);
+      const hw = baseHW * endSwell * wave;
+      const hh = proudH * (0.94 + 0.14 * endSwell);
+      const fDist = clamp(p.distanceTo(impactRef) / 2.55, 0.02, 1.0);
+      const row = [], nRow = [], xRow = [];
+      for (let a = 0; a <= ARC; a++) {
+        const ax = (a / ARC) * 2 - 1;
+        const ang = ax * Math.PI * 0.5;
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        const lift = ca * hh - (1 - ca) * 0.0028;
+        row.push(p.clone().addScaledVector(side, sa * hw).addScaledVector(up, lift));
+        nRow.push(up.clone().multiplyScalar(ca + 0.28).addScaledVector(side, sa).normalize());
+        xRow.push(ax);
+      }
+      rings.push(row); rN.push(nRow); rF.push(fDist); rX.push(xRow);
+    }
+    for (let k = 0; k < N - 1; k++) {
+      for (let a = 0; a < ARC; a++) {
+        const ref1 = new V3().add(rN[k][a]).add(rN[k + 1][a]).add(rN[k + 1][a + 1]).normalize();
+        const ref2 = new V3().add(rN[k][a]).add(rN[k + 1][a + 1]).add(rN[k][a + 1]).normalize();
+        push(rings[k][a], rings[k + 1][a + 1], rings[k + 1][a], rN[k][a], rN[k + 1][a + 1], rN[k + 1][a], rF[k], rF[k + 1], rF[k + 1], sA, sB, rX[k][a], rX[k + 1][a + 1], rX[k + 1][a], ref1);
+        push(rings[k][a], rings[k][a + 1], rings[k + 1][a + 1], rN[k][a], rN[k][a + 1], rN[k + 1][a + 1], rF[k], rF[k], rF[k + 1], sA, sB, rX[k][a], rX[k][a + 1], rX[k + 1][a + 1], ref2);
+      }
+    }
+  };
+
+  // Smooth flush gold junction cap matching exact ribbon profile height (zero protruding studs!)
+  const addJunctionBead = (px, pz, inner, sA, sB) => {
+    const c = evalSurface(px, pz, inner), up = evalNormal(px, pz, inner);
+    const t1 = Math.abs(up.y) < 0.9 ? new V3(0, 1, 0).cross(up).normalize() : new V3(1, 0, 0).cross(up).normalize();
+    const t2 = new V3().crossVectors(up, t1).normalize();
+    const fDist = clamp(c.distanceTo(impactRef) / 2.55, 0.02, 1.0);
+    const rad = inner ? 0.026 : 0.032, h = inner ? 0.011 : 0.0135, SEG = 10;
+    const apex = c.clone().addScaledVector(up, h);
+    for (let k = 0; k < SEG; k++) {
+      const a0 = (k / SEG) * Math.PI * 2, a1 = ((k + 1) / SEG) * Math.PI * 2;
+      const d0 = t1.clone().multiplyScalar(Math.cos(a0)).addScaledVector(t2, Math.sin(a0));
+      const d1 = t1.clone().multiplyScalar(Math.cos(a1)).addScaledVector(t2, Math.sin(a1));
+      const p0 = c.clone().addScaledVector(d0, rad).addScaledVector(up, -0.002);
+      const p1 = c.clone().addScaledVector(d1, rad).addScaledVector(up, -0.002);
+      const n0 = up.clone().multiplyScalar(0.65).addScaledVector(d0, 0.75).normalize();
+      const n1 = up.clone().multiplyScalar(0.65).addScaledVector(d1, 0.75).normalize();
+      push(apex, p0, p1, up, n0, n1, fDist, fDist, fDist, sA, sB, 0, 0.92, 0.92, up);
+    }
+  };
+
+  const jSeen = new Set();
+  for (const { i, j, pts } of uniqueSeams.values()) {
+    const outP = [], outN = [], inP = [], inN = [];
+    for (const [px, pz] of pts) {
+      outP.push(evalSurface(px, pz, false)); outN.push(evalNormal(px, pz, false));
+      inP.push(evalSurface(px, pz, true)); inN.push(evalNormal(px, pz, true));
+    }
+    addRibbon(outP, outN, i, j, 0.027, 0.0135);
+    addRibbon(inP, inN, i, j, 0.022, 0.011);
+
+    for (const endIdx of [0, pts.length - 1]) {
+      const [px, pz] = pts[endIdx];
+      if (Math.hypot(px, pz) > 0.985) {
+        const oE = evalSurface(px, pz, false), iE = evalSurface(px, pz, true);
+        const mid = new V3().addVectors(oE, iE).multiplyScalar(0.5), rad = new V3().subVectors(oE, mid);
+        const arcP = [], arcN = [];
+        for (let k = 0; k <= 5; k++) {
+          const ang = (k / 5) * Math.PI, ca = Math.cos(ang), sa = Math.sin(ang);
+          arcP.push(mid.clone().addScaledVector(rad, ca).add(new V3(0, sa * 0.031, 0)));
+          arcN.push(rad.clone().normalize().multiplyScalar(ca).add(new V3(0, sa, 0)).normalize());
+        }
+        addRibbon(arcP, arcN, i, j, 0.028, 0.014);
+      } else {
+        const jk = `${Math.round(px * 80)}_${Math.round(pz * 80)}`;
+        if (!jSeen.has(jk)) {
+          jSeen.add(jk);
+          addJunctionBead(px, pz, false, i, j);
+          addJunctionBead(px, pz, true, i, j);
+        }
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('aFlowDist', new THREE.Float32BufferAttribute(flow, 1));
+  geo.setAttribute('aShardPair', new THREE.Float32BufferAttribute(pair, 2));
+  geo.setAttribute('aAcross', new THREE.Float32BufferAttribute(across, 1));
+  seamMesh = new THREE.Mesh(geo, goldSeamMat);
+  seamMesh.renderOrder = 2;
+  bowlRoot.add(seamMesh);
+}
+
+// ---------- Crisp 4-Point Gold-Leaf Sparkles & Delicate Ceramic Micro-Dust ----------
+const MAX_P = 280;
+const pPos = new Float32Array(MAX_P * 3), pCol = new Float32Array(MAX_P * 3);
+const pSize = new Float32Array(MAX_P), pAlpha = new Float32Array(MAX_P), pKindA = new Float32Array(MAX_P);
+const particles = Array.from({ length: MAX_P }, () => ({
+  x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0, age: 99, life: 1, size: 1, kind: 0, r: 1, g: 1, b: 1, phase: Math.random() * 6.28
+}));
+// 28 ultra-subtle floating sunbeam dust specks
+for (let i = 0; i < 28; i++) {
+  const p = particles[i];
+  p.kind = 0; p.age = 0; p.life = 9999;
+  p.x = (Math.random() - 0.5) * 6.0; p.y = 0.35 + Math.random() * 3.0; p.z = (Math.random() - 0.5) * 4.2;
+  p.size = 3.2 + Math.random() * 2.8; p.r = 1.0; p.g = 0.88; p.b = 0.66;
+}
+let pCur = 28;
+
+function spawnBurst(origin, count, kind) {
+  for (let k = 0; k < count; k++) {
+    const p = particles[pCur];
+    pCur = 28 + ((pCur - 28 + 1) % (MAX_P - 28));
+    p.kind = kind; p.age = 0;
+    const a = Math.random() * Math.PI * 2;
+    p.x = origin.x + (Math.random() - 0.5) * 0.32;
+    p.y = origin.y + (Math.random() - 0.5) * 0.25;
+    p.z = origin.z + (Math.random() - 0.5) * 0.32;
+    if (kind === 1) {
+      const sp = 0.8 + Math.random() * 2.6;
+      p.vx = Math.cos(a) * sp; p.vy = 0.6 + Math.random() * 2.0; p.vz = Math.sin(a) * sp;
+      p.life = 0.55 + Math.random() * 0.55;
+      p.size = 3.5 + Math.random() * 4.0;
+      const cl = GLAZES[glazeIdx].clayCol;
+      p.r = clamp(cl.r * 1.4, 0.4, 1); p.g = clamp(cl.g * 1.38, 0.36, 1); p.b = clamp(cl.b * 1.3, 0.3, 1);
+    } else {
+      const sp = 0.14 + Math.random() * 0.55;
+      p.vx = Math.cos(a) * sp; p.vy = 0.38 + Math.random() * 0.95; p.vz = Math.sin(a) * sp;
+      p.life = 0.95 + Math.random() * 1.05;
+      p.size = (DEMO ? 9.0 : 7.5) + Math.random() * 6.5;
+      p.r = 1.0; p.g = 0.80 + Math.random() * 0.15; p.b = 0.22 + Math.random() * 0.18;
+    }
+  }
+}
+
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+pGeo.setAttribute('aColor', new THREE.BufferAttribute(pCol, 3));
+pGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
+pGeo.setAttribute('aAlpha', new THREE.BufferAttribute(pAlpha, 1));
+pGeo.setAttribute('aKind', new THREE.BufferAttribute(pKindA, 1));
+const pMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uPR: { value: PR } },
+  vertexShader: `
+    attribute vec3 aColor; attribute float aSize, aAlpha, aKind;
+    uniform float uPR;
+    varying vec3 vColor; varying float vAlpha, vKind;
+    void main(){
+      vColor = aColor; vAlpha = aAlpha; vKind = aKind;
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = clamp(aSize * uPR * (4.4 / max(-mv.z, 1.0)), 1.5, 16.0);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    varying vec3 vColor; varying float vAlpha, vKind;
+    void main(){
+      vec2 d = gl_PointCoord - 0.5;
+      float r2 = dot(d, d);
+      if (r2 > 0.25) discard;
+      float shape;
+      if (vKind > 1.5) {
+        // Crisp 4-point diamond 24k gold-leaf star sparkle (zero blurry snowballs!)
+        vec2 ad = abs(d);
+        float star = exp(-(ad.x * 16.0 + ad.y * 2.6)) + exp(-(ad.y * 16.0 + ad.x * 2.6));
+        float core = exp(-r2 * 48.0);
+        shape = clamp(core * 1.15 + star * 0.58, 0.0, 1.4);
+      } else {
+        shape = exp(-r2 * 22.0);
+      }
+      gl_FragColor = vec4(vColor * 1.35, shape * vAlpha);
+    }
+  `
+});
+const pMesh = new THREE.Points(pGeo, pMat);
+pMesh.frustumCulled = false;
+scene.add(pMesh);
+
+// ---------- Procedural WebAudio (Gated on User Gesture) ----------
+let audioCtx = null, masterGain = null, muted = false, audioStarted = false, noiseBuf = null;
+const YO = [293.66, 329.63, 392.00, 440.00, 493.88, 587.33, 659.25, 783.99, 880.00, 987.77, 1174.66, 1318.51, 1567.98];
+
+function initAudio() {
+  if (audioStarted || DEMO) return;
+  audioStarted = true;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = muted ? 0 : 0.42;
+    masterGain.connect(audioCtx.destination);
+    noiseBuf = audioCtx.createBuffer(1, audioCtx.sampleRate * 0.4, audioCtx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  } catch (_) {}
+}
+
+function playShatterSfx() {
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  if (noiseBuf) {
+    const src = audioCtx.createBufferSource(); src.buffer = noiseBuf;
+    const bp = audioCtx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3500; bp.Q.value = 1.5;
+    const g = audioCtx.createGain(); g.gain.setValueAtTime(0.45, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    src.connect(bp); bp.connect(g); g.connect(masterGain); src.start(now); src.stop(now + 0.16);
+  }
+  const o0 = audioCtx.createOscillator(), g0 = audioCtx.createGain();
+  o0.type = 'triangle'; o0.frequency.setValueAtTime(210, now); o0.frequency.exponentialRampToValueAtTime(72, now + 0.09);
+  g0.gain.setValueAtTime(0.32, now); g0.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+  o0.connect(g0); g0.connect(masterGain); o0.start(now); o0.stop(now + 0.12);
+  for (let i = 0; i < 8; i++) {
+    const t = now + i * 0.011 + Math.random() * 0.01;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = i % 2 ? 'sine' : 'triangle'; o.frequency.setValueAtTime(1450 + Math.random() * 3400, t);
+    g.gain.setValueAtTime(0.10, t); g.gain.exponentialRampToValueAtTime(0.0008, t + 0.05 + Math.random() * 0.08);
+    o.connect(g); g.connect(masterGain); o.start(t); o.stop(t + 0.15);
+  }
+}
+
+function playClinkSfx(energy, p) {
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime, vol = clamp(energy * 0.085, 0.01, 0.11);
+  [1.0, 1.68].forEach((m, k) => {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime((1880 + p * 1100) * m, now);
+    g.gain.setValueAtTime(vol * (k === 0 ? 1 : 0.45), now); g.gain.exponentialRampToValueAtTime(0.0006, now + 0.045);
+    o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.055);
+  });
+}
+
+function playGoldChime(idx) {
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime, f = YO[idx % YO.length];
+  [1, 2.003, 3.01].forEach((m, k) => {
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(f * m, now);
+    g.gain.setValueAtTime(0.0008, now); g.gain.linearRampToValueAtTime(k === 0 ? 0.11 : k === 1 ? 0.04 : 0.013, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + (k === 0 ? 0.92 : 0.42));
+    o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.98);
+  });
+}
+
+function playGoldFlowChord() {
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  [0, 2, 4, 5, 7, 9].forEach((ni, k) => {
+    const t = now + k * 0.105, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(YO[ni], t);
+    g.gain.setValueAtTime(0.0006, t); g.gain.linearRampToValueAtTime(0.072, t + 0.028);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + 1.35);
+    o.connect(g); g.connect(masterGain); o.start(t); o.stop(t + 1.4);
+  });
+}
+
+// ---------- Core State Machine ----------
+let bowlState = 'INTACT', wasMended = false, goldFlow = 0, flashVal = 0, shakeVal = 0, chimeStep = 0, sparkleAcc = 0;
+let hudDirty = true, lastHudKey = '';
+
+function applyGlaze(idx, instant = false) {
+  glazeIdx = ((idx % GLAZES.length) + GLAZES.length) % GLAZES.length;
+  hudDirty = true;
+  if (instant) {
+    const g = GLAZES[glazeIdx];
+    glazeU.uBaseCol.value.copy(g.baseCol); glazeU.uMidCol.value.copy(g.midCol);
+    glazeU.uRimCol.value.copy(g.rimCol); glazeU.uFootCol.value.copy(g.footCol);
+    glazeU.uCrackle.value = g.crackle; glazeU.uOilSpot.value = g.oilSpot; glazeU.uFlecks.value = g.flecks;
+    clayU.uClayCol.value.copy(g.clayCol);
+    ceramicGlazeMat.roughness = g.roughness; ceramicGlazeMat.clearcoat = g.clearcoat; ceramicGlazeMat.clearcoatRoughness = g.clearcoatRough;
+  }
+}
+
+function shatterBowl(impactWorld = new V3(0.42, 0.88, 0.65)) {
+  if (bowlState === 'FRACTURED') return;
+  const wasH = (bowlState === 'HEIRLOOM' || bowlState === 'GILDING');
+  if (wasH) wasMended = true;
+  clayU.uHasGoldResidue.value = wasMended ? 1.0 : 0.0;
+  bowlState = 'FRACTURED'; goldFlow = 0; seamU.uGlobalFlow.value = 0;
+  flashVal = 0.78; shakeVal = 0.12; chimeStep = 0; hudDirty = true;
+
+  const impL = impactWorld.clone(); impL.y -= MAT_Y;
+  spawnBurst(impactWorld, 55, 1);
+  if (wasH) spawnBurst(impactWorld, 32, 2);
+  playShatterSfx();
+
+  for (let i = 0; i < shards.length; i++) {
+    const s = shards[i];
+    s.state = 'falling'; s.homeT = 0; shardHomeArr[i] = 0; s.bounces = 0;
+    s.pos.copy(s.homePos); s.quat.identity();
+    const rad = new V3(s.homePos.x, 0, s.homePos.z);
+    const isBase = rad.length() < 0.35;
+    if (rad.lengthSq() < 0.02) rad.set(Math.cos(i * 2.1), 0, Math.sin(i * 2.1));
+    rad.normalize();
+    const away = new V3().subVectors(s.homePos, impL).normalize();
+    // Tuned scatter impulse so all 13 thick shards land in an artful ring across the linen cloth!
+    const rBoost = isBase ? (0.45 + Math.random() * 0.45) : (1.15 + (s.homePos.y > 0.6 ? 0.65 : 0.25) + Math.random() * 0.62);
+    s.vel.set(
+      rad.x * rBoost + away.x * 0.45 + (Math.random() - 0.5) * 0.45,
+      1.15 + Math.random() * 1.65 + (s.homePos.y > 0.7 ? 0.35 : 0),
+      rad.z * rBoost + away.z * 0.45 + (Math.random() - 0.5) * 0.45
+    );
+    s.angVel.set((Math.random() - 0.5) * 8.2, (Math.random() - 0.5) * 6.5, (Math.random() - 0.5) * 8.2);
+  }
+}
+
+function snapSingleShard(s, delay = 0) {
+  if (!s || s.state === 'home' || s.state === 'mending') return;
+  s.state = 'mending'; s.startPos.copy(s.pos); s.startQuat.copy(s.quat);
+  s.homeT = 0; s.mendDelay = delay; s.mendDur = 0.76 + Math.random() * 0.22;
+  spawnBurst(s.pos.clone().add(new V3(0, MAT_Y + 0.1, 0)), 8, 2);
+}
+
+function mendAllShards() {
+  if (bowlState === 'INTACT' || bowlState === 'HEIRLOOM') return;
+  const rem = shards.filter(s => s.state !== 'home' && s.state !== 'mending').sort((a, b) => a.homePos.y - b.homePos.y);
+  rem.forEach((s, k) => snapSingleShard(s, k * 0.072));
+  if (bowlState === 'FRACTURED') { bowlState = 'GILDING'; hudDirty = true; playGoldFlowChord(); }
+}
+
+function triggerPrimary() {
+  if (bowlState === 'INTACT' || bowlState === 'HEIRLOOM') shatterBowl(new V3(0.45, 0.92, 0.62));
+  else if (bowlState === 'FRACTURED') mendAllShards();
+}
+
+function newCrackPattern() {
+  seedVal = ((seedVal * 1664525 + 1013904223) >>> 0) % 9999 + 1;
+  bowlState = 'INTACT'; wasMended = false; goldFlow = 0;
+  seamU.uGlobalFlow.value = 0; clayU.uHasGoldResidue.value = 0; hudDirty = true;
+  buildVoronoiBowl(); playGoldChime(5);
+}
+
+buildVoronoiBowl();
+applyGlaze(0, true);
+
+// ---------- Responsive Aspect-Aware Camera Rig (Crisp on 1280x720 AND 390x844 Portrait!) ----------
+const aspectDistScale = () => {
+  const asp = innerWidth / Math.max(1, innerHeight);
+  return asp < 1.0 ? clamp(0.88 / asp, 1.0, 1.72) : 1.0;
+};
+let camAz = 0.36, camEl = 0.42, camDist = 5.0 * aspectDistScale();
+let targetAz = camAz, targetEl = camEl, targetDist = camDist;
+const camTarget = new V3(0, 0.62, 0), targetLook = new V3(0, 0.62, 0);
+
+const setCamNow = () => {
+  const ce = Math.cos(camEl);
+  camera.position.set(
+    camTarget.x + Math.sin(camAz) * ce * camDist,
+    camTarget.y + Math.sin(camEl) * camDist,
+    camTarget.z + Math.cos(camAz) * ce * camDist
+  );
+  camera.lookAt(camTarget);
+};
+setCamNow();
+// Pre-compile all materials including goldSeamMat once at boot (prevents mid-run shader stall!)
+shardHomeArr.fill(1); seamU.uGlobalFlow.value = 1;
+renderer.compile(scene, camera);
+shardHomeArr.fill(0); seamU.uGlobalFlow.value = 0;
+
+// ---------- Crisp Post-Bloom CanvasTexture HUD (toneMapped: false) ----------
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(hudCanvas), transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+);
+hudScene.add(hudMesh);
+
+let hudW = 1, hudH = 1, hudButtons = [], hintTimer = 0;
+function resizeHud() {
+  hudW = Math.max(1, Math.floor(innerWidth * PR));
+  hudH = Math.max(1, Math.floor(innerHeight * PR));
+  hudCanvas.width = hudW; hudCanvas.height = hudH;
+  hudMesh.material.map.dispose();
+  const nt = new THREE.CanvasTexture(hudCanvas);
+  nt.colorSpace = THREE.SRGBColorSpace; nt.minFilter = THREE.LinearFilter;
+  hudMesh.material.map = nt; hudMesh.material.needsUpdate = true;
+  hudDirty = true;
+}
+resizeHud();
+
+function rrect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+function drawHud(elapsed) {
+  const homeCount = shards.filter(sh => sh.state === 'home').length;
+  const alpha = clamp((elapsed - 0.05) / 0.45, 0, 1);
+  const hintFade = DEMO ? clamp(1 - (elapsed - 7.5) / 2.2, 0.30, 0.85) : clamp(1 - (hintTimer - 7.5) / 2.5, 0, 0.86);
+  const key = `${bowlState}|${glazeIdx}|${homeCount}|${Math.round(goldFlow * 25)}|${muted}|${audioStarted}|${Math.round(alpha * 20)}|${Math.round(hintFade * 20)}`;
+  if (!hudDirty && key === lastHudKey) return;
+  hudDirty = false; lastHudKey = key;
+
+  const ctx = hudCtx, W = hudW, H = hudH, s = PR, compact = innerWidth < 680;
+  ctx.clearRect(0, 0, W, H);
+  hudButtons = [];
+
+  ctx.save(); ctx.globalAlpha = alpha;
+  const padX = (compact ? 16 : 28) * s, padY = (compact ? 16 : 24) * s;
+  const scrim = ctx.createLinearGradient(0, 0, 0, (compact ? 104 : 112) * s);
+  scrim.addColorStop(0, 'rgba(14,10,7,0.78)'); scrim.addColorStop(1, 'rgba(14,10,7,0)');
+  ctx.fillStyle = scrim; ctx.fillRect(0, 0, W, (compact ? 106 : 114) * s);
+
+  ctx.font = `600 ${(compact ? 17 : 22) * s}px "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = 'rgba(255,244,224,0.96)';
+  ctx.shadowColor = 'rgba(0,0,0,0.85)'; ctx.shadowBlur = 10 * s;
+  ctx.fillText('K I N T S U G I', padX, padY + 16 * s);
+
+  let statusStr = 'INTACT';
+  if (bowlState === 'FRACTURED') statusStr = homeCount > 0 ? `FRACTURED · ${homeCount}/${shards.length} MENDED` : `FRACTURED · ${shards.length} SHARDS`;
+  else if (bowlState === 'GILDING') statusStr = `GILDING SEAMS · ${Math.round(goldFlow * 100)}%`;
+  else if (bowlState === 'HEIRLOOM') statusStr = `HEIRLOOM · ${seamCount} GOLD SEAMS`;
+
+  ctx.font = `500 ${(compact ? 9.8 : 11.2) * s}px ui-monospace, Consolas, monospace`;
+  ctx.fillStyle = 'rgba(248,208,124,0.95)';
+  ctx.fillText(`${GLAZES[glazeIdx].name}  ·  ${statusStr}`, padX, padY + (compact ? 33 : 37) * s);
+
+  if (hintFade > 0.02) {
+    ctx.globalAlpha = alpha * hintFade;
+    ctx.font = `400 ${(compact ? 9.6 : 11.2) * s}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(238,224,204,0.86)';
+    ctx.fillText(compact ? 'Tap bowl to shatter · Tap/swipe shards home · Drag orbit'
+      : 'Click bowl or Space to shatter & mend · Click/drag shards home · 1–3 glazes · B new crack · Drag orbit · M mute',
+      padX, padY + (compact ? 49 : 55) * s);
+  }
+  ctx.restore();
+
+  if (!compact) {
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.font = `600 ${10.4 * s}px ui-monospace, Consolas, monospace`;
+    const chipH = 27 * s, gap = 7 * s, labels = ['1 TENMOKU', '2 CELADON', '3 HAGI'];
+    const ws = labels.map(l => ctx.measureText(l).width + 22 * s);
+    let rx = W - 28 * s - ws.reduce((a, b) => a + b, 0) - gap * (labels.length - 1);
+    const ry = 24 * s;
+    labels.forEach((lbl, i) => {
+      const cw = ws[i], act = i === glazeIdx;
+      rrect(ctx, rx, ry, cw, chipH, 13.5 * s);
+      ctx.fillStyle = act ? 'rgba(218,162,56,0.46)' : 'rgba(18,13,10,0.78)'; ctx.fill();
+      ctx.lineWidth = 1.0 * s; ctx.strokeStyle = act ? 'rgba(255,224,136,0.92)' : 'rgba(212,186,146,0.34)'; ctx.stroke();
+      ctx.fillStyle = act ? '#fff9eb' : 'rgba(232,218,198,0.88)'; ctx.textAlign = 'center';
+      ctx.fillText(lbl, rx + cw * 0.5, ry + chipH * 0.65);
+      hudButtons.push({ id: 'g' + i, x: rx / s, y: ry / s, w: cw / s, h: chipH / s });
+      rx += cw + gap;
+    });
+    ctx.restore();
+  }
+
+  const pLbl = bowlState === 'FRACTURED' ? 'MEND · GOLD' : (bowlState === 'GILDING' ? 'GILDING…' : 'SHATTER');
+  const chips = compact
+    ? [{ id: 'primary', label: pLbl, gold: true }, { id: 'gNext', label: GLAZES[glazeIdx].short }, { id: 'crack', label: 'NEW CRACK' }, { id: 'mute', label: muted ? 'MUTED' : 'SFX', active: !muted && audioStarted }]
+    : [{ id: 'primary', label: pLbl, gold: true }, { id: 'crack', label: 'NEW CRACK' }, { id: 'reset', label: 'R · RESET' }, { id: 'mute', label: muted ? 'M · MUTED' : 'M · AUDIO', active: !muted && audioStarted }];
+
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.font = `600 ${(compact ? 9.8 : 10.8) * s}px ui-monospace, Consolas, monospace`;
+  const gap = (compact ? 6 : 8) * s, chipH = (compact ? 29 : 30) * s, pad = (compact ? 10 : 14) * s;
+  const ws = chips.map(ch => ctx.measureText(ch.label).width + pad * 2);
+  const totW = ws.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
+  let cx = compact ? (W - totW) * 0.5 : 28 * s;
+  const cy = H - chipH - (compact ? 20 : 24) * s;
+  chips.forEach((ch, idx) => {
+    const cw = ws[idx];
+    rrect(ctx, cx, cy, cw, chipH, chipH * 0.5);
+    ctx.fillStyle = ch.gold ? 'rgba(216,156,44,0.52)' : (ch.active ? 'rgba(182,134,58,0.34)' : 'rgba(18,13,10,0.82)'); ctx.fill();
+    ctx.lineWidth = (ch.gold ? 1.25 : 1.0) * s;
+    ctx.strokeStyle = ch.gold ? 'rgba(255,224,134,0.94)' : 'rgba(210,186,150,0.38)'; ctx.stroke();
+    ctx.fillStyle = '#fff8ec'; ctx.textAlign = 'center';
+    ctx.fillText(ch.label, cx + cw * 0.5, cy + chipH * 0.64);
+    hudButtons.push({ id: ch.id, x: cx / s, y: cy / s, w: cw / s, h: chipH / s });
+    cx += cw + gap;
+  });
+  ctx.restore();
+  hudMesh.material.map.needsUpdate = true;
+}
+
+// ---------- Controls: Pointer, Touch, Swipe-to-Mend, Orbit & Keyboard ----------
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), pointers = new Map();
+let dragging = false, sweeping = false, moved = 0, pinchD = 0, hoveredShard = null, brushTarget = 0;
+
+function raycastShards(cx, cy) {
+  ndc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(shards.map(s => s.mesh), false);
+  return hits.length ? { shard: shards[hits[0].object.userData.shardIdx], point: hits[0].point } : null;
+}
+
+function handleAction(id) {
+  autoDemo = false; initAudio();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  if (id === 'primary') triggerPrimary();
+  else if (id.startsWith('g') && id !== 'gNext') applyGlaze(parseInt(id.slice(1), 10));
+  else if (id === 'gNext') applyGlaze(glazeIdx + 1);
+  else if (id === 'crack') newCrackPattern();
+  else if (id === 'mute') {
+    muted = !muted; hudDirty = true;
+    if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.42, audioCtx.currentTime, 0.05);
+  } else if (id === 'reset') {
+    bowlState = 'INTACT'; wasMended = false; goldFlow = 0;
+    seamU.uGlobalFlow.value = 0; clayU.uHasGoldResidue.value = 0; shardHomeArr.fill(0); hudDirty = true;
+    for (const s of shards) {
+      s.state = 'home'; s.homeT = 1; s.pos.copy(s.homePos); s.quat.identity(); s.vel.set(0, 0, 0); s.angVel.set(0, 0, 0);
+      s.group.position.copy(s.pos); s.group.quaternion.identity();
+    }
+    targetAz = 0.36; targetEl = 0.42; targetDist = 5.0 * aspectDistScale(); targetLook.set(0, 0.62, 0);
+  }
+}
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  for (const b of hudButtons) if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) { handleAction(b.id); return; }
+  autoDemo = false;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  renderer.domElement.setPointerCapture(e.pointerId);
+  if (pointers.size === 1) {
+    dragging = true; moved = 0; sweeping = false;
+    if (bowlState === 'FRACTURED') {
+      const hit = raycastShards(e.clientX, e.clientY);
+      if (hit && hit.shard.state !== 'home' && hit.shard.state !== 'mending') { sweeping = true; snapSingleShard(hit.shard, 0); }
+    }
+  } else if (pointers.size === 2) {
+    sweeping = false;
+    const pts = [...pointers.values()];
+    pinchD = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', e => {
+  if (pointers.has(e.pointerId)) {
+    const prev = pointers.get(e.pointerId);
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    moved += Math.hypot(dx, dy);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1 && dragging) {
+      if (sweeping && bowlState === 'FRACTURED') {
+        const hit = raycastShards(e.clientX, e.clientY);
+        if (hit && hit.shard.state !== 'home' && hit.shard.state !== 'mending') snapSingleShard(hit.shard, 0);
+      } else {
+        targetAz -= dx * 0.0065;
+        targetEl = clamp(targetEl + dy * 0.0055, 0.14, 1.32);
+      }
+    } else if (pointers.size === 2) {
+      const pts = [...pointers.values()], nd = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      targetDist = clamp(targetDist * (pinchD / Math.max(10, nd)), 2.9, 10.5); pinchD = nd;
+    }
+    return;
+  }
+  const hit = raycastShards(e.clientX, e.clientY);
+  if (bowlState === 'FRACTURED') {
+    hoveredShard = (hit && hit.shard.state !== 'home' && hit.shard.state !== 'mending') ? hit.shard : null;
+    renderer.domElement.style.cursor = hoveredShard ? 'pointer' : 'grab'; brushTarget = 0;
+  } else if (bowlState === 'HEIRLOOM' && hit) {
+    hoveredShard = null; seamU.uBrushPos.value.lerp(hit.point, 0.45); brushTarget = 1.0;
+    if (Math.random() < 0.22) spawnBurst(hit.point, 1, 2);
+    renderer.domElement.style.cursor = 'pointer';
+  } else {
+    hoveredShard = null; brushTarget = 0; renderer.domElement.style.cursor = hit ? 'pointer' : 'grab';
+  }
+});
+
+const endPtr = e => {
+  if (!pointers.has(e.pointerId)) return;
+  const wasTap = pointers.size === 1 && moved < 8 && !sweeping;
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) { dragging = false; sweeping = false; }
+  if (wasTap) {
+    const hit = raycastShards(e.clientX, e.clientY);
+    if (hit) {
+      if (bowlState === 'INTACT' || bowlState === 'HEIRLOOM') shatterBowl(hit.point);
+      else if (bowlState === 'FRACTURED') {
+        if (hit.shard.state !== 'home' && hit.shard.state !== 'mending') snapSingleShard(hit.shard, 0);
+        else mendAllShards();
+      }
+    }
+  }
+};
+renderer.domElement.addEventListener('pointerup', endPtr);
+renderer.domElement.addEventListener('pointercancel', endPtr);
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault(); autoDemo = false;
+  targetDist = clamp(targetDist * (1 + Math.sign(e.deltaY) * 0.08), 2.9, 10.5);
+}, { passive: false });
+
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); handleAction('primary'); }
+  else if (k === '1') handleAction('g0');
+  else if (k === '2') handleAction('g1');
+  else if (k === '3') handleAction('g2');
+  else if (k === 'b') handleAction('crack');
+  else if (k === 'r') handleAction('reset');
+  else if (k === 'm') handleAction('mute');
+});
+
+window.addEventListener('resize', () => {
+  PR = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
+  pMat.uniforms.uPR.value = PR;
+  targetDist = clamp(5.0 * aspectDistScale(), 3.2, 10.0);
+  resizeHud();
+});
+
+// ---------- 14s Demo Choreography (Framed in Front-3/4 Kyoto Shoji Sweet Spot!) ----------
+let demoStep = 0;
+function updateDemo(elapsed) {
+  if (!autoDemo) return;
+  const sc = aspectDistScale();
+  if (elapsed < 1.25) {
+    targetAz = 0.24 + elapsed * 0.16; targetEl = 0.40; targetDist = 4.9 * sc; targetLook.set(0, 0.64, 0);
+  } else if (elapsed < 3.50) {
+    if (demoStep < 1) { demoStep = 1; shatterBowl(new V3(0.42, 0.90, 0.68)); }
+    targetAz = 0.44 + (elapsed - 1.25) * 0.14; targetEl = 0.58; targetDist = 5.65 * sc; targetLook.set(0, 0.30, 0);
+  } else if (elapsed < 7.5) {
+    if (demoStep < 2) { demoStep = 2; mendAllShards(); }
+    targetAz = lerp(0.75, -0.32, smoothstep(3.50, 7.5, elapsed));
+    targetEl = lerp(0.55, 0.40, smoothstep(3.50, 5.5, elapsed));
+    targetDist = lerp(5.55, 4.65, smoothstep(3.50, 5.6, elapsed)) * sc;
+    targetLook.set(0, lerp(0.32, 0.64, smoothstep(3.50, 5.3, elapsed)), 0);
+  } else if (elapsed < 10.3) {
+    targetAz = -0.32 + (elapsed - 7.5) * 0.35;
+    targetEl = 0.40 + Math.sin(elapsed * 0.9) * 0.05;
+    targetDist = 4.60 * sc; targetLook.set(0, 0.64, 0);
+    const ba = elapsed * 2.0;
+    seamU.uBrushPos.value.set(Math.cos(ba) * 1.18, 0.72 + Math.sin(ba * 1.4) * 0.32, Math.sin(ba) * 1.18);
+    brushTarget = 0.95;
+  } else {
+    if (demoStep < 3) { demoStep = 3; applyGlaze(1); }
+    if (elapsed > 12.9 && demoStep < 4) { demoStep = 4; applyGlaze(2); }
+    targetAz = 0.68 - (elapsed - 10.3) * 0.28;
+    targetEl = 0.41; targetDist = 4.65 * sc; targetLook.set(0, 0.64, 0);
+    brushTarget = 0.60;
+    const ba = elapsed * 1.7;
+    seamU.uBrushPos.value.set(Math.cos(ba) * 1.18, 0.76, Math.sin(ba) * 1.18);
+  }
+}
+
+// ---------- Main Simulation & Render Loop (Zero Deprecated THREE.Clock!) ----------
+let lastNow = performance.now(), elapsed = 0, readyFired = false;
+const qTmp = new THREE.Quaternion(), vTmp = new V3();
+
+function stepPhysics(dt) {
+  let allHome = true, anyMending = false;
+  for (let i = 0; i < shards.length; i++) {
+    const s = shards[i];
+    if (s.state === 'falling') {
+      allHome = false;
+      s.vel.y -= 15.0 * dt;
+      s.pos.addScaledVector(s.vel, dt);
+      const wLen = s.angVel.length();
+      if (wLen > 1e-4) { qTmp.setFromAxisAngle(vTmp.copy(s.angVel).divideScalar(wLen), wLen * dt); s.quat.premultiply(qTmp).normalize(); }
+      if (s.pos.y <= s.restY) {
+        s.pos.y = s.restY;
+        const imp = Math.abs(s.vel.y);
+        if (imp > 0.72 && s.bounces < 3) {
+          s.vel.y = imp * 0.30; s.vel.x *= 0.66; s.vel.z *= 0.66; s.angVel.multiplyScalar(0.55); s.bounces++;
+          playClinkSfx(imp, (i * 0.13) % 1);
+        } else { s.vel.y = 0; s.state = 'settled'; }
+      }
+      const rr = Math.hypot(s.pos.x, s.pos.z);
+      if (rr > 2.25) { s.pos.x *= 2.25 / rr; s.pos.z *= 2.25 / rr; s.vel.x *= -0.3; s.vel.z *= -0.3; }
+    } else if (s.state === 'settled') {
+      allHome = false;
+      s.quat.slerp(s.restQuat, 1 - Math.exp(-9.5 * dt));
+      s.vel.multiplyScalar(Math.exp(-8.5 * dt));
+      s.pos.x += s.vel.x * dt; s.pos.z += s.vel.z * dt;
+      s.pos.y = lerp(s.pos.y, s.restY, 1 - Math.exp(-12 * dt));
+      s.hoverLift = lerp(s.hoverLift, hoveredShard === s ? 0.16 : 0, 1 - Math.exp(-12 * dt));
+    } else if (s.state === 'mending') {
+      allHome = false; anyMending = true;
+      if (s.mendDelay > 0) s.mendDelay -= dt;
+      else {
+        s.homeT = Math.min(1, s.homeT + dt / s.mendDur);
+        const e = easeInOutCubic(s.homeT);
+        s.pos.lerpVectors(s.startPos, s.homePos, e);
+        s.pos.y += Math.sin(Math.PI * s.homeT) * (0.68 + 0.32 * (s.homePos.y > 0.6 ? 1 : 0.4));
+        s.quat.slerpQuaternions(s.startQuat, qTmp.identity(), e);
+        s.hoverLift = 0;
+        if (s.homeT >= 1) {
+          s.state = 'home'; s.pos.copy(s.homePos); s.quat.identity();
+          shardHomeArr[i] = 0.40;
+          playGoldChime(chimeStep++);
+          spawnBurst(s.homePos.clone().add(new V3(0, MAT_Y, 0)), 10, 2);
+          shakeVal = Math.max(shakeVal, 0.014);
+        }
+      }
+    } else if (s.state === 'home') {
+      s.pos.copy(s.homePos); s.quat.identity(); s.hoverLift = 0;
+      if (bowlState !== 'INTACT') shardHomeArr[i] = Math.min(1.0, shardHomeArr[i] + dt * 1.15);
+    }
+    s.group.position.set(s.pos.x, s.pos.y + s.hoverLift, s.pos.z);
+    s.group.quaternion.copy(s.quat);
+  }
+
+  for (let i = 0; i < shards.length; i++) {
+    const a = shards[i]; if (a.state !== 'settled') continue;
+    for (let j = i + 1; j < shards.length; j++) {
+      const b = shards[j]; if (b.state !== 'settled') continue;
+      const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d = Math.hypot(dx, dz);
+      if (d > 1e-4 && d < 0.80) {
+        const push = (0.80 - d) * 2.0 * dt, nx = dx / d, nz = dz / d;
+        a.pos.x -= nx * push; a.pos.z -= nz * push; b.pos.x += nx * push; b.pos.z += nz * push;
+      }
+    }
+  }
+
+  if (bowlState === 'FRACTURED' && allHome) { bowlState = 'GILDING'; hudDirty = true; playGoldFlowChord(); }
+  if (bowlState === 'GILDING') {
+    goldFlow = Math.min(1.0, goldFlow + dt * (allHome ? 0.48 : 0.24));
+    seamU.uGlobalFlow.value = goldFlow;
+    sparkleAcc += dt * (allHome ? 22 : 12);
+    while (sparkleAcc >= 1) {
+      sparkleAcc -= 1;
+      const a = Math.random() * Math.PI * 2, h = 0.24 + Math.random() * 1.08, rad = lerp(0.76, 1.24, h / 1.35);
+      spawnBurst(new V3(Math.cos(a) * rad, MAT_Y + h, Math.sin(a) * rad), 1, 2);
+    }
+    if (allHome && goldFlow >= 1.0 && !anyMending) { bowlState = 'HEIRLOOM'; wasMended = true; hudDirty = true; }
+  } else if (bowlState === 'FRACTURED') {
+    const hc = shards.filter(s => s.state === 'home').length;
+    goldFlow = lerp(goldFlow, hc >= 2 ? 0.78 : 0.0, 1 - Math.exp(-3.2 * dt));
+    seamU.uGlobalFlow.value = goldFlow;
+  } else if (bowlState === 'HEIRLOOM') {
+    goldFlow = 1.0; seamU.uGlobalFlow.value = 1.0;
+  }
+}
+
+function stepParticles(dt) {
+  for (let i = 0; i < MAX_P; i++) {
+    const p = particles[i];
+    pKindA[i] = p.kind;
+    if (p.kind === 0) {
+      pPos[i * 3] = p.x + Math.sin(elapsed * 0.35 + p.phase) * 0.08;
+      pPos[i * 3 + 1] = p.y + Math.cos(elapsed * 0.28 + p.phase * 1.3) * 0.05;
+      pPos[i * 3 + 2] = p.z + Math.sin(elapsed * 0.24 - p.phase) * 0.08;
+      pCol[i * 3] = p.r; pCol[i * 3 + 1] = p.g; pCol[i * 3 + 2] = p.b;
+      pSize[i] = p.size; pAlpha[i] = 0.14 + 0.10 * Math.sin(elapsed * 1.4 + p.phase);
+      continue;
+    }
+    if (p.age >= p.life) { pAlpha[i] = 0; pPos[i * 3 + 1] = -20; continue; }
+    p.age += dt;
+    if (p.kind === 1) { p.vy -= 4.8 * dt; p.vx *= Math.exp(-2.6 * dt); p.vz *= Math.exp(-2.6 * dt); }
+    else { p.vy += 0.12 * dt; p.vx += Math.sin(elapsed * 3.5 + p.phase) * 0.18 * dt; p.vz += Math.cos(elapsed * 3.1 + p.phase) * 0.18 * dt; }
+    p.x += p.vx * dt; p.y = Math.max(MAT_Y + 0.01, p.y + p.vy * dt); p.z += p.vz * dt;
+    const t = p.age / p.life, fade = Math.sin(Math.min(1, t) * Math.PI);
+    pPos[i * 3] = p.x; pPos[i * 3 + 1] = p.y; pPos[i * 3 + 2] = p.z;
+    pCol[i * 3] = p.r; pCol[i * 3 + 1] = p.g; pCol[i * 3 + 2] = p.b;
+    pSize[i] = p.size * (1 - t * 0.35);
+    pAlpha[i] = fade * (p.kind === 2 ? 0.90 : 0.42);
+  }
+  pGeo.attributes.position.needsUpdate = true;
+  pGeo.attributes.aColor.needsUpdate = true;
+  pGeo.attributes.aSize.needsUpdate = true;
+  pGeo.attributes.aAlpha.needsUpdate = true;
+  pGeo.attributes.aKind.needsUpdate = true;
+}
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastNow) * 0.001, 0.001, 0.05);
+  lastNow = now; elapsed += dt; hintTimer += dt;
+
+  updateDemo(elapsed);
+  stepPhysics(dt);
+  stepParticles(dt);
+
+  const tg = GLAZES[glazeIdx], gR = 1 - Math.exp(-6.5 * dt);
+  glazeU.uBaseCol.value.lerp(tg.baseCol, gR); glazeU.uMidCol.value.lerp(tg.midCol, gR);
+  glazeU.uRimCol.value.lerp(tg.rimCol, gR); glazeU.uFootCol.value.lerp(tg.footCol, gR);
+  glazeU.uCrackle.value = lerp(glazeU.uCrackle.value, tg.crackle, gR);
+  glazeU.uOilSpot.value = lerp(glazeU.uOilSpot.value, tg.oilSpot, gR);
+  glazeU.uFlecks.value = lerp(glazeU.uFlecks.value, tg.flecks, gR);
+  clayU.uClayCol.value.lerp(tg.clayCol, gR);
+  ceramicGlazeMat.roughness = lerp(ceramicGlazeMat.roughness, tg.roughness, gR);
+  ceramicGlazeMat.clearcoat = lerp(ceramicGlazeMat.clearcoat, tg.clearcoat, gR);
+  ceramicGlazeMat.clearcoatRoughness = lerp(ceramicGlazeMat.clearcoatRoughness, tg.clearcoatRough, gR);
+
+  const wantGL = bowlState === 'GILDING' ? 0.72 * Math.sin(clamp(goldFlow, 0, 1) * Math.PI) : 0.0;
+  goldLight.intensity = lerp(goldLight.intensity, wantGL, 1 - Math.exp(-6 * dt));
+  seamU.uTime.value = elapsed;
+  seamU.uBrushGlow.value = lerp(seamU.uBrushGlow.value, brushTarget, 1 - Math.exp(-7 * dt));
+
+  flashVal *= Math.exp(-10.5 * dt); shakeVal *= Math.exp(-11.0 * dt);
+  gradePass.uniforms.uTime.value = elapsed; gradePass.uniforms.uFlash.value = flashVal;
+
+  const cR = 1 - Math.exp(-6.2 * dt);
+  camAz = lerp(camAz, targetAz, cR); camEl = lerp(camEl, targetEl, cR); camDist = lerp(camDist, targetDist, cR);
+  camTarget.lerp(targetLook, cR);
+  const ce = Math.cos(camEl);
+  camera.position.set(
+    camTarget.x + Math.sin(camAz) * ce * camDist + (Math.random() - 0.5) * shakeVal,
+    camTarget.y + Math.sin(camEl) * camDist + (Math.random() - 0.5) * shakeVal * 0.7,
+    camTarget.z + Math.cos(camAz) * ce * camDist
+  );
+  camera.lookAt(camTarget);
+
+  renderer.clear();
+  composer.render();
+  drawHud(elapsed);
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (!readyFired) { readyFired = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
