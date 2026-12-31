@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Titan Strider — Procedural IK Combat Mech</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;overflow:hidden;background:#120a10;touch-action:none;user-select:none;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const seedParam = params.get('seed');
+let rngState = (seedParam ? [...seedParam].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 2026) : 20266000) >>> 0;
+const rand = () => { rngState = (rngState + 0x6D2B79F5) >>> 0; let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+let curDpr = Math.min(devicePixelRatio || 1, matchMedia('(pointer:coarse)').matches ? 1.5 : 2);
+renderer.setPixelRatio(curDpr); renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x160d14);
+scene.fog = new THREE.FogExp2(0x28151d, 0.0046);
+const camera = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.3, 460);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.52; pmrem.dispose();
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.36, 0.05, 0.94);
+if (bloomPass.bloomFactors) bloomPass.bloomFactors = [1.0, 0.55, 0.22, 0.08, 0.03];
+composer.addPass(bloomPass);
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uKick: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uKick; varying vec2 vUv;
+    void main(){
+      vec2 p = vUv - 0.5; float r2 = dot(p, p);
+      float ca = 0.001 + uKick * 0.0045;
+      vec3 col;
+      col.r = texture2D(tDiffuse, clamp(vUv + p * ca, 0.001, 0.999)).r;
+      col.g = texture2D(tDiffuse, vUv).g;
+      col.b = texture2D(tDiffuse, clamp(vUv - p * ca, 0.001, 0.999)).b;
+      col = max(col, 0.0) * (1.0 - smoothstep(0.22, 0.80, r2) * 0.42);
+      float lum = dot(col, vec3(0.299, 0.587, 0.114));
+      float g = fract(sin(dot(vUv * vec2(1280.,720.) + fract(uTime)*97., vec2(12.9898,78.233)))*43758.5453) - 0.5;
+      col += g * (0.003 + 0.011 * sqrt(clamp(lum, 0.0, 1.0)));
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// --- Post-Bloom Canvas HUD ---
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+let hudTex = null;
+const hudMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+function resizeHud() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  hudCanvas.width = Math.max(1, Math.floor(innerWidth * d)); hudCanvas.height = Math.max(1, Math.floor(innerHeight * d));
+  hudCtx.setTransform(d, 0, 0, d, 0, 0);
+  if (hudTex) hudTex.dispose();
+  hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+  hudMat.map = hudTex; hudMat.needsUpdate = true;
+}
+resizeHud();
+
+// --- Dusk Martian Sky Dome + Twin Moons + Golden Rim Lighting ---
+const SUN_DIR = new THREE.Vector3(-0.62, 0.24, -0.75).normalize();
+const sunLight = new THREE.DirectionalLight(0xffb474, 2.5);
+sunLight.position.copy(SUN_DIR).multiplyScalar(140); scene.add(sunLight);
+const skyFill = new THREE.HemisphereLight(0x526498, 0x3a1c14, 0.72); scene.add(skyFill);
+const rimLight = new THREE.DirectionalLight(0x46b8ff, 0.95);
+rimLight.position.set(70, 45, 90); scene.add(rimLight);
+
+const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(380, 32, 20), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, uniforms: { uSun: { value: SUN_DIR } },
+  vertexShader: `varying vec3 vD; void main(){ vD=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `uniform vec3 uSun; varying vec3 vD; void main(){
+    vec3 d = normalize(vD); float h = clamp(d.y * 1.4, 0.0, 1.0);
+    vec3 col = mix(vec3(0.42, 0.17, 0.12), vec3(0.04, 0.05, 0.12), pow(h, 0.55));
+    float s = max(dot(d, normalize(uSun)), 0.0);
+    col += vec3(1.15, 0.52, 0.20) * pow(s, 14.0) * 0.65 + vec3(1.4, 1.05, 0.65) * smoothstep(0.9965, 0.9992, s);
+    gl_FragColor = vec4(col, 1.0);
+  }`
+}));
+scene.add(skyMesh);
+
+// --- 1. Procedural Martian Basalt Mesa Heightfield + Canyon Outcrops ---
+function terrainY(x, z) {
+  const w1 = Math.sin(x * 0.028) * Math.cos(z * 0.024) * 3.8;
+  const w2 = Math.sin(x * 0.065 + z * 0.042) * 1.65;
+  const w3 = Math.cos(x * 0.14 - z * 0.11) * 0.48;
+  const canyon = Math.pow(clamp((Math.hypot(x, z) - 52) / 75, 0, 1), 1.8) * 16.0;
+  return w1 + w2 + w3 + canyon;
+}
+const TER_SIZE = 300, TER_SEG = 110;
+{
+  const g = new THREE.PlaneGeometry(TER_SIZE, TER_SIZE, TER_SEG, TER_SEG);
+  g.rotateX(-Math.PI * 0.5);
+  const pos = g.attributes.position, col = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i), y = terrainY(x, z);
+    pos.setY(i, y);
+    const t = clamp((y + 4) / 14, 0, 1);
+    const dust = 0.08 * Math.sin(x * 0.35) * Math.cos(z * 0.35);
+    col[i*3]   = clamp(0.18 + t * 0.30 + dust, 0.08, 0.62);
+    col[i*3+1] = clamp(0.085 + t * 0.12 + dust * 0.5, 0.04, 0.28);
+    col[i*3+2] = clamp(0.075 + t * 0.08, 0.04, 0.22);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  const terMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.90, metalness: 0.06 });
+  scene.add(new THREE.Mesh(g, terMat));
+
+  // Instanced stratified basalt mesa pillars + industrial beacon towers grounded deeply into canyon floor!
+  const mesaGeo = new THREE.CylinderGeometry(0.68, 1.05, 1.0, 7);
+  const mesaMat = new THREE.MeshStandardMaterial({ color: 0x5c3026, roughness: 0.88, metalness: 0.08 });
+  const mesaInst = new THREE.InstancedMesh(mesaGeo, mesaMat, 64);
+  const dm = new THREE.Object3D();
+  for (let i = 0; i < 64; i++) {
+    const a = rand() * Math.PI * 2, r = 28 + rand() * 96;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    const sx = 2.4 + rand() * 6.5, sy = 3.5 + rand() * 11.5;
+    dm.position.set(x, terrainY(x, z) + sy * 0.28 - 1.4, z);
+    dm.scale.set(sx, sy, sx * (0.75 + rand() * 0.5));
+    dm.rotation.set((rand() - 0.5) * 0.14, rand() * 6.28, (rand() - 0.5) * 0.14); dm.updateMatrix();
+    mesaInst.setMatrixAt(i, dm.matrix);
+  }
+  scene.add(mesaInst);
+
+  // Subtle Canyon Floor Tactical Relay Pylons with blinking cyan beacons
+  const pylMat = new THREE.MeshStandardMaterial({ color: 0x2c3440, metalness: 0.82, roughness: 0.34 });
+  const becMat = new THREE.MeshBasicMaterial({ color: 0x3ee8ff });
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + 0.3, r = 44 + (i % 2) * 18;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r, y = terrainY(x, z);
+    const pg = new THREE.Group(); pg.position.set(x, y, z);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.55, 11.5, 6), pylMat); mast.position.y = 5.2; pg.add(mast);
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.38, 8, 6), becMat); beacon.position.y = 11.2; pg.add(beacon);
+    scene.add(pg);
+  }
+}
+
+// Ground Contact Shadow Disc beneath Mech (grounds the 18m Titan visually!)
+const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(4.2, 24), new THREE.MeshBasicMaterial({ color: 0x090406, transparent: true, opacity: 0.42, depthWrite: false }));
+shadowDisc.rotation.x = -Math.PI * 0.5; scene.add(shadowDisc);
+
+// --- 2. Sculpted 18m Bipedal Combat Mech ("TITAN-07") with True 2-Bone Analytical Leg IK ---
+const mech = new THREE.Group(); scene.add(mech);
+const matArmor = new THREE.MeshStandardMaterial({ color: 0x5c6d80, metalness: 0.72, roughness: 0.32 });
+const matTrim  = new THREE.MeshStandardMaterial({ color: 0xdc8224, metalness: 0.44, roughness: 0.38 });
+const matFrame = new THREE.MeshStandardMaterial({ color: 0x222a36, metalness: 0.86, roughness: 0.26 });
+const matSteel = new THREE.MeshStandardMaterial({ color: 0x8ea2b8, metalness: 0.88, roughness: 0.22 });
+const matVisor = new THREE.MeshBasicMaterial({ color: 0x42ecff });
+const matCore  = new THREE.MeshBasicMaterial({ color: 0x3ee8ff });
+const matJet   = new THREE.MeshBasicMaterial({ color: 0x42e8ff, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false });
+
+// Pelvis (root driven by terrain + gait bob)
+const pelvis = new THREE.Group(); mech.add(pelvis);
+pelvis.add(new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.25, 1.2, 8), matFrame));
+const groinArmor = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.4, 2.5), matArmor);
+groinArmor.position.set(0, -0.15, 0.2); pelvis.add(groinArmor);
+const hipAxle = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 3.2, 10), matSteel);
+hipAxle.rotation.z = Math.PI * 0.5; hipAxle.position.y = -0.35; pelvis.add(hipAxle);
+
+// Upper Decoupled Rotating Torso (Chamfered Armored Hull + Glowing Dorsal Fusion Spine!)
+const torso = new THREE.Group(); torso.position.y = 0.85; pelvis.add(torso);
+const chest = new THREE.Mesh(new THREE.CylinderGeometry(2.15, 1.65, 2.55, 8), matArmor);
+chest.scale.set(1.18, 1.0, 0.96); chest.position.set(0, 1.45, 0.15); torso.add(chest);
+const chestSlope = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.2, 1.85), matTrim);
+chestSlope.position.set(0, 1.92, 1.42); chestSlope.rotation.x = 0.34; torso.add(chestSlope);
+// Glowing Dorsal Fusion Core Vents (crystal-clear focal highlight from Chase Cam!)
+const spineCore = new THREE.Mesh(new THREE.BoxGeometry(0.82, 1.65, 0.55), matFrame);
+spineCore.position.set(0, 1.65, -1.62); torso.add(spineCore);
+for (let v = 0; v < 3; v++) {
+  const vent = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.22, 0.18), matCore);
+  vent.position.set(0, 1.15 + v * 0.48, -1.88); torso.add(vent);
+}
+// Armored Head/Visor Block + Twin Sensor Antennae
+const head = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 1.05, 0.92, 6), matArmor);
+head.position.set(0, 2.95, 0.52); torso.add(head);
+const visor = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.30, 0.22), matVisor);
+visor.position.set(0, 2.96, 1.28); torso.add(visor);
+const headLight = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.14, 0.16), matVisor);
+headLight.position.set(0, 3.05, -0.32); torso.add(headLight);
+const radarMast = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 1.8, 6), matSteel);
+radarMast.position.set(-0.98, 3.65, -0.15); torso.add(radarMast);
+
+// Shoulder 6-Tube Missile Pod (Angled Armored Pod)
+const pod = new THREE.Group(); pod.position.set(-2.25, 3.08, -0.1); pod.rotation.z = 0.12; torso.add(pod);
+pod.add(new THREE.Mesh(new THREE.BoxGeometry(1.52, 1.18, 1.82), matTrim));
+const podBand = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.24, 1.45), matFrame); pod.add(podBand);
+for (let r = 0; r < 2; r++) for (let c = 0; c < 3; c++) {
+  const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.25, 8), new THREE.MeshBasicMaterial({ color: 0xff5a2c }));
+  tube.rotation.x = Math.PI * 0.5; tube.position.set((c - 1) * 0.40, (r - 0.5) * 0.44, 0.88); pod.add(tube);
+}
+
+// Twin Angled Sculpted Back Jump-Jet Thruster Pods + Pilot Glow & Boost Cones
+const jetFlames = [];
+for (const s of [-1, 1]) {
+  const pack = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.68, 2.25, 6), matFrame);
+  pack.position.set(s * 1.12, 1.65, -1.78); pack.rotation.z = -s * 0.10; pack.rotation.x = -0.12; torso.add(pack);
+  const packCap = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.58, 0.42, 6), matTrim);
+  packCap.position.set(s * 1.18, 2.75, -1.66); packCap.rotation.z = -s * 0.10; torso.add(packCap);
+  const noz = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.56, 0.72, 10), matSteel);
+  noz.position.set(s * 1.06, 0.36, -1.92); noz.rotation.x = -0.22; torso.add(noz);
+  const pilotGlow = new THREE.Mesh(new THREE.CircleGeometry(0.34, 10), matCore);
+  pilotGlow.rotation.x = Math.PI * 0.5 - 0.22; pilotGlow.position.set(s * 1.06, 0.02, -1.98); torso.add(pilotGlow);
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.52, 4.0, 10, 1, true), matJet);
+  flame.position.set(s * 1.06, -1.85, -2.36); flame.rotation.x = Math.PI - 0.22;
+  flame.visible = false; torso.add(flame); jetFlames.push(flame);
+}
+
+// Left & Right Pitching Twin Rotary Plasma Autocannon Arms (Beveled Pauldrons + Glowing Cooling Coils)
+const arms = [];
+for (const s of [-1, 1]) {
+  const arm = new THREE.Group(); arm.position.set(s * 2.55, 1.75, 0.15); torso.add(arm);
+  const pauldron = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.96, 1.38, 6), matTrim);
+  pauldron.rotation.z = s * 0.18; arm.add(pauldron);
+  const gunBody = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.86, 2.75), matFrame);
+  gunBody.position.set(s * 0.12, -0.55, 1.2); arm.add(gunBody);
+  const barrel1 = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 2.6, 8), matSteel);
+  barrel1.rotation.x = Math.PI * 0.5; barrel1.position.set(s * 0.12, -0.38, 2.95); arm.add(barrel1);
+  const barrel2 = barrel1.clone(); barrel2.position.y = -0.72; arm.add(barrel2);
+  const coilGlow = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.18, 1.4), matCore);
+  coilGlow.position.set(s * 0.12, -0.55, 1.55); arm.add(coilGlow);
+  const tipGlow = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd264 }));
+  tipGlow.position.set(s * 0.12, -0.55, 4.25); tipGlow.visible = false; arm.add(tipGlow);
+  arms.push({ g: arm, muzzle: tipGlow, recoil: 0, side: s });
+}
+
+// --- True 2-Bone Analytical Reverse-Joint Leg Rig (L1 thigh, L2 shin + Hydraulic Pistons!) ---
+const LEG_L1 = 3.6, LEG_L2 = 4.1;
+function makeLeg(side) {
+  const thighG = new THREE.Group(); scene.add(thighG);
+  const tMesh = new THREE.Mesh(new THREE.BoxGeometry(0.88, 1.05, LEG_L1), matArmor);
+  tMesh.position.z = LEG_L1 * 0.5; thighG.add(tMesh);
+  const tPiston = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, LEG_L1 * 0.85, 8), matSteel);
+  tPiston.rotation.x = Math.PI * 0.5; tPiston.position.set(side * 0.52, -0.15, LEG_L1 * 0.5); thighG.add(tPiston);
+  const kneeCap = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 1.24, 10), matTrim);
+  kneeCap.rotation.z = Math.PI * 0.5; kneeCap.position.z = LEG_L1; thighG.add(kneeCap);
+  const kneeBolt = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 1.32, 8), matCore);
+  kneeBolt.rotation.z = Math.PI * 0.5; kneeBolt.position.z = LEG_L1; thighG.add(kneeBolt);
+
+  const shinG = new THREE.Group(); scene.add(shinG);
+  const sMesh = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.88, LEG_L2), matFrame);
+  sMesh.position.z = LEG_L2 * 0.5; shinG.add(sMesh);
+  const sPiston = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, LEG_L2 * 0.85, 8), matSteel);
+  sPiston.rotation.x = Math.PI * 0.5; sPiston.position.set(0, -0.52, LEG_L2 * 0.48); shinG.add(sPiston);
+  const shinGuard = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.42, LEG_L2 * 0.72), matArmor);
+  shinGuard.position.set(0, 0.50, LEG_L2 * 0.48); shinG.add(shinGuard);
+
+  const footG = new THREE.Group(); scene.add(footG);
+  footG.add(new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.52, 2.25), matArmor));
+  for (const ts of [-0.55, 0, 0.55]) {
+    const toe = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 0.98), matFrame);
+    toe.position.set(ts, -0.08, 1.28); footG.add(toe);
+  }
+  return {
+    side, thighG, shinG, footG,
+    curPos: new THREE.Vector3(side * 1.85, terrainY(side * 1.85, 0), 0),
+    startPos: new THREE.Vector3(side * 1.85, terrainY(side * 1.85, 0), 0),
+    targetPos: new THREE.Vector3(side * 1.85, terrainY(side * 1.85, 0), 0),
+    stepT: 1.0
+  };
+}
+const legs = [makeLeg(-1), makeLeg(1)];
+const _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vKnee = new THREE.Vector3(), _vFwd = new THREE.Vector3(), _vUp = new THREE.Vector3(0, 1, 0);
+
+function solveLegIK(hipW, footW, forwardDir, leg) {
+  _vA.subVectors(footW, hipW);
+  const d = clamp(_vA.length(), 1.2, LEG_L1 + LEG_L2 - 0.08);
+  const dir = _vA.clone().divideScalar(_vA.length() || 1);
+  // Reverse-joint chicken-walker bend pole points backward/upward!
+  const bendPole = forwardDir.clone().multiplyScalar(-1).addScaledVector(_vUp, 0.55).normalize();
+  const bendPerp = bendPole.addScaledVector(dir, -bendPole.dot(dir)).normalize();
+  const cosA = clamp((LEG_L1 * LEG_L1 + d * d - LEG_L2 * LEG_L2) / (2 * LEG_L1 * d), -1, 1);
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  _vKnee.copy(hipW).addScaledVector(dir, cosA * LEG_L1).addScaledVector(bendPerp, sinA * LEG_L1);
+
+  leg.thighG.position.copy(hipW); leg.thighG.lookAt(_vKnee);
+  leg.shinG.position.copy(_vKnee); leg.shinG.lookAt(footW);
+  leg.footG.position.copy(footW); leg.footG.position.y += 0.28;
+  leg.footG.rotation.set(0, Math.atan2(forwardDir.x, forwardDir.z), 0);
+}
+
+// --- 3. Airborne Enemy Recon Skiffs (Live Homing Missile & Autocannon Targets!) ---
+const drones = [];
+const droneHullMat = new THREE.MeshStandardMaterial({ color: 0x262c38, metalness: 0.84, roughness: 0.28 });
+const droneEyeMat  = new THREE.MeshBasicMaterial({ color: 0xff3b48 });
+for (let i = 0; i < 6; i++) {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.OctahedronGeometry(1.55, 1), droneHullMat));
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(2.15, 0.16, 6, 20), matTrim);
+  ring.rotation.x = Math.PI * 0.5; g.add(ring);
+  const eye = new THREE.Mesh(new THREE.SphereGeometry(0.55, 8, 8), droneEyeMat);
+  eye.position.z = 1.35; g.add(eye);
+  scene.add(g);
+  const ang = (i / 6) * Math.PI * 2;
+  drones.push({ g, ang, rad: 30 + (i % 3) * 11, alt: 13 + (i % 2) * 6, spd: 0.32 + (i % 3) * 0.1, hp: 3, respawn: 0 });
+}
+
+// --- 4. Pooled Plasma Bolts, Curling Homing Missiles & Explosive Dust/Spark Particles ---
+const MAX_BOLTS = 36, bolts = [];
+const boltGeo = new THREE.CylinderGeometry(0.14, 0.14, 3.6, 6); boltGeo.rotateX(Math.PI * 0.5);
+const boltMat = new THREE.MeshBasicMaterial({ color: 0xffd258 });
+for (let i = 0; i < MAX_BOLTS; i++) {
+  const m = new THREE.Mesh(boltGeo, boltMat); m.visible = false; scene.add(m);
+  bolts.push({ m, vel: new THREE.Vector3(), life: 0 });
+}
+
+const MAX_MIS = 18, missiles = [];
+const misGeo = new THREE.ConeGeometry(0.24, 1.5, 6); misGeo.rotateX(Math.PI * 0.5);
+const misMat = new THREE.MeshBasicMaterial({ color: 0x52f2ff });
+for (let i = 0; i < MAX_MIS; i++) {
+  const m = new THREE.Mesh(misGeo, misMat); m.visible = false; scene.add(m);
+  missiles.push({ m, vel: new THREE.Vector3(), target: null, life: 0, phase: rand() * 6.28 });
+}
+
+// GPU Particle Pool (dust puffs, missile smoke curls, plasma detonation sparks)
+const MAX_P = 380;
+const pPos = new Float32Array(MAX_P * 3), pVel = new Float32Array(MAX_P * 3), pCol = new Float32Array(MAX_P * 3), pLife = new Float32Array(MAX_P), pSz = new Float32Array(MAX_P);
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+pGeo.setAttribute('aSize', new THREE.BufferAttribute(pSz, 1));
+const pMat = new THREE.ShaderMaterial({
+  vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uPr: { value: curDpr } },
+  vertexShader: `attribute float aSize; varying vec3 vC; uniform float uPr; void main(){ vC=color; vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; gl_PointSize=min(aSize*uPr*(210.0/max(-mv.z,4.0)), 34.0*uPr); }`,
+  fragmentShader: `varying vec3 vC; void main(){ vec2 p=gl_PointCoord-0.5; float r2=dot(p,p)*4.0; if(r2>1.0)discard; float a=exp(-r2*2.6); gl_FragColor=vec4(vC*a, a*0.85); }`
+});
+const pPts = new THREE.Points(pGeo, pMat); pPts.frustumCulled = false; scene.add(pPts);
+let pCur = 0;
+function spawnP(x, y, z, vx, vy, vz, r, g, b, sz, life) {
+  const i = pCur; pCur = (pCur + 1) % MAX_P;
+  pPos[i*3] = x; pPos[i*3+1] = y; pPos[i*3+2] = z;
+  pVel[i*3] = vx; pVel[i*3+1] = vy; pVel[i*3+2] = vz;
+  pCol[i*3] = r; pCol[i*3+1] = g; pCol[i*3+2] = b;
+  pSz[i] = sz; pLife[i] = life;
+}
+function spawnBoom(pt, big = true) {
+  const cnt = big ? 34 : 12;
+  for (let i = 0; i < cnt; i++) {
+    const a = rand() * 6.28, e = (rand() - 0.3) * 3.14, sp = (big ? 14 : 6) * (0.4 + rand() * 0.9);
+    spawnP(pt.x, pt.y, pt.z, Math.cos(a)*Math.cos(e)*sp, Math.abs(Math.sin(e))*sp + 2, Math.sin(a)*Math.cos(e)*sp, 1.3, 0.55 + rand()*0.4, 0.14, big ? 4.2 : 2.2, 0.45 + rand()*0.35);
+  }
+}
+
+// --- WebAudio Synthesized Heavy Mech Footsteps, Hydraulics, Autocannons & Missiles ---
+let audioCtx = null, masterGain = null, muted = false;
+function initAudio() {
+  if (audioCtx || DEMO) return;
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  audioCtx = new AC();
+  masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.25; masterGain.connect(audioCtx.destination);
+  const lp = audioCtx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 160;
+  const g = audioCtx.createGain(); g.gain.value = 0.14; lp.connect(g); g.connect(masterGain);
+  [46, 92].forEach(f => { const o = audioCtx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.connect(lp); o.start(); });
+}
+function sfx(kind) {
+  if (!audioCtx || muted) return;
+  const now = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.connect(g); g.connect(masterGain);
+  if (kind === 'step') {
+    o.type = 'sine'; o.frequency.setValueAtTime(92, now); o.frequency.exponentialRampToValueAtTime(28, now + 0.18);
+    g.gain.setValueAtTime(0.32, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.20);
+    o.start(now); o.stop(now + 0.21);
+  } else if (kind === 'gun') {
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(420, now); o.frequency.exponentialRampToValueAtTime(110, now + 0.08);
+    g.gain.setValueAtTime(0.14, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    o.start(now); o.stop(now + 0.10);
+  } else if (kind === 'missile') {
+    o.type = 'triangle'; o.frequency.setValueAtTime(280, now); o.frequency.exponentialRampToValueAtTime(860, now + 0.24);
+    g.gain.setValueAtTime(0.16, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    o.start(now); o.stop(now + 0.27);
+  } else if (kind === 'boom') {
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(135, now); o.frequency.exponentialRampToValueAtTime(26, now + 0.45);
+    g.gain.setValueAtTime(0.34, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    o.start(now); o.stop(now + 0.50);
+  }
+}
+
+// --- Mech Simulation State ---
+const state = {
+  pos: new THREE.Vector3(0, terrainY(0, 0) + 5.8, 0),
+  vel: new THREE.Vector3(), yaw: 0, torsoYaw: 0, aimPitch: 0.15,
+  jetFuel: 100, jumping: false, camMode: 0, score: 0,
+  fireCd: 0, gunSide: 0, kick: 0, shake: 0,
+  elapsed: 0, hintAlpha: 1, bannerText: '', bannerAge: 99
+};
+function showBanner(t) { state.bannerText = t; state.bannerAge = 0; }
+function resetMech() {
+  state.pos.set(0, terrainY(0, 0) + 5.8, 0); state.vel.set(0, 0, 0);
+  state.yaw = 0; state.torsoYaw = 0; state.jetFuel = 100; state.score = 0;
+  legs.forEach(l => {
+    l.curPos.set(l.side * 1.85, terrainY(l.side * 1.85, 0), 0);
+    l.startPos.copy(l.curPos); l.targetPos.copy(l.curPos); l.stepT = 1.0;
+  });
+  showBanner('TITAN-07 ONLINE  ·  ALL SYSTEMS NOMINAL');
+}
+resetMech();
+
+function fireCannon() {
+  const arm = arms[state.gunSide]; state.gunSide ^= 1;
+  arm.recoil = 0.75; arm.muzzle.visible = true; setTimeout(() => { arm.muzzle.visible = false; }, 55);
+  const b = bolts.find(x => x.life <= 0) || bolts[0];
+  arm.muzzle.getWorldPosition(b.m.position);
+  const dir = new THREE.Vector3(0, 0, 1).applyQuaternion(arm.g.getWorldQuaternion(new THREE.Quaternion())).normalize();
+  b.vel.copy(dir).multiplyScalar(115);
+  b.m.lookAt(b.m.position.clone().add(dir)); b.m.visible = true; b.life = 1.6;
+  state.kick = Math.min(1, state.kick + 0.22);
+  sfx('gun');
+}
+
+function fireMissileSalvo() {
+  const alive = drones.filter(d => d.hp > 0);
+  const podW = new THREE.Vector3(); pod.getWorldPosition(podW);
+  for (let k = 0; k < 6; k++) {
+    const m = missiles.find(x => x.life <= 0) || missiles[k % MAX_MIS];
+    m.m.position.copy(podW).add(new THREE.Vector3((k - 2.5) * 0.28, 0.5, 0));
+    const spread = (k - 2.5) * 0.35;
+    const baseFwd = new THREE.Vector3(Math.sin(state.torsoYaw + spread), 0.72, Math.cos(state.torsoYaw + spread)).normalize();
+    m.vel.copy(baseFwd).multiplyScalar(28);
+    m.target = alive.length ? alive[k % alive.length] : null;
+    m.life = 3.6; m.m.visible = true;
+  }
+  state.kick = 0.65; state.shake = Math.max(state.shake, 0.45);
+  sfx('missile');
+  showBanner('6-TUBE HOMING MISSILE SALVO  ·  FOX-THREE!');
+}
+
+// --- Controls ---
+const keys = {};
+let hudButtons = [], ptrX = 0, ptrY = 0, firing = false;
+function handleHudClick(x, y) {
+  for (const b of hudButtons) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { initAudio(); b.action(); return true; }
+  return false;
+}
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio(); if (handleHudClick(e.clientX, e.clientY)) return;
+  if (e.button === 2) { fireMissileSalvo(); return; }
+  firing = true; ptrX = (e.clientX / innerWidth) * 2 - 1; ptrY = -(e.clientY / innerHeight) * 2 + 1;
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  ptrX = (e.clientX / innerWidth) * 2 - 1; ptrY = -(e.clientY / innerHeight) * 2 + 1;
+});
+window.addEventListener('pointerup', () => { firing = false; });
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+window.addEventListener('keydown', e => {
+  initAudio(); const k = e.key.toLowerCase(); keys[k] = true;
+  if (k === ' ') e.preventDefault();
+  if (k === 'e') fireMissileSalvo();
+  else if (k === 'c') { state.camMode = (state.camMode + 1) % 2; showBanner(state.camMode ? 'ARMORED COCKPIT VISOR CAM' : 'TACTICAL CHASE CAM'); }
+  else if (k === 'r') resetMech();
+  else if (k === 'm') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.25; }
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); resizeHud();
+});
+
+// --- Simulation Step ---
+let demoSalvoT = 2.0, demoJumpT = 5.4;
+const angleDiff = (a, b) => { let d = (a - b) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+
+function stepSim(dt, t) {
+  state.elapsed += dt; state.bannerAge += dt;
+  if (state.elapsed > 7.5 && !DEMO) state.hintAlpha = Math.max(0, state.hintAlpha - dt * 0.45);
+  state.kick = Math.max(0, state.kick - dt * 2.5);
+  state.shake = Math.max(0, state.shake - dt * 2.8);
+
+  // Orbiting Enemy Recon Skiffs
+  let nearestDrone = null, bestDist = 999;
+  for (const d of drones) {
+    if (d.hp <= 0) {
+      d.respawn -= dt;
+      if (d.respawn <= 0) { d.hp = 3; d.g.visible = true; }
+      continue;
+    }
+    d.ang += d.spd * dt;
+    const x = state.pos.x * 0.3 + Math.cos(d.ang) * d.rad;
+    const z = state.pos.z * 0.3 + Math.sin(d.ang) * d.rad;
+    const y = terrainY(x, z) + d.alt + Math.sin(t * 1.9 + d.ang * 2) * 2.2;
+    d.g.position.set(x, y, z);
+    d.g.lookAt(state.pos.x, state.pos.y + 2, state.pos.z);
+    const dist = d.g.position.distanceTo(state.pos);
+    if (dist < bestDist) { bestDist = dist; nearestDrone = d; }
+  }
+
+  // Movement input (or Cinematic AI Combat Demo!)
+  let fwdIn = 0, turnIn = 0, wantJet = false, wantFire = firing || keys['f'];
+  if (DEMO) {
+    fwdIn = 0.92; turnIn = Math.sin(t * 0.45) * 0.42;
+    wantFire = (t % 2.4) < 1.3;
+    demoSalvoT -= dt; if (demoSalvoT <= 0) { demoSalvoT = 3.8; fireMissileSalvo(); }
+    wantJet = (t > demoJumpT && t < demoJumpT + 1.6);
+    if (t > demoJumpT + 5.8) demoJumpT = t + 2.5;
+  } else {
+    if (keys['w'] || keys['arrowup']) fwdIn += 1;
+    if (keys['s'] || keys['arrowdown']) fwdIn -= 0.7;
+    if (keys['a'] || keys['arrowleft']) turnIn += 1;
+    if (keys['d'] || keys['arrowright']) turnIn -= 1;
+    wantJet = !!keys[' '];
+  }
+
+  state.yaw += turnIn * 1.35 * dt;
+  const spd = (keys['shift'] ? 14.5 : 10.2) * fwdIn;
+  const fwdX = Math.sin(state.yaw), fwdZ = Math.cos(state.yaw);
+  state.vel.x += (fwdX * spd - state.vel.x) * Math.min(1, dt * 6);
+  state.vel.z += (fwdZ * spd - state.vel.z) * Math.min(1, dt * 6);
+
+  // Jump-Jets Physics vs Ground Terrain Clearance
+  const groundY = terrainY(state.pos.x, state.pos.z);
+  const standY = groundY + 5.85;
+  if (wantJet && state.jetFuel > 4) {
+    state.jumping = true;
+    state.vel.y = Math.min(state.vel.y + 32 * dt, 13.5);
+    state.jetFuel = Math.max(0, state.jetFuel - 34 * dt);
+    jetFlames.forEach(f => { f.visible = true; f.scale.set(1, 0.8 + Math.random() * 0.5, 1); });
+    spawnP(state.pos.x - fwdX * 1.8, state.pos.y + 0.5, state.pos.z - fwdZ * 1.8, (rand()-0.5)*3, -12, (rand()-0.5)*3, 0.32, 0.85, 1.35, 3.2, 0.32);
+  } else {
+    state.jumping = false;
+    jetFlames.forEach(f => f.visible = false);
+    state.jetFuel = Math.min(100, state.jetFuel + 22 * dt);
+    state.vel.y -= 28 * dt;
+  }
+  state.pos.x = clamp(state.pos.x + state.vel.x * dt, -85, 85);
+  state.pos.z = clamp(state.pos.z + state.vel.z * dt, -85, 85);
+  state.pos.y += state.vel.y * dt;
+  const newStandY = terrainY(state.pos.x, state.pos.z) + 5.85;
+  if (state.pos.y <= newStandY) {
+    if (state.vel.y < -8) {
+      state.shake = Math.max(state.shake, 0.55); sfx('step');
+      for (let k = 0; k < 14; k++) { const a = rand()*6.28; spawnP(state.pos.x, newStandY - 5.5, state.pos.z, Math.cos(a)*8, 2+rand()*4, Math.sin(a)*8, 0.78, 0.44, 0.28, 3.6, 0.55); }
+    }
+    state.pos.y = newStandY; state.vel.y = 0;
+  }
+  const airborne = (state.pos.y - newStandY) > 0.45;
+
+  // Decoupled Upper Torso Aiming (auto-tracks nearest Recon Drone in Demo or follows cursor!)
+  let targetTorsoYaw = state.yaw - ptrX * 0.85, targetPitch = clamp(-ptrY * 0.45, -0.35, 0.55);
+  if (DEMO && nearestDrone) {
+    const dx = nearestDrone.g.position.x - state.pos.x, dz = nearestDrone.g.position.z - state.pos.z, dy = nearestDrone.g.position.y - (state.pos.y + 2.4);
+    targetTorsoYaw = Math.atan2(dx, dz);
+    targetPitch = clamp(-Math.atan2(dy, Math.hypot(dx, dz)), -0.52, 0.35);
+  }
+  state.torsoYaw += angleDiff(targetTorsoYaw, state.torsoYaw) * Math.min(1, dt * 7);
+  state.aimPitch += (targetPitch - state.aimPitch) * Math.min(1, dt * 7);
+
+  // --- Procedural Alternating Gait + Analytical 2-Bone Reverse-Joint Leg IK! ---
+  const rightX = Math.cos(state.yaw), rightZ = -Math.sin(state.yaw);
+  const hipBob = airborne ? 0 : (Math.abs(legs[0].curPos.y - legs[1].curPos.y) * 0.15 + Math.sin(Math.min(legs[0].stepT, legs[1].stepT) * Math.PI) * 0.32);
+  pelvis.position.set(state.pos.x, state.pos.y + hipBob, state.pos.z);
+  pelvis.rotation.set(clamp(fwdIn * 0.08, -0.1, 0.12), state.yaw, -turnIn * 0.06);
+  torso.rotation.y = angleDiff(state.torsoYaw, state.yaw);
+
+  for (let i = 0; i < 2; i++) {
+    const leg = legs[i], other = legs[1 - i];
+    const idealX = state.pos.x + rightX * (leg.side * 1.95) + state.vel.x * 0.32;
+    const idealZ = state.pos.z + rightZ * (leg.side * 1.95) + state.vel.z * 0.32;
+    const idealY = terrainY(idealX, idealZ);
+    if (airborne) {
+      leg.curPos.lerp(new THREE.Vector3(state.pos.x + rightX * (leg.side * 1.95) - fwdX * 0.7, state.pos.y - 5.2, state.pos.z + rightZ * (leg.side * 1.95) - fwdZ * 0.7), Math.min(1, dt * 10));
+      leg.stepT = 1.0;
+    } else {
+      const dist = Math.hypot(idealX - leg.curPos.x, idealZ - leg.curPos.z);
+      if (leg.stepT >= 1.0 && other.stepT >= 0.72 && dist > 2.35) {
+        leg.startPos.copy(leg.curPos);
+        leg.targetPos.set(idealX, idealY, idealZ);
+        leg.stepT = 0.0;
+      }
+      if (leg.stepT < 1.0) {
+        leg.stepT = Math.min(1.0, leg.stepT + dt * 3.8);
+        const s = leg.stepT * leg.stepT * (3 - 2 * leg.stepT);
+        leg.curPos.lerpVectors(leg.startPos, leg.targetPos, s);
+        leg.curPos.y += Math.sin(leg.stepT * Math.PI) * 1.95;
+        if (leg.stepT >= 1.0) {
+          state.shake = Math.max(state.shake, 0.24); sfx('step');
+          for (let k = 0; k < 8; k++) { const a = rand()*6.28; spawnP(leg.curPos.x, leg.curPos.y + 0.2, leg.curPos.z, Math.cos(a)*4.2, 1.5+rand()*2.5, Math.sin(a)*4.2, 0.72, 0.42, 0.26, 2.8, 0.45); }
+        }
+      }
+    }
+    const hipW = new THREE.Vector3(leg.side * 1.45, -0.35, 0).applyMatrix4(pelvis.matrixWorld);
+    _vFwd.set(fwdX, 0, fwdZ);
+    solveLegIK(hipW, leg.curPos, _vFwd, leg);
+  }
+
+  // Arms Pitch & Autocannon Fire
+  arms.forEach(a => {
+    a.recoil = Math.max(0, a.recoil - dt * 5);
+    a.g.rotation.x = state.aimPitch;
+    a.g.position.z = 0.15 - a.recoil * 0.55;
+  });
+  state.fireCd -= dt;
+  if (wantFire && state.fireCd <= 0) { state.fireCd = 0.14; fireCannon(); }
+
+  // Advance Plasma Bolts
+  for (const b of bolts) {
+    if (b.life <= 0) continue;
+    b.life -= dt; b.m.position.addScaledVector(b.vel, dt);
+    for (const d of drones) {
+      if (d.hp > 0 && b.m.position.distanceTo(d.g.position) < 2.8) {
+        d.hp--; b.life = 0; spawnBoom(b.m.position, d.hp <= 0);
+        if (d.hp <= 0) { d.g.visible = false; d.respawn = 4.2; state.score += 150; sfx('boom'); state.shake = Math.max(state.shake, 0.4); }
+        break;
+      }
+    }
+    if (b.life <= 0) b.m.visible = false;
+  }
+
+  // Advance Homing Missiles (curling corkscrew Macross arc!)
+  for (const m of missiles) {
+    if (m.life <= 0) continue;
+    m.life -= dt;
+    if (m.target && m.target.hp > 0) {
+      const toT = m.target.g.position.clone().sub(m.m.position).normalize();
+      toT.x += Math.sin(t * 14 + m.phase) * 0.18; toT.y += Math.cos(t * 14 + m.phase) * 0.18;
+      m.vel.lerp(toT.normalize().multiplyScalar(42), Math.min(1, dt * 6.5));
+      if (m.m.position.distanceTo(m.target.g.position) < 3.0) {
+        m.target.hp = 0; m.target.g.visible = false; m.target.respawn = 4.5;
+        m.life = 0; state.score += 250; spawnBoom(m.m.position, true); sfx('boom'); state.shake = Math.max(state.shake, 0.55);
+      }
+    }
+    m.m.position.addScaledVector(m.vel, dt);
+    m.m.lookAt(m.m.position.clone().add(m.vel));
+    spawnP(m.m.position.x, m.m.position.y, m.m.position.z, (rand()-0.5)*1.5, (rand()-0.5)*1.5, (rand()-0.5)*1.5, 0.45, 0.92, 1.35, 2.0, 0.35);
+    if (m.life <= 0) m.m.visible = false;
+  }
+
+  // Particles Integration
+  for (let i = 0; i < MAX_P; i++) {
+    if (pLife[i] > 0) {
+      pLife[i] -= dt;
+      pPos[i*3] += pVel[i*3]*dt; pPos[i*3+1] += pVel[i*3+1]*dt; pPos[i*3+2] += pVel[i*3+2]*dt;
+      pVel[i*3+1] -= 4.5 * dt;
+      if (pLife[i] <= 0) pSz[i] = 0;
+    }
+  }
+  pGeo.attributes.position.needsUpdate = true; pGeo.attributes.color.needsUpdate = true; pGeo.attributes.aSize.needsUpdate = true;
+
+  // Camera: Dramatic Over-The-Shoulder Action Chase vs Cockpit Visor
+  shadowDisc.position.set(state.pos.x, terrainY(state.pos.x, state.pos.z) + 0.12, state.pos.z);
+  const shScale = clamp(1.0 - (state.pos.y - newStandY) * 0.04, 0.45, 1.0);
+  shadowDisc.scale.setScalar(shScale);
+  const shkX = (Math.random() - 0.5) * state.shake * 0.45, shkY = (Math.random() - 0.5) * state.shake * 0.45;
+  if (state.camMode === 0) {
+    mech.visible = true;
+    const camYaw = DEMO ? state.torsoYaw - 0.48 : state.torsoYaw;
+    const backDist = innerWidth < innerHeight ? 22.0 : 18.2;
+    const back = new THREE.Vector3(-Math.sin(camYaw) * backDist + Math.cos(camYaw) * 4.8, 4.6, -Math.cos(camYaw) * backDist - Math.sin(camYaw) * 4.8);
+    const desired = state.pos.clone().add(back);
+    desired.y = Math.max(desired.y, terrainY(desired.x, desired.z) + 2.4);
+    camera.position.lerp(desired, Math.min(1, dt * 7));
+    camera.position.x += shkX; camera.position.y += shkY;
+    camera.lookAt(state.pos.x + Math.sin(state.torsoYaw) * 14, state.pos.y + 2.6 - state.aimPitch * 10, state.pos.z + Math.cos(state.torsoYaw) * 14);
+  } else {
+    const eye = new THREE.Vector3(0, 3.05, 1.55).applyMatrix4(torso.matrixWorld);
+    camera.position.copy(eye); camera.position.x += shkX * 0.4; camera.position.y += shkY * 0.4;
+    camera.lookAt(eye.x + Math.sin(state.torsoYaw) * 40, eye.y - state.aimPitch * 34, eye.z + Math.cos(state.torsoYaw) * 40);
+  }
+  gradePass.uniforms.uTime.value = t; gradePass.uniforms.uKick.value = state.kick;
+}
+
+// --- Post-Bloom Tactical Mech HUD ---
+function drawHud(fpsNow) {
+  const w = innerWidth, h = innerHeight, mobile = w < 640;
+  hudCtx.clearRect(0, 0, w, h); hudButtons = [];
+  const scR = mobile ? 225 : 330;
+  const sc = hudCtx.createRadialGradient(0, 0, 12, 0, 0, scR);
+  sc.addColorStop(0, 'rgba(10,5,10,0.74)'); sc.addColorStop(0.55, 'rgba(10,5,10,0.34)'); sc.addColorStop(1, 'rgba(10,5,10,0)');
+  hudCtx.fillStyle = sc; hudCtx.fillRect(0, 0, scR, scR);
+
+  // Target Lock Brackets projected onto active Recon Drones!
+  const proj = new THREE.Vector3();
+  for (const d of drones) {
+    if (d.hp <= 0) continue;
+    proj.copy(d.g.position).project(camera);
+    if (proj.z > 1) continue;
+    const sx = (proj.x * 0.5 + 0.5) * w, sy = (-proj.y * 0.5 + 0.5) * h;
+    if (sx < 16 || sx > w - 16 || sy < 16 || sy > h - 16) continue;
+    const r = 13;
+    hudCtx.strokeStyle = 'rgba(255,96,76,0.85)'; hudCtx.lineWidth = 1.4;
+    hudCtx.beginPath();
+    hudCtx.moveTo(sx-r, sy-r+5); hudCtx.lineTo(sx-r, sy-r); hudCtx.lineTo(sx-r+5, sy-r);
+    hudCtx.moveTo(sx+r-5, sy-r); hudCtx.lineTo(sx+r, sy-r); hudCtx.lineTo(sx+r, sy-r+5);
+    hudCtx.moveTo(sx-r, sy+r-5); hudCtx.lineTo(sx-r, sy+r); hudCtx.lineTo(sx-r+5, sy+r);
+    hudCtx.moveTo(sx+r-5, sy+r); hudCtx.lineTo(sx+r, sy+r); hudCtx.lineTo(sx+r, sy+r-5);
+    hudCtx.stroke();
+  }
+
+  const pad = mobile ? 14 : 22;
+  hudCtx.textAlign = 'left'; hudCtx.textBaseline = 'top';
+  hudCtx.fillStyle = '#fff5eb'; hudCtx.font = `600 ${mobile ? 15 : 22}px system-ui,-apple-system,Segoe UI,sans-serif`;
+  hudCtx.fillText(mobile ? 'TITAN STRIDER' : 'T I T A N   S T R I D E R', pad, pad);
+  hudCtx.fillStyle = '#ff9c48'; hudCtx.font = `600 ${mobile ? 9.2 : 11}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`2-BONE IK MECH · ${state.jumping ? 'JUMP-JETS ENGAGED' : 'BASALT MESA PATROL'}`, pad, pad + (mobile ? 20 : 28));
+
+  const barY = pad + (mobile ? 37 : 48), barW = mobile ? 136 : 204;
+  hudCtx.fillStyle = 'rgba(255,255,255,0.14)'; hudCtx.fillRect(pad, barY, barW, 5);
+  hudCtx.fillStyle = '#44e6ff'; hudCtx.fillRect(pad, barY, barW * (state.jetFuel / 100), 5);
+  hudCtx.fillStyle = '#ffe5cc'; hudCtx.font = `600 ${mobile ? 9.8 : 11.5}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`JUMP-JET ${Math.round(state.jetFuel)}%  ·  SCORE ${state.score}`, pad, barY + 11);
+
+  const trW = mobile ? 124 : 182, trX = w - pad - trW;
+  hudCtx.fillStyle = 'rgba(14,8,14,0.68)'; hudCtx.strokeStyle = 'rgba(255,156,72,0.42)'; hudCtx.lineWidth = 1;
+  hudCtx.beginPath(); hudCtx.roundRect(trX, pad, trW, mobile ? 56 : 62, 8); hudCtx.fill(); hudCtx.stroke();
+  hudCtx.textAlign = 'right';
+  hudCtx.fillStyle = '#5ee8ff'; hudCtx.font = `600 ${mobile ? 9.8 : 11.5}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`IK GAIT · ${Math.hypot(state.vel.x, state.vel.z).toFixed(1)} M/S`, w - pad - 10, pad + 10);
+  hudCtx.fillStyle = '#ff9848';
+  hudCtx.fillText(`TARGETS ${drones.filter(d => d.hp > 0).length}/6 ACTIVE`, w - pad - 10, pad + (mobile ? 25 : 27));
+  hudCtx.fillStyle = 'rgba(220,215,230,0.82)';
+  hudCtx.fillText(`${state.camMode ? 'COCKPIT' : 'CHASE'} · ${Math.round(fpsNow)}FPS`, w - pad - 10, pad + (mobile ? 40 : 44));
+
+  if (state.bannerAge < 2.6) {
+    const ba = state.bannerAge < 0.2 ? state.bannerAge / 0.2 : clamp(1 - (state.bannerAge - 2.0) / 0.6, 0, 1);
+    hudCtx.save(); hudCtx.globalAlpha = ba;
+    hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle';
+    hudCtx.font = `600 ${mobile ? 10 : 12}px ui-monospace,Consolas,monospace`;
+    const tw = hudCtx.measureText(state.bannerText).width + 26;
+    const by = mobile ? pad + 84 : pad + 20;
+    hudCtx.fillStyle = 'rgba(16,8,14,0.78)'; hudCtx.strokeStyle = 'rgba(255,156,72,0.55)';
+    hudCtx.beginPath(); hudCtx.roundRect(w * 0.5 - tw * 0.5, by - 13, tw, 26, 13); hudCtx.fill(); hudCtx.stroke();
+    hudCtx.fillStyle = '#fff2e4'; hudCtx.fillText(state.bannerText, w * 0.5, by);
+    hudCtx.restore();
+  }
+
+  const chips = [
+    { label: 'MISSILE SALVO', accent: true, action: fireMissileSalvo },
+    { label: 'JUMP-JETS', active: state.jumping, action: () => { state.vel.y = 13.5; state.jetFuel = Math.max(0, state.jetFuel - 25); showBanner('JUMP-JETS BOOST'); } },
+    { label: state.camMode ? 'COCKPIT CAM' : 'CHASE CAM', active: state.camMode === 1, action: () => { state.camMode = (state.camMode + 1) % 2; } },
+    { label: 'RESET', active: false, action: resetMech }
+  ];
+  const fontSz = mobile ? 9.5 : 11;
+  hudCtx.font = `600 ${fontSz}px ui-monospace,Consolas,monospace`;
+  const chH = mobile ? 27 : 30, gap = mobile ? 6 : 8;
+  const widths = chips.map(c => hudCtx.measureText(c.label).width + (mobile ? 13 : 18));
+  const totW = widths.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
+  const cy = h - pad - chH;
+  let cx = (w - totW) * 0.5;
+  chips.forEach((c, i) => {
+    hudCtx.fillStyle = c.accent ? 'rgba(205,94,32,0.62)' : (c.active ? 'rgba(32,140,185,0.58)' : 'rgba(14,8,14,0.72)');
+    hudCtx.strokeStyle = c.accent ? '#ffb258' : (c.active ? '#64eeff' : 'rgba(255,168,108,0.34)');
+    hudCtx.lineWidth = c.active || c.accent ? 1.4 : 1;
+    hudCtx.beginPath(); hudCtx.roundRect(cx, cy, widths[i], chH, 7); hudCtx.fill(); hudCtx.stroke();
+    hudCtx.fillStyle = '#fff8f0'; hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle';
+    hudCtx.fillText(c.label, cx + widths[i] * 0.5, cy + chH * 0.5 + 0.5);
+    hudButtons.push({ x: cx, y: cy, w: widths[i], h: chH, action: c.action });
+    cx += widths[i] + gap;
+  });
+
+  if (state.hintAlpha > 0.02) {
+    hudCtx.save(); hudCtx.globalAlpha = state.hintAlpha * 0.90;
+    hudCtx.shadowColor = 'rgba(0,0,0,0.95)'; hudCtx.shadowBlur = 6;
+    hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'bottom';
+    hudCtx.fillStyle = '#ffe9d6'; hudCtx.font = `500 ${mobile ? 9.8 : 11.5}px system-ui,-apple-system,Segoe UI,sans-serif`;
+    hudCtx.fillText(mobile ? 'Tap to fire Autocannons · Tap Missile Salvo or Jump-Jets · Toggle Cockpit Cam' : 'WASD stride · Shift sprint · Space Jump-Jets · Click fire Autocannons · Right-click/E Missile Salvo · C Cockpit · M Mute · R Reset', w * 0.5, cy - 10);
+    hudCtx.restore();
+  }
+  hudTex.needsUpdate = true;
+}
+
+renderer.compile(scene, camera);
+let lastT = performance.now(), startT = lastT, fpsSmooth = 60, lowFrames = 0, readyFired = false;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastT) * 0.001, 0.05); lastT = now;
+  const t = (now - startT) * 0.001;
+  if (dt > 0) fpsSmooth = fpsSmooth * 0.92 + (1 / dt) * 0.08;
+  if (t > 3.0 && fpsSmooth < 45 && curDpr > 1.0) { lowFrames++; if (lowFrames > 30) { curDpr = Math.max(1.0, curDpr * 0.8); renderer.setPixelRatio(curDpr); composer.setPixelRatio(curDpr); pMat.uniforms.uPr.value = curDpr; lowFrames = 0; } } else lowFrames = 0;
+  stepSim(dt, t);
+  composer.render();
+  drawHud(fpsSmooth);
+  renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!readyFired) { readyFired = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

@@ -1,0 +1,632 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Selene Nomad — 6-Wheel Lunar Rover & LIDAR Scanner</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;overflow:hidden;background:#010206;touch-action:none;user-select:none;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const seedParam = params.get('seed');
+let rngState = (seedParam ? [...seedParam].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 2026) : 20269900) >>> 0;
+const rand = () => { rngState = (rngState + 0x6D2B79F5) >>> 0; let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+let curDpr = Math.min(devicePixelRatio || 1, matchMedia('(pointer:coarse)').matches ? 1.5 : 2);
+renderer.setPixelRatio(curDpr); renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x010206);
+scene.fog = new THREE.FogExp2(0x02040a, 0.0022);
+const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.25, 900);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.36; pmrem.dispose();
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.36, 0.05, 0.96);
+if (bloomPass.bloomFactors) bloomPass.bloomFactors = [1.0, 0.56, 0.22, 0.08, 0.03];
+composer.addPass(bloomPass);
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uPing: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uPing; varying vec2 vUv;
+    void main(){
+      vec2 p = vUv - 0.5; float r2 = dot(p, p);
+      vec3 col = max(texture2D(tDiffuse, vUv).rgb, 0.0);
+      col += vec3(0.04, 0.22, 0.24) * uPing * smoothstep(0.14, 0.72, r2);
+      col *= (1.0 - smoothstep(0.24, 0.82, r2) * 0.42);
+      float lum = dot(col, vec3(0.299, 0.587, 0.114));
+      float g = fract(sin(dot(vUv * vec2(1280.,720.) + fract(uTime)*97., vec2(12.9898,78.233)))*43758.5453) - 0.5;
+      col += g * (0.003 + 0.010 * sqrt(clamp(lum, 0.0, 1.0)));
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// --- Post-Bloom Canvas HUD ---
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+let hudTex = null;
+const hudMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+function resizeHud() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  hudCanvas.width = Math.max(1, Math.floor(innerWidth * d)); hudCanvas.height = Math.max(1, Math.floor(innerHeight * d));
+  hudCtx.setTransform(d, 0, 0, d, 0, 0);
+  if (hudTex) hudTex.dispose();
+  hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+  hudMat.map = hudTex; hudMat.needsUpdate = true;
+}
+resizeHud();
+
+// --- Stark Apollo Raking Sunlight + Soft Cobalt Earthshine Fill ---
+const SUN_DIR = new THREE.Vector3(0.84, 0.28, -0.46).normalize();
+const sunLight = new THREE.DirectionalLight(0xfffaf0, 2.35);
+sunLight.position.copy(SUN_DIR).multiplyScalar(220); scene.add(sunLight);
+const earthLight = new THREE.DirectionalLight(0x3a88f2, 0.62);
+earthLight.position.set(-40, 80, -140); scene.add(earthLight);
+scene.add(new THREE.AmbientLight(0x141e30, 0.32));
+
+// Pitch-Black Lunar Starfield
+{
+  const N = 2200, pos = new Float32Array(N*3), sz = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const th = rand() * 6.283, ph = Math.acos(rand()), R = 500 + rand() * 240;
+    pos[i*3] = Math.sin(ph)*Math.cos(th)*R; pos[i*3+1] = Math.cos(ph)*R; pos[i*3+2] = Math.sin(ph)*Math.sin(th)*R;
+    sz[i] = 1.0 + Math.pow(rand(), 5) * 2.6;
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aSize', new THREE.BufferAttribute(sz, 1));
+  scene.add(new THREE.Points(g, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uPr: { value: curDpr } },
+    vertexShader: `attribute float aSize; uniform float uPr; void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; gl_PointSize=aSize*uPr*(320.0/max(-mv.z,120.0)); }`,
+    fragmentShader: `void main(){ vec2 p=gl_PointCoord-0.5; float r2=dot(p,p)*4.0; if(r2>1.0)discard; float a=exp(-r2*3.4); gl_FragColor=vec4(vec3(0.88,0.93,1.0)*a, a); }`
+  })));
+}
+
+// --- 1. Iconic Giant Hovering Blue-Marble Earthrise on the Lunar Horizon! ---
+const earthGroup = new THREE.Group();
+earthGroup.position.set(-48, 74, -275);
+scene.add(earthGroup);
+const EARTH_R = 54;
+const earthMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: SUN_DIR }, uTime: { value: 0 } },
+  vertexShader: `varying vec3 vObj, vN, vW; void main(){ vObj=normalize(position); vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `uniform vec3 uSun; uniform float uTime; varying vec3 vObj, vN, vW;
+    float h(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+    float n(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.-2.*f);
+      return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),
+                 mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1,1,1)),f.x),f.y),f.z); }
+    float fbm(vec3 p){ float v=0., a=0.5; for(int i=0;i<5;i++){ v+=a*n(p); p=p*2.04+vec3(1.9,3.7,2.4); a*=0.5; } return v; }
+    void main(){
+      vec3 N=normalize(vN), V=normalize(cameraPosition-vW), L=normalize(uSun);
+      float ndl = dot(N, L), ndv = max(dot(N, V), 0.0);
+      vec3 sp = vObj; float rot = uTime * 0.008; sp.xz = mat2(cos(rot),-sin(rot),sin(rot),cos(rot))*sp.xz;
+      float c = fbm(sp * 3.8 + vec3(2.2, 0.7, 1.5));
+      float land = smoothstep(0.50, 0.56, c);
+      vec3 surf = mix(vec3(0.015, 0.088, 0.25), mix(vec3(0.055, 0.19, 0.075), vec3(0.32, 0.25, 0.15), smoothstep(0.56, 0.78, c)), land);
+      float cld = smoothstep(0.46, 0.76, fbm(sp * 5.8 + vec3(uTime*0.012,0,0)));
+      float day = smoothstep(-0.14, 0.36, ndl);
+      vec3 col = mix(surf, vec3(0.80, 0.85, 0.92), cld * 0.76) * (0.04 + day * vec3(1.05, 1.0, 0.96));
+      float fres = pow(1.0 - ndv, 3.6);
+      col += vec3(0.24, 0.72, 1.30) * fres * (0.28 + 0.88 * smoothstep(-0.26, 0.35, ndl));
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+earthGroup.add(new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, 56, 42), earthMat));
+earthGroup.add(new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.055, 42, 32), new THREE.ShaderMaterial({
+  side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uSun: { value: SUN_DIR } },
+  vertexShader: `varying vec3 vN, vW; void main(){ vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `uniform vec3 uSun; varying vec3 vN, vW; void main(){
+    vec3 N=normalize(vN), V=normalize(cameraPosition-vW);
+    float rim = pow(clamp(dot(-N, V), 0.0, 1.0), 4.5);
+    float sun = smoothstep(-0.35, 0.45, dot(N, normalize(uSun)));
+    gl_FragColor = vec4(vec3(0.24, 0.72, 1.30) * rim * (0.24 + 0.82 * sun), clamp(rim * 0.86, 0.0, 0.86));
+  }`
+})));
+
+// --- 2. Procedural Lunar Crater Basin + Custom 360° LIDAR Terrain Scanner Shader! ---
+const CRATERS = [
+  [-24, -22, 15, 2.8], [28, -32, 18, 3.4], [-38, 18, 16, 2.6],
+  [22, 26, 13, 2.4], [0, -56, 24, 4.2], [-14, 42, 14, 2.3], [46, -4, 19, 3.2]
+];
+function lunarY(x, z) {
+  let y = Math.sin(x * 0.032) * Math.cos(z * 0.028) * 1.85 + Math.sin(x * 0.085 + z * 0.065) * 0.52;
+  for (let i = 0; i < CRATERS.length; i++) {
+    const [cx, cz, cr, cd] = CRATERS[i];
+    const r = Math.hypot(x - cx, z - cz) / cr;
+    if (r < 1.55) {
+      if (r < 1.0) y -= cd * (1.0 - r * r) * 0.72;
+      const rim = Math.exp(-Math.pow((r - 1.04) * 5.2, 2.0));
+      y += rim * cd * 0.38;
+    }
+  }
+  const edge = Math.pow(clamp((Math.hypot(x, z) - 72) / 68, 0, 1), 1.8) * 16.0;
+  return y + edge;
+}
+
+const lidarMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSun: { value: SUN_DIR }, uTime: { value: 0 },
+    uScanOrigin: { value: new THREE.Vector3() }, uScanR: { value: -10.0 }, uScanFade: { value: 0.0 }
+  },
+  vertexShader: `varying vec3 vW, vN; void main(){ vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`,
+  fragmentShader: `
+    uniform vec3 uSun, uScanOrigin; uniform float uTime, uScanR, uScanFade;
+    varying vec3 vW, vN;
+    float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float n(vec2 x){ vec2 i=floor(x), f=fract(x); f=f*f*(3.-2.*f);
+      return mix(mix(h(i),h(i+vec2(1,0)),f.x), mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x), f.y); }
+    void main(){
+      vec3 N = normalize(vN), L = normalize(uSun);
+      float grain = n(vW.xz * 1.8) * 0.6 + n(vW.xz * 7.5) * 0.4;
+      float ndl = max(dot(N, L), 0.0);
+      // High-contrast Apollo silver-charcoal lunar regolith + soft cobalt Earthshine in shadows!
+      vec3 regolith = mix(vec3(0.20, 0.21, 0.24), vec3(0.42, 0.43, 0.46), grain);
+      vec3 col = regolith * (ndl * vec3(1.12, 1.10, 1.06) + vec3(0.035, 0.060, 0.11));
+
+      // 360° Holographic LIDAR Sweep Ring + Topographic Elevation Contours + Survey Grid!
+      if (uScanFade > 0.005) {
+        float dist = length(vW.xz - uScanOrigin.xz);
+        float front = exp(-pow((dist - uScanR) * 0.65, 2.0));
+        float trail = smoothstep(uScanR + 1.0, uScanR - 2.0, dist) * exp(-max(uScanR - dist, 0.0) * 0.085);
+        float gridX = smoothstep(0.09, 0.0, abs(fract(vW.x * 0.25) - 0.5) * 4.0);
+        float gridZ = smoothstep(0.09, 0.0, abs(fract(vW.z * 0.25) - 0.5) * 4.0);
+        float contour = smoothstep(0.08, 0.0, abs(fract(vW.y * 0.85) - 0.5));
+        float overlay = (gridX + gridZ) * 0.35 + contour * 0.85;
+        vec3 scanCol = mix(vec3(0.10, 0.92, 0.72), vec3(0.45, 1.35, 1.25), front);
+        col += scanCol * (front * 1.15 + trail * overlay * 0.95) * uScanFade;
+      }
+      float fogF = 1.0 - exp(-pow(length(cameraPosition - vW) * 0.0022, 2.0));
+      col = mix(col, vec3(0.005, 0.008, 0.018), fogF);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+{
+  const g = new THREE.PlaneGeometry(300, 300, 128, 128); g.rotateX(-Math.PI * 0.5);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) pos.setY(i, lunarY(pos.getX(i), pos.getZ(i)));
+  g.computeVertexNormals();
+  scene.add(new THREE.Mesh(g, lidarMat));
+
+  // Grounded Lunar Regolith Boulders (keeping clear of spawn & anomaly corridors!)
+  const bGeo = new THREE.DodecahedronGeometry(1, 0);
+  const bMat = new THREE.MeshStandardMaterial({ color: 0x4e525a, roughness: 0.94, metalness: 0.04 });
+  const bInst = new THREE.InstancedMesh(bGeo, bMat, 58);
+  const dm = new THREE.Object3D();
+  for (let i = 0; i < 58; i++) {
+    const a = rand() * 6.28, r = 20 + rand() * 68;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r, s = 0.45 + rand() * 1.35;
+    dm.position.set(x, lunarY(x, z) + s * 0.22 - 0.35, z);
+    dm.scale.set(s * (0.8 + rand() * 0.5), s * (0.50 + rand() * 0.40), s * (0.8 + rand() * 0.5));
+    dm.rotation.set(rand(), rand() * 6.28, rand()); dm.updateMatrix();
+    bInst.setMatrixAt(i, dm.matrix);
+  }
+  scene.add(bInst);
+}
+
+// --- 3. 5 Buried Helium-3 Crystal Veins & Alien Monolith Anomalies (Revealed by LIDAR!) ---
+const anomalies = [];
+const anomCoords = [[-22, -20], [26, -28], [-34, 15], [20, 24], [2, -52]];
+const crystalMat = new THREE.MeshBasicMaterial({ color: 0x3ef8c4 });
+const monoMat = new THREE.MeshStandardMaterial({ color: 0x162230, emissive: 0x18a898, emissiveIntensity: 0.55, metalness: 0.92, roughness: 0.16 });
+anomCoords.forEach(([x, z], idx) => {
+  const y = lunarY(x, z);
+  const g = new THREE.Group(); g.position.set(x, y, z); scene.add(g);
+  // Faceted Alien Monolith Shard + Cluster of Cyan Helium-3 Crystals
+  const shard = new THREE.Mesh(new THREE.BoxGeometry(0.95, 3.8, 0.38), monoMat);
+  shard.position.y = 1.65; shard.rotation.set(0.12, idx * 1.1, -0.08); g.add(shard);
+  for (let c = 0; c < 4; c++) {
+    const cr = new THREE.Mesh(new THREE.OctahedronGeometry(0.45 + c * 0.1, 0), crystalMat);
+    const a = (c / 4) * 6.28; cr.position.set(Math.cos(a) * 1.2, 0.35 + (c % 2) * 0.35, Math.sin(a) * 1.2);
+    cr.scale.set(0.65, 1.8, 0.65); g.add(cr);
+  }
+  const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.22, 14, 8, 1, true), new THREE.MeshBasicMaterial({ color: 0x42ffd0, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+  beacon.position.y = 7.0; g.add(beacon);
+  anomalies.push({ g, beacon, x, z, scanned: false, pulse: 0 });
+});
+
+// --- 4. Articulated 6-Wheel Rocker-Bogie Lunar Rover ("SELENE-04") ---
+const rover = new THREE.Group(); scene.add(rover);
+const matGold  = new THREE.MeshStandardMaterial({ color: 0xd89c2e, metalness: 0.88, roughness: 0.26 });
+const matHull  = new THREE.MeshStandardMaterial({ color: 0x9aa6b4, metalness: 0.45, roughness: 0.44 });
+const matSteel = new THREE.MeshStandardMaterial({ color: 0x5c6c80, metalness: 0.86, roughness: 0.28 });
+const matWheel = new THREE.MeshStandardMaterial({ color: 0x2a313c, metalness: 0.78, roughness: 0.48 });
+const matCyan  = new THREE.MeshBasicMaterial({ color: 0x44f8d4 });
+
+// Main Gold-MLI Insulated Chassis Body
+const body = new THREE.Group(); rover.add(body);
+body.add(new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.05, 3.3), matGold));
+const deckTop = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.22, 3.45), matHull);
+deckTop.position.y = 0.62; body.add(deckTop);
+// Rear RTG Nuclear Thermal Finned Generator
+const rtg = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.44, 1.55, 8), matSteel);
+rtg.rotation.x = 0.55; rtg.position.set(0, 0.75, -1.95); body.add(rtg);
+// High-Gain Parabolic Dish Tracking Earthrise!
+const dishMount = new THREE.Group(); dishMount.position.set(-0.72, 0.9, -0.75); body.add(dishMount);
+const dish = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.14, 0.34, 16, 1, true), matHull);
+dish.rotation.x = Math.PI * 0.5; dishMount.add(dish);
+// Stereo NavCam / LIDAR Mast Head
+const mast = new THREE.Group(); mast.position.set(0.52, 0.72, 1.05); body.add(mast);
+const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.75, 8), matSteel);
+pole.position.y = 0.85; mast.add(pole);
+const camHead = new THREE.Group(); camHead.position.y = 1.82; mast.add(camHead);
+camHead.add(new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.46, 0.56), matHull));
+const lidarEye = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.18, 12), matCyan);
+lidarEye.rotation.x = Math.PI * 0.5; lidarEye.position.set(0, 0, 0.28); camHead.add(lidarEye);
+// Front LED Headlights
+const headLight = new THREE.SpotLight(0xd8f4ff, 18, 42, 0.62, 0.45, 1.2);
+headLight.position.set(0, 0.55, 1.65); headLight.target.position.set(0, -1.2, 14);
+body.add(headLight); body.add(headLight.target);
+
+// 6 Independently Sampled Rocker-Bogie Titanium Mesh Wheels + Suspension Struts!
+const WHEEL_OFFS = [
+  [-1.65, 1.55], [1.65, 1.55],   // Front pair
+  [-1.78, 0.0],  [1.78, 0.0],    // Middle pair
+  [-1.65, -1.55],[1.65, -1.55]   // Rear pair
+];
+const wheels = [];
+const wheelGeo = new THREE.CylinderGeometry(0.62, 0.62, 0.52, 14); wheelGeo.rotateZ(Math.PI * 0.5);
+const hubGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.58, 8); hubGeo.rotateZ(Math.PI * 0.5);
+for (const [lx, lz] of WHEEL_OFFS) {
+  const wg = new THREE.Group(); scene.add(wg);
+  const wSpin = new THREE.Group(); wg.add(wSpin);
+  wSpin.add(new THREE.Mesh(wheelGeo, matWheel));
+  wSpin.add(new THREE.Mesh(hubGeo, matGold));
+  // Articulated Suspension Strut linking hub up to chassis side
+  const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.35, 6), matSteel);
+  strut.position.set(-Math.sign(lx) * 0.35, 0.55, 0); strut.rotation.z = Math.sign(lx) * 0.48;
+  wg.add(strut);
+  wheels.push({ g: wg, spin: wSpin, lx, lz, wy: 0 });
+}
+
+// 1/6-G Ballistic Lunar Regolith Dust Plume Pool
+const MAX_D = 180;
+const dPos = new Float32Array(MAX_D * 3), dVel = new Float32Array(MAX_D * 3), dLife = new Float32Array(MAX_D), dSz = new Float32Array(MAX_D);
+const dGeo = new THREE.BufferGeometry(); dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3)); dGeo.setAttribute('aSize', new THREE.BufferAttribute(dSz, 1));
+const dMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, uniforms: { uPr: { value: curDpr } },
+  vertexShader: `attribute float aSize; uniform float uPr; void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; gl_PointSize=min(aSize*uPr*(95.0/max(-mv.z,3.0)), 18.0*uPr); }`,
+  fragmentShader: `void main(){ vec2 p=gl_PointCoord-0.5; float r2=dot(p,p)*4.0; if(r2>1.0)discard; float a=exp(-r2*4.2)*0.24; gl_FragColor=vec4(vec3(0.58,0.60,0.64), a); }`
+});
+const dPts = new THREE.Points(dGeo, dMat); dPts.frustumCulled = false; scene.add(dPts);
+let dCur = 0;
+function emitDust(x, y, z, vx, vy, vz) {
+  const i = dCur; dCur = (dCur + 1) % MAX_D;
+  dPos[i*3] = x; dPos[i*3+1] = y; dPos[i*3+2] = z;
+  dVel[i*3] = vx; dVel[i*3+1] = vy; dVel[i*3+2] = vz;
+  dLife[i] = 1.15; dSz[i] = 1.6;
+}
+
+// --- WebAudio Electric Hub-Motor Whirr + Resonant LIDAR Sonar Ping ---
+let audioCtx = null, masterGain = null, motorOsc = null, motorGain = null, muted = false;
+function initAudio() {
+  if (audioCtx || DEMO) return;
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  audioCtx = new AC();
+  masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.24; masterGain.connect(audioCtx.destination);
+  motorOsc = audioCtx.createOscillator(); motorOsc.type = 'triangle'; motorOsc.frequency.value = 95;
+  motorGain = audioCtx.createGain(); motorGain.gain.value = 0.02;
+  motorOsc.connect(motorGain); motorGain.connect(masterGain); motorOsc.start();
+}
+function playPing(hi = false) {
+  if (!audioCtx || muted) return;
+  const now = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(hi ? 880 : 520, now); o.frequency.exponentialRampToValueAtTime(hi ? 1320 : 280, now + 0.42);
+  g.gain.setValueAtTime(0.18, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.48);
+}
+
+// --- Simulation State & Controls ---
+const CAMS = ['CHASE CAM', 'MAST CAM', 'ORBIT CAM'];
+const state = {
+  x: 0, z: 12, yaw: Math.PI, speed: 0, steer: 0, wheelSpin: 0,
+  autoPilot: true, camMode: 0, targetIdx: 0, samples: 0,
+  scanAge: 99, scanOrigin: new THREE.Vector3(),
+  elapsed: 0, hintAlpha: 1, bannerText: '', bannerAge: 99
+};
+function showBanner(t) { state.bannerText = t; state.bannerAge = 0; }
+
+function fireLidar() {
+  state.scanAge = 0.001;
+  state.scanOrigin.set(state.x, lunarY(state.x, state.z), state.z);
+  playPing(false);
+  showBanner('360° LIDAR TERRAIN SWEEP  ·  SCANNING REGOLITH');
+}
+function resetRover() {
+  state.x = 0; state.z = 12; state.yaw = Math.PI; state.speed = 0; state.samples = 0; state.targetIdx = 0;
+  anomalies.forEach(a => { a.scanned = false; a.beacon.material.opacity = 0; });
+  fireLidar();
+}
+fireLidar();
+
+const keys = {};
+let hudButtons = [], ptrDown = false, px = 0, py = 0, downX = 0, downY = 0;
+const camOrb = { az: 0.45, el: 0.28, dist: 14.5 };
+function handleHudClick(x, y) {
+  for (const b of hudButtons) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { initAudio(); b.action(); return true; }
+  return false;
+}
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio(); if (handleHudClick(e.clientX, e.clientY)) return;
+  ptrDown = true; downX = px = e.clientX; downY = py = e.clientY;
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!ptrDown) return;
+  const dx = e.clientX - px, dy = e.clientY - py; px = e.clientX; py = e.clientY;
+  camOrb.az -= dx * 0.0055; camOrb.el = clamp(camOrb.el + dy * 0.0048, 0.08, 1.05);
+});
+renderer.domElement.addEventListener('pointerup', e => {
+  if (ptrDown && Math.hypot(e.clientX - downX, e.clientY - downY) < 7) fireLidar();
+  ptrDown = false;
+});
+window.addEventListener('keydown', e => {
+  initAudio(); const k = e.key.toLowerCase(); keys[k] = true;
+  if (['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright'].includes(k)) {
+    if (k === 'a' && !keys['w'] && !keys['s']) {} // keep W/S/A/D manual override cleanly!
+    if (['w','s','arrowup','arrowdown','arrowleft','arrowright'].includes(k)) state.autoPilot = false;
+  }
+  if (k === ' ') { e.preventDefault(); fireLidar(); }
+  else if (k === 'p') { state.autoPilot = !state.autoPilot; showBanner(state.autoPilot ? 'AI AUTONOMOUS SURVEY · ON' : 'MANUAL ROVER DRIVE'); }
+  else if (k === 'c') { state.camMode = (state.camMode + 1) % 3; showBanner(`CAMERA  ·  ${CAMS[state.camMode]}`); }
+  else if (k === 'r') resetRover();
+  else if (k === 'm') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.24; }
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); resizeHud();
+});
+
+// --- Simulation Step ---
+const angleDiff = (a, b) => { let d = (a - b) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+let demoPingT = 3.2;
+
+function stepSim(dt, t) {
+  state.elapsed += dt; state.bannerAge += dt;
+  if (state.elapsed > 7.5 && !DEMO) state.hintAlpha = Math.max(0, state.hintAlpha - dt * 0.45);
+  earthMat.uniforms.uTime.value = t;
+
+  if (DEMO) {
+    demoPingT -= dt;
+    if (demoPingT <= 0) { demoPingT = 3.6; fireLidar(); }
+  }
+
+  // Drive input: AI Autonomous Crater Survey vs Manual WASD!
+  let throttle = 0, steerIn = 0;
+  if (state.autoPilot || DEMO) {
+    const tgt = anomalies[state.targetIdx];
+    const dx = tgt.x - state.x, dz = tgt.z - state.z, dist = Math.hypot(dx, dz);
+    if (dist < 6.8) state.targetIdx = (state.targetIdx + 1) % anomalies.length;
+    const wantYaw = Math.atan2(dx, dz);
+    steerIn = clamp(angleDiff(wantYaw, state.yaw) * 1.8, -1, 1);
+    throttle = 0.85;
+  } else {
+    if (keys['w'] || keys['arrowup']) throttle += 1;
+    if (keys['s'] || keys['arrowdown']) throttle -= 0.7;
+    if (keys['a'] || keys['arrowleft']) steerIn += 1;
+    if (keys['d'] || keys['arrowright']) steerIn -= 1;
+  }
+
+  state.speed += (throttle * 8.2 - state.speed) * Math.min(1, dt * 3.5);
+  state.steer += (steerIn - state.steer) * Math.min(1, dt * 5.0);
+  state.yaw += state.steer * (0.45 + Math.abs(state.speed) * 0.08) * dt * (state.speed >= -0.1 ? 1 : -1);
+  state.x = clamp(state.x + Math.sin(state.yaw) * state.speed * dt, -70, 70);
+  state.z = clamp(state.z + Math.cos(state.yaw) * state.speed * dt, -70, 70);
+  state.wheelSpin += state.speed * dt * 1.65;
+
+  // --- Articulated 6-Wheel Independent Crater Heightfield Suspension! ---
+  const sinY = Math.sin(state.yaw), cosY = Math.cos(state.yaw);
+  let avgY = 0, frontY = 0, rearY = 0, leftY = 0, rightY = 0;
+  for (let i = 0; i < wheels.length; i++) {
+    const w = wheels[i];
+    const wx = state.x + cosY * w.lx + sinY * w.lz;
+    const wz = state.z - sinY * w.lx + cosY * w.lz;
+    const wy = lunarY(wx, wz) + 0.62;
+    w.wy = wy; avgY += wy;
+    if (w.lz > 0) frontY += wy; if (w.lz < 0) rearY += wy;
+    if (w.lx < 0) leftY += wy; else rightY += wy;
+    w.g.position.set(wx, wy, wz);
+    w.g.rotation.y = state.yaw + (w.lz > 0 ? state.steer * 0.34 : (w.lz < 0 ? -state.steer * 0.22 : 0));
+    w.spin.rotation.x = state.wheelSpin;
+    // Ballistic 1/6-G Low-Gravity Lunar Regolith Rooster-Tail Dust!
+    if (Math.abs(state.speed) > 1.8 && Math.random() < 0.24) {
+      emitDust(wx, wy - 0.52, wz, -sinY * state.speed * 0.45 + (rand()-0.5)*1.2, 1.8 + rand() * 1.6, -cosY * state.speed * 0.45 + (rand()-0.5)*1.2);
+    }
+  }
+  avgY /= 6;
+  const pitch = Math.atan2((rearY - frontY) * 0.5, 3.1);
+  const roll = Math.atan2((rightY - leftY) / 3, 3.3);
+  rover.position.set(state.x, avgY + 0.72, state.z);
+  rover.rotation.order = 'YXZ';
+  rover.rotation.set(pitch, state.yaw, roll);
+  camHead.rotation.y = Math.sin(t * 1.35) * 0.52;
+  dishMount.lookAt(earthGroup.position);
+
+  // Advance 360° LIDAR Terrain Sweep & Uncover Buried Anomalies!
+  state.scanAge += dt;
+  const scanR = state.scanAge * 36.0;
+  const scanFade = state.scanAge < 3.4 ? clamp(1.0 - state.scanAge / 3.4, 0, 1) : 0.0;
+  lidarMat.uniforms.uTime.value = t;
+  lidarMat.uniforms.uScanOrigin.value.copy(state.scanOrigin);
+  lidarMat.uniforms.uScanR.value = scanR;
+  lidarMat.uniforms.uScanFade.value = scanFade;
+  gradePass.uniforms.uTime.value = t; gradePass.uniforms.uPing.value = scanFade * 0.75;
+
+  for (const a of anomalies) {
+    const dScan = Math.hypot(a.x - state.scanOrigin.x, a.z - state.scanOrigin.z);
+    if (scanFade > 0.05 && Math.abs(dScan - scanR) < 3.5) {
+      a.pulse = 1.0;
+      if (!a.scanned) {
+        a.scanned = true; state.samples++;
+        playPing(true);
+        showBanner(`ANOMALY LOGGED (${state.samples}/5)  ·  HELIUM-3 MONOLITH`);
+      }
+    }
+    a.pulse = Math.max(a.scanned ? 0.35 : 0.0, a.pulse - dt * 0.45);
+    a.beacon.material.opacity = a.pulse * 0.72;
+  }
+
+  // Integrate 1/6-G Low-Gravity Ballistic Dust Particles (g = -1.62 m/s²!)
+  for (let i = 0; i < MAX_D; i++) {
+    if (dLife[i] > 0) {
+      dLife[i] -= dt;
+      dPos[i*3] += dVel[i*3]*dt; dPos[i*3+1] += dVel[i*3+1]*dt; dPos[i*3+2] += dVel[i*3+2]*dt;
+      dVel[i*3+1] -= 1.62 * dt; // Authentic Lunar 1/6-G gravity!
+      dSz[i] = dLife[i] > 0 ? 1.4 + (1.15 - dLife[i]) * 2.2 : 0;
+    }
+  }
+  dGeo.attributes.position.needsUpdate = true; dGeo.attributes.aSize.needsUpdate = true;
+  if (motorOsc && motorGain && audioCtx) {
+    motorOsc.frequency.setTargetAtTime(80 + Math.abs(state.speed) * 28, audioCtx.currentTime, 0.06);
+    motorGain.gain.setTargetAtTime(0.015 + Math.abs(state.speed) * 0.012, audioCtx.currentTime, 0.06);
+  }
+
+  // Camera: Hero 3/4 Chase framing all 6 Rocker-Bogie wheels + Giant Earthrise vs Mast Cam vs Orbit
+  const portrait = innerWidth < innerHeight ? 1.32 : 1.0;
+  if (state.camMode === 0) {
+    const camDist = 12.6 * portrait;
+    const back = new THREE.Vector3(-sinY * camDist + cosY * 4.8, 3.8, -cosY * camDist - sinY * 4.8);
+    const des = rover.position.clone().add(back);
+    des.y = Math.max(des.y, lunarY(des.x, des.z) + 2.0);
+    camera.position.lerp(des, Math.min(1, dt * 5.2));
+    camera.lookAt(state.x + sinY * 8, avgY + 2.6, state.z + cosY * 8);
+  } else if (state.camMode === 1) {
+    const eye = new THREE.Vector3(0, 0.25, 0.4).applyMatrix4(camHead.matrixWorld);
+    camera.position.copy(eye);
+    camera.lookAt(eye.x + sinY * 30, eye.y + 1.5, eye.z + cosY * 30);
+  } else {
+    const cd = camOrb.dist * portrait;
+    camera.position.set(state.x + Math.cos(camOrb.az)*Math.cos(camOrb.el)*cd, avgY + 2 + Math.sin(camOrb.el)*cd, state.z + Math.sin(camOrb.az)*Math.cos(camOrb.el)*cd);
+    camera.lookAt(rover.position);
+  }
+}
+
+// --- Post-Bloom Lunar Survey Telemetry HUD ---
+function drawHud(fpsNow) {
+  const w = innerWidth, h = innerHeight, mobile = w < 640;
+  hudCtx.clearRect(0, 0, w, h); hudButtons = [];
+  const scR = mobile ? 225 : 330;
+  const sc = hudCtx.createRadialGradient(0, 0, 12, 0, 0, scR);
+  sc.addColorStop(0, 'rgba(1,3,8,0.74)'); sc.addColorStop(0.55, 'rgba(1,3,8,0.34)'); sc.addColorStop(1, 'rgba(1,3,8,0)');
+  hudCtx.fillStyle = sc; hudCtx.fillRect(0, 0, scR, scR);
+
+  const pad = mobile ? 14 : 22;
+  hudCtx.textAlign = 'left'; hudCtx.textBaseline = 'top';
+  hudCtx.fillStyle = '#f2f7ff'; hudCtx.font = `600 ${mobile ? 15 : 22}px system-ui,-apple-system,Segoe UI,sans-serif`;
+  hudCtx.fillText(mobile ? 'SELENE NOMAD' : 'S E L E N E   N O M A D', pad, pad);
+  hudCtx.fillStyle = '#48f5c4'; hudCtx.font = `600 ${mobile ? 9.2 : 11}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`6-WHEEL LUNAR ROVER · ${state.autoPilot ? 'AI SURVEY' : 'MANUAL DRIVE'}`, pad, pad + (mobile ? 20 : 28));
+
+  const barY = pad + (mobile ? 37 : 48), barW = mobile ? 136 : 204;
+  hudCtx.fillStyle = 'rgba(255,255,255,0.12)'; hudCtx.fillRect(pad, barY, barW, 5);
+  hudCtx.fillStyle = '#44f5c4'; hudCtx.fillRect(pad, barY, barW * (state.samples / 5), 5);
+  hudCtx.fillStyle = '#dcf4ff'; hudCtx.font = `600 ${mobile ? 9.8 : 11.5}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`SAMPLES ${state.samples}/5  ·  GRAVITY 1.62 M/S²`, pad, barY + 11);
+
+  const trW = mobile ? 124 : 182, trX = w - pad - trW;
+  hudCtx.fillStyle = 'rgba(3,7,14,0.70)'; hudCtx.strokeStyle = 'rgba(72,245,196,0.40)'; hudCtx.lineWidth = 1;
+  hudCtx.beginPath(); hudCtx.roundRect(trX, pad, trW, mobile ? 56 : 62, 8); hudCtx.fill(); hudCtx.stroke();
+  hudCtx.textAlign = 'right';
+  hudCtx.fillStyle = '#4cf5c8'; hudCtx.font = `600 ${mobile ? 9.8 : 11.5}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`SPEED ${Math.abs(state.speed).toFixed(1)} M/S`, w - pad - 10, pad + 10);
+  hudCtx.fillStyle = '#68e2ff';
+  hudCtx.fillText(`LIDAR ${state.scanAge < 3.4 ? 'ACTIVE' : 'READY'}`, w - pad - 10, pad + (mobile ? 25 : 27));
+  hudCtx.fillStyle = 'rgba(195,220,245,0.8)';
+  hudCtx.fillText(`${CAMS[state.camMode]} · ${Math.round(fpsNow)}FPS`, w - pad - 10, pad + (mobile ? 40 : 44));
+
+  if (state.bannerAge < 2.6) {
+    const ba = state.bannerAge < 0.2 ? state.bannerAge / 0.2 : clamp(1 - (state.bannerAge - 2.0) / 0.6, 0, 1);
+    hudCtx.save(); hudCtx.globalAlpha = ba;
+    hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle';
+    hudCtx.font = `600 ${mobile ? 9.8 : 12}px ui-monospace,Consolas,monospace`;
+    const tw = hudCtx.measureText(state.bannerText).width + 26;
+    const by = mobile ? pad + 82 : pad + 20;
+    hudCtx.fillStyle = 'rgba(3,7,14,0.80)'; hudCtx.strokeStyle = 'rgba(72,245,196,0.52)';
+    hudCtx.beginPath(); hudCtx.roundRect(w * 0.5 - tw * 0.5, by - 13, tw, 26, 13); hudCtx.fill(); hudCtx.stroke();
+    hudCtx.fillStyle = '#ecfff8'; hudCtx.fillText(state.bannerText, w * 0.5, by);
+    hudCtx.restore();
+  }
+
+  const chips = [
+    { label: 'LIDAR PING', accent: true, action: fireLidar },
+    { label: state.autoPilot ? 'AI SURVEY ON' : 'MANUAL', active: state.autoPilot, action: () => { state.autoPilot = !state.autoPilot; } },
+    { label: CAMS[state.camMode], active: state.camMode > 0, action: () => { state.camMode = (state.camMode + 1) % 3; } },
+    { label: 'RESET', active: false, action: resetRover }
+  ];
+  const fontSz = mobile ? 9.4 : 11;
+  hudCtx.font = `600 ${fontSz}px ui-monospace,Consolas,monospace`;
+  const chH = mobile ? 27 : 30, gap = mobile ? 6 : 8;
+  const widths = chips.map(c => hudCtx.measureText(c.label).width + (mobile ? 12 : 18));
+  const totW = widths.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
+  const cy = h - pad - chH;
+  let cx = (w - totW) * 0.5;
+  chips.forEach((c, i) => {
+    hudCtx.fillStyle = c.accent ? 'rgba(20,150,122,0.58)' : (c.active ? 'rgba(28,128,185,0.54)' : 'rgba(5,9,18,0.74)');
+    hudCtx.strokeStyle = c.accent ? '#5effcf' : (c.active ? '#64eeff' : 'rgba(110,198,255,0.32)');
+    hudCtx.lineWidth = c.active || c.accent ? 1.4 : 1;
+    hudCtx.beginPath(); hudCtx.roundRect(cx, cy, widths[i], chH, 7); hudCtx.fill(); hudCtx.stroke();
+    hudCtx.fillStyle = '#f2faff'; hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle';
+    hudCtx.fillText(c.label, cx + widths[i] * 0.5, cy + chH * 0.5 + 0.5);
+    hudButtons.push({ x: cx, y: cy, w: widths[i], h: chH, action: c.action });
+    cx += widths[i] + gap;
+  });
+
+  if (state.hintAlpha > 0.02) {
+    hudCtx.save(); hudCtx.globalAlpha = state.hintAlpha * 0.90;
+    hudCtx.shadowColor = 'rgba(0,0,0,0.95)'; hudCtx.shadowBlur = 6;
+    hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'bottom';
+    hudCtx.fillStyle = '#dceeff'; hudCtx.font = `500 ${mobile ? 9.8 : 11.5}px system-ui,-apple-system,Segoe UI,sans-serif`;
+    hudCtx.fillText(mobile ? 'Tap to fire 360° LIDAR Sweep · Toggle AI Survey or Mast Cam · Drag in Orbit Cam' : 'WASD drive craters · Click/Space 360° LIDAR Scanner · P AI Autonomous Survey · C Chase/Mast/Orbit · M Mute · R Reset', w * 0.5, cy - 10);
+    hudCtx.restore();
+  }
+  hudTex.needsUpdate = true;
+}
+
+renderer.compile(scene, camera);
+let lastT = performance.now(), startT = lastT, fpsSmooth = 60, lowFrames = 0, readyFired = false;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastT) * 0.001, 0.05); lastT = now;
+  const t = (now - startT) * 0.001;
+  if (dt > 0) fpsSmooth = fpsSmooth * 0.92 + (1 / dt) * 0.08;
+  if (t > 3.0 && fpsSmooth < 45 && curDpr > 1.0) { lowFrames++; if (lowFrames > 30) { curDpr = Math.max(1.0, curDpr * 0.8); renderer.setPixelRatio(curDpr); composer.setPixelRatio(curDpr); dMat.uniforms.uPr.value = curDpr; lowFrames = 0; } } else lowFrames = 0;
+  stepSim(dt, t);
+  composer.render();
+  drawHud(fpsSmooth);
+  renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!readyFired) { readyFired = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

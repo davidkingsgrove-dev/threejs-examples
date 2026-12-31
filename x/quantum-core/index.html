@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Tokamak Ignition — Magnetic Confinement Fusion Core</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;overflow:hidden;background:#03040c;touch-action:none;user-select:none;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const seedParam = params.get('seed');
+let rngState = (seedParam ? [...seedParam].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 2026) : 20268000) >>> 0;
+const rand = () => { rngState = (rngState + 0x6D2B79F5) >>> 0; let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+let curDpr = Math.min(devicePixelRatio || 1, matchMedia('(pointer:coarse)').matches ? 1.5 : 2);
+renderer.setPixelRatio(curDpr); renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x03040c);
+scene.fog = new THREE.FogExp2(0x050714, 0.0085);
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.3, 280);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.52; pmrem.dispose();
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.34, 0.05, 0.98);
+if (bloomPass.bloomFactors) bloomPass.bloomFactors = [1.0, 0.58, 0.24, 0.09, 0.03];
+composer.addPass(bloomPass);
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uPulse: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uPulse; varying vec2 vUv;
+    void main(){
+      vec2 p = vUv - 0.5; float r2 = dot(p, p);
+      float ca = 0.0012 + uPulse * 0.005;
+      vec3 col;
+      col.r = texture2D(tDiffuse, clamp(vUv + p * ca, 0.001, 0.999)).r;
+      col.g = texture2D(tDiffuse, vUv).g;
+      col.b = texture2D(tDiffuse, clamp(vUv - p * ca, 0.001, 0.999)).b;
+      col = max(col, 0.0) + vec3(0.06, 0.28, 0.48) * uPulse * smoothstep(0.10, 0.65, r2);
+      col *= (1.0 - smoothstep(0.22, 0.80, r2) * 0.44);
+      float lum = dot(col, vec3(0.299, 0.587, 0.114));
+      float g = fract(sin(dot(vUv * vec2(1280.,720.) + fract(uTime)*97., vec2(12.9898,78.233)))*43758.5453) - 0.5;
+      col += g * (0.003 + 0.010 * sqrt(clamp(lum, 0.0, 1.0)));
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// --- Post-Bloom Canvas HUD ---
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+let hudTex = null;
+const hudMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+function resizeHud() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  hudCanvas.width = Math.max(1, Math.floor(innerWidth * d)); hudCanvas.height = Math.max(1, Math.floor(innerHeight * d));
+  hudCtx.setTransform(d, 0, 0, d, 0, 0);
+  if (hudTex) hudTex.dispose();
+  hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+  hudMat.map = hudTex; hudMat.needsUpdate = true;
+}
+resizeHud();
+
+// --- Reactor Hall Lighting + Live Plasma Core Light ---
+const coreLight = new THREE.PointLight(0xd858ff, 34, 48, 1.4); coreLight.position.set(0, 0.5, 0); scene.add(coreLight);
+const keyLight = new THREE.DirectionalLight(0xcce4ff, 1.6); keyLight.position.set(18, 28, 22); scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0x3a94ff, 0.85); rimLight.position.set(-22, 12, -18); scene.add(rimLight);
+scene.add(new THREE.HemisphereLight(0x202c48, 0x10081c, 0.45));
+
+// Reflective Reactor Floor Deck with concentric glowing radial power conduits
+const deckMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uHeat: { value: 0.5 }, uPulse: { value: 0 } },
+  vertexShader: `varying vec2 vP; void main(){ vP=position.xy; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `uniform float uTime, uHeat, uPulse; varying vec2 vP;
+    void main(){
+      float r = length(vP);
+      float ring = smoothstep(0.14, 0.0, abs(fract(r / 4.2) - 0.5) * 4.2);
+      float ang = atan(vP.y, vP.x);
+      float spoke = smoothstep(0.022, 0.0, abs(sin(ang * 8.0))) * smoothstep(3.0, 6.0, r);
+      float coreGlow = exp(-pow((r - 8.2) * 0.24, 2.0));
+      vec3 pCol = mix(vec3(0.55, 0.14, 0.82), vec3(0.24, 0.78, 1.15), uHeat);
+      vec3 col = vec3(0.018, 0.024, 0.046) + pCol * coreGlow * (0.28 + 0.34 * uHeat + 0.32 * uPulse);
+      col += mix(vec3(0.16, 0.42, 0.68), vec3(0.45, 0.92, 1.25), uPulse) * (ring * 0.20 + spoke * 0.18) * smoothstep(36.0, 10.0, r);
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+const deck = new THREE.Mesh(new THREE.PlaneGeometry(96, 96), deckMat);
+deck.rotation.x = -Math.PI * 0.5; deck.position.y = -6.8; scene.add(deck);
+
+// --- 1. Sculpted Tokamak Superconducting Reactor Structure (Major R=8.2, Minor r=2.9) ---
+const MAJOR_R = 8.2, MINOR_R = 2.75;
+const tokamak = new THREE.Group(); scene.add(tokamak);
+
+const matSteel  = new THREE.MeshStandardMaterial({ color: 0x566478, metalness: 0.84, roughness: 0.28 });
+const matCopper = new THREE.MeshStandardMaterial({ color: 0xb4622a, metalness: 0.86, roughness: 0.26 });
+const matDark   = new THREE.MeshStandardMaterial({ color: 0x1b2230, metalness: 0.82, roughness: 0.34 });
+const matCoilGlow = new THREE.MeshStandardMaterial({ color: 0x3ce0ff, emissive: 0x22b8ff, emissiveIntensity: 0.95, roughness: 0.2 });
+
+// Central Superconducting Solenoid Core Column
+const solenoid = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.8, 12.6, 24), matDark);
+tokamak.add(solenoid);
+for (let i = -3; i <= 3; i++) {
+  const band = new THREE.Mesh(new THREE.TorusGeometry(2.74, 0.16, 8, 32), i % 2 === 0 ? matCopper : matCoilGlow);
+  band.rotation.x = Math.PI * 0.5; band.position.y = i * 1.65; tokamak.add(band);
+}
+
+// 16 Superconducting D-Shaped Toroidal Field Coils (front 5 toggle cleanly for cutaway inspection!)
+const coils = [];
+{
+  const shape = new THREE.Shape();
+  shape.moveTo(-2.3, -4.1);
+  shape.lineTo(0.8, -4.3);
+  shape.quadraticCurveTo(4.3, -3.9, 4.3, 0);
+  shape.quadraticCurveTo(4.3, 3.9, 0.8, 4.3);
+  shape.lineTo(-2.3, 4.1);
+  shape.lineTo(-2.3, -4.1);
+  const hole = new THREE.Path();
+  hole.moveTo(-1.35, -3.2);
+  hole.lineTo(0.65, -3.35);
+  hole.quadraticCurveTo(3.35, -3.0, 3.35, 0);
+  hole.quadraticCurveTo(3.35, 3.0, 0.65, 3.35);
+  hole.lineTo(-1.35, 3.2);
+  hole.lineTo(-1.35, -3.2);
+  shape.holes.push(hole);
+  const coilGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.55, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.08, bevelSegments: 2 });
+  coilGeo.translate(MAJOR_R - 0.85, 0, -0.275);
+
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    const g = new THREE.Group(); g.rotation.y = a;
+    g.add(new THREE.Mesh(coilGeo, i % 2 === 0 ? matSteel : matCopper));
+    // Inner glowing superconductor trim ring on each D-coil
+    const trim = new THREE.Mesh(new THREE.TorusGeometry(3.48, 0.07, 6, 28), matCoilGlow);
+    trim.position.x = MAJOR_R + 0.1; g.add(trim);
+    tokamak.add(g);
+    // Mark front-facing arc (facing default camera at az=+0.35 -> +X/+Z -> rotation.y near -0.35!) as cutaway-removable!
+    const dirX = Math.cos(-a), dirZ = Math.sin(-a);
+    const isFront = (dirX * Math.cos(0.35) + dirZ * Math.sin(0.35)) > 0.22;
+    coils.push({ g, isFront });
+  }
+}
+
+// 4 Outer Horizontal Poloidal Field Rings
+const pfRings = [];
+[[12.2, 4.1], [12.2, -4.1], [10.4, 5.2], [10.4, -5.2]].forEach(([r, y]) => {
+  const m = new THREE.Mesh(new THREE.TorusGeometry(r, 0.34, 10, 64), matSteel);
+  m.rotation.x = Math.PI * 0.5; m.position.y = y; tokamak.add(m); pfRings.push(m);
+});
+
+// Tungsten Inner Vacuum Vessel & Divertor Armor (200° Back-Half Cutaway Arc opening 160° straight toward front camera!)
+const vesselCutGeo = new THREE.TorusGeometry(MAJOR_R, 3.08, 22, 48, Math.PI * 1.12);
+vesselCutGeo.rotateX(Math.PI * 0.5); vesselCutGeo.rotateY(Math.PI * 1.16);
+const vesselFullGeo = new THREE.TorusGeometry(MAJOR_R, 3.08, 22, 64);
+vesselFullGeo.rotateX(Math.PI * 0.5);
+const vesselMat = new THREE.MeshStandardMaterial({ color: 0x263042, metalness: 0.85, roughness: 0.34, side: THREE.DoubleSide });
+const vesselCut = new THREE.Mesh(vesselCutGeo, vesselMat); tokamak.add(vesselCut);
+const vesselFull = new THREE.Mesh(vesselFullGeo, new THREE.MeshStandardMaterial({ color: 0x263042, metalness: 0.82, roughness: 0.32, transparent: true, opacity: 0.34 }));
+vesselFull.visible = false; tokamak.add(vesselFull);
+
+// --- 2. Roaring Helical Magnetic Confinement Plasma Torus (Custom GLSL Flux-Tube Shader!) ---
+const plasmaGeo = new THREE.TorusGeometry(MAJOR_R, 2.08, 40, 120);
+plasmaGeo.rotateX(Math.PI * 0.5);
+const plasmaMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: { uTime: { value: 0 }, uHeat: { value: 0.65 }, uKink: { value: 0.0 }, uPulse: { value: 0.0 } },
+  vertexShader: `
+    uniform float uTime, uKink, uHeat;
+    varying vec2 vUv; varying vec3 vN, vV; varying float vHelix;
+    void main(){
+      vUv = uv;
+      float phi = uv.x * 6.283185;
+      float theta = uv.y * 6.283185;
+      // Magnetic helical kink perturbation (ELM edge instability!)
+      float kinkWave = sin(phi * 5.0 - theta * 2.0 - uTime * 7.5) * cos(phi * 3.0 + uTime * 4.2);
+      float disp = (0.06 + 0.38 * uKink) * kinkWave;
+      vec3 pos = position + normal * disp;
+      vHelix = sin(phi * 6.0 - theta * 3.0 - uTime * (6.0 + uHeat * 8.0));
+      vN = normalize(mat3(modelMatrix) * normal);
+      vec4 wp = modelMatrix * vec4(pos, 1.0);
+      vV = normalize(cameraPosition - wp.xyz);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform float uTime, uHeat, uKink, uPulse;
+    varying vec2 vUv; varying vec3 vN, vV; varying float vHelix;
+    void main(){
+      float ndv = abs(dot(normalize(vN), normalize(vV)));
+      float rim = pow(1.0 - ndv, 1.75);
+      float core = pow(ndv, 1.4);
+      float phi = vUv.x * 6.283185, th = vUv.y * 6.283185;
+      // Twisted helical magnetic field-line filaments (q = 2.5 safety factor!)
+      float fil1 = pow(0.5 + 0.5 * sin(phi * 10.0 - th * 4.0 - uTime * (8.5 + uHeat * 9.0)), 3.2);
+      float fil2 = pow(0.5 + 0.5 * sin(phi * 15.0 - th * 6.0 + uTime * 6.5), 4.0);
+      float filaments = fil1 * 0.65 + fil2 * 0.45;
+      // Palette: Deep Royal Violet-Magenta -> Electric Sapphire-Cyan Ignition -> Fiery Crimson Kink!
+      vec3 preHeat = vec3(0.86, 0.14, 1.12);
+      vec3 ignition = vec3(0.20, 0.68, 1.24);
+      vec3 baseC = mix(preHeat, ignition, uHeat);
+      vec3 kinkC = vec3(1.42, 0.30, 0.12);
+      vec3 col = mix(baseC, kinkC, clamp(uKink * 0.88, 0.0, 0.88));
+      col += vec3(0.22, 0.72, 1.18) * uPulse * 0.48;
+      float intensity = (0.20 * core + 0.68 * rim + 0.72 * filaments) * (0.58 + 0.42 * uHeat);
+      vec3 finalC = col * intensity + vec3(1.15, 0.55, 1.28) * filaments * (0.35 + 0.35 * uHeat);
+      gl_FragColor = vec4(finalC * 0.58, clamp(intensity * 0.34, 0.05, 0.56));
+    }`
+});
+const plasmaMesh = new THREE.Mesh(plasmaGeo, plasmaMat);
+tokamak.add(plasmaMesh);
+
+// Inner Bright Magenta-Cyan Plasma Core Filament Ring
+const corePlasmaMat = new THREE.MeshBasicMaterial({ color: 0xe8a8ff, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false });
+const coreRing = new THREE.Mesh(new THREE.TorusGeometry(MAJOR_R, 0.42, 14, 96), corePlasmaMat);
+coreRing.rotation.x = Math.PI * 0.5; tokamak.add(coreRing);
+
+// --- 3. 3,200 Spiraling Deuterium-Tritium Ion Particles on Exact Helical Magnetic Field Lines! ---
+const ION_N = 3200;
+const ionPos = new Float32Array(ION_N * 3), ionCol = new Float32Array(ION_N * 3), ionSz = new Float32Array(ION_N);
+const ionPhi = new Float32Array(ION_N), ionRad = new Float32Array(ION_N), ionOff = new Float32Array(ION_N), ionSpd = new Float32Array(ION_N);
+for (let i = 0; i < ION_N; i++) {
+  ionPhi[i] = rand() * Math.PI * 2;
+  ionRad[i] = 0.35 + Math.pow(rand(), 0.7) * 1.95;
+  ionOff[i] = rand() * Math.PI * 2;
+  ionSpd[i] = 1.6 + rand() * 2.2;
+  ionSz[i] = 1.4 + rand() * 2.6;
+}
+const ionGeo = new THREE.BufferGeometry();
+ionGeo.setAttribute('position', new THREE.BufferAttribute(ionPos, 3));
+ionGeo.setAttribute('color', new THREE.BufferAttribute(ionCol, 3));
+ionGeo.setAttribute('aSize', new THREE.BufferAttribute(ionSz, 1));
+const ionMat = new THREE.ShaderMaterial({
+  vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uPr: { value: curDpr } },
+  vertexShader: `attribute float aSize; varying vec3 vC; uniform float uPr; void main(){ vC=color; vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; gl_PointSize=min(aSize*uPr*(82.0/max(-mv.z,6.0)), 14.0*uPr); }`,
+  fragmentShader: `varying vec3 vC; void main(){ vec2 p=gl_PointCoord-0.5; float r2=dot(p,p)*4.0; if(r2>1.0)discard; float a=exp(-r2*3.4)*0.48; gl_FragColor=vec4(vC*a, a); }`
+});
+const ionPts = new THREE.Points(ionGeo, ionMat); ionPts.frustumCulled = false; tokamak.add(ionPts);
+
+// --- WebAudio 60Hz Superconducting Transformer Hum + Magnetic Trim Snap ---
+let audioCtx = null, masterGain = null, humFilter = null, muted = false;
+function initAudio() {
+  if (audioCtx || DEMO) return;
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  audioCtx = new AC();
+  masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.24; masterGain.connect(audioCtx.destination);
+  humFilter = audioCtx.createBiquadFilter(); humFilter.type = 'lowpass'; humFilter.frequency.value = 240;
+  const g = audioCtx.createGain(); g.gain.value = 0.16; humFilter.connect(g); g.connect(masterGain);
+  [60.0, 120.0, 180.0, 240.0].forEach((f, i) => {
+    const o = audioCtx.createOscillator(); o.type = i % 2 ? 'triangle' : 'sawtooth';
+    o.frequency.value = f * (1 + (i - 1.5) * 0.002); o.connect(humFilter); o.start();
+  });
+}
+function playTrimSfx() {
+  if (!audioCtx || muted) return;
+  const now = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(220, now); o.frequency.exponentialRampToValueAtTime(880, now + 0.16);
+  g.gain.setValueAtTime(0.18, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.26);
+}
+
+// --- Simulation State & Controls ---
+const REGIMES = ['STANDBY 15M K', 'BURN 100M K', 'IGNITION Q>10'];
+const state = {
+  regime: 2, heat: 0.85, tHeat: 0.92,
+  kink: 0.12, pulse: 0.0, cutaway: true, qFactor: 11.4,
+  elapsed: 0, hintAlpha: 1, bannerText: '', bannerAge: 99
+};
+function showBanner(t) { state.bannerText = t; state.bannerAge = 0; }
+
+function setRegime(r) {
+  state.regime = r;
+  state.tHeat = r === 0 ? 0.18 : (r === 1 ? 0.58 : 1.0);
+  showBanner(`REACTOR REGIME  ·  ${REGIMES[r]}`);
+}
+function setCutaway(on) {
+  state.cutaway = on;
+  coils.forEach(c => { c.g.visible = !on || !c.isFront; });
+  vesselCut.visible = on; vesselFull.visible = !on;
+  showBanner(on ? 'CUTAWAY VACUUM VESSEL  ·  OPEN' : 'FULL CRYOSTAT CONTAINMENT');
+}
+function fireTrimPulse() {
+  state.pulse = 1.0;
+  state.kink = Math.max(0.0, state.kink - 0.65);
+  state.tHeat = clamp(state.tHeat + 0.12, 0.18, 1.0);
+  playTrimSfx();
+  showBanner('MAGNETIC TRIM PULSE  ·  ELM KINK STABILIZED');
+}
+setCutaway(true);
+
+const camOrb = { az: 0.35, el: 0.34, dist: 27.5, tAz: 0.35, tEl: 0.34, tDist: 27.5 };
+let hudButtons = [], ptrDown = false, px = 0, py = 0, downX = 0, downY = 0;
+function handleHudClick(x, y) {
+  for (const b of hudButtons) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { initAudio(); b.action(); return true; }
+  return false;
+}
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio(); if (handleHudClick(e.clientX, e.clientY)) return;
+  ptrDown = true; downX = px = e.clientX; downY = py = e.clientY;
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!ptrDown) return;
+  const dx = e.clientX - px, dy = e.clientY - py; px = e.clientX; py = e.clientY;
+  camOrb.tAz -= dx * 0.0055; camOrb.tEl = clamp(camOrb.tEl + dy * 0.0048, -0.25, 1.15);
+});
+renderer.domElement.addEventListener('pointerup', e => {
+  if (ptrDown && Math.hypot(e.clientX - downX, e.clientY - downY) < 7) fireTrimPulse();
+  ptrDown = false;
+});
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault(); camOrb.tDist = clamp(camOrb.tDist + e.deltaY * 0.02, 14, 48);
+}, { passive: false });
+window.addEventListener('keydown', e => {
+  initAudio(); const k = e.key.toLowerCase();
+  if (k === '1' || k === '2' || k === '3') setRegime(Number(k) - 1);
+  else if (k === ' ') { e.preventDefault(); fireTrimPulse(); }
+  else if (k === 'x') setCutaway(!state.cutaway);
+  else if (k === 'r') { setRegime(2); setCutaway(true); state.kink = 0.05; camOrb.tAz = 0.35; camOrb.tEl = 0.34; camOrb.tDist = 27.5; }
+  else if (k === 'm') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.24; }
+});
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); resizeHud();
+});
+
+// --- Simulation Step ---
+let demoPulseT = 4.5, demoCut = false;
+function stepSim(dt, t) {
+  state.elapsed += dt; state.bannerAge += dt;
+  if (state.elapsed > 7.5 && !DEMO) state.hintAlpha = Math.max(0, state.hintAlpha - dt * 0.45);
+  state.pulse = Math.max(0, state.pulse - dt * 1.9);
+
+  if (DEMO) {
+    camOrb.tAz = 0.25 + Math.sin(t * 0.38) * 0.58;
+    camOrb.tEl = 0.30 + Math.sin(t * 0.45) * 0.14;
+    camOrb.tDist = innerWidth < 600 ? 34 : 25.5;
+    if (t > 2.0 && t < 4.5) state.kink = clamp(state.kink + dt * 0.28, 0, 0.72);
+    if (t > demoPulseT) { demoPulseT += 4.2; fireTrimPulse(); }
+    if (!demoCut && t > 8.2) { demoCut = true; setCutaway(false); }
+    if (demoCut && t > 10.6) { setCutaway(true); demoCut = false; }
+  } else {
+    state.kink = clamp(state.kink + dt * (0.04 + state.heat * 0.05), 0, 0.88);
+  }
+
+  state.heat += (state.tHeat - state.heat) * Math.min(1, dt * 2.4);
+  state.qFactor = clamp((0.8 + state.heat * 14.5) * (1 - state.kink * 0.55) + state.pulse * 2.8, 0.4, 18.0);
+
+  plasmaMat.uniforms.uTime.value = t;
+  plasmaMat.uniforms.uHeat.value = state.heat;
+  plasmaMat.uniforms.uKink.value = state.kink;
+  plasmaMat.uniforms.uPulse.value = state.pulse;
+  deckMat.uniforms.uTime.value = t; deckMat.uniforms.uHeat.value = state.heat; deckMat.uniforms.uPulse.value = state.pulse;
+  gradePass.uniforms.uTime.value = t; gradePass.uniforms.uPulse.value = state.pulse;
+
+  matCoilGlow.emissiveIntensity = 0.85 + state.pulse * 2.6 + state.heat * 0.4;
+  coreLight.color.setHSL(0.76 - state.heat * 0.22 - state.kink * 0.25, 0.92, 0.60);
+  coreLight.intensity = 24 + state.heat * 22 + state.pulse * 28;
+  corePlasmaMat.color.setHSL(0.80 - state.heat * 0.24, 0.88, 0.70);
+  corePlasmaMat.opacity = 0.14 + state.heat * 0.14;
+
+  // Integrate 3,200 Deuterium Ions on Exact Toroidal-Poloidal Magnetic Field Lines!
+  const speedMul = 1.2 + state.heat * 2.8;
+  const cr = 0.85 - state.heat * 0.48 + state.kink * 0.65;
+  const cg = 0.26 + state.heat * 0.68 - state.kink * 0.22;
+  const cb = 1.15 + state.heat * 0.25 - state.kink * 0.78;
+  for (let i = 0; i < ION_N; i++) {
+    ionPhi[i] += ionSpd[i] * speedMul * dt;
+    const phi = ionPhi[i];
+    const theta = phi * 2.5 + ionOff[i];
+    const rad = ionRad[i] * (1.0 + state.kink * 0.25 * Math.sin(phi * 5.0 - t * 8.0));
+    const R = MAJOR_R + Math.cos(theta) * rad;
+    ionPos[i*3]   = Math.cos(phi) * R;
+    ionPos[i*3+1] = Math.sin(theta) * rad;
+    ionPos[i*3+2] = Math.sin(phi) * R;
+    const br = 0.7 + 0.3 * Math.sin(phi * 3.0 + i);
+    ionCol[i*3] = clamp(cr * br, 0, 1.5); ionCol[i*3+1] = clamp(cg * br, 0, 1.5); ionCol[i*3+2] = clamp(cb * br, 0, 1.5);
+  }
+  ionGeo.attributes.position.needsUpdate = true; ionGeo.attributes.color.needsUpdate = true;
+
+  if (humFilter && audioCtx) humFilter.frequency.setTargetAtTime(160 + state.heat * 360 + state.pulse * 420, audioCtx.currentTime, 0.08);
+
+  camOrb.az += (camOrb.tAz - camOrb.az) * Math.min(1, dt * 5);
+  camOrb.el += (camOrb.tEl - camOrb.el) * Math.min(1, dt * 5);
+  camOrb.dist += (camOrb.tDist - camOrb.dist) * Math.min(1, dt * 5);
+  const cd = camOrb.dist * (innerWidth < innerHeight ? 1.48 : 1.0);
+  camera.position.set(Math.cos(camOrb.az) * Math.cos(camOrb.el) * cd, Math.sin(camOrb.el) * cd + 1.2, Math.sin(camOrb.az) * Math.cos(camOrb.el) * cd);
+  camera.lookAt(0, -0.4, 0);
+}
+
+// --- Post-Bloom Fusion Reactor Telemetry HUD ---
+function drawHud(fpsNow) {
+  const w = innerWidth, h = innerHeight, mobile = w < 640;
+  hudCtx.clearRect(0, 0, w, h); hudButtons = [];
+  const scR = mobile ? 225 : 330;
+  const sc = hudCtx.createRadialGradient(0, 0, 12, 0, 0, scR);
+  sc.addColorStop(0, 'rgba(3,4,12,0.76)'); sc.addColorStop(0.55, 'rgba(3,4,12,0.34)'); sc.addColorStop(1, 'rgba(3,4,12,0)');
+  hudCtx.fillStyle = sc; hudCtx.fillRect(0, 0, scR, scR);
+
+  const tempMK = Math.round(15 + state.heat * 165);
+  const outMW = Math.round(state.qFactor * 52);
+  const stabPct = Math.round((1 - state.kink) * 100);
+  const pad = mobile ? 14 : 22;
+
+  hudCtx.textAlign = 'left'; hudCtx.textBaseline = 'top';
+  hudCtx.fillStyle = '#f2f7ff'; hudCtx.font = `600 ${mobile ? 14.5 : 22}px system-ui,-apple-system,Segoe UI,sans-serif`;
+  hudCtx.fillText(mobile ? 'TOKAMAK IGNITION' : 'T O K A M A K   I G N I T I O N', pad, pad);
+  hudCtx.fillStyle = state.kink > 0.45 ? '#ff7252' : '#52ecff';
+  hudCtx.font = `600 ${mobile ? 9.2 : 11}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`ITER MAGNETIC BOTTLE · ${state.qFactor >= 10 ? 'NET IGNITION Q>10' : REGIMES[state.regime]}`, pad, pad + (mobile ? 20 : 28));
+
+  const barY = pad + (mobile ? 37 : 48), barW = mobile ? 136 : 204;
+  hudCtx.fillStyle = 'rgba(255,255,255,0.12)'; hudCtx.fillRect(pad, barY, barW, 5);
+  hudCtx.fillStyle = state.kink > 0.45 ? '#ff6444' : '#4cecff';
+  hudCtx.fillRect(pad, barY, barW * (stabPct / 100), 5);
+  hudCtx.fillStyle = '#dceeff'; hudCtx.font = `600 ${mobile ? 9.8 : 11.5}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`CORE ${tempMK}M K  ·  GAIN Q=${state.qFactor.toFixed(1)}`, pad, barY + 11);
+
+  const trW = mobile ? 124 : 182, trX = w - pad - trW;
+  hudCtx.fillStyle = 'rgba(5,8,20,0.70)'; hudCtx.strokeStyle = state.kink > 0.45 ? 'rgba(255,100,68,0.52)' : 'rgba(82,236,255,0.40)'; hudCtx.lineWidth = 1;
+  hudCtx.beginPath(); hudCtx.roundRect(trX, pad, trW, mobile ? 56 : 62, 8); hudCtx.fill(); hudCtx.stroke();
+  hudCtx.textAlign = 'right';
+  hudCtx.fillStyle = '#5ef0ff'; hudCtx.font = `600 ${mobile ? 9.8 : 11.5}px ui-monospace,Consolas,monospace`;
+  hudCtx.fillText(`OUTPUT ${outMW} MW`, w - pad - 10, pad + 10);
+  hudCtx.fillStyle = stabPct < 55 ? '#ff7252' : '#d882ff';
+  hudCtx.fillText(`CONFINEMENT ${stabPct}%`, w - pad - 10, pad + (mobile ? 25 : 27));
+  hudCtx.fillStyle = 'rgba(200,222,248,0.8)';
+  hudCtx.fillText(`12.4 TESLA · ${Math.round(fpsNow)}FPS`, w - pad - 10, pad + (mobile ? 40 : 44));
+
+  if (state.bannerAge < 2.6) {
+    const ba = state.bannerAge < 0.2 ? state.bannerAge / 0.2 : clamp(1 - (state.bannerAge - 2.0) / 0.6, 0, 1);
+    hudCtx.save(); hudCtx.globalAlpha = ba;
+    hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle';
+    hudCtx.font = `600 ${mobile ? 9.8 : 12}px ui-monospace,Consolas,monospace`;
+    const tw = hudCtx.measureText(state.bannerText).width + 26;
+    const by = mobile ? pad + 82 : pad + 20;
+    hudCtx.fillStyle = 'rgba(5,8,20,0.80)'; hudCtx.strokeStyle = 'rgba(82,236,255,0.52)';
+    hudCtx.beginPath(); hudCtx.roundRect(w * 0.5 - tw * 0.5, by - 13, tw, 26, 13); hudCtx.fill(); hudCtx.stroke();
+    hudCtx.fillStyle = '#eef8ff'; hudCtx.fillText(state.bannerText, w * 0.5, by);
+    hudCtx.restore();
+  }
+
+  const chips = [
+    { label: 'TRIM PULSE', accent: true, action: fireTrimPulse },
+    { label: '1 STANDBY', active: state.regime === 0, action: () => setRegime(0) },
+    { label: '2 BURN', active: state.regime === 1, action: () => setRegime(1) },
+    { label: '3 IGNITION', active: state.regime === 2, action: () => setRegime(2) },
+    { label: state.cutaway ? 'CUTAWAY ON' : 'FULL SHELL', active: state.cutaway, action: () => setCutaway(!state.cutaway) }
+  ];
+  const fontSz = mobile ? 9.0 : 10.8;
+  hudCtx.font = `600 ${fontSz}px ui-monospace,Consolas,monospace`;
+  const chH = mobile ? 27 : 30, gap = mobile ? 5 : 7;
+  const widths = chips.map(c => hudCtx.measureText(c.label).width + (mobile ? 11 : 17));
+  const totW = widths.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
+  const cy = h - pad - chH;
+  const drawChip = (x, y, cw, ch, c) => {
+    hudCtx.fillStyle = c.accent ? 'rgba(28,136,192,0.60)' : (c.active ? 'rgba(132,48,186,0.56)' : 'rgba(6,9,22,0.74)');
+    hudCtx.strokeStyle = c.accent ? '#6ef2ff' : (c.active ? '#df90ff' : 'rgba(120,185,255,0.32)');
+    hudCtx.lineWidth = c.active || c.accent ? 1.4 : 1;
+    hudCtx.beginPath(); hudCtx.roundRect(x, y, cw, ch, 7); hudCtx.fill(); hudCtx.stroke();
+    hudCtx.fillStyle = '#f2faff'; hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle';
+    hudCtx.fillText(c.label, x + cw * 0.5, y + ch * 0.5 + 0.5);
+    hudButtons.push({ x, y, w: cw, h: ch, action: c.action });
+  };
+  let hintY = cy - 10;
+  if (totW > w - 18) {
+    const r1 = chips.slice(0, 3), r2 = chips.slice(3);
+    [r1, r2].forEach((row, rIdx) => {
+      const rw = row.map(c => hudCtx.measureText(c.label).width + 12);
+      const rt = rw.reduce((a, b) => a + b, 0) + gap * (row.length - 1);
+      let rx = (w - rt) * 0.5, ry = cy - (1 - rIdx) * (chH + 6);
+      row.forEach((c, i) => { drawChip(rx, ry, rw[i], chH, c); rx += rw[i] + gap; });
+    });
+    hintY = cy - chH - 14;
+  } else {
+    let cx = (w - totW) * 0.5;
+    chips.forEach((c, i) => { drawChip(cx, cy, widths[i], chH, c); cx += widths[i] + gap; });
+  }
+
+  if (state.hintAlpha > 0.02) {
+    hudCtx.save(); hudCtx.globalAlpha = state.hintAlpha * 0.90;
+    hudCtx.shadowColor = 'rgba(0,4,12,0.95)'; hudCtx.shadowBlur = 6;
+    hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'bottom';
+    hudCtx.fillStyle = '#dceeff'; hudCtx.font = `500 ${mobile ? 9.8 : 11.5}px system-ui,-apple-system,Segoe UI,sans-serif`;
+    hudCtx.fillText(mobile ? 'Tap to fire Magnetic Trim Pulses · 1–3 Power Regimes · Toggle Cutaway · Drag to orbit' : 'Click/Space Magnetic Trim Pulse to stabilize plasma kinks · 1–3 Power Regimes · X Cutaway Shell · Drag to orbit · M Mute · R Reset', w * 0.5, hintY);
+    hudCtx.restore();
+  }
+  hudTex.needsUpdate = true;
+}
+
+renderer.compile(scene, camera);
+let lastT = performance.now(), startT = lastT, fpsSmooth = 60, lowFrames = 0, readyFired = false;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastT) * 0.001, 0.05); lastT = now;
+  const t = (now - startT) * 0.001;
+  if (dt > 0) fpsSmooth = fpsSmooth * 0.92 + (1 / dt) * 0.08;
+  if (t > 3.0 && fpsSmooth < 45 && curDpr > 1.0) { lowFrames++; if (lowFrames > 30) { curDpr = Math.max(1.0, curDpr * 0.8); renderer.setPixelRatio(curDpr); composer.setPixelRatio(curDpr); ionMat.uniforms.uPr.value = curDpr; lowFrames = 0; } } else lowFrames = 0;
+  stepSim(dt, t);
+  composer.render();
+  drawHud(fpsSmooth);
+  renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!readyFired) { readyFired = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
