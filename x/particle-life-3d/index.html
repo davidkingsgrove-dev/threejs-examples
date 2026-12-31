@@ -2,18 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <link rel="icon" href="data:,">
 <title>Primordial Soup — Particle Life 3D</title>
 <style>
-  html,body{margin:0;height:100%;overflow:hidden;background:#030810;touch-action:none;user-select:none;-webkit-user-select:none}
-  canvas{display:block;width:100%;height:100%}
+  :root{--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);--sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px)}
+  html,body{margin:0;height:100%;overflow:hidden;background:#030810;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:none}
+  canvas{display:block;width:100%;height:100%;touch-action:none}
+  #sa{position:fixed;inset:0;padding:var(--sat) var(--sar) var(--sab) var(--sal);pointer-events:none;visibility:hidden}
 </style>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}
 </script>
 </head>
 <body>
+<div id="sa" aria-hidden="true"></div>
 <script type="module">
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -23,21 +26,39 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.has('demo');
+let autoDemo = DEMO;
 const seedStr = params.get('seed');
 let rng = (seedStr ? Math.imul(seedStr.split('').reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 2166136261), 16777619) : 0x9e3779b9) >>> 0;
 const rand = () => { rng = (rng + 0x6D2B79F5) >>> 0; let t = Math.imul(rng ^ (rng >>> 15), 1 | rng); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const lerp = (a, b, t) => a + (b - a) * t;
 
-// --- species palette (dark-field bioluminescence!) ---
+const isMob = matchMedia('(pointer:coarse)').matches || /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || Math.min(innerWidth, innerHeight) < 600;
+const getPR = () => Math.min(devicePixelRatio || 1, isMob ? 1.5 : 2);
+
+// --- safe-area inset probe for Canvas HUD margins ---
+const saEl = document.getElementById('sa');
+const safe = { t: 0, r: 0, b: 0, l: 0 };
+function readSafe() {
+  const s = getComputedStyle(saEl);
+  safe.t = parseFloat(s.paddingTop) || 0;
+  safe.r = parseFloat(s.paddingRight) || 0;
+  safe.b = parseFloat(s.paddingBottom) || 0;
+  safe.l = parseFloat(s.paddingLeft) || 0;
+}
+
+// --- species palette (dark-field bioluminescence) ---
 const SPECIES = 6;
 const SP_HEX = ['#ffbe42', '#33e6ff', '#ff5b8c', '#4effa0', '#a97cff', '#eef4ff'];
+const SP_NAME = ['Amber', 'Cyan', 'Rose', 'Jade', 'Violet', 'Pearl'];
 const SP_COL = SP_HEX.map(h => new THREE.Color(h));
 
 // --- curated emergent DNA matrices (row = self, col = other) ---
 const PRESETS = [
   {
     name: 'CHAINS',
+    insight: 'CHAINS: cyclic chase (i→i+1) forms traveling serpentine worms',
+    short: 'Cyclic chase forms traveling worms',
     m: [
       [ 0.35,  0.85, -0.15, -0.40,  0.10, -0.25],
       [-0.35,  0.38,  0.85, -0.15, -0.40,  0.10],
@@ -49,6 +70,8 @@ const PRESETS = [
   },
   {
     name: 'CELLS',
+    insight: 'CELLS: strong self-cohesion builds dividing membrane vesicles',
+    short: 'Self-cohesion builds dividing vesicles',
     m: [
       [ 0.78,  0.48, -0.35, -0.20,  0.35, -0.60],
       [ 0.18,  0.42,  0.65, -0.35, -0.20,  0.30],
@@ -60,6 +83,8 @@ const PRESETS = [
   },
   {
     name: 'BLOOM',
+    insight: 'BLOOM: core bond + outer repulsion blooms coral rings',
+    short: 'Core bond + outer repel blooms rings',
     m: [
       [ 0.58,  0.34,  0.30, -0.45, -0.42,  0.55],
       [ 0.48,  0.28,  0.58, -0.25, -0.50, -0.18],
@@ -71,6 +96,8 @@ const PRESETS = [
   },
   {
     name: 'HUNT',
+    insight: 'HUNT: pursuit / flee matrix sparks evasive spiral flocks',
+    short: 'Pursuit/flee sparks spiral flocks',
     m: [
       [ 0.15,  0.92, -0.55,  0.12, -0.68,  0.28],
       [-0.68,  0.20,  0.92, -0.45,  0.15, -0.30],
@@ -81,29 +108,86 @@ const PRESETS = [
     ]
   }
 ];
-let dna = new Float32Array(SPECIES * SPECIES);
-let curPreset = 0;
-let dnaLabel = 'CHAINS';
-function loadPreset(idx) {
+const dna = new Float32Array(SPECIES * SPECIES);
+const targetDna = new Float32Array(SPECIES * SPECIES);
+let morphing = false, morphRate = 3.2;
+let curPreset = 0, dnaLabel = 'CHAINS';
+
+function curInsight(shortMode) {
+  if (curPreset >= 0) return shortMode ? PRESETS[curPreset].short : PRESETS[curPreset].insight;
+  if (dnaLabel === 'MUTANT') return shortMode ? 'Random DNA — discover new attractors' : 'MUTANT: randomized matrix — explore emergent attractors';
+  return shortMode ? 'Custom DNA — live-edited physics' : 'CUSTOM: live-edited physics — tap matrix cells to rewire';
+}
+function loadPreset(idx, instant = false) {
   curPreset = idx; dnaLabel = PRESETS[idx].name;
   const m = PRESETS[idx].m;
-  for (let i = 0; i < SPECIES; i++) for (let j = 0; j < SPECIES; j++) dna[i * SPECIES + j] = m[i][j];
+  for (let i = 0; i < SPECIES; i++) {
+    for (let j = 0; j < SPECIES; j++) {
+      const k = i * SPECIES + j;
+      targetDna[k] = m[i][j];
+      if (instant || paused) dna[k] = m[i][j];
+    }
+  }
+  morphing = !(instant || paused);
+  morphRate = autoDemo ? 5.0 : 3.2;
+  if (!instant) {
+    if (!paused) {
+      for (let i = 0; i < N; i++) {
+        vx[i] += (rand() - 0.5) * 0.85;
+        vy[i] += (rand() - 0.5) * 0.85;
+        vz[i] += (rand() - 0.5) * 0.85;
+      }
+    }
+    playPresetChime(idx);
+  }
   hudDirty = true;
 }
 function mutateDNA() {
   curPreset = -1; dnaLabel = 'MUTANT';
   for (let i = 0; i < SPECIES; i++) {
     for (let j = 0; j < SPECIES; j++) {
-      dna[i * SPECIES + j] = +(i === j ? (rand() * 1.4 - 0.45) : (rand() * 1.9 - 0.95)).toFixed(2);
+      const k = i * SPECIES + j;
+      const v = +(i === j ? (rand() * 1.4 - 0.45) : (rand() * 1.9 - 0.95)).toFixed(2);
+      targetDna[k] = v;
+      if (paused) dna[k] = v;
+    }
+  }
+  morphing = !paused; morphRate = 4.2;
+  if (!paused) {
+    for (let i = 0; i < N; i++) {
+      vx[i] += (rand() - 0.5) * 0.9;
+      vy[i] += (rand() - 0.5) * 0.9;
+      vz[i] += (rand() - 0.5) * 0.9;
     }
   }
   playMutateChime();
   hudDirty = true;
 }
+function cycleDnaCell(i, j) {
+  const k = i * SPECIES + j;
+  const steps = [-0.90, -0.35, 0.0, 0.45, 0.92];
+  const cur = dna[k];
+  let next = steps[0];
+  for (let s = 0; s < steps.length; s++) if (cur < steps[s] - 0.12) { next = steps[s]; break; }
+  for (let q = 0; q < SPECIES * SPECIES; q++) targetDna[q] = dna[q];
+  morphing = false;
+  dna[k] = targetDna[k] = next;
+  curPreset = -1; dnaLabel = 'CUSTOM';
+  inspectedRow = i; inspectedCol = j;
+  playCellPing(next);
+  hudDirty = true;
+}
+function affinityLabel(v) {
+  if (v >= 0.6) return 'Strong Attract';
+  if (v >= 0.15) return 'Attract';
+  if (v <= -0.6) return 'Strong Repel';
+  if (v <= -0.15) return 'Repel';
+  return 'Neutral';
+}
 
-// --- renderer & postprocessing (bounded crisp bioluminescent glow!) ---
+// --- renderer & postprocessing (bounded crisp bioluminescent glow) ---
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(getPR());
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -111,7 +195,7 @@ renderer.toneMappingExposure = 0.96;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.2, 120);
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.2, 140);
 
 const bgScene = new THREE.Scene(), bgCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 const bgUniforms = { uTime: { value: 0 }, uAspect: { value: 16 / 9 } };
@@ -137,7 +221,8 @@ bgScene.add(new THREE.Mesh(
   })
 ));
 
-const composer = new EffectComposer(renderer);
+const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: isMob ? 0 : 4 });
+const composer = new EffectComposer(renderer, rt);
 composer.addPass(new RenderPass(bgScene, bgCam));
 const rPass = new RenderPass(scene, camera); rPass.clear = false; rPass.clearDepth = true;
 composer.addPass(rPass);
@@ -157,13 +242,24 @@ const vesselRim = new THREE.Mesh(
 );
 scene.add(vesselRim);
 
-// subtle faint latitude glass sheen ring
 const rimRing = new THREE.Mesh(
   new THREE.TorusGeometry(R_BOUND + 0.52, 0.022, 8, 96),
   new THREE.MeshBasicMaterial({ color: '#2b6a8a', transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending })
 );
 rimRing.rotation.x = Math.PI / 2;
 scene.add(rimRing);
+
+// --- expanding shockwave rings on PULSE ---
+const shockMatA = new THREE.MeshBasicMaterial({ color: '#5cecff', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+const shockMatB = new THREE.MeshBasicMaterial({ color: '#ffcf66', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+const shockRingA = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.0, 72), shockMatA);
+const shockRingB = new THREE.Mesh(new THREE.RingGeometry(0.96, 1.0, 72), shockMatB);
+shockRingB.rotation.x = Math.PI / 2;
+scene.add(shockRingA, shockRingB);
+const shockShellMat = new THREE.MeshBasicMaterial({ color: '#38cfff', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide });
+const shockShell = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), shockShellMat);
+scene.add(shockShell);
+let shockAge = 99, shakeAmp = 0;
 
 // --- drifting dark-field marine snow bokeh ---
 const SNOW_N = 260;
@@ -192,7 +288,7 @@ const vx = new Float32Array(N), vy = new Float32Array(N), vz = new Float32Array(
 const sp = new Uint8Array(N);
 const energy = new Float32Array(N);
 
-// Spatial hash covering [-10.4, +10.4] with cell size 2.6 -> 8x8x8 = 512 cells!
+// Spatial hash covering [-10.4, +10.4] with cell size 2.6 -> 8x8x8 = 512 cells
 const R_MAX = 2.55, INV_RMAX = 1 / R_MAX;
 const G_HALF = 10.4, CS = 2.6, GD = 8, CELLS = GD * GD * GD;
 const cellHead = new Int32Array(CELLS);
@@ -207,7 +303,6 @@ const cellIdx = (x, y, z) => {
 function seedParticles() {
   for (let i = 0; i < N; i++) {
     const s = i % SPECIES; sp[i] = s;
-    // cluster loosely by species initially so emergent life blossoms fast!
     const ga = (s / SPECIES) * Math.PI * 2;
     const gx = Math.cos(ga) * 2.8, gy = ((s % 2) * 2 - 1) * 1.1, gz = Math.sin(ga) * 2.8;
     const a = rand() * Math.PI * 2, b = Math.acos(2 * rand() - 1), r = Math.pow(rand(), 0.55) * 4.8;
@@ -219,14 +314,21 @@ function seedParticles() {
   }
 }
 
-// --- instanced crisp dark-field jewel cell bodies ---
+// --- instanced crisp dark-field jewel cell bodies with depth attenuation & highlight ---
+const cellUniforms = {
+  uDist: { value: 30.8 },
+  uHiA: { value: -1.0 },
+  uHiB: { value: -1.0 }
+};
 const cellGeo = new THREE.IcosahedronGeometry(0.112, 2);
 const cellMat = new THREE.ShaderMaterial({
-  transparent: true, depthWrite: true,
+  transparent: true, depthWrite: true, uniforms: cellUniforms,
   vertexShader: `
     attribute float aGlow;
+    attribute float aSp;
+    uniform float uHiA, uHiB;
     varying vec3 vN, vV, vCol;
-    varying float vGlow;
+    varying float vGlow, vViewZ, vHi;
     void main(){
       #ifdef USE_INSTANCING_COLOR
         vCol = instanceColor;
@@ -234,37 +336,55 @@ const cellMat = new THREE.ShaderMaterial({
         vCol = vec3(1.0);
       #endif
       vGlow = aGlow;
-      float sc = 0.94 + aGlow * 0.28;
+      float hi = 1.0;
+      float scHi = 1.0;
+      if (uHiA >= 0.0) {
+        bool mA = abs(aSp - uHiA) < 0.25;
+        bool mB = (uHiB >= 0.0) && abs(aSp - uHiB) < 0.25;
+        if (mA || mB) { hi = 1.24; scHi = 1.18; }
+        else { hi = 0.24; scHi = 0.84; }
+      }
+      vHi = hi;
+      float sc = (0.94 + aGlow * 0.28) * scHi;
       vec4 wp = modelMatrix * instanceMatrix * vec4(position * sc, 1.0);
+      vec4 vp = viewMatrix * wp;
+      vViewZ = -vp.z;
       vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
       vV = normalize(cameraPosition - wp.xyz);
-      gl_Position = projectionMatrix * viewMatrix * wp;
+      gl_Position = projectionMatrix * vp;
     }`,
   fragmentShader: `
+    uniform float uDist;
     varying vec3 vN, vV, vCol;
-    varying float vGlow;
+    varying float vGlow, vViewZ, vHi;
     void main(){
       vec3 N = normalize(vN), V = normalize(vV);
       float ndv = clamp(dot(N, V), 0.0, 1.0);
       float core = pow(ndv, 3.8);
       float rim = pow(1.0 - ndv, 2.4);
-      // saturated jewel-like organelle shading (zero pastel whiteout!)
       vec3 body = vCol * (0.14 + 0.38 * ndv);
       vec3 nuc = mix(vCol, vec3(1.0), 0.28) * core * (0.48 + vGlow * 0.36);
       vec3 edge = vCol * rim * (0.76 + vGlow * 0.42);
-      vec3 col = body + nuc + edge;
-      gl_FragColor = vec4(col, 0.96);
+      vec3 col = (body + nuc + edge) * vHi;
+      // subtle dark-field depth attenuation so foreground organelles pop crisply
+      float dFog = smoothstep(uDist - 8.5, uDist + 11.5, vViewZ);
+      vec3 fogCol = vec3(0.006, 0.018, 0.036);
+      col = mix(col, fogCol + col * 0.32, dFog * 0.56);
+      gl_FragColor = vec4(col, vHi < 0.5 ? 0.46 : 0.96);
     }`
 });
 const aGlowArr = new Float32Array(N);
+const aSpArr = new Float32Array(N);
+for (let i = 0; i < N; i++) aSpArr[i] = i % SPECIES;
 cellGeo.setAttribute('aGlow', new THREE.InstancedBufferAttribute(aGlowArr, 1));
+cellGeo.setAttribute('aSp', new THREE.InstancedBufferAttribute(aSpArr, 1));
 const cellMesh = new THREE.InstancedMesh(cellGeo, cellMat, N);
 const dummy = new THREE.Object3D();
 for (let i = 0; i < N; i++) cellMesh.setColorAt(i, SP_COL[i % SPECIES]);
 cellMesh.instanceColor.needsUpdate = true;
 scene.add(cellMesh);
 
-// --- dynamic membrane bond filaments (turns dots into living siphonophores!) ---
+// --- dynamic membrane bond filaments (6500 budget) ---
 const MAX_BONDS = 6500;
 const bondPos = new Float32Array(MAX_BONDS * 6);
 const bondCol = new Float32Array(MAX_BONDS * 6);
@@ -278,17 +398,39 @@ const bondMat = new THREE.LineBasicMaterial({
 const bondLines = new THREE.LineSegments(bondGeo, bondMat);
 scene.add(bondLines);
 
-// pipette interaction beacon
+// --- bio-pipette beacon + aperture ring ---
+const pipetteGroup = new THREE.Group();
 const pipetteBeacon = new THREE.Mesh(
   new THREE.SphereGeometry(0.45, 16, 12),
   new THREE.MeshBasicMaterial({ color: '#8cf2ff', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
 );
-scene.add(pipetteBeacon);
+const pipetteRingMat = new THREE.MeshBasicMaterial({ color: '#5cecff', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+const pipetteRing = new THREE.Mesh(new THREE.RingGeometry(1.15, 1.24, 48), pipetteRingMat);
+pipetteGroup.add(pipetteBeacon, pipetteRing);
+scene.add(pipetteGroup);
+
 const pipetteWorld = new THREE.Vector3();
-let pipetteActive = false, simTime = 0, realTime = 0, paused = false;
-let avgEnergy = 0, bondCount = 0;
+let pipetteActive = false, pipetteMode = false;
+let simTime = 0, realTime = 0, paused = false;
+let avgEnergy = 0, bondCount = 0, orderBonds = 0;
+let inspectedRow = -1, inspectedCol = -1;
 
 function stepPhysics(dt, buildBonds) {
+  if (morphing) {
+    const t = clamp(dt * morphRate, 0, 1);
+    let maxDiff = 0;
+    for (let k = 0; k < SPECIES * SPECIES; k++) {
+      dna[k] = lerp(dna[k], targetDna[k], t);
+      const d = Math.abs(targetDna[k] - dna[k]);
+      if (d > maxDiff) maxDiff = d;
+    }
+    if (maxDiff < 0.004) {
+      dna.set(targetDna);
+      morphing = false;
+    }
+    hudDirty = true;
+  }
+
   cellHead.fill(-1);
   for (let i = 0; i < N; i++) {
     const c = cellIdx(px[i], py[i], pz[i]);
@@ -296,9 +438,10 @@ function stepPhysics(dt, buildBonds) {
   }
   const beta = 0.28;
   const forceScale = 9.4;
-  const drag = Math.pow(0.06, dt); // smooth viscous micro-fluid damping!
-  let bIdx = 0;
-  let eSum = 0;
+  const drag = Math.pow(0.06, dt);
+  const hiA = inspectedRow >= 0 ? inspectedRow : inspectedCol;
+  const hiB = inspectedRow >= 0 ? inspectedCol : -1;
+  let bIdx = 0, oIdx = 0, eSum = 0;
 
   for (let i = 0; i < N; i++) {
     const x1 = px[i], y1 = py[i], z1 = pz[i], s1 = sp[i];
@@ -334,17 +477,26 @@ function stepPhysics(dt, buildBonds) {
                 const invD = f / d;
                 fx += rx * invD; fy += ry * invD; fz += rz * invD;
 
-                // record luminous membrane bonds for close interacting pairs!
                 if (buildBonds && j > i && bIdx < MAX_BONDS && d < 1.65 && d > 0.24) {
                   const aff = (g + dna[s2 * SPECIES + s1]) * 0.5;
-                  if (aff > 0.14) {
-                    const fade = (1.0 - d / 1.65) * Math.min(0.85, aff * 0.92);
-                    const c2 = SP_COL[s2];
+                  const pairFocus = hiA >= 0 && (hiB >= 0 ? ((s1 === hiA && s2 === hiB) || (s1 === hiB && s2 === hiA)) : (s1 === hiA || s2 === hiA));
+                  const isAttract = aff > 0.14;
+                  if (isAttract || (pairFocus && aff < -0.18 && d < 1.55)) {
+                    const bMul = hiA < 0 ? 1.0 : (pairFocus ? 1.38 : 0.18);
+                    const fade = (1.0 - d / 1.65) * Math.min(0.88, Math.abs(aff) * 0.92) * bMul;
                     const o = bIdx * 6;
                     bondPos[o] = x1; bondPos[o + 1] = y1; bondPos[o + 2] = z1;
                     bondPos[o + 3] = px[j]; bondPos[o + 4] = py[j]; bondPos[o + 5] = pz[j];
-                    bondCol[o] = c1.r * fade; bondCol[o + 1] = c1.g * fade; bondCol[o + 2] = c1.b * fade;
-                    bondCol[o + 3] = c2.r * fade; bondCol[o + 4] = c2.g * fade; bondCol[o + 5] = c2.b * fade;
+                    if (aff < 0) {
+                      // show magenta repulsion tension bonds specifically when inspecting a repelling pair
+                      bondCol[o] = 0.95 * fade; bondCol[o + 1] = 0.22 * fade; bondCol[o + 2] = 0.68 * fade;
+                      bondCol[o + 3] = 0.95 * fade; bondCol[o + 4] = 0.22 * fade; bondCol[o + 5] = 0.68 * fade;
+                    } else {
+                      const c2 = SP_COL[s2];
+                      bondCol[o] = c1.r * fade; bondCol[o + 1] = c1.g * fade; bondCol[o + 2] = c1.b * fade;
+                      bondCol[o + 3] = c2.r * fade; bondCol[o + 4] = c2.g * fade; bondCol[o + 5] = c2.b * fade;
+                      oIdx++;
+                    }
                     bIdx++;
                   }
                 }
@@ -356,17 +508,15 @@ function stepPhysics(dt, buildBonds) {
       }
     }
 
-    // soft bio-pipette attractor when holding pointer
     if (pipetteActive) {
       const rx = pipetteWorld.x - x1, ry = pipetteWorld.y - y1, rz = pipetteWorld.z - z1;
       const d = Math.hypot(rx, ry, rz);
       if (d < 5.5 && d > 0.35) {
-        const pull = (1.0 - d / 5.5) * 18.0 / d;
-        fx += rx * pull * 0.12; fy += ry * pull * 0.12; fz += rz * pull * 0.12;
+        const pull = (1.0 - d / 5.5) * 20.0 / d;
+        fx += rx * pull * 0.14; fy += ry * pull * 0.14; fz += rz * pull * 0.14;
       }
     }
 
-    // smooth spherical droplet containment (no ugly flat walls!)
     const rd = Math.hypot(x1, y1, z1);
     if (rd > R_BOUND - 1.8) {
       const push = ((rd - (R_BOUND - 1.8)) / 1.8) ** 2 * 1.85 / Math.max(0.1, rd);
@@ -387,6 +537,7 @@ function stepPhysics(dt, buildBonds) {
   avgEnergy = eSum / N;
   if (buildBonds) {
     bondCount = bIdx;
+    orderBonds = oIdx;
     bondGeo.setDrawRange(0, bIdx * 2);
     bondGeo.attributes.position.needsUpdate = true;
     bondGeo.attributes.color.needsUpdate = true;
@@ -401,54 +552,170 @@ function triggerBurstPulse() {
     vy[i] += (py[i] / rd) * kick + (rand() - 0.5) * 1.2;
     vz[i] += (pz[i] / rd) * kick + (rand() - 0.5) * 1.2;
   }
+  shockAge = 0;
+  shakeAmp = Math.max(shakeAmp, 0.28);
   playPulseSound();
 }
 
-// --- WebAudio hydrophone ambient + harmonic bond chimes ---
-let audioCtx = null, masterGain = null, droneFilter = null, muted = false, audioUnlocked = false;
-function initAudio() {
-  audioUnlocked = true;
-  if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); hudDirty = true; return; }
+function hardReset() {
+  if (morphing) { dna.set(targetDna); morphing = false; }
+  seedParticles();
+  shockAge = 99;
+  for (let k = 0; k < 90; k++) stepPhysics(1 / 42, k === 89);
+  hudDirty = true;
+}
+
+// --- WebAudio hydrophone ambient + generative harmonic micro-pings ---
+let audioCtx = null, masterGain = null, droneFilter = null, muted = false;
+let nextPingTime = 0, lastFilterTick = 0;
+const PING_SCALE = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99];
+
+function applyGain(target, tau = 0.04) {
+  if (!audioCtx || !masterGain) return;
+  const now = audioCtx.currentTime;
+  masterGain.gain.cancelScheduledValues(now);
+  masterGain.gain.setTargetAtTime(target, now, tau);
+}
+function initAudio(force = false) {
+  if (muted && !force) return;
+  if (audioCtx) {
+    if (!muted && !document.hidden && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    applyGain(muted ? 0 : (paused ? 0.16 : 0.42), 0.05);
+    hudDirty = true;
+    return;
+  }
   const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-  audioCtx = new AC(); masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.42;
+  audioCtx = new AC();
+  masterGain = audioCtx.createGain();
+  masterGain.gain.setValueAtTime(0, audioCtx.currentTime);
   masterGain.connect(audioCtx.destination);
-  droneFilter = audioCtx.createBiquadFilter(); droneFilter.type = 'lowpass'; droneFilter.frequency.value = 180; droneFilter.Q.value = 2.0;
+  droneFilter = audioCtx.createBiquadFilter();
+  droneFilter.type = 'lowpass';
+  droneFilter.frequency.setValueAtTime(180, audioCtx.currentTime);
+  droneFilter.Q.value = 2.0;
   droneFilter.connect(masterGain);
   for (const [f, gVal] of [[55, 0.22], [82.41, 0.14], [110.2, 0.08]]) {
     const o = audioCtx.createOscillator(), g = audioCtx.createGain();
     o.type = 'sine'; o.frequency.value = f; g.gain.value = gVal;
     o.connect(g).connect(droneFilter); o.start();
   }
+  nextPingTime = audioCtx.currentTime + 0.5;
+  if (!muted) applyGain(paused ? 0.16 : 0.42, 0.09);
+  hudDirty = true;
+}
+function setMuted(m) {
+  muted = m;
+  if (audioCtx && masterGain) {
+    if (!muted && !document.hidden && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    applyGain(muted ? 0 : (paused ? 0.16 : 0.42), 0.04);
+  }
+  hudDirty = true;
+}
+function toggleSoundBtn() {
+  if (!audioCtx) {
+    muted = false;
+    initAudio(true);
+    return;
+  }
+  setMuted(!muted);
+}
+function togglePause() {
+  paused = !paused;
+  if (audioCtx && !muted) applyGain(paused ? 0.16 : 0.42, 0.06);
   hudDirty = true;
 }
 function playMutateChime() {
-  if (!audioCtx || muted) return;
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
   [261.6, 329.6, 392.0, 523.2].forEach((f, i) => {
     const t = audioCtx.currentTime + i * 0.055;
     const o = audioCtx.createOscillator(), g = audioCtx.createGain();
     o.type = 'triangle'; o.frequency.value = f;
-    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.09, t + 0.02); g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.075, t + 0.02); g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
     o.connect(g).connect(masterGain); o.start(t); o.stop(t + 0.7);
   });
 }
+function playPresetChime(idx) {
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
+  const base = PING_SCALE[idx * 2 % PING_SCALE.length];
+  [base, base * 1.25, base * 1.5].forEach((f, i) => {
+    const t = audioCtx.currentTime + i * 0.045;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.055, t + 0.02); g.gain.exponentialRampToValueAtTime(0.001, t + 0.75);
+    o.connect(g).connect(masterGain); o.start(t); o.stop(t + 0.8);
+  });
+}
+function playCellPing(v) {
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
+  const t = audioCtx.currentTime;
+  const idx = clamp(Math.round((v + 1) * 0.5 * (PING_SCALE.length - 1)), 0, PING_SCALE.length - 1);
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = v >= 0 ? 'sine' : 'triangle'; o.frequency.value = PING_SCALE[idx];
+  g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.06, t + 0.012); g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+  o.connect(g).connect(masterGain); o.start(t); o.stop(t + 0.46);
+}
 function playPulseSound() {
-  if (!audioCtx || muted) return;
+  if (!audioCtx || muted || audioCtx.state !== 'running') return;
   const t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
   o.type = 'sine'; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.45);
   g.gain.setValueAtTime(0.28, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
   o.connect(g).connect(masterGain); o.start(t); o.stop(t + 0.6);
 }
+function tickMicroPings() {
+  if (!audioCtx || muted || paused || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  if (nextPingTime < now - 0.12) nextPingTime = now + 0.04;
+  if (now >= nextPingTime) {
+    const bondNorm = clamp(bondCount / 5500, 0, 1);
+    const maxI = Math.min(PING_SCALE.length - 1, Math.floor(3 + bondNorm * 5));
+    const idx = Math.floor(Math.random() * (maxI + 1));
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine';
+    o.frequency.value = PING_SCALE[idx] * (Math.random() < 0.25 ? 2.0 : 1.0);
+    const amp = 0.014 + bondNorm * 0.026;
+    const dur = 0.55 + Math.random() * 0.7;
+    g.gain.setValueAtTime(0.0005, now);
+    g.gain.linearRampToValueAtTime(amp, now + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+    o.connect(g).connect(masterGain); o.start(now); o.stop(now + dur + 0.04);
+    nextPingTime = now + lerp(1.18, 0.25, bondNorm) * (0.75 + Math.random() * 0.5);
+  }
+  if (droneFilter && now - lastFilterTick > 0.1) {
+    lastFilterTick = now;
+    droneFilter.frequency.cancelScheduledValues(now);
+    droneFilter.frequency.setTargetAtTime(140 + avgEnergy * 280, now, 0.15);
+  }
+}
 
-// --- post-bloom CanvasTexture HUD with LIVE INTERACTIVE 6×6 DNA MATRIX! ---
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    releaseAllInputs();
+    if (audioCtx && audioCtx.state === 'running') audioCtx.suspend().catch(() => {});
+  } else {
+    lastNow = performance.now();
+    if (audioCtx && !muted && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  }
+});
+
+// --- post-bloom CanvasTexture HUD ---
 const hudCanvas = document.createElement('canvas');
 const hudCtx = hudCanvas.getContext('2d');
-const hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace; hudTex.minFilter = THREE.LinearFilter;
+let hudTex = null;
+const hudMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
 const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })));
-let hudW = 1280, hudH = 720, hudDpr = 1, hudDirty = true, hudButtons = [], matrixRect = null, hintAlpha = 1.0;
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
 
+let hudW = 1280, hudH = 720, hudDpr = 1, hudDirty = true;
+let hudButtons = [], matrixRect = null, modalRect = null, speciesDots = [];
+let dnaOpen = false, hintAlpha = 1.0;
+
+function endDemo() {
+  if (autoDemo) {
+    autoDemo = false;
+    hudDirty = true;
+  }
+}
 function dnaColor(v) {
-  // -1 magenta/violet -> 0 slate -> +1 glowing cyan/gold
   if (v >= 0) {
     const t = clamp(v, 0, 1);
     return `rgb(${Math.round(lerp(18, 255, t * t))},${Math.round(lerp(34, 212, t))},${Math.round(lerp(52, 88, t * (1 - t * 0.6)))})`;
@@ -457,184 +724,648 @@ function dnaColor(v) {
     return `rgb(${Math.round(lerp(24, 200, t))},${Math.round(lerp(30, 56, t))},${Math.round(lerp(54, 170, t))})`;
   }
 }
-
 function resizeHUD() {
-  hudDpr = Math.min(devicePixelRatio, 2); hudW = innerWidth; hudH = innerHeight;
-  hudCanvas.width = Math.max(1, Math.round(hudW * hudDpr)); hudCanvas.height = Math.max(1, Math.round(hudH * hudDpr));
-  hudTex.needsUpdate = true; hudDirty = true;
+  readSafe();
+  hudDpr = Math.min(devicePixelRatio || 1, 2);
+  hudW = innerWidth; hudH = innerHeight;
+  if (hudW >= 680 && dnaOpen) { dnaOpen = false; }
+  const nw = Math.max(1, Math.round(hudW * hudDpr));
+  const nh = Math.max(1, Math.round(hudH * hudDpr));
+  if (hudCanvas.width !== nw || hudCanvas.height !== nh || !hudTex) {
+    hudCanvas.width = nw; hudCanvas.height = nh;
+    if (hudTex) hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudTex.minFilter = THREE.LinearFilter;
+    hudTex.generateMipmaps = false;
+    hudMat.map = hudTex;
+    hudMat.needsUpdate = true;
+  }
+  hudDirty = true;
+}
+
+function drawSpeakerIcon(ctx, cx, cy, on, color) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = color; ctx.strokeStyle = color; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-5.5, -2.2); ctx.lineTo(-2.6, -2.2); ctx.lineTo(0.8, -5);
+  ctx.lineTo(0.8, 5); ctx.lineTo(-2.6, 2.2); ctx.lineTo(-5.5, 2.2);
+  ctx.closePath(); ctx.fill();
+  if (on) {
+    ctx.beginPath(); ctx.arc(1.2, 0, 3.2, -0.75, 0.75); ctx.stroke();
+    ctx.beginPath(); ctx.arc(1.2, 0, 5.6, -0.7, 0.7); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.moveTo(2.6, -2.6); ctx.lineTo(6.6, 2.6);
+    ctx.moveTo(6.6, -2.6); ctx.lineTo(2.6, 2.6); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawScaleBar(ctx, x, y, w, h, fontSz) {
+  const grad = ctx.createLinearGradient(x, y, x + w, y);
+  grad.addColorStop(0, dnaColor(-1));
+  grad.addColorStop(0.5, dnaColor(0));
+  grad.addColorStop(1, dnaColor(1));
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, h / 2);
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = 'rgba(130,210,245,0.28)'; ctx.lineWidth = 0.8; ctx.stroke();
+  ctx.font = `500 ${fontSz}px system-ui, sans-serif`;
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = 'rgba(232,160,216,0.92)'; ctx.textAlign = 'left'; ctx.fillText('−1 Repel', x, y + h + 3);
+  ctx.fillStyle = 'rgba(165,198,220,0.8)'; ctx.textAlign = 'center'; ctx.fillText('0', x + w / 2, y + h + 3);
+  ctx.fillStyle = 'rgba(255,222,126,0.94)'; ctx.textAlign = 'right'; ctx.fillText('+1 Attract', x + w, y + h + 3);
+}
+
+function drawInspectorText(ctx, x, y, maxW, fontSz, fallback) {
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  if (inspectedRow >= 0 && inspectedCol >= 0) {
+    const v = dna[inspectedRow * SPECIES + inspectedCol];
+    const sign = v >= 0 ? '+' : '';
+    const txt = `${SP_NAME[inspectedRow]} → ${SP_NAME[inspectedCol]}: ${sign}${v.toFixed(2)} (${affinityLabel(v)})`;
+    ctx.font = `600 ${fontSz}px system-ui, sans-serif`;
+    const tw = ctx.measureText(txt).width;
+    const dotGap = 10, startX = x - tw / 2;
+    ctx.fillStyle = SP_HEX[inspectedRow];
+    ctx.beginPath(); ctx.arc(Math.max(x - maxW / 2 + 5, startX - dotGap), y, 3.6, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = v >= 0.15 ? 'rgba(255,224,132,0.96)' : (v <= -0.15 ? 'rgba(255,152,212,0.96)' : 'rgba(210,236,252,0.9)');
+    ctx.fillText(txt, x + 4, y);
+  } else if (inspectedRow >= 0) {
+    ctx.font = `600 ${fontSz}px system-ui, sans-serif`;
+    ctx.fillStyle = SP_HEX[inspectedRow];
+    ctx.fillText(`Row: ${SP_NAME[inspectedRow]} (acting on others)`, x, y);
+  } else if (inspectedCol >= 0) {
+    ctx.font = `600 ${fontSz}px system-ui, sans-serif`;
+    ctx.fillStyle = SP_HEX[inspectedCol];
+    ctx.fillText(`Col: ${SP_NAME[inspectedCol]} (target species)`, x, y);
+  } else {
+    ctx.font = `500 ${Math.max(10, fontSz - 0.5)}px system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(155,208,232,0.72)';
+    ctx.fillText(fallback, x, y);
+  }
+}
+
+function drawPill(ctx, b) {
+  ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, b.h, Math.min(b.h / 2, 18));
+  let bg = 'rgba(8,22,38,0.78)', bd = 'rgba(130,215,245,0.34)', fg = 'rgba(226,246,255,0.94)';
+  if (b.tone === 'active') { bg = 'rgba(56,220,248,0.92)'; bd = 'transparent'; fg = '#04121f'; }
+  else if (b.tone === 'pipette') { bg = 'rgba(64,235,205,0.90)'; bd = 'transparent'; fg = '#031618'; }
+  else if (b.tone === 'paused') { bg = 'rgba(255,190,66,0.92)'; bd = 'transparent'; fg = '#1a1000'; }
+  else if (b.tone === 'muted') { bg = 'rgba(42,18,32,0.78)'; bd = 'rgba(235,112,162,0.46)'; fg = 'rgba(255,186,214,0.94)'; }
+  else if (b.tone === 'soundOn') { bg = 'rgba(16,44,62,0.85)'; bd = 'rgba(88,224,248,0.68)'; fg = 'rgba(182,244,255,0.96)'; }
+  ctx.fillStyle = bg; ctx.fill();
+  if (bd !== 'transparent') { ctx.strokeStyle = bd; ctx.lineWidth = 1; ctx.stroke(); }
+  ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `600 ${b.fontSz}px system-ui, -apple-system, sans-serif`;
+  if (b.icon === 'sound') {
+    const iconOn = !!audioCtx && !muted;
+    const tw = ctx.measureText(b.label).width;
+    const total = tw + 15;
+    drawSpeakerIcon(ctx, b.x + b.w / 2 - total / 2 + 5.5, b.y + b.h / 2, iconOn, fg);
+    ctx.fillText(b.label, b.x + b.w / 2 + 7.5, b.y + b.h / 2 + 0.5);
+  } else {
+    ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 0.5);
+  }
 }
 
 function drawHUD() {
-  const ctx = hudCtx; ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0); ctx.clearRect(0, 0, hudW, hudH);
-  const compact = hudW < 540, pad = compact ? 14 : 24;
+  if (!hudTex) return;
+  const ctx = hudCtx;
+  ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+  ctx.clearRect(0, 0, hudW, hudH);
+  hudButtons = []; speciesDots = []; matrixRect = null; modalRect = null;
 
-  // title
+  const portrait = hudW < 680;
+  const padL = safe.l + (portrait ? 14 : 24);
+  const padR = safe.r + (portrait ? 14 : 24);
+  const padT = safe.t + (portrait ? 12 : 22);
+  const padB = safe.b + (portrait ? 12 : 20);
+  const availW = hudW - padL - padR;
+
+  // --- Top-left header + emergent insight + Order/Energy telemetry ---
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillStyle = 'rgba(235,248,255,0.94)';
-  ctx.font = `600 ${compact ? 16 : 21}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText('PRIMORDIAL SOUP', pad, pad);
-  ctx.font = `500 ${compact ? 9.5 : 11}px system-ui, -apple-system, sans-serif`;
-  ctx.fillStyle = 'rgba(130,210,235,0.72)';
-  ctx.fillText(`${N} CELLS · ${bondCount} BONDS · ${dnaLabel}`, pad, pad + (compact ? 22 : 28));
+  ctx.fillStyle = 'rgba(238,249,255,0.96)';
+  ctx.font = `600 ${portrait ? 16 : 21}px system-ui, -apple-system, sans-serif`;
+  ctx.fillText('PRIMORDIAL SOUP', padL, padT);
 
-  // live interactive 6x6 DNA matrix (bottom-right on desktop, top-right compact on mobile)
-  const cellSz = compact ? 14 : 19, hdr = compact ? 10 : 14, mPad = 10;
-  const gridW = Math.max(SPECIES * cellSz + hdr, compact ? 0 : 138), gridH = SPECIES * cellSz + hdr;
-  const mx = hudW - gridW - mPad * 2 - pad, my = compact ? pad : (hudH - gridH - mPad * 2 - pad);
-  const gxOff = Math.floor((gridW - (SPECIES * cellSz + hdr)) / 2);
-  matrixRect = { x: mx + mPad + gxOff + hdr, y: my + mPad + hdr, cellSz };
+  const subY = padT + (portrait ? 21 : 27);
+  ctx.font = `500 ${portrait ? 10.5 : 11}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = 'rgba(136,222,248,0.88)';
+  const statusTag = paused ? ' · PAUSED' : '';
+  ctx.fillText(`${N} CELLS · ${bondCount} BONDS · ${dnaLabel}${statusTag}`, padL, subY);
 
-  ctx.beginPath(); ctx.roundRect(mx, my - (compact ? 0 : 18), gridW + mPad * 2, gridH + mPad * 2 + (compact ? 0 : 18), 10);
-  ctx.fillStyle = 'rgba(4,10,20,0.72)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(110,205,245,0.24)'; ctx.lineWidth = 1; ctx.stroke();
-  if (!compact) {
-    ctx.fillStyle = 'rgba(175,228,248,0.82)'; ctx.font = '600 9.5px system-ui, sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText('DNA MATRIX · CLICK TO EDIT', mx + mPad + gridW / 2, my - 10);
-  }
-  for (let i = 0; i < SPECIES; i++) {
-    ctx.fillStyle = SP_HEX[i];
-    ctx.beginPath(); ctx.arc(mx + mPad + gxOff + hdr + i * cellSz + cellSz / 2, my + mPad + hdr / 2 - 1, compact ? 3.2 : 4.2, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(mx + mPad + gxOff + hdr / 2 - 1, my + mPad + hdr + i * cellSz + cellSz / 2, compact ? 3.2 : 4.2, 0, Math.PI * 2); ctx.fill();
-    for (let j = 0; j < SPECIES; j++) {
-      const v = dna[i * SPECIES + j];
-      ctx.fillStyle = dnaColor(v);
-      ctx.beginPath(); ctx.roundRect(mx + mPad + gxOff + hdr + j * cellSz + 1.5, my + mPad + hdr + i * cellSz + 1.5, cellSz - 3, cellSz - 3, 3); ctx.fill();
-    }
-  }
+  const insY = subY + (portrait ? 15 : 17);
+  ctx.font = `400 ${portrait ? 10 : 11}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = 'rgba(196,232,248,0.84)';
+  ctx.fillText(curInsight(portrait), padL, insY);
 
-  // bottom-left / centered pill bar
-  hudButtons = [];
-  const items = [
-    ...PRESETS.map((p, idx) => ({ label: p.name, active: curPreset === idx, action: () => { loadPreset(idx); seedParticles(); for (let k = 0; k < 70; k++) stepPhysics(1 / 60, false); } })),
-    { label: 'MUTATE', active: false, action: () => mutateDNA() },
-    { label: 'PULSE', active: false, action: () => triggerBurstPulse() }
+  // Order / Clustering vs Kinetic Energy telemetry bar
+  const barW = portrait ? Math.min(198, availW - 88) : 230;
+  const barY = insY + (portrait ? 17 : 20);
+  const orderPct = clamp(orderBonds / 4800, 0, 1);
+  const energyPct = clamp(avgEnergy * 1.45, 0, 1);
+  const halfBar = (barW - 12) / 2;
+  ctx.font = `600 10px system-ui, sans-serif`;
+  ctx.fillStyle = 'rgba(84,228,252,0.92)'; ctx.textAlign = 'left';
+  ctx.fillText(`ORDER ${Math.round(orderPct * 100)}%`, padL, barY);
+  ctx.fillStyle = 'rgba(255,200,88,0.92)'; ctx.textAlign = 'left';
+  ctx.fillText(`ENERGY ${Math.round(energyPct * 100)}%`, padL + halfBar + 12, barY);
+  const trackY = barY + 13;
+  ctx.fillStyle = 'rgba(14,32,52,0.82)';
+  ctx.beginPath(); ctx.roundRect(padL, trackY, halfBar, 4, 2); ctx.fill();
+  ctx.beginPath(); ctx.roundRect(padL + halfBar + 12, trackY, halfBar, 4, 2); ctx.fill();
+  ctx.fillStyle = '#38dcf8';
+  ctx.beginPath(); ctx.roundRect(padL, trackY, Math.max(4, halfBar * orderPct), 4, 2); ctx.fill();
+  ctx.fillStyle = '#ffbe42';
+  ctx.beginPath(); ctx.roundRect(padL + halfBar + 12, trackY, Math.max(4, halfBar * energyPct), 4, 2); ctx.fill();
+
+  // --- Pill action specs ---
+  const soundOn = !!audioCtx && !muted;
+  const actionDefs = [
+    { label: 'MUTATE', tone: '', action: () => { endDemo(); mutateDNA(); } },
+    { label: 'PULSE', tone: '', action: () => { endDemo(); triggerBurstPulse(); } },
+    { label: 'PIPETTE', tone: pipetteMode ? 'pipette' : '', action: () => { endDemo(); pipetteMode = !pipetteMode; hudDirty = true; } },
+    { label: paused ? 'PLAY' : 'PAUSE', tone: paused ? 'paused' : '', action: () => { endDemo(); togglePause(); } },
+    { label: 'RESET', tone: '', action: () => { endDemo(); hardReset(); } },
+    { label: muted ? 'MUTED' : 'SOUND', icon: 'sound', tone: soundOn ? 'soundOn' : (muted ? 'muted' : ''), action: () => toggleSoundBtn(), isMuteBtn: true }
   ];
-  const bh = compact ? 26 : 29, gap = compact ? 5 : 7;
-  ctx.font = `600 ${compact ? 9.5 : 10.5}px system-ui, sans-serif`;
-  const widths = items.map(it => Math.ceil(ctx.measureText(it.label).width) + (compact ? 14 : 20));
-  const totalW = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
-  let bx = compact ? (hudW - totalW) * 0.5 : pad;
-  const by = hudH - bh - (compact ? 14 : 24);
-  items.forEach((it, idx) => {
-    const bw = widths[idx];
-    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, bh / 2);
-    ctx.fillStyle = it.active ? 'rgba(56,220,248,0.90)' : 'rgba(8,22,38,0.65)'; ctx.fill();
-    ctx.strokeStyle = it.active ? 'transparent' : 'rgba(130,215,245,0.28)'; ctx.lineWidth = 1; ctx.stroke();
-    ctx.fillStyle = it.active ? '#04121f' : 'rgba(222,244,255,0.92)';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(it.label, bx + bw / 2, by + bh / 2 + 0.5);
-    hudButtons.push({ x: bx, y: by, w: bw, h: bh, action: it.action });
-    bx += bw + gap;
-  });
+  const presetDefs = PRESETS.map((p, idx) => ({
+    label: p.name,
+    tone: curPreset === idx ? 'active' : '',
+    action: () => { endDemo(); loadPreset(idx, false); }
+  }));
 
-  if (hintAlpha > 0.02) {
-    ctx.save(); ctx.globalAlpha = hintAlpha;
-    ctx.font = `400 ${compact ? 10 : 11.5}px system-ui, sans-serif`;
-    ctx.fillStyle = 'rgba(180,224,245,0.78)';
-    ctx.textAlign = compact ? 'center' : 'left'; ctx.textBaseline = 'bottom';
-    ctx.fillText(compact ? 'Drag to orbit · Edit DNA matrix top-right · Pinch zoom' : 'Drag to orbit · Click DNA matrix to rewire physics · Space mutate · E pulse · 1–4 preset · M mute', compact ? hudW / 2 : pad, by - 10);
+  let dockTop = hudH - padB, deskHintCompact = false;
+
+  if (portrait) {
+    // Top-right collapsible DNA toggle pill (>= 44px hit target)
+    const dnaBtnW = 70, dnaBtnH = 44;
+    const dnaBtnX = hudW - padR - dnaBtnW, dnaBtnY = padT;
+    const db = { x: dnaBtnX, y: dnaBtnY, w: dnaBtnW, h: dnaBtnH, tone: dnaOpen ? 'active' : '', label: 'DNA', fontSz: 11, action: () => { endDemo(); dnaOpen = !dnaOpen; if (!dnaOpen) { inspectedRow = -1; inspectedCol = -1; } hudDirty = true; } };
+    ctx.beginPath(); ctx.roundRect(db.x, db.y, db.w, db.h, 16);
+    ctx.fillStyle = dnaOpen ? 'rgba(56,220,248,0.92)' : 'rgba(8,22,38,0.82)'; ctx.fill();
+    ctx.strokeStyle = dnaOpen ? 'transparent' : 'rgba(130,215,245,0.40)'; ctx.lineWidth = 1; ctx.stroke();
+    // 3x3 mini swatch preview inside DNA button
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+      ctx.fillStyle = dnaColor(dna[(r * 2) * SPECIES + (c * 2)]);
+      ctx.fillRect(db.x + 10 + c * 6, db.y + 13 + r * 6, 4.5, 4.5);
+    }
+    ctx.fillStyle = dnaOpen ? '#04121f' : 'rgba(232,248,255,0.95)';
+    ctx.font = '700 11px system-ui, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText('DNA', db.x + 33, db.y + db.h / 2 + 0.5);
+    if (!dnaOpen) hudButtons.push(db);
+
+    // 2-row touch dock (>= 44px height every pill, fits cleanly inside 390px)
+    const bh = 44, rGap = 8, cGap = hudW < 360 ? 4 : 5;
+    const fSz = 10;
+    const r2Y = hudH - padB - bh;
+    const r1Y = r2Y - rGap - bh;
+    dockTop = r1Y;
+
+    const layoutRow = (defs, y, padExtra) => {
+      ctx.font = `600 ${fSz}px system-ui, sans-serif`;
+      const rawW = defs.map(d => Math.ceil(ctx.measureText(d.label).width) + (d.icon ? 15 : 0) + padExtra);
+      const sumW = rawW.reduce((a, b) => a + b, 0) + cGap * (defs.length - 1);
+      const extra = sumW < availW ? (availW - sumW) / defs.length : 0;
+      const widths = sumW <= availW ? rawW.map(w => w + extra) : rawW.map(w => w * (availW - cGap * (defs.length - 1)) / Math.max(1, sumW - cGap * (defs.length - 1)));
+      let x = padL;
+      defs.forEach((d, i) => {
+        const b = { x, y, w: widths[i], h: bh, fontSz: fSz, label: d.label, icon: d.icon, tone: d.tone, action: d.action, isMuteBtn: d.isMuteBtn };
+        drawPill(ctx, b);
+        if (!dnaOpen) hudButtons.push(b);
+        x += widths[i] + cGap;
+      });
+    };
+    layoutRow(presetDefs, r1Y, 14);
+    layoutRow(actionDefs, r2Y, hudW < 360 ? 7 : 10);
+  } else {
+    // Desktop: bottom-right interactive DNA Matrix panel with legend & live inspector
+    const cellSz = 22, hdr = 16, rowLblW = 14, mPad = 12;
+    const gridPx = SPECIES * cellSz;
+    const panelW = Math.max(226, rowLblW + hdr + gridPx + mPad * 2);
+    const panelH = 12 + 15 + 14 + hdr + gridPx + 10 + 26 + 20 + 10; // ~259px
+    const px0 = hudW - padR - panelW;
+    const py0 = hudH - padB - panelH;
+
+    // Decide 1-row vs 2-row dock cleanly so it NEVER overlaps the panel down to 680px
+    const bh = 32, cGap = 6, fSz = 10.5;
+    ctx.font = `600 ${fSz}px system-ui, sans-serif`;
+    const allDefs = [...presetDefs, ...actionDefs];
+    const measureW = d => Math.ceil(ctx.measureText(d.label).width) + (d.icon ? 15 : 0) + 18;
+    const singleW = allDefs.reduce((a, d) => a + measureW(d), 0) + cGap * (allDefs.length - 1);
+    const dockSpace = px0 - 16 - padL;
+    deskHintCompact = dockSpace < 480;
+
+    if (singleW <= dockSpace) {
+      let x = padL;
+      const y = hudH - padB - bh;
+      dockTop = y;
+      allDefs.forEach(d => {
+        const w = measureW(d);
+        const b = { x, y, w, h: bh, fontSz: fSz, label: d.label, icon: d.icon, tone: d.tone, action: d.action, isMuteBtn: d.isMuteBtn };
+        drawPill(ctx, b); hudButtons.push(b); x += w + cGap;
+      });
+    } else {
+      const r2Y = hudH - padB - bh;
+      const r1Y = r2Y - 6 - bh;
+      dockTop = r1Y;
+      let x = padL;
+      presetDefs.forEach(d => {
+        const w = measureW(d);
+        const b = { x, y: r1Y, w, h: bh, fontSz: fSz, label: d.label, icon: d.icon, tone: d.tone, action: d.action };
+        drawPill(ctx, b); hudButtons.push(b); x += w + 5;
+      });
+      x = padL;
+      actionDefs.forEach(d => {
+        const w = Math.ceil(ctx.measureText(d.label).width) + (d.icon ? 15 : 0) + 14;
+        const b = { x, y: r2Y, w, h: bh, fontSz: 10, label: d.label, icon: d.icon, tone: d.tone, action: d.action, isMuteBtn: d.isMuteBtn };
+        drawPill(ctx, b); hudButtons.push(b); x += w + 4;
+      });
+    }
+
+    // Draw DNA Matrix card
+    ctx.beginPath(); ctx.roundRect(px0, py0, panelW, panelH, 12);
+    ctx.fillStyle = 'rgba(4,10,20,0.82)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(110,205,245,0.32)'; ctx.lineWidth = 1; ctx.stroke();
+
+    ctx.fillStyle = 'rgba(195,236,252,0.92)';
+    ctx.font = '600 10px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText('DNA MATRIX · CLICK TO EDIT', px0 + panelW / 2, py0 + 10);
+
+    ctx.fillStyle = 'rgba(140,202,228,0.78)';
+    ctx.font = '500 10px system-ui, sans-serif';
+    ctx.fillText('ROW (SELF) → COL (OTHER)', px0 + panelW / 2, py0 + 24);
+
+    const gridX = px0 + Math.floor((panelW - (rowLblW + hdr + gridPx)) / 2) + rowLblW + hdr;
+    const gridY = py0 + 42 + hdr;
+    matrixRect = { x: gridX, y: gridY, cellSz };
+
+    // vertical axis label
+    ctx.save();
+    ctx.translate(gridX - hdr - 7, gridY + gridPx / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = 'rgba(140,202,228,0.68)'; ctx.font = '600 9px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('ROW', 0, 0);
+    ctx.restore();
+
+    for (let i = 0; i < SPECIES; i++) {
+      const colDotX = gridX + i * cellSz + cellSz / 2, colDotY = gridY - hdr / 2 - 1;
+      const rowDotX = gridX - hdr / 2 - 1, rowDotY = gridY + i * cellSz + cellSz / 2;
+      ctx.fillStyle = SP_HEX[i];
+      ctx.beginPath(); ctx.arc(colDotX, colDotY, inspectedCol === i ? 5.2 : 4.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(rowDotX, rowDotY, inspectedRow === i ? 5.2 : 4.2, 0, Math.PI * 2); ctx.fill();
+      speciesDots.push({ x: colDotX, y: colDotY, r: 9, sp: i, axis: 'col' });
+      speciesDots.push({ x: rowDotX, y: rowDotY, r: 9, sp: i, axis: 'row' });
+
+      for (let j = 0; j < SPECIES; j++) {
+        const v = dna[i * SPECIES + j];
+        const rx = gridX + j * cellSz + 1.5, ry = gridY + i * cellSz + 1.5, rs = cellSz - 3;
+        ctx.fillStyle = dnaColor(v);
+        ctx.beginPath(); ctx.roundRect(rx, ry, rs, rs, 3.5); ctx.fill();
+        if (inspectedRow === i && inspectedCol === j) {
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.8; ctx.stroke();
+          ctx.fillStyle = v >= 0.45 ? '#06111c' : '#f4fbff';
+          ctx.font = '700 8.5px system-ui, sans-serif';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText((v >= 0 ? '+' : '') + v.toFixed(1), rx + rs / 2, ry + rs / 2 + 0.3);
+        } else if ((inspectedRow === i && inspectedCol < 0) || (inspectedCol === j && inspectedRow < 0)) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1; ctx.stroke();
+        }
+      }
+    }
+
+    const scaleY = gridY + gridPx + 11;
+    drawScaleBar(ctx, px0 + mPad, scaleY, panelW - mPad * 2, 6, 10);
+    drawInspectorText(ctx, px0 + panelW / 2, scaleY + 29, panelW - 14, 10.5, 'Hover cell to inspect · click to step');
+  }
+
+  // --- Bright, crisp hint text (always high contrast with dark backdrop shadow!) ---
+  const showBanner = pipetteMode || paused;
+  const effectiveAlpha = dnaOpen ? 0 : (showBanner ? 1.0 : hintAlpha);
+  if (effectiveAlpha > 0.02) {
+    let hintText;
+    if (pipetteMode) hintText = portrait ? 'PIPETTE ON · Touch & drag to attract cells' : (deskHintCompact ? 'PIPETTE ON · Drag to attract cells' : 'PIPETTE ACTIVE · Click & drag anywhere to attract cells · Click PIPETTE to exit');
+    else if (paused) hintText = portrait ? 'PAUSED · Tap PLAY to resume simulation' : (deskHintCompact ? 'PAUSED · Space / P to resume' : 'PAUSED · Press Space / P or click PLAY to resume');
+    else hintText = portrait ? 'Drag to orbit · Pinch zoom · Tap DNA to edit' : (deskHintCompact ? 'Drag orbit · Space pause · N mutate · R reset' : 'Drag to orbit · Space/P pause · N mutate · E pulse · R reset · 1–4 preset · M mute');
+
+    ctx.save();
+    ctx.globalAlpha = effectiveAlpha;
+    const hFont = `500 ${portrait ? 10.5 : 11.5}px system-ui, -apple-system, sans-serif`;
+    ctx.font = hFont;
+    ctx.textAlign = portrait ? 'center' : 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.shadowColor = 'rgba(2, 8, 16, 0.92)';
+    ctx.shadowBlur = 8;
+    ctx.fillStyle = pipetteMode ? 'rgba(130,255,232,0.96)' : (paused ? 'rgba(255,214,116,0.96)' : 'rgba(226,245,255,0.94)');
+    ctx.fillText(hintText, portrait ? hudW / 2 : padL, dockTop - 10);
     ctx.restore();
   }
-  hudTex.needsUpdate = true; hudDirty = false;
+
+  // --- Mobile Expanded Centered Modal 6×6 DNA Matrix (>= 42–48px touch cells!) ---
+  if (portrait && dnaOpen) {
+    ctx.fillStyle = 'rgba(2, 6, 14, 0.74)';
+    ctx.fillRect(0, 0, hudW, hudH);
+
+    const maxCardW = Math.min(372, hudW - safe.l - safe.r - 16);
+    const maxGridW = maxCardW - 56;
+    const maxGridH = hudH - safe.t - safe.b - 246;
+    const cellSz = clamp(Math.floor(Math.min(maxGridW, maxGridH) / SPECIES), 40, 48);
+    const hdr = 22, mPad = 14, gridPx = SPECIES * cellSz;
+    const cardW = Math.max(maxCardW, gridPx + hdr + mPad * 2 + 6);
+    const cardH = 52 + 18 + hdr + gridPx + 14 + 28 + 30 + 56 + 10;
+    const mx = Math.floor((hudW - cardW) / 2);
+    const my = Math.floor(clamp((hudH - cardH) / 2, safe.t + 10, Math.max(safe.t + 10, hudH - safe.b - cardH - 10)));
+    modalRect = { x: mx, y: my, w: cardW, h: cardH };
+
+    ctx.beginPath(); ctx.roundRect(mx, my, cardW, cardH, 16);
+    ctx.fillStyle = 'rgba(6, 15, 28, 0.96)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(110, 210, 248, 0.45)'; ctx.lineWidth = 1.2; ctx.stroke();
+
+    // Header + Close X (44x44 hit target)
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillStyle = 'rgba(238,249,255,0.96)'; ctx.font = '700 15px system-ui, sans-serif';
+    ctx.fillText('DNA MATRIX', mx + mPad + 2, my + 12);
+    ctx.fillStyle = 'rgba(130,220,248,0.88)'; ctx.font = '500 10.5px system-ui, sans-serif';
+    ctx.fillText(`PRESET: ${dnaLabel} · TAP CELL TO STEP`, mx + mPad + 2, my + 31);
+
+    const closeBtn = { x: mx + cardW - 48, y: my + 4, w: 44, h: 44, action: () => { dnaOpen = false; inspectedRow = -1; inspectedCol = -1; hudDirty = true; } };
+    ctx.beginPath(); ctx.roundRect(closeBtn.x + 6, closeBtn.y + 6, 32, 32, 16);
+    ctx.fillStyle = 'rgba(24,44,68,0.85)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(160,220,248,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.strokeStyle = 'rgba(238,248,255,0.95)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(closeBtn.x + 17, closeBtn.y + 17); ctx.lineTo(closeBtn.x + 27, closeBtn.y + 27);
+    ctx.moveTo(closeBtn.x + 27, closeBtn.y + 17); ctx.lineTo(closeBtn.x + 17, closeBtn.y + 27);
+    ctx.stroke();
+    hudButtons.push(closeBtn);
+
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillStyle = 'rgba(148,210,235,0.82)'; ctx.font = '600 10px system-ui, sans-serif';
+    ctx.fillText('ROW (SELF) → COL (OTHER)', mx + cardW / 2, my + 52);
+
+    const gridX = mx + Math.floor((cardW - (hdr + gridPx)) / 2) + hdr;
+    const gridY = my + 70 + hdr;
+    matrixRect = { x: gridX, y: gridY, cellSz };
+
+    for (let i = 0; i < SPECIES; i++) {
+      ctx.fillStyle = SP_HEX[i];
+      ctx.beginPath(); ctx.arc(gridX + i * cellSz + cellSz / 2, gridY - hdr / 2, 5.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(gridX - hdr / 2 - 1, gridY + i * cellSz + cellSz / 2, 5.5, 0, Math.PI * 2); ctx.fill();
+
+      for (let j = 0; j < SPECIES; j++) {
+        const v = dna[i * SPECIES + j];
+        const rx = gridX + j * cellSz + 2, ry = gridY + i * cellSz + 2, rs = cellSz - 4;
+        ctx.fillStyle = dnaColor(v);
+        ctx.beginPath(); ctx.roundRect(rx, ry, rs, rs, 6); ctx.fill();
+        if (inspectedRow === i && inspectedCol === j) {
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.2; ctx.stroke();
+        }
+        ctx.fillStyle = v >= 0.45 ? '#06111c' : '#f2f9ff';
+        ctx.font = '600 10.5px system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText((v >= 0 ? '+' : '') + v.toFixed(1), rx + rs / 2, ry + rs / 2 + 0.5);
+      }
+    }
+
+    const scaleY = gridY + gridPx + 12;
+    drawScaleBar(ctx, mx + mPad + 4, scaleY, cardW - (mPad + 4) * 2, 7, 10.5);
+    drawInspectorText(ctx, mx + cardW / 2, scaleY + 34, cardW - 24, 12, 'Tap a matrix cell to cycle attraction');
+
+    const btnY = scaleY + 54;
+    const bw = Math.floor((cardW - mPad * 2 - 10) / 2);
+    const mutBtn = { x: mx + mPad, y: btnY, w: bw, h: 44, fontSz: 11.5, label: 'MUTATE DNA', tone: '', action: () => mutateDNA() };
+    const doneBtn = { x: mx + mPad + bw + 10, y: btnY, w: bw, h: 44, fontSz: 11.5, label: 'DONE', tone: 'active', action: () => { dnaOpen = false; inspectedRow = -1; inspectedCol = -1; hudDirty = true; } };
+    drawPill(ctx, mutBtn); drawPill(ctx, doneBtn);
+    hudButtons.push(mutBtn, doneBtn);
+  }
+
+  hudTex.needsUpdate = true;
+  hudDirty = false;
 }
 
-// --- orbit camera & input ---
+// --- orbit camera, bio-pipette raycasting & input ---
 let az = 0.45, el = 0.24, dist = 30.8, tAz = az, tEl = el, tDist = dist;
-function fitDist(d) { const a = innerWidth / Math.max(1, innerHeight); return a < 1 ? d * Math.min(1.85, 1.24 / a) : d; }
-const pointers = new Map(); let dragging = false, lastX = 0, lastY = 0, pinchPrev = 0;
-const raycaster = new THREE.Raycaster(), ptrNdc = new THREE.Vector2(), pickPlane = new THREE.Plane();
+function fitDist(d) {
+  const a = innerWidth / Math.max(1, innerHeight);
+  return a < 1 ? d * Math.min(1.94, 1.26 / a) : d;
+}
 
-function checkHud(cx, cy) {
+const pointers = new Map();
+const keysDown = new Set();
+let dragging = false, lastX = 0, lastY = 0, pinchPrev = 0;
+const raycaster = new THREE.Raycaster(), ptrNdc = new THREE.Vector2(), pickPlane = new THREE.Plane();
+const camDirScratch = new THREE.Vector3(), originScratch = new THREE.Vector3();
+
+function projectPipette(cx, cy) {
+  ptrNdc.set((cx / Math.max(1, innerWidth)) * 2 - 1, -(cy / Math.max(1, innerHeight)) * 2 + 1);
+  raycaster.setFromCamera(ptrNdc, camera);
+  camera.getWorldDirection(camDirScratch).negate();
+  pickPlane.setFromNormalAndCoplanarPoint(camDirScratch, originScratch.set(0, 0, 0));
+  raycaster.ray.intersectPlane(pickPlane, pipetteWorld);
+}
+
+function checkHudClick(cx, cy) {
+  for (const b of hudButtons) {
+    if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) {
+      if (!b.isMuteBtn) { endDemo(); initAudio(); }
+      b.action();
+      return true;
+    }
+  }
   if (matrixRect) {
     const j = Math.floor((cx - matrixRect.x) / matrixRect.cellSz);
     const i = Math.floor((cy - matrixRect.y) / matrixRect.cellSz);
     if (i >= 0 && i < SPECIES && j >= 0 && j < SPECIES) {
-      const steps = [-0.90, -0.35, 0.0, 0.45, 0.92];
-      const cur = dna[i * SPECIES + j];
-      let next = steps[0];
-      for (let k = 0; k < steps.length; k++) if (cur < steps[k] - 0.12) { next = steps[k]; break; }
-      dna[i * SPECIES + j] = next; curPreset = -1; dnaLabel = 'CUSTOM'; playMutateChime(); hudDirty = true;
+      endDemo(); initAudio();
+      cycleDnaCell(i, j);
       return true;
     }
   }
-  for (const b of hudButtons) if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { b.action(); return true; }
+  if (dnaOpen && modalRect) {
+    // tapping outside the modal card closes it cleanly without triggering orbit
+    if (cx < modalRect.x || cx > modalRect.x + modalRect.w || cy < modalRect.y || cy > modalRect.y + modalRect.h) {
+      dnaOpen = false; inspectedRow = -1; inspectedCol = -1; hudDirty = true;
+    }
+    return true;
+  }
   return false;
+}
+
+function updateHover(cx, cy) {
+  if (dnaOpen || hudW < 680) return;
+  let nR = -1, nC = -1, cursor = pipetteMode ? 'crosshair' : 'grab';
+  for (const b of hudButtons) {
+    if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) { cursor = 'pointer'; break; }
+  }
+  if (matrixRect) {
+    const j = Math.floor((cx - matrixRect.x) / matrixRect.cellSz);
+    const i = Math.floor((cy - matrixRect.y) / matrixRect.cellSz);
+    if (i >= 0 && i < SPECIES && j >= 0 && j < SPECIES) { nR = i; nC = j; cursor = 'pointer'; }
+  }
+  if (nR < 0) {
+    for (const d of speciesDots) {
+      if (Math.hypot(cx - d.x, cy - d.y) <= d.r) {
+        if (d.axis === 'row') { nR = d.sp; nC = -1; }
+        else { nR = -1; nC = d.sp; }
+        cursor = 'pointer'; break;
+      }
+    }
+  }
+  if (nR !== inspectedRow || nC !== inspectedCol) {
+    inspectedRow = nR; inspectedCol = nC; hudDirty = true;
+  }
+  if (dom.style.cursor !== cursor) dom.style.cursor = cursor;
+}
+
+function releaseAllInputs() {
+  pointers.clear();
+  keysDown.clear();
+  dragging = false;
+  pipetteActive = false;
+  pinchPrev = 0;
+  if (hudW >= 680 && !dnaOpen && (inspectedRow !== -1 || inspectedCol !== -1)) {
+    inspectedRow = -1; inspectedCol = -1; hudDirty = true;
+  }
 }
 
 const dom = renderer.domElement;
 dom.addEventListener('pointerdown', e => {
-  initAudio(); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { dom.setPointerCapture(e.pointerId); } catch {}
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 1) {
-    if (checkHud(e.clientX, e.clientY)) return;
-    if (e.shiftKey || e.button === 2) {
+    if (checkHudClick(e.clientX, e.clientY)) return;
+    endDemo(); initAudio();
+    if (e.shiftKey || e.button === 2 || pipetteMode) {
       pipetteActive = true;
+      projectPipette(e.clientX, e.clientY);
     } else {
       dragging = true; lastX = e.clientX; lastY = e.clientY;
     }
   } else if (pointers.size === 2) {
-    const [a, b] = [...pointers.values()]; pinchPrev = Math.hypot(a.x - b.x, a.y - b.y); dragging = false;
+    pipetteActive = false;
+    const [a, b] = [...pointers.values()];
+    pinchPrev = Math.hypot(a.x - b.x, a.y - b.y);
+    dragging = false;
   }
 });
 dom.addEventListener('contextmenu', e => e.preventDefault());
 dom.addEventListener('pointermove', e => {
-  if (!pointers.has(e.pointerId)) return;
+  if (!pointers.has(e.pointerId)) {
+    updateHover(e.clientX, e.clientY);
+    return;
+  }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pipetteActive) {
-    ptrNdc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
-    raycaster.setFromCamera(ptrNdc, camera);
-    pickPlane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()).negate(), new THREE.Vector3());
-    raycaster.ray.intersectPlane(pickPlane, pipetteWorld);
+    projectPipette(e.clientX, e.clientY);
     return;
   }
   if (pointers.size === 2) {
-    const [a, b] = [...pointers.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
     if (pinchPrev > 0) tDist = clamp(tDist * (pinchPrev / Math.max(20, d)), 10.5, 34.0);
-    pinchPrev = d; return;
+    pinchPrev = d;
+    return;
   }
   if (dragging) {
-    tAz -= (e.clientX - lastX) * 0.0065; tEl = clamp(tEl + (e.clientY - lastY) * 0.0055, -1.25, 1.25);
+    tAz -= (e.clientX - lastX) * 0.0065;
+    tEl = clamp(tEl + (e.clientY - lastY) * 0.0055, -1.25, 1.25);
     lastX = e.clientX; lastY = e.clientY;
   }
 });
-dom.addEventListener('pointerup', e => { pointers.delete(e.pointerId); dragging = false; pipetteActive = false; if (pointers.size < 2) pinchPrev = 0; });
-dom.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); dragging = false; pipetteActive = false; });
-dom.addEventListener('wheel', e => { e.preventDefault(); tDist = clamp(tDist * (1 + e.deltaY * 0.001), 10.5, 34.0); }, { passive: false });
-addEventListener('keydown', e => {
-  initAudio();
-  if (e.key >= '1' && e.key <= '4') { loadPreset(+e.key - 1); seedParticles(); for (let k = 0; k < 70; k++) stepPhysics(1 / 60, false); }
-  else if (e.key === ' ') { e.preventDefault(); mutateDNA(); }
-  else if (e.key === 'e' || e.key === 'E') triggerBurstPulse();
-  else if (e.key === 'r' || e.key === 'R') { loadPreset(0); seedParticles(); for (let k = 0; k < 110; k++) stepPhysics(1 / 60, false); }
-  else if (e.key === 'm' || e.key === 'M') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.42; hudDirty = true; }
-  else if (e.key === 'ArrowLeft') tAz -= 0.16;
-  else if (e.key === 'ArrowRight') tAz += 0.16;
+const endPtr = e => {
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0) { dragging = false; pipetteActive = false; }
+  if (pointers.size < 2) pinchPrev = 0;
+};
+dom.addEventListener('pointerup', endPtr);
+dom.addEventListener('pointercancel', endPtr);
+dom.addEventListener('lostpointercapture', endPtr);
+dom.addEventListener('pointerleave', () => {
+  if (!dnaOpen && hudW >= 680 && (inspectedRow !== -1 || inspectedCol !== -1)) {
+    inspectedRow = -1; inspectedCol = -1; hudDirty = true;
+  }
 });
+dom.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (dnaOpen) return;
+  endDemo();
+  tDist = clamp(tDist * (1 + e.deltaY * 0.001), 10.5, 34.0);
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key;
+  if (k === 'm' || k === 'M') {
+    if (e.repeat) return;
+    setMuted(!muted);
+    return;
+  }
+  if (k === 'Escape') {
+    if (e.repeat) return;
+    if (dnaOpen) { dnaOpen = false; inspectedRow = -1; inspectedCol = -1; hudDirty = true; }
+    else if (pipetteMode) { pipetteMode = false; hudDirty = true; }
+    return;
+  }
+  if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown') {
+    endDemo(); keysDown.add(k); return;
+  }
+  if (e.repeat) return;
+  if (k >= '1' && k <= '4') { endDemo(); initAudio(); loadPreset(+k - 1, false); }
+  else if (k === ' ' || k === 'p' || k === 'P') { e.preventDefault(); endDemo(); initAudio(); togglePause(); }
+  else if (k === 'n' || k === 'N') { endDemo(); initAudio(); mutateDNA(); }
+  else if (k === 'e' || k === 'E') { endDemo(); initAudio(); triggerBurstPulse(); }
+  else if (k === 'r' || k === 'R') { endDemo(); initAudio(); hardReset(); }
+});
+addEventListener('keyup', e => keysDown.delete(e.key));
+addEventListener('blur', releaseAllInputs);
 
 function onResize() {
-  const w = innerWidth, h = innerHeight;
-  camera.aspect = w / h; camera.updateProjectionMatrix();
+  const w = innerWidth, h = innerHeight, PR = getPR();
+  camera.aspect = w / Math.max(1, h);
+  camera.updateProjectionMatrix();
   bgUniforms.uAspect.value = w / Math.max(1, h);
-  renderer.setSize(w, h); composer.setSize(w, h); bloom.resolution.set(w, h);
+  renderer.setPixelRatio(PR);
+  renderer.setSize(w, h);
+  composer.setPixelRatio(PR);
+  composer.setSize(w, h);
   resizeHUD();
 }
-addEventListener('resize', onResize); onResize();
+addEventListener('resize', onResize);
+onResize();
 
-// pre-warm so frame 0 blooms with glorious living chains & webs (fast cold load!)
-loadPreset(0); seedParticles();
+// pre-warm so frame 0 blooms with glorious living chains & webs
+loadPreset(0, true); seedParticles();
 for (let i = 0; i < 90; i++) stepPhysics(1 / 42, i === 89);
 
-let lastNow = performance.now(), nextHudTick = 0;
+const DEMO_SEQ = [1, 3, 2, 0];
+let lastNow = performance.now(), nextHudTick = 0, demoIdx = 0, nextDemoTime = 4.8;
 function animate(now) {
   requestAnimationFrame(animate);
-  const dt = Math.min(0.035, (now - lastNow) / 1000); lastNow = now; realTime += dt;
+  const dt = Math.min(0.035, Math.max(0.001, (now - lastNow) / 1000));
+  lastNow = now;
+  realTime += dt;
+
+  // held-key smooth camera orbit
+  if (keysDown.has('ArrowLeft')) tAz -= dt * 1.35;
+  if (keysDown.has('ArrowRight')) tAz += dt * 1.35;
+  if (keysDown.has('ArrowUp')) tEl = clamp(tEl + dt * 0.95, -1.25, 1.25);
+  if (keysDown.has('ArrowDown')) tEl = clamp(tEl - dt * 0.95, -1.25, 1.25);
+
   if (!paused) {
     simTime += dt;
-    if (DEMO) {
+    if (autoDemo) {
       tAz = 0.35 + simTime * 0.18;
       tEl = 0.24 + Math.sin(simTime * 0.36) * 0.22;
       tDist = 29.6 + Math.sin(simTime * 0.32) * 1.4;
-      if (simTime > 4.8 && curPreset === 0) loadPreset(1);
-      if (simTime > 9.2 && curPreset === 1) { loadPreset(3); triggerBurstPulse(); }
+      if (simTime > nextDemoTime) {
+        const p = DEMO_SEQ[demoIdx % DEMO_SEQ.length];
+        loadPreset(p, false);
+        if (p === 3) triggerBurstPulse();
+        demoIdx++;
+        nextDemoTime = demoIdx === 1 ? 9.2 : nextDemoTime + 5.0;
+      }
     } else if (!dragging) {
       tAz += dt * 0.045;
     }
@@ -642,7 +1373,7 @@ function animate(now) {
     stepPhysics(dt * 0.52, true);
   }
 
-  // upload instanced cell matrices + energy glow
+  // upload instanced cell matrices + energy glow + highlight uniforms
   for (let i = 0; i < N; i++) {
     dummy.position.set(px[i], py[i], pz[i]);
     dummy.scale.setScalar(1.0);
@@ -652,26 +1383,66 @@ function animate(now) {
   }
   cellMesh.instanceMatrix.needsUpdate = true;
   cellGeo.attributes.aGlow.needsUpdate = true;
+  cellUniforms.uHiA.value = inspectedRow >= 0 ? inspectedRow : inspectedCol;
+  cellUniforms.uHiB.value = inspectedRow >= 0 ? inspectedCol : -1;
 
-  pipetteBeacon.position.copy(pipetteWorld);
-  pipetteBeacon.material.opacity = lerp(pipetteBeacon.material.opacity, pipetteActive ? 0.55 : 0, 0.18);
+  // shockwave expansion & subtle shake impulse
+  if (shockAge < 1.35) {
+    shockAge += dt;
+    const t = clamp(shockAge / 1.35, 0, 1);
+    const e = 1 - (1 - t) * (1 - t) * (1 - t);
+    const r = 0.6 + e * (R_BOUND + 0.5);
+    const fade = Math.pow(1 - t, 1.85);
+    shockRingA.scale.setScalar(r);
+    shockRingB.scale.setScalar(r * 0.96);
+    shockShell.scale.setScalar(r * 0.98);
+    shockMatA.opacity = fade * 0.55;
+    shockMatB.opacity = fade * 0.36;
+    shockShellMat.opacity = fade * 0.14;
+    shockRingA.lookAt(camera.position);
+    shockRingA.visible = shockRingB.visible = shockShell.visible = true;
+  } else {
+    shockRingA.visible = shockRingB.visible = shockShell.visible = false;
+  }
+  shakeAmp = Math.max(0, shakeAmp - dt * 1.15);
+
+  pipetteGroup.position.copy(pipetteWorld);
+  pipetteRing.lookAt(camera.position);
+  pipetteRing.scale.setScalar(pipetteActive ? 1.0 + Math.sin(realTime * 8) * 0.12 : 1.0);
+  pipetteBeacon.material.opacity = lerp(pipetteBeacon.material.opacity, pipetteActive ? 0.55 : 0, 0.2);
+  pipetteRingMat.opacity = lerp(pipetteRingMat.opacity, pipetteActive ? 0.42 : 0, 0.2);
+
   snowMesh.rotation.y = simTime * 0.015;
   bgUniforms.uTime.value = simTime;
-  if (droneFilter) droneFilter.frequency.value = lerp(droneFilter.frequency.value, 140 + avgEnergy * 280, 0.06);
+  tickMicroPings();
 
-  az = lerp(az, tAz, clamp(dt * 6.5, 0, 1)); el = lerp(el, tEl, clamp(dt * 6.5, 0, 1));
+  az = lerp(az, tAz, clamp(dt * 6.5, 0, 1));
+  el = lerp(el, tEl, clamp(dt * 6.5, 0, 1));
   dist = lerp(dist, fitDist(tDist), clamp(dt * 6.0, 0, 1));
-  camera.position.set(Math.sin(az) * Math.cos(el) * dist, Math.sin(el) * dist, Math.cos(az) * Math.cos(el) * dist);
+  cellUniforms.uDist.value = dist;
+  const sx = shakeAmp > 0 ? Math.sin(realTime * 54) * shakeAmp : 0;
+  const sy = shakeAmp > 0 ? Math.cos(realTime * 47) * shakeAmp * 0.75 : 0;
+  camera.position.set(
+    Math.sin(az) * Math.cos(el) * dist + sx,
+    Math.sin(el) * dist + sy,
+    Math.cos(az) * Math.cos(el) * dist
+  );
   camera.lookAt(0, 0, 0);
 
-  const th = DEMO ? (realTime < 3.6 ? 0.88 : 0.0) : (realTime < 7.0 ? 1.0 : 0.0);
-  const ph = hintAlpha; hintAlpha = lerp(hintAlpha, th, clamp(dt * 1.4, 0, 1));
-  if (hudDirty || Math.abs(hintAlpha - ph) > 0.01 || realTime > nextHudTick) {
-    nextHudTick = realTime + 0.35; drawHUD();
+  // keep hint bright through the poster/intro window, then fade gracefully
+  const th = autoDemo ? (realTime < 8.5 ? 0.94 : 0.0) : (realTime < 10.5 ? 1.0 : 0.0);
+  const ph = hintAlpha;
+  hintAlpha = lerp(hintAlpha, th, clamp(dt * 1.4, 0, 1));
+  if (hudDirty || Math.abs(hintAlpha - ph) > 0.008 || realTime > nextHudTick) {
+    nextHudTick = realTime + 0.25;
+    drawHUD();
   }
 
   composer.render();
-  renderer.autoClear = false; renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  renderer.autoClear = false;
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+  renderer.autoClear = true;
   if (!window.__ready) window.__ready = true;
 }
 requestAnimationFrame(animate);
