@@ -8,10 +8,12 @@
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#090d16;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+#sa{position:fixed;inset:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);pointer-events:none;visibility:hidden}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
 <body>
+<div id="sa"></div>
 <script type="module">
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -66,9 +68,15 @@ scene.environmentIntensity = 0.34; // controlled metallic gleam with zero white 
 pmrem.dispose();
 
 const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 120);
-const composer = new EffectComposer(renderer);
+const composerRT = new THREE.WebGLRenderTarget(1, 1, {
+  type: THREE.HalfFloatType,
+  samples: isCoarse ? 0 : 4
+});
+const composer = new EffectComposer(renderer, composerRT);
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
 composer.addPass(new RenderPass(scene, camera));
-const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.26, 0.14, 1.18);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.30, 0.24, 1.18);
 composer.addPass(bloomPass);
 const gradePass = new ShaderPass({
   uniforms: { tDiffuse: { value: null }, uTime: { value: 0 } },
@@ -94,7 +102,8 @@ composer.addPass(new OutputPass());
 const sunLight = new THREE.DirectionalLight('#ffbe78', 2.45);
 sunLight.position.set(14, 11.5, 9);
 sunLight.castShadow = true;
-sunLight.shadow.mapSize.set(2048, 2048);
+const shSz = isCoarse ? 1024 : 2048;
+sunLight.shadow.mapSize.set(shSz, shSz);
 sunLight.shadow.camera.near = 2; sunLight.shadow.camera.far = 44;
 sunLight.shadow.camera.left = -12; sunLight.shadow.camera.right = 12;
 sunLight.shadow.camera.top = 12; sunLight.shadow.camera.bottom = -12;
@@ -317,7 +326,24 @@ function buildGrassTuftGeo() {
   return g;
 }
 const grassGeo = buildGrassTuftGeo();
+const grassUniforms = { uTime: { value: 0 } };
 const grassMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.02, side: THREE.DoubleSide });
+grassMat.onBeforeCompile = sh => {
+  sh.uniforms.uTime = grassUniforms.uTime;
+  sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace(
+    '#include <begin_vertex>',
+    `#include <begin_vertex>
+#ifdef USE_INSTANCING
+  vec2 _gwp = instanceMatrix[3].xz;
+#else
+  vec2 _gwp = vec2(0.0);
+#endif
+  float _gsw = sin(uTime * 1.9 + _gwp.x * 0.72 + _gwp.y * 0.56) + 0.42 * sin(uTime * 3.1 - _gwp.y * 0.9);
+  float _gbd = transformed.y * transformed.y * 1.85;
+  transformed.x += _gsw * _gbd * 0.09;
+  transformed.z += cos(uTime * 1.5 + _gwp.x * 0.45 - _gwp.y * 0.6) * _gbd * 0.058;`
+  );
+};
 const GRASS_COUNT = 260;
 const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_COUNT);
 grassMesh.receiveShadow = true;
@@ -338,10 +364,12 @@ const beaconMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.65, 1.0
 const dummy = new THREE.Object3D();
 
 function rebuildArena() {
+  rngS = (seedVal + arenaIdx * 1013) | 0;
   if (terrainMesh) { terrainGroup.remove(terrainMesh); terrainMesh.geometry.dispose(); }
+  const disposedGeos = new Set();
   while (propsGroup.children.length) {
     const ch = propsGroup.children.pop();
-    if (ch.geometry) ch.geometry.dispose();
+    if (ch.geometry && !disposedGeos.has(ch.geometry)) { disposedGeos.add(ch.geometry); ch.geometry.dispose(); }
   }
 
   // Uniform Cartesian grid clipped smoothly to circle ARENA_R -> razor-smooth monolith edges, ZERO polar wrinkles!
@@ -491,9 +519,17 @@ function rebuildArena() {
 }
 
 // =========================================================================
-// SCULPTED OBSIDIAN & BRUSHED-BRASS 8-LEG BIOMECHANICAL STRIDER + 3-DOF IK
+// SCULPTED 8-LEG BIOMECHANICAL STRIDER + SKINS + 3-DOF ANALYTICAL IK
 // =========================================================================
-const obsidianMat = new THREE.MeshStandardMaterial({ color: '#181e28', roughness: 0.34, metalness: 0.64 });
+const SKINS = [
+  { name: 'OBSIDIAN',    sName: 'OBSID', body: '#181e28', br: 0.34, bm: 0.64, cc: 0.0,  ccr: 0.3,  frame: '#262e3c', fr: 0.42, fm: 0.54, trim: '#d8ab5e', tr: 0.28, tm: 0.88, glow: [1.75, 0.96, 0.26], pulse: '#ffbe55' },
+  { name: 'TACHIKOMA',   sName: 'TACHI', body: '#1a50c4', br: 0.16, bm: 0.30, cc: 1.0,  ccr: 0.08, frame: '#cfd8e6', fr: 0.30, fm: 0.44, trim: '#dde6f4', tr: 0.18, tm: 0.74, glow: [0.24, 1.55, 1.92], pulse: '#3ee6ff' },
+  { name: 'STRANDBEEST', sName: 'BEEST', body: '#c9bfa8', br: 0.66, bm: 0.04, cc: 0.06, ccr: 0.45, frame: '#b9ac90', fr: 0.68, fm: 0.05, trim: '#c7923e', tr: 0.32, tm: 0.84, glow: [1.55, 1.08, 0.48], pulse: '#ffd080' },
+  { name: 'AT-AT',       sName: 'AT-AT', body: '#5a626d', br: 0.46, bm: 0.56, cc: 0.04, ccr: 0.4,  frame: '#353b44', fr: 0.50, fm: 0.62, trim: '#8b929d', tr: 0.38, tm: 0.72, glow: [1.85, 0.22, 0.14], pulse: '#ff4838' }
+];
+let skinIdx = 0;
+
+const obsidianMat = new THREE.MeshPhysicalMaterial({ color: '#181e28', roughness: 0.34, metalness: 0.64, clearcoat: 0, clearcoatRoughness: 0.3 });
 const carbonMat = new THREE.MeshStandardMaterial({ color: '#262e3c', roughness: 0.42, metalness: 0.54 });
 const brassMat = new THREE.MeshStandardMaterial({ color: '#d8ab5e', roughness: 0.28, metalness: 0.88 });
 const amberGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.75, 0.96, 0.26) });
@@ -546,7 +582,7 @@ spiderRoot.add(bodyGroup);
   }
 }
 
-// 2. Articulated Twin Pedipalps
+// 2. Articulated Twin Pedipalps + AT-AT Twin Chin Cannons
 const pedipalps = [];
 for (const side of [-1, 1]) {
   const pPivot = new THREE.Group();
@@ -560,6 +596,30 @@ for (const side of [-1, 1]) {
   bodyGroup.add(pPivot);
   pedipalps.push({ group: pPivot, side });
 }
+const chinGroup = new THREE.Group();
+chinGroup.visible = false;
+const chinFlashMats = [];
+for (const side of [-1, 1]) {
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.032, 0.44, 8), carbonMat);
+  barrel.rotation.x = PI * 0.5; barrel.position.set(side * 0.15, -0.06, 0.84); barrel.castShadow = true;
+  chinGroup.add(barrel);
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.08, 8), brassMat);
+  collar.rotation.x = PI * 0.5; collar.position.set(side * 0.15, -0.06, 0.76);
+  chinGroup.add(collar);
+  const fm = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.28, 0.18), transparent: true, opacity: 0, depthWrite: false });
+  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), fm);
+  tip.position.set(side * 0.15, -0.06, 1.07);
+  chinGroup.add(tip);
+  chinFlashMats.push(fm);
+}
+bodyGroup.add(chinGroup);
+const chinBeamGeo = new THREE.BufferGeometry();
+chinBeamGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
+const chinBeamMat = new THREE.LineBasicMaterial({ color: new THREE.Color(2.4, 0.32, 0.20), transparent: true, opacity: 0 });
+const chinBeams = new THREE.LineSegments(chinBeamGeo, chinBeamMat);
+chinBeams.visible = false; chinBeams.frustumCulled = false;
+scene.add(chinBeams);
+let chinFlash = 0;
 
 // 3. Spring-Damped Ribbed Armored Abdomen + Amber Reactor Ring
 const abdomenGroup = new THREE.Group();
@@ -620,7 +680,7 @@ for (const def of LEG_DEFS) {
     def, coxaM, hipJoint, femurM, pistonM, kneeJoint, kneeRing, tibiaM, footM,
     footPos: new THREE.Vector3(), idealPos: new THREE.Vector3(), startPos: new THREE.Vector3(),
     targetPos: new THREE.Vector3(), kneePos: new THREE.Vector3(), hipPos: new THREE.Vector3(),
-    stepping: false, stepT: 0, stepHeight: 0.45
+    stepping: false, stepT: 0, stepHeight: 0.45, alphaDeg: 0, betaDeg: 0
   });
 }
 
@@ -630,7 +690,7 @@ const ikGroup = new THREE.Group();
 ikGroup.visible = false;
 scene.add(ikGroup);
 
-const ikTargetRings = [], ikArcLines = [], ikArcDots = [];
+const ikTargetRings = [], ikArcLines = [], ikArcDots = [], ikTriLines = [];
 const ikTargetGeo = new THREE.RingGeometry(0.15, 0.22, 28); ikTargetGeo.rotateX(-PI / 2);
 const ikDotGeo = new THREE.SphereGeometry(0.032, 6, 6);
 const ikDotMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.0, 0.35) });
@@ -639,16 +699,31 @@ for (let i = 0; i < 8; i++) {
   ikGroup.add(r); ikTargetRings.push(r);
   const ag = new THREE.BufferGeometry(); ag.setAttribute('position', new THREE.BufferAttribute(new Float32Array(17 * 3), 3));
   const al = new THREE.Line(ag, new THREE.LineBasicMaterial({ color: '#ffcc52', transparent: true, opacity: 0.95 }));
+  al.frustumCulled = false;
   ikGroup.add(al); ikArcLines.push(al);
   const dot = new THREE.Mesh(ikDotGeo, ikDotMat);
   ikGroup.add(dot); ikArcDots.push(dot);
+  const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(4 * 3), 3));
+  const tl = new THREE.Line(tg, new THREE.LineBasicMaterial({ color: new THREE.Color(0.32, 1.25, 1.55), transparent: true, opacity: 0.62, depthTest: false }));
+  tl.renderOrder = 4; tl.frustumCulled = false;
+  ikGroup.add(tl); ikTriLines.push(tl);
 }
 const polyGeo = new THREE.BufferGeometry(); polyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9 * 3), 3));
 const polyLine = new THREE.Line(polyGeo, new THREE.LineBasicMaterial({ color: '#42ffcf', transparent: true, opacity: 0.88 }));
-ikGroup.add(polyLine);
+polyLine.frustumCulled = false; ikGroup.add(polyLine);
 const plumbGeo = new THREE.BufferGeometry(); plumbGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
 const plumbLine = new THREE.Line(plumbGeo, new THREE.LineBasicMaterial({ color: '#ffcc52', transparent: true, opacity: 0.92 }));
-ikGroup.add(plumbLine);
+plumbLine.frustumCulled = false; ikGroup.add(plumbLine);
+const velArrowGeo = new THREE.BufferGeometry(); velArrowGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * 3), 3));
+const velArrow = new THREE.LineSegments(velArrowGeo, new THREE.LineBasicMaterial({ color: new THREE.Color(0.55, 1.55, 0.72), transparent: true, opacity: 0.95 }));
+velArrow.frustumCulled = false; ikGroup.add(velArrow);
+const marginGeo = new THREE.BufferGeometry(); marginGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+const marginLine = new THREE.Line(marginGeo, new THREE.LineBasicMaterial({ color: '#42ffcf', transparent: true, opacity: 0.85 }));
+marginLine.frustumCulled = false; ikGroup.add(marginLine);
+const comDotMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.28, 1.65, 1.25) });
+const comDot = new THREE.Mesh(new THREE.SphereGeometry(0.082, 12, 10), comDotMat);
+ikGroup.add(comDot);
+let comMarginDist = 0, comInsidePoly = true;
 
 // ---------- Luminous Golden Firefly Lure + Pulse Ring + Dust Puffs ----------
 const lureGroup = new THREE.Group();
@@ -722,9 +797,23 @@ const GAITS = [
 ];
 let gaitIdx = 0;
 
+function applySkin(idx) {
+  skinIdx = idx % SKINS.length;
+  const s = SKINS[skinIdx];
+  obsidianMat.color.set(s.body); obsidianMat.roughness = s.br; obsidianMat.metalness = s.bm;
+  obsidianMat.clearcoat = s.cc; obsidianMat.clearcoatRoughness = s.ccr;
+  carbonMat.color.set(s.frame); carbonMat.roughness = s.fr; carbonMat.metalness = s.fm;
+  brassMat.color.set(s.trim); brassMat.roughness = s.tr; brassMat.metalness = s.tm;
+  amberGlowMat.color.setRGB(s.glow[0], s.glow[1], s.glow[2]);
+  pulseRing.material.color.set(s.pulse);
+  chinGroup.visible = skinIdx === 3;
+  if (skinIdx !== 3) { chinFlash = 0; chinBeams.visible = false; }
+}
+
 const spider = {
   x: -2.4, y: 1.0, z: 0.1, vx: 0, vz: 0, vy: 0, yaw: PI * 0.45,
-  pitch: 0, roll: 0, crouchOffset: 0, crouchVel: 0, abdPitch: 0, abdYaw: 0, stepCount: 0, speedMag: 0
+  pitch: 0, roll: 0, crouchOffset: 0, crouchVel: 0, abdPitch: 0, abdYaw: 0,
+  headTilt: 0, headNod: 0, stepCount: 0, speedMag: 0
 };
 
 const UP_VEC = new THREE.Vector3(0, 1, 0);
@@ -735,6 +824,7 @@ function resetSpider() {
   spider.yaw = arenaIdx === 0 ? PI * 0.46 : 0.75;
   spider.vx = spider.vz = spider.vy = 0;
   spider.pitch = spider.roll = spider.crouchOffset = spider.crouchVel = 0;
+  spider.abdPitch = spider.abdYaw = spider.headTilt = spider.headNod = spider.speedMag = 0;
   const g = GAITS[gaitIdx];
   spider.y = terrainHeight(spider.x, spider.z) + g.rideH;
   spiderRoot.position.set(spider.x, spider.y, spider.z);
@@ -783,6 +873,9 @@ function solveLegIK(leg) {
   const rx = max(0.04, horizLen - L_COXA), ry = dy - 0.04;
   const D = clamp(sqrt(rx * rx + ry * ry), abs(L_TIBIA - L_FEMUR) + 0.06, L_FEMUR + L_TIBIA - 0.025);
   const alpha = Math.acos(clamp((L_FEMUR * L_FEMUR + D * D - L_TIBIA * L_TIBIA) / (2 * L_FEMUR * D), -1, 1));
+  const beta = Math.acos(clamp((L_FEMUR * L_FEMUR + L_TIBIA * L_TIBIA - D * D) / (2 * L_FEMUR * L_TIBIA), -1, 1));
+  leg.alphaDeg = alpha * 57.29578;
+  leg.betaDeg = beta * 57.29578;
   const femurAng = Math.atan2(ry, rx) + alpha;
 
   const wCoxa = _vB.set(cx, cy, cz).applyMatrix4(bodyGroup.matrixWorld);
@@ -798,6 +891,7 @@ function solveLegIK(leg) {
   leg.footM.position.copy(leg.footPos);
 }
 
+let camShake = 0;
 function stepSpider(dt, elapsed) {
   const g = GAITS[gaitIdx];
   lurePos.lerp(lureTarget, min(1, dt * 8.5));
@@ -838,9 +932,11 @@ function stepSpider(dt, elapsed) {
       if (leg.stepT >= 1.0) {
         leg.stepT = 1.0; leg.stepping = false; leg.footPos.copy(leg.targetPos);
         spider.stepCount++;
-        spawnDust(leg.footPos, gaitIdx === 2 ? 6 : 3);
-        spider.crouchVel -= gaitIdx === 2 ? 0.42 : 0.16;
-        playFootstep(i, gaitIdx === 2 ? 0.12 : 0.065);
+        spawnDust(leg.footPos, gaitIdx === 2 ? 7 : 3);
+        spider.crouchVel -= gaitIdx === 2 ? 0.48 : 0.16;
+        if (gaitIdx === 2) camShake = min(0.24, camShake + 0.11);
+        else if (gaitIdx === 1) camShake = min(0.10, camShake + 0.022);
+        playFootstep(i, gaitIdx === 2 ? 0.14 : 0.07);
       } else {
         const s = leg.stepT, ease = s * s * (3 - 2 * s);
         leg.footPos.lerpVectors(leg.startPos, leg.targetPos, ease);
@@ -876,6 +972,7 @@ function stepSpider(dt, elapsed) {
     const ty = terrainHeight(tx, tz);
     leg.targetPos.set(tx, ty, tz);
     leg.stepHeight = g.stepH + min(0.45, abs(ty - leg.startPos.y) * 0.55);
+    playServoLift(bestIdx);
   }
 
   let avgFootY = 0, frontY = 0, backY = 0, leftY = 0, rightY = 0;
@@ -886,7 +983,8 @@ function stepSpider(dt, elapsed) {
   }
   avgFootY /= 8;
   const centerGround = terrainHeight(spider.x, spider.z);
-  const targetY = max(avgFootY, centerGround - 0.1) + g.rideH + sin(elapsed * 2.4) * 0.022;
+  const tachiBounce = skinIdx === 1 ? sin(elapsed * 4.2) * 0.032 : 0;
+  const targetY = max(avgFootY, centerGround - 0.1) + g.rideH + sin(elapsed * 2.4) * 0.022 + tachiBounce;
   spider.crouchVel += ((0 - spider.crouchOffset) * 52.0 - spider.crouchVel * 10.5) * dt;
   spider.crouchOffset = clamp(spider.crouchOffset + spider.crouchVel * dt, -0.42, 0.25);
   spider.y = lerp(spider.y, targetY + spider.crouchOffset, min(1, dt * 11.0));
@@ -896,9 +994,17 @@ function stepSpider(dt, elapsed) {
   spiderRoot.position.set(spider.x, spider.y, spider.z);
   spiderRoot.rotation.order = 'YXZ';
   spiderRoot.rotation.set(spider.pitch, spider.yaw, spider.roll);
+
+  // Tachikoma curious head tilt & nod tracking the firefly lure!
+  const curiousAlert = skinIdx === 1 ? clamp(1 - distToLure / 5.5, 0.25, 1.0) : 0;
+  const tgtTilt = skinIdx === 1 ? clamp(yawDiff * 0.34, -0.24, 0.24) + sin(elapsed * 2.0) * 0.075 * curiousAlert : 0;
+  const tgtNod = skinIdx === 1 ? clamp((lurePos.y - spider.y) * 0.22, -0.18, 0.20) * curiousAlert : 0;
+  spider.headTilt = lerp(spider.headTilt, tgtTilt, min(1, dt * 6.0));
+  spider.headNod = lerp(spider.headNod, tgtNod, min(1, dt * 6.0));
+  bodyGroup.rotation.set(-spider.headNod, 0, spider.headTilt);
   spiderRoot.updateMatrixWorld(true);
 
-  spider.abdPitch = lerp(spider.abdPitch, -spider.pitch * 0.35 + 0.08 * sin(elapsed * 3.1) - spider.crouchVel * 0.18, min(1, dt * 7));
+  spider.abdPitch = lerp(spider.abdPitch, -spider.pitch * 0.35 + (skinIdx === 1 ? 0.14 : 0.08) * sin(elapsed * (skinIdx === 1 ? 4.4 : 3.1)) - spider.crouchVel * 0.18, min(1, dt * 7));
   spider.abdYaw = lerp(spider.abdYaw, clamp(-yawDiff * 0.28, -0.35, 0.35), min(1, dt * 6));
   abdomenGroup.rotation.set(spider.abdPitch, spider.abdYaw, 0);
   for (const p of pedipalps) {
@@ -920,13 +1026,58 @@ function stepSpider(dt, elapsed) {
         pCount++;
       }
     }
+    // 2D point-in-polygon + nearest edge stability margin for CoM dot
+    let inside = false, minEdgeD = 99, nearX = spider.x, nearY = centerGround + 0.07, nearZ = spider.z;
+    if (pCount >= 3) {
+      for (let a = 0, b = pCount - 1; a < pCount; b = a++) {
+        const ax = pArr[a * 3], ay = pArr[a * 3 + 1], az = pArr[a * 3 + 2];
+        const bx = pArr[b * 3], by = pArr[b * 3 + 1], bz = pArr[b * 3 + 2];
+        if (((az > spider.z) !== (bz > spider.z)) && (spider.x < (bx - ax) * (spider.z - az) / (bz - az + 1e-6) + ax)) inside = !inside;
+        const ex = bx - ax, ez = bz - az, l2 = ex * ex + ez * ez;
+        const t = l2 > 1e-6 ? clamp(((spider.x - ax) * ex + (spider.z - az) * ez) / l2, 0, 1) : 0;
+        const qx = ax + ex * t, qz = az + ez * t;
+        const d = Math.hypot(spider.x - qx, spider.z - qz);
+        if (d < minEdgeD) { minEdgeD = d; nearX = qx; nearY = lerp(ay, by, t); nearZ = qz; }
+      }
+    }
+    comInsidePoly = inside;
+    comMarginDist = pCount >= 3 ? (inside ? minEdgeD : -minEdgeD) : -1;
     if (pCount > 0) { pArr[pCount * 3] = pArr[0]; pArr[pCount * 3 + 1] = pArr[1]; pArr[pCount * 3 + 2] = pArr[2]; pCount++; }
     polyGeo.setDrawRange(0, pCount); polyGeo.attributes.position.needsUpdate = true;
 
     const plArr = plumbGeo.attributes.position.array;
     plArr[0] = spider.x; plArr[1] = spider.y; plArr[2] = spider.z;
-    plArr[3] = spider.x; plArr[4] = centerGround + 0.05; plArr[5] = spider.z;
+    plArr[3] = spider.x; plArr[4] = centerGround + 0.06; plArr[5] = spider.z;
     plumbGeo.attributes.position.needsUpdate = true;
+
+    comDot.position.set(spider.x, centerGround + 0.08, spider.z);
+    if (inside && minEdgeD > 0.30) comDotMat.color.setRGB(0.28, 1.65, 1.25);
+    else if (inside) comDotMat.color.setRGB(1.65, 1.15, 0.25);
+    else comDotMat.color.setRGB(1.9, 0.28, 0.24);
+    marginLine.visible = pCount >= 4;
+    if (marginLine.visible) {
+      const mArr = marginGeo.attributes.position.array;
+      mArr[0] = spider.x; mArr[1] = centerGround + 0.08; mArr[2] = spider.z;
+      mArr[3] = nearX; mArr[4] = nearY + 0.02; mArr[5] = nearZ;
+      marginGeo.attributes.position.needsUpdate = true;
+      marginLine.material.color.set(inside ? (minEdgeD > 0.30 ? '#42ffcf' : '#ffbe4a') : '#ff4838');
+    }
+
+    // Velocity-lead vector arrow showing where IK anticipates next steps
+    const vLen = spider.speedMag;
+    velArrow.visible = vLen > 0.14;
+    if (velArrow.visible) {
+      const vArr = velArrowGeo.attributes.position.array;
+      const vxN = spider.vx / vLen, vzN = spider.vz / vLen;
+      const aLen = clamp(vLen * leadT * 2.6, 0.45, 2.2);
+      const sx = spider.x, sy = spider.y + 0.48, sz = spider.z;
+      const ex = sx + vxN * aLen, ez = sz + vzN * aLen, ey = sy;
+      const px = -vzN * 0.18, pz = vxN * 0.18, bx = ex - vxN * 0.28, bz = ez - vzN * 0.28;
+      vArr[0] = sx; vArr[1] = sy; vArr[2] = sz; vArr[3] = ex; vArr[4] = ey; vArr[5] = ez;
+      vArr[6] = ex; vArr[7] = ey; vArr[8] = ez; vArr[9] = bx + px; vArr[10] = ey; vArr[11] = bz + pz;
+      vArr[12] = ex; vArr[13] = ey; vArr[14] = ez; vArr[15] = bx - px; vArr[16] = ey; vArr[17] = bz - pz;
+      velArrowGeo.attributes.position.needsUpdate = true;
+    }
 
     for (let i = 0; i < 8; i++) {
       const leg = legs[i];
@@ -948,101 +1099,184 @@ function stepSpider(dt, elapsed) {
         ikArcLines[i].geometry.attributes.position.needsUpdate = true;
         ikArcDots[i].position.set(leg.targetPos.x, leg.targetPos.y + 0.06, leg.targetPos.z);
       }
+      // 3D Knee Pole Triangle: Hip -> Knee -> Foot -> Hip
+      const tArr = ikTriLines[i].geometry.attributes.position.array;
+      tArr[0] = leg.hipPos.x;  tArr[1] = leg.hipPos.y;  tArr[2] = leg.hipPos.z;
+      tArr[3] = leg.kneePos.x; tArr[4] = leg.kneePos.y; tArr[5] = leg.kneePos.z;
+      tArr[6] = leg.footPos.x; tArr[7] = leg.footPos.y; tArr[8] = leg.footPos.z;
+      tArr[9] = leg.hipPos.x;  tArr[10] = leg.hipPos.y; tArr[11] = leg.hipPos.z;
+      ikTriLines[i].geometry.attributes.position.needsUpdate = true;
+      ikTriLines[i].material.color.setRGB(leg.stepping ? 1.55 : 0.30, leg.stepping ? 1.05 : 1.25, leg.stepping ? 0.30 : 1.55);
     }
   }
 }
 
-// ---------- Synthesized Metallic-on-Stone Footstep WebAudio ----------
-let actx = null, masterGain = null, muted = false;
-function initAudio() {
-  if (actx || DEMO) return;
-  try {
-    actx = new (window.AudioContext || window.webkitAudioContext)();
-    masterGain = actx.createGain(); masterGain.gain.value = muted ? 0 : 0.42; masterGain.connect(actx.destination);
-    const len = actx.sampleRate * 2, buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.16;
-    const src = actx.createBufferSource(); src.buffer = buf; src.loop = true;
-    const bp = actx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 260; bp.Q.value = 2.2;
-    const ng = actx.createGain(); ng.gain.value = 0.16;
-    src.connect(bp); bp.connect(ng); ng.connect(masterGain); src.start();
-  } catch (_) {}
+// ---------- Synthesized Metallic-on-Stone Click + Servo WebAudio ----------
+let autoDemo = DEMO;
+let actx = null, masterGain = null, clickBuf = null, muted = false, audioPausedByVis = false;
+function ensureAudio(unmute = false) {
+  if (unmute) muted = false;
+  if (!actx) {
+    if (muted && !unmute) return;
+    if (autoDemo && !unmute) return;
+    try {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      masterGain = actx.createGain();
+      masterGain.gain.value = muted ? 0 : 0.42;
+      masterGain.connect(actx.destination);
+      const len = actx.sampleRate * 2, buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.16;
+      const src = actx.createBufferSource(); src.buffer = buf; src.loop = true;
+      const bp = actx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 260; bp.Q.value = 2.2;
+      const ng = actx.createGain(); ng.gain.value = 0.14;
+      src.connect(bp); bp.connect(ng); ng.connect(masterGain); src.start();
+      const cLen = max(1, Math.floor(actx.sampleRate * 0.035));
+      clickBuf = actx.createBuffer(1, cLen, actx.sampleRate);
+      const cd = clickBuf.getChannelData(0);
+      for (let i = 0; i < cLen; i++) cd[i] = (Math.random() * 2 - 1) * Math.exp(-i / (cLen * 0.22));
+    } catch (_) { return; }
+  }
+  if (actx && actx.state === 'suspended' && !document.hidden) actx.resume().catch(() => {});
+  if (masterGain && actx) {
+    const now = actx.currentTime;
+    masterGain.gain.cancelScheduledValues(now);
+    masterGain.gain.setTargetAtTime(muted ? 0 : 0.42, now, 0.04);
+  }
 }
 function playFootstep(legIdx, vol = 0.07) {
   if (!actx || muted || actx.state !== 'running') return;
   const now = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
   o.type = 'triangle';
-  o.frequency.setValueAtTime((gaitIdx === 2 ? 120 : 210) + (legIdx % 4) * 28, now);
-  o.frequency.exponentialRampToValueAtTime(58, now + 0.055);
-  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(vol, now + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
-  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.08);
+  o.frequency.setValueAtTime((gaitIdx === 2 ? 105 : 210) + (legIdx % 4) * 28, now);
+  o.frequency.exponentialRampToValueAtTime(gaitIdx === 2 ? 42 : 58, now + 0.065);
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(vol, now + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, now + (gaitIdx === 2 ? 0.11 : 0.07));
+  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.12);
+  if (clickBuf) {
+    const ns = actx.createBufferSource(); ns.buffer = clickBuf;
+    const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = (gaitIdx === 2 ? 1400 : 2300) + (legIdx % 4) * 180; f.Q.value = 3.2;
+    const ng = actx.createGain(); ng.gain.setValueAtTime(vol * 0.9, now); ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+    ns.connect(f); f.connect(ng); ng.connect(masterGain); ns.start(now);
+  }
+}
+function playServoLift(legIdx) {
+  if (!actx || muted || actx.state !== 'running') return;
+  const now = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'sawtooth';
+  const f0 = (gaitIdx === 2 ? 220 : 340) + (legIdx % 4) * 32;
+  o.frequency.setValueAtTime(f0, now); o.frequency.exponentialRampToValueAtTime(f0 * 1.48, now + 0.055);
+  const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 920;
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(gaitIdx === 2 ? 0.022 : 0.014, now + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+  o.connect(lp); lp.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.075);
 }
 function playPulseSound() {
   if (!actx || muted || actx.state !== 'running') return;
   const now = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
-  o.type = 'sine'; o.frequency.setValueAtTime(420, now); o.frequency.exponentialRampToValueAtTime(140, now + 0.28);
-  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(0.14, now + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.30);
-  o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.32);
+  o.type = skinIdx === 3 ? 'sawtooth' : 'sine';
+  o.frequency.setValueAtTime(skinIdx === 3 ? 680 : 420, now); o.frequency.exponentialRampToValueAtTime(skinIdx === 3 ? 110 : 140, now + 0.28);
+  const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = skinIdx === 3 ? 1800 : 3000;
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(0.14, now + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.30);
+  o.connect(lp); lp.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.32);
 }
-function toggleMute() {
-  muted = !muted;
-  if (masterGain && actx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.42, actx.currentTime, 0.05);
+function setMuted(val) {
+  muted = val;
+  if (masterGain && actx) {
+    const now = actx.currentTime;
+    masterGain.gain.cancelScheduledValues(now);
+    masterGain.gain.setTargetAtTime(muted ? 0 : 0.42, now, 0.04);
+  }
 }
+function toggleMuteChip() {
+  if (!actx) { ensureAudio(true); }
+  else { setMuted(!muted); if (!muted && actx.state === 'suspended' && !document.hidden) actx.resume().catch(() => {}); }
+  hudDirty = true;
+}
+function toggleMuteKey() {
+  if (!actx) muted = !muted;
+  else { setMuted(!muted); if (!muted && actx.state === 'suspended' && !document.hidden) actx.resume().catch(() => {}); }
+  hudDirty = true;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (actx && actx.state === 'running') { audioPausedByVis = true; actx.suspend().catch(() => {}); }
+  } else {
+    lastNow = performance.now();
+    if (actx && audioPausedByVis && !muted) { audioPausedByVis = false; actx.resume().catch(() => {}); }
+  }
+});
 
 // ---------- Crisp High-Contrast Post-Bloom CanvasTexture HUD ----------
+const saEl = document.getElementById('sa');
+let safeT = 0, safeR = 0, safeB = 0, safeL = 0;
 const hudCanvas = document.createElement('canvas');
 const hudCtx = hudCanvas.getContext('2d');
-const hudTex = new THREE.CanvasTexture(hudCanvas);
-hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+let hudTex = null;
+const hudMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
 const hudScene = new THREE.Scene(), orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })));
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
 
-let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [];
+let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [], hudDirty = true, hudTimer = 0, pressedBtnId = null;
 function resizeHUD() {
   hudDpr = min(devicePixelRatio || 1, 2); hudW = innerWidth; hudH = innerHeight;
-  hudCanvas.width = max(1, Math.round(hudW * hudDpr)); hudCanvas.height = max(1, Math.round(hudH * hudDpr));
-  hudTex.needsUpdate = true;
+  const nw = max(1, Math.round(hudW * hudDpr)), nh = max(1, Math.round(hudH * hudDpr));
+  if (hudCanvas.width !== nw || hudCanvas.height !== nh || !hudTex) {
+    hudCanvas.width = nw; hudCanvas.height = nh;
+    if (hudTex) hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudMat.map = hudTex; hudMat.needsUpdate = true;
+  }
+  const cs = getComputedStyle(saEl);
+  safeT = parseFloat(cs.paddingTop) || 0; safeR = parseFloat(cs.paddingRight) || 0;
+  safeB = parseFloat(cs.paddingBottom) || 0; safeL = parseFloat(cs.paddingLeft) || 0;
+  hudDirty = true;
 }
 function rrect(ctx, x, y, w, h, r) {
   ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
   ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
 
-let hintAlpha = 1.0, elapsedReal = 0;
+let hintAlpha = 1.0, elapsedReal = 0, hintFadeStart = DEMO ? 4.2 : 7.5;
 function drawHUD() {
+  hudDirty = false; hudTimer = 0;
   const ctx = hudCtx;
   ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
   ctx.clearRect(0, 0, hudW, hudH);
   const mobile = hudW < 640, pad = mobile ? 14 : 24;
+  const padL = pad + safeL, padR = pad + safeR, padT = pad + safeT, padB = pad + safeB;
+  const availW = max(120, hudW - padL - padR);
 
   ctx.save();
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   ctx.font = `600 ${mobile ? 17 : 22}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
   ctx.fillStyle = 'rgba(255,244,228,0.96)';
   ctx.shadowColor = 'rgba(6,8,14,0.88)'; ctx.shadowBlur = 12;
-  ctx.fillText('O B S I D I A N   S T R I D E R', pad, pad);
+  ctx.fillText('O B S I D I A N   S T R I D E R', padL, padT, availW);
   ctx.shadowBlur = 0;
   ctx.font = `500 ${mobile ? 10 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
-  ctx.fillStyle = 'rgba(232,196,142,0.86)';
+  ctx.fillStyle = 'rgba(232,196,142,0.88)';
   const planted = legs.filter(l => !l.stepping).length;
-  ctx.fillText(`ZERO-KEYFRAME 3-DOF IK  ·  ${ARENAS[arenaIdx]}  ·  ${GAITS[gaitIdx].name}  ·  ${planted}/8 PLANTED`, pad, pad + (mobile ? 23 : 29));
+  const subTxt = mobile
+    ? `${ARENAS[arenaIdx]} · ${GAITS[gaitIdx].name} · ${SKINS[skinIdx].name} · ${planted}/8`
+    : `ZERO-KEYFRAME 3-DOF IK  ·  ${ARENAS[arenaIdx]}  ·  ${GAITS[gaitIdx].name}  ·  ${SKINS[skinIdx].name}  ·  ${planted}/8 PLANTED`;
+  ctx.fillText(subTxt, padL, padT + (mobile ? 23 : 29), availW);
   ctx.restore();
 
-  // Top-right Live Tetrapod Contact Schematic
+  // Top-right Live Tetrapod Contact Schematic + Law-of-Cosines α/β Readout when IK ON
   {
-    const bw = mobile ? 162 : 192, bh = mobile ? 64 : 74;
-    const bx = hudW - pad - bw, by = mobile ? pad + 48 : pad;
+    const bw = mobile ? 182 : 208, bh = (mobile ? 70 : 76) + (showIK ? (mobile ? 24 : 26) : 0);
+    const bx = hudW - padR - bw, by = mobile ? padT + 44 : padT;
     ctx.save();
     rrect(ctx, bx, by, bw, bh, 11);
-    ctx.fillStyle = 'rgba(10,14,22,0.82)'; ctx.fill();
-    ctx.strokeStyle = showIK ? 'rgba(62,235,255,0.68)' : 'rgba(218,174,104,0.40)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = 'rgba(10,14,22,0.84)'; ctx.fill();
+    ctx.strokeStyle = showIK ? 'rgba(62,235,255,0.72)' : 'rgba(218,174,104,0.42)'; ctx.lineWidth = 1; ctx.stroke();
 
-    ctx.font = `600 ${mobile ? 8.8 : 9.6}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
-    ctx.fillStyle = 'rgba(244,230,206,0.90)'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    ctx.fillText('TETRAPOD CONTACT', bx + 11, by + 9);
-    ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(240,196,120,0.92)';
+    ctx.font = `600 ${mobile ? 10 : 10}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.fillStyle = 'rgba(244,230,206,0.92)'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(mobile ? 'TETRAPOD' : 'TETRAPOD CONTACT', bx + 11, by + 9);
+    ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(240,196,120,0.94)';
     ctx.fillText(`${spider.stepCount} STEPS`, bx + bw - 11, by + 9);
 
-    const lx0 = bx + 18, lx1 = bx + bw - 18, ly0 = by + (mobile ? 32 : 36), ly1 = by + (mobile ? 48 : 55);
+    const lx0 = bx + 18, lx1 = bx + bw - 18, ly0 = by + (mobile ? 35 : 37), ly1 = by + (mobile ? 52 : 56);
     ctx.strokeStyle = 'rgba(218,174,104,0.32)'; ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.moveTo(lx0 + 6, (ly0 + ly1) * 0.5); ctx.lineTo(lx1 - 6, (ly0 + ly1) * 0.5); ctx.stroke();
     for (let i = 0; i < 8; i++) {
@@ -1053,60 +1287,98 @@ function drawHUD() {
       ctx.beginPath(); ctx.arc(px, py, air ? 4.8 : 3.6, 0, TAU); ctx.fill();
       if (air) { ctx.strokeStyle = 'rgba(255,190,74,0.52)'; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(px, py, 7.6, 0, TAU); ctx.stroke(); }
     }
+    if (showIK) {
+      const lead = legs.find(l => l.stepping) || legs[0];
+      ctx.strokeStyle = 'rgba(62,235,255,0.22)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(bx + 10, by + (mobile ? 66 : 70)); ctx.lineTo(bx + bw - 10, by + (mobile ? 66 : 70)); ctx.stroke();
+      ctx.font = `600 ${mobile ? 10 : 10}px ui-monospace,SFMono-Regular,Consolas,monospace`;
+      ctx.textAlign = 'left'; ctx.fillStyle = '#7deeff';
+      ctx.fillText(`α${Math.round(lead.alphaDeg)}° β${Math.round(lead.betaDeg)}°`, bx + 11, by + (mobile ? 73 : 78));
+      ctx.textAlign = 'right';
+      ctx.fillStyle = comInsidePoly ? (comMarginDist > 0.30 ? '#42ffcf' : '#ffbe4a') : '#ff5544';
+      const sg = comMarginDist >= 0 ? '+' : '';
+      ctx.fillText(`M${sg}${comMarginDist.toFixed(2)}m`, bx + bw - 11, by + (mobile ? 73 : 78));
+    }
     ctx.restore();
   }
 
-  // High-Contrast Bottom Pill Dock (crisp deep obsidian-amber active chips!)
+  // High-Contrast Bottom Pill Dock (single row desktop, 2x4 >= 44px hit grid on mobile!)
   const chips = [
-    { id: 'g0', label: mobile ? 'PROWL' : '1 PROWL', active: gaitIdx === 0 },
-    { id: 'g1', label: mobile ? 'SPRINT' : '2 SPRINT', active: gaitIdx === 1 },
-    { id: 'g2', label: mobile ? 'HEAVY' : '3 HEAVY', active: gaitIdx === 2 },
-    { id: 'ik', label: showIK ? 'IK ON' : 'IK DATA', active: showIK },
+    { id: 'g0',    label: mobile ? 'PROWL' : '1 PROWL', active: gaitIdx === 0 },
+    { id: 'g1',    label: mobile ? 'SPRINT' : '2 SPRINT', active: gaitIdx === 1 },
+    { id: 'g2',    label: mobile ? 'HEAVY' : '3 HEAVY', active: gaitIdx === 2 },
+    { id: 'ik',    label: showIK ? 'IK ON' : 'IK DATA', active: showIK },
+    { id: 'skin',  label: mobile ? SKINS[skinIdx].sName : `S ${SKINS[skinIdx].name}`, active: skinIdx !== 0 },
     { id: 'arena', label: mobile ? 'ARENA' : 'G ARENA', active: false },
-    { id: 'mute', label: muted ? 'MUTED' : 'SOUND', active: !muted && !!actx },
+    { id: 'mute',  label: muted ? 'MUTED' : 'SOUND', active: !muted && !!actx },
     { id: 'reset', label: 'RESET', active: false }
   ];
   ctx.save();
-  ctx.font = `600 ${mobile ? 9.5 : 11}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
-  const chH = mobile ? 26 : 30, gap = mobile ? 5 : 8, pxPad = mobile ? 9 : 13;
-  const widths = chips.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
-  const totalW = widths.reduce((s, w) => s + w, 0) + gap * (chips.length - 1);
   uiButtons = [];
-  const drawRow = (row, cy) => {
-    const rW = row.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
-    let cx = (hudW - (rW.reduce((s, w) => s + w, 0) + gap * (row.length - 1))) * 0.5;
-    row.forEach((c, i) => {
-      const w = rW[i];
-      rrect(ctx, cx, cy, w, chH, chH * 0.5);
-      const isCyan = c.id === 'ik' && c.active;
-      ctx.fillStyle = isCyan ? 'rgba(18,118,142,0.88)' : (c.active ? 'rgba(154,96,26,0.88)' : 'rgba(10,14,22,0.82)');
+  if (mobile) {
+    ctx.font = `600 10.5px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    const gap = 6, colW = Math.floor((availW - gap * 3) / 4);
+    const chH = 36, hitH = 44, rowStep = 44;
+    const row1Y = hudH - padB - chH - rowStep;
+    const row2Y = hudH - padB - chH;
+    chips.forEach((c, idx) => {
+      const col = idx % 4, row = idx < 4 ? 0 : 1;
+      const cx = padL + (availW - (colW * 4 + gap * 3)) * 0.5 + col * (colW + gap);
+      const cy = row === 0 ? row1Y : row2Y;
+      rrect(ctx, cx, cy, colW, chH, chH * 0.5);
+      const isCyan = c.id === 'ik' && c.active, isPressed = pressedBtnId === c.id;
+      ctx.fillStyle = isPressed ? 'rgba(218,162,74,0.92)' : (isCyan ? 'rgba(18,118,142,0.88)' : (c.active ? 'rgba(154,96,26,0.88)' : 'rgba(10,14,22,0.84)'));
       ctx.fill();
-      ctx.strokeStyle = isCyan ? 'rgba(105,245,255,0.92)' : (c.active ? 'rgba(255,210,125,0.92)' : 'rgba(194,168,128,0.38)');
+      ctx.strokeStyle = isCyan ? 'rgba(105,245,255,0.92)' : (c.active || isPressed ? 'rgba(255,210,125,0.95)' : 'rgba(194,168,128,0.40)');
       ctx.lineWidth = 1; ctx.stroke();
-      ctx.fillStyle = c.active ? '#fffaf0' : 'rgba(235,220,196,0.90)';
+      ctx.fillStyle = c.active || isPressed ? '#fffaf0' : 'rgba(235,220,196,0.92)';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(c.label, cx + w * 0.5, cy + chH * 0.5 + 0.5);
-      uiButtons.push({ id: c.id, x: cx, y: cy, w, h: chH });
-      cx += w + gap;
+      ctx.fillText(c.label, cx + colW * 0.5, cy + chH * 0.5 + 0.5, colW - 8);
+      const hy = cy - (hitH - chH) * 0.5;
+      uiButtons.push({ id: c.id, x: cx, y: cy, w: colW, h: chH, hx: cx - 2, hy, hw: colW + 4, hh: hitH });
     });
-  };
-  if (totalW <= hudW - 20) drawRow(chips, hudH - pad - chH);
-  else { drawRow(chips.slice(0, 4), hudH - pad - chH * 2 - 6); drawRow(chips.slice(4), hudH - pad - chH); }
+  } else {
+    ctx.font = `600 11px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    const chH = 30, gap = 8, pxPad = 13;
+    const widths = chips.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
+    const totalW = widths.reduce((s, w) => s + w, 0) + gap * (chips.length - 1);
+    const drawRow = (row, cy) => {
+      const rW = row.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
+      let cx = padL + (availW - (rW.reduce((s, w) => s + w, 0) + gap * (row.length - 1))) * 0.5;
+      row.forEach((c, i) => {
+        const w = rW[i];
+        rrect(ctx, cx, cy, w, chH, chH * 0.5);
+        const isCyan = c.id === 'ik' && c.active, isPressed = pressedBtnId === c.id;
+        ctx.fillStyle = isPressed ? 'rgba(218,162,74,0.92)' : (isCyan ? 'rgba(18,118,142,0.88)' : (c.active ? 'rgba(154,96,26,0.88)' : 'rgba(10,14,22,0.82)'));
+        ctx.fill();
+        ctx.strokeStyle = isCyan ? 'rgba(105,245,255,0.92)' : (c.active || isPressed ? 'rgba(255,210,125,0.92)' : 'rgba(194,168,128,0.38)');
+        ctx.lineWidth = 1; ctx.stroke();
+        ctx.fillStyle = c.active || isPressed ? '#fffaf0' : 'rgba(235,220,196,0.90)';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(c.label, cx + w * 0.5, cy + chH * 0.5 + 0.5);
+        uiButtons.push({ id: c.id, x: cx, y: cy, w, h: chH, hx: cx - 2, hy: cy - 3, hw: w + 4, hh: chH + 6 });
+        cx += w + gap;
+      });
+    };
+    if (totalW <= availW) drawRow(chips, hudH - padB - chH);
+    else { drawRow(chips.slice(0, 4), hudH - padB - chH * 2 - 6); drawRow(chips.slice(4), hudH - padB - chH); }
+  }
 
   if (hintAlpha > 0.02) {
-    const hintY = (uiButtons[0] ? uiButtons[0].y : hudH - 54) - 16;
-    ctx.font = `400 ${mobile ? 10 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    const topBtnY = uiButtons.length ? Math.min(...uiButtons.map(b => b.y)) : hudH - padB - 40;
+    const hintY = topBtnY - 18;
+    ctx.font = `400 ${mobile ? 10.5 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const msg = mobile ? 'Tap stone to guide firefly · Drag to orbit · Toggle IK DATA'
-                       : 'Move cursor to guide firefly lure · Click stone to pulse · Drag to orbit · I toggles live IK';
-    const tw = ctx.measureText(msg).width + 20;
-    rrect(ctx, (hudW - tw) * 0.5, hintY - 10, tw, 20, 10);
-    ctx.fillStyle = `rgba(10,14,22,${0.72 * hintAlpha})`; ctx.fill();
-    ctx.fillStyle = `rgba(244,228,202,${0.90 * hintAlpha})`;
-    ctx.fillText(msg, hudW * 0.5, hintY);
+    const msg = mobile ? 'Drag stone to lure · Sky / 2-finger to orbit · Tap to pulse'
+                       : 'Move cursor to lure · Click to pulse · Drag to orbit · I: IK · S: Skin';
+    const tw = min(availW, ctx.measureText(msg).width + 22);
+    rrect(ctx, padL + (availW - tw) * 0.5, hintY - 11, tw, 22, 11);
+    ctx.fillStyle = `rgba(10,14,22,${0.74 * hintAlpha})`; ctx.fill();
+    ctx.fillStyle = `rgba(244,228,202,${0.92 * hintAlpha})`;
+    ctx.fillText(msg, padL + availW * 0.5, hintY, availW - 16);
   }
   ctx.restore();
-  hudTex.needsUpdate = true;
+  if (hudTex) hudTex.needsUpdate = true;
 }
 
 // ---------- Hero 3/4 Front-Quarter Camera & Controls ----------
@@ -1123,7 +1395,7 @@ tgtDist = camDist = fitCamDist();
 const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
 const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hitPt = new THREE.Vector3();
 
-function projectToArena(clientX, clientY) {
+function projectToArena(clientX, clientY, meshOnly = false) {
   ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
   if (terrainMesh) {
@@ -1131,25 +1403,45 @@ function projectToArena(clientX, clientY) {
     if (hits.length) {
       const p = hits[0].point, r = sqrt(p.x * p.x + p.z * p.z);
       const s = r > ARENA_R - 1.5 ? (ARENA_R - 1.5) / r : 1;
-      return { x: p.x * s, z: p.z * s };
+      return { x: p.x * s, z: p.z * s, hitMesh: true };
     }
   }
-  if (raycaster.ray.intersectPlane(groundPlane, hitPt)) {
+  if (!meshOnly && raycaster.ray.intersectPlane(groundPlane, hitPt)) {
     const r = sqrt(hitPt.x * hitPt.x + hitPt.z * hitPt.z);
-    if (r < ARENA_R + 4) { const s = r > ARENA_R - 1.5 ? (ARENA_R - 1.5) / r : 1; return { x: hitPt.x * s, z: hitPt.z * s }; }
+    if (r < ARENA_R + 4) { const s = r > ARENA_R - 1.5 ? (ARENA_R - 1.5) / r : 1; return { x: hitPt.x * s, z: hitPt.z * s, hitMesh: false }; }
   }
   return null;
 }
 
-function handleChip(id) {
-  initAudio();
+function yieldDemo() {
+  if (autoDemo) { autoDemo = false; hintAlpha = 1.0; hintFadeStart = elapsedReal + 4.5; hudDirty = true; }
+}
+
+function resetAll() {
+  gaitIdx = 0;
+  spider.stepCount = 0;
+  pulseAge = 99; chinFlash = 0; camShake = 0;
+  for (const p of dustData) p.life = 0;
+  tgtAz = 0.88; tgtEl = 0.34; tgtDist = fitCamDist();
+  rebuildArena(); resetSpider();
+}
+
+function handleChip(id, fromKey = false) {
+  if (id === 'mute') {
+    if (fromKey) toggleMuteKey();
+    else toggleMuteChip();
+    return;
+  }
+  yieldDemo();
+  ensureAudio(false);
   if (id === 'g0') gaitIdx = 0;
   else if (id === 'g1') gaitIdx = 1;
   else if (id === 'g2') gaitIdx = 2;
   else if (id === 'ik') showIK = !showIK;
+  else if (id === 'skin') applySkin((skinIdx + 1) % SKINS.length);
   else if (id === 'arena') { arenaIdx = (arenaIdx + 1) % ARENAS.length; rebuildArena(); resetSpider(); }
-  else if (id === 'mute') toggleMute();
-  else if (id === 'reset') { rebuildArena(); resetSpider(); }
+  else if (id === 'reset') resetAll();
+  hudDirty = true;
 }
 
 function triggerPulse(wx, wz) {
@@ -1157,22 +1449,58 @@ function triggerPulse(wx, wz) {
   pulseRing.position.set(wx, terrainHeight(wx, wz) + 0.08, wz);
   pulseAge = 0;
   if (Math.hypot(wx - spider.x, wz - spider.z) < 4.5) spider.crouchVel = -2.2;
+  if (skinIdx === 3) { chinFlash = 1.0; camShake = min(0.18, camShake + 0.05); }
   playPulseSound();
 }
 
+function hitTestButton(clientX, clientY) {
+  for (const b of uiButtons) {
+    if (clientX >= b.hx && clientX <= b.hx + b.hw && clientY >= b.hy && clientY <= b.hy + b.hh) return b;
+  }
+  return null;
+}
+
 let ptrDown = false, ptrMoved = false, downX = 0, downY = 0, lastX = 0, lastY = 0;
-const activePointers = new Map(); let pinchDist0 = 0;
+let dragMode = 'orbit', downBtnPtr = null;
+const activePointers = new Map();
+let pinchDist0 = 0, pinchMidX = 0, pinchMidY = 0;
+
+function clearAllInputs() {
+  activePointers.clear();
+  ptrDown = false; ptrMoved = false; dragMode = 'orbit';
+  downBtnPtr = null; pinchDist0 = 0;
+  if (pressedBtnId) { pressedBtnId = null; hudDirty = true; }
+}
+
 renderer.domElement.addEventListener('pointerdown', e => {
-  initAudio();
+  const btn = hitTestButton(e.clientX, e.clientY);
+  if (btn) {
+    e.preventDefault();
+    try { renderer.domElement.setPointerCapture(e.pointerId); } catch (_) {}
+    downBtnPtr = e.pointerId; pressedBtnId = btn.id;
+    handleChip(btn.id, false);
+    hudDirty = true;
+    return;
+  }
+  yieldDemo();
+  ensureAudio(false);
+  try { renderer.domElement.setPointerCapture(e.pointerId); } catch (_) {}
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (activePointers.size === 2) {
     const [a, b] = [...activePointers.values()];
-    pinchDist0 = Math.hypot(a.x - b.x, a.y - b.y); ptrMoved = true; return;
+    pinchDist0 = Math.hypot(a.x - b.x, a.y - b.y);
+    pinchMidX = (a.x + b.x) * 0.5; pinchMidY = (a.y + b.y) * 0.5;
+    dragMode = 'pinch'; ptrMoved = true; return;
   }
   ptrDown = true; ptrMoved = false; downX = lastX = e.clientX; downY = lastY = e.clientY;
+  if (e.pointerType === 'touch') {
+    const hit = projectToArena(e.clientX, e.clientY, true);
+    dragMode = hit ? 'lure' : 'orbit';
+  } else dragMode = 'orbit';
 });
 window.addEventListener('pointermove', e => {
-  if (!ptrDown && e.pointerType === 'mouse' && !DEMO) {
+  if (e.pointerId === downBtnPtr) return;
+  if (!ptrDown && e.pointerType === 'mouse' && !autoDemo) {
     const pt = projectToArena(e.clientX, e.clientY);
     if (pt) lureTarget.set(pt.x, terrainHeight(pt.x, pt.z) + 0.72, pt.z);
     return;
@@ -1180,36 +1508,63 @@ window.addEventListener('pointermove', e => {
   if (!activePointers.has(e.pointerId)) return;
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (activePointers.size === 2) {
-    const [a, b] = [...activePointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
-    if (pinchDist0 > 0) tgtDist = clamp(tgtDist * (pinchDist0 / max(10, d)), 5.6, 22.0);
-    pinchDist0 = d; return;
+    const [a, b] = [...activePointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
+    if (pinchDist0 > 0) {
+      tgtDist = clamp(tgtDist * (pinchDist0 / max(10, d)), 5.6, 22.0);
+      tgtAz -= (mx - pinchMidX) * 0.0068;
+      tgtEl = clamp(tgtEl + (my - pinchMidY) * 0.0052, 0.14, 1.24);
+    }
+    pinchDist0 = d; pinchMidX = mx; pinchMidY = my; return;
   }
+  if (dragMode === 'suppress') return;
   const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
   if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) ptrMoved = true;
-  tgtAz -= dx * 0.0068; tgtEl = clamp(tgtEl + dy * 0.0052, 0.14, 1.24);
-});
-window.addEventListener('pointerup', e => {
-  activePointers.delete(e.pointerId);
-  if (ptrDown && !ptrMoved) {
-    let hitBtn = false;
-    for (const b of uiButtons) {
-      if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) { handleChip(b.id); hitBtn = true; break; }
-    }
-    if (!hitBtn) { const pt = projectToArena(e.clientX, e.clientY); if (pt) triggerPulse(pt.x, pt.z); }
+  if (dragMode === 'lure') {
+    const pt = projectToArena(e.clientX, e.clientY);
+    if (pt) lureTarget.set(pt.x, terrainHeight(pt.x, pt.z) + 0.72, pt.z);
+  } else {
+    tgtAz -= dx * 0.0068; tgtEl = clamp(tgtEl + dy * 0.0052, 0.14, 1.24);
   }
-  if (activePointers.size === 0) ptrDown = false;
 });
-window.addEventListener('pointercancel', e => { activePointers.delete(e.pointerId); ptrDown = false; });
-renderer.domElement.addEventListener('wheel', e => { e.preventDefault(); tgtDist = clamp(tgtDist * (1 + e.deltaY * 0.0009), 5.6, 22.0); }, { passive: false });
+function endPointer(e, isCancel) {
+  if (e.pointerId === downBtnPtr) {
+    downBtnPtr = null;
+    if (pressedBtnId) { pressedBtnId = null; hudDirty = true; }
+    return;
+  }
+  activePointers.delete(e.pointerId);
+  if (activePointers.size === 1) {
+    const rem = [...activePointers.values()][0];
+    lastX = downX = rem.x; lastY = downY = rem.y;
+    pinchDist0 = 0; dragMode = 'suppress'; ptrMoved = true;
+    return;
+  }
+  if (!isCancel && ptrDown && !ptrMoved && dragMode !== 'suppress') {
+    const pt = projectToArena(e.clientX, e.clientY);
+    if (pt) triggerPulse(pt.x, pt.z);
+  }
+  if (activePointers.size === 0) { ptrDown = false; dragMode = 'orbit'; pinchDist0 = 0; }
+}
+window.addEventListener('pointerup', e => endPointer(e, false));
+window.addEventListener('pointercancel', e => endPointer(e, true));
+window.addEventListener('blur', clearAllInputs);
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault(); yieldDemo(); ensureAudio(false);
+  tgtDist = clamp(tgtDist * (1 + e.deltaY * 0.0009), 5.6, 22.0);
+}, { passive: false });
 window.addEventListener('keydown', e => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase();
-  if (k === '1') handleChip('g0'); else if (k === '2') handleChip('g1'); else if (k === '3') handleChip('g2');
-  else if (k === 'i') handleChip('ik'); else if (k === 'g') handleChip('arena'); else if (k === 'm') handleChip('mute'); else if (k === 'r') handleChip('reset');
+  if (k === '1') handleChip('g0', true); else if (k === '2') handleChip('g1', true); else if (k === '3') handleChip('g2', true);
+  else if (k === 'i') handleChip('ik', true); else if (k === 's') handleChip('skin', true);
+  else if (k === 'g') handleChip('arena', true); else if (k === 'm') handleChip('mute', true); else if (k === 'r') handleChip('reset', true);
 });
 window.addEventListener('resize', () => {
   PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
   renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
-  composer.setSize(innerWidth, innerHeight); bloomPass.setSize(innerWidth, innerHeight);
+  composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
   dustMat.uniforms.uPR.value = PR; embMat.uniforms.uPR.value = PR; tgtDist = fitCamDist(); resizeHUD();
 });
 
@@ -1218,45 +1573,62 @@ resizeHUD();
 rebuildArena();
 resetSpider();
 for (let i = 0; i < 32; i++) stepSpider(0.03, i * 0.03);
+camShake = 0;
 
-let lastNow = performance.now(), frameCount = 0, demoPulse = false;
+const _camGoal = new THREE.Vector3(), _chinA = new THREE.Vector3(), _chinB = new THREE.Vector3();
+let lastNow = performance.now(), frameCount = 0, demoPulseCycle = -1;
 
 function animate(now) {
   requestAnimationFrame(animate);
   const dt = clamp((now - lastNow) * 0.001, 0.001, 0.045);
-  lastNow = now; elapsedReal += dt;
-  if (elapsedReal > (DEMO ? 4.2 : 7.5)) hintAlpha = max(0, hintAlpha - dt * 0.65);
+  lastNow = now; elapsedReal += dt; hudTimer += dt;
+  const prevHint = hintAlpha;
+  if (elapsedReal > hintFadeStart) hintAlpha = max(0, hintAlpha - dt * 0.65);
+  if (abs(hintAlpha - prevHint) > 0.002) hudDirty = true;
 
-  if (DEMO) {
-    if (elapsedReal < 5.0) {
-      const u = smooth(0.0, 4.8, elapsedReal);
+  if (autoDemo) {
+    const CYCLE = 17.5, cycleIdx = Math.floor(elapsedReal / CYCLE), dtLoop = elapsedReal - cycleIdx * CYCLE;
+    if (dtLoop < 5.0) {
+      const u = smooth(0.0, 4.8, dtLoop);
       lureTarget.set(lerp(0.2, 4.2, u), 1.0, sin(u * PI) * 0.28);
-      showIK = elapsedReal > 3.6;
-    } else if (elapsedReal < 9.2) {
-      showIK = true; gaitIdx = 1;
-      const u = smooth(5.0, 9.0, elapsedReal);
+      const nextIK = dtLoop > 3.6;
+      if (showIK !== nextIK) { showIK = nextIK; hudDirty = true; }
+      if (gaitIdx !== 0) { gaitIdx = 0; hudDirty = true; }
+    } else if (dtLoop < 9.2) {
+      if (!showIK) { showIK = true; hudDirty = true; }
+      if (gaitIdx !== 1) { gaitIdx = 1; hudDirty = true; }
+      const u = smooth(5.0, 9.0, dtLoop);
       lureTarget.set(lerp(4.2, 3.6, u), 1.4, lerp(0.2, -3.1, u));
-    } else {
-      showIK = true; gaitIdx = 0;
-      const u = smooth(9.2, 13.5, elapsedReal);
+    } else if (dtLoop < 13.5) {
+      if (!showIK) { showIK = true; hudDirty = true; }
+      if (gaitIdx !== 0) { gaitIdx = 0; hudDirty = true; }
+      const u = smooth(9.2, 13.5, dtLoop);
       lureTarget.set(lerp(3.6, -1.0, u), 1.5, lerp(-3.1, 0.2, u));
-      if (!demoPulse && elapsedReal > 10.2) { demoPulse = true; triggerPulse(-0.3, 0.1); }
+      if (demoPulseCycle !== cycleIdx && dtLoop > 10.2) { demoPulseCycle = cycleIdx; triggerPulse(-0.3, 0.1); }
+    } else {
+      const u = smooth(13.5, 17.5, dtLoop);
+      lureTarget.set(lerp(-1.0, 0.2, u), 1.0, lerp(0.2, 0.0, u));
+      if (dtLoop > 16.5 && showIK) { showIK = false; hudDirty = true; }
     }
     // Keep camera framed heroically on the front 3/4 flank of the strider as it climbs!
     tgtAz = 0.85 + sin(elapsedReal * 0.34) * 0.55;
     tgtEl = 0.36 + 0.10 * sin(elapsedReal * 0.40 + 0.4);
-    tgtDist = 9.0 - 1.0 * sin(elapsedReal * 0.30);
+    tgtDist = (innerWidth / max(1, innerHeight) < 0.85 ? 12.6 : 9.0) - 1.0 * sin(elapsedReal * 0.30);
   }
 
   stepSpider(dt, elapsedReal);
 
-  camTarget.lerp(new THREE.Vector3(spider.x * 0.62, spider.y * 0.65 + 0.28, spider.z * 0.62), min(1, dt * 4.0));
+  _camGoal.set(spider.x * 0.62, spider.y * 0.65 + 0.28, spider.z * 0.62);
+  camTarget.lerp(_camGoal, min(1, dt * 4.0));
   camAz = lerp(camAz, tgtAz, min(1, dt * 6.0));
   camEl = lerp(camEl, tgtEl, min(1, dt * 6.0));
   camDist = lerp(camDist, tgtDist, min(1, dt * 6.0));
+  camShake = max(0, camShake - dt * 0.90);
+  const shkX = camShake > 0.001 ? sin(elapsedReal * 58.0) * camShake * 0.55 : 0;
+  const shkY = camShake > 0.001 ? cos(elapsedReal * 71.0) * camShake * 0.85 : 0;
   camera.position.set(
-    camTarget.x + sin(camAz) * cos(camEl) * camDist,
-    camTarget.y + sin(camEl) * camDist,
+    camTarget.x + sin(camAz) * cos(camEl) * camDist + shkX,
+    camTarget.y + sin(camEl) * camDist + shkY,
     camTarget.z + cos(camAz) * cos(camEl) * camDist
   );
   camera.lookAt(camTarget);
@@ -1268,6 +1640,25 @@ function animate(now) {
     pulseRing.material.opacity = (1 - p) * 0.72;
   } else pulseRing.visible = false;
 
+  if (chinFlash > 0.001 && skinIdx === 3) {
+    chinFlash = max(0, chinFlash - dt * 4.2);
+    for (const fm of chinFlashMats) fm.opacity = chinFlash;
+    chinBeamMat.opacity = chinFlash * 0.9;
+    chinBeams.visible = true;
+    const bArr = chinBeamGeo.attributes.position.array;
+    for (let k = 0; k < 2; k++) {
+      const sd = k === 0 ? -0.15 : 0.15;
+      _chinA.set(sd, -0.06, 1.07).applyMatrix4(bodyGroup.matrixWorld);
+      _chinB.set(pulseRing.position.x + sd * 0.3, pulseRing.position.y + 0.06, pulseRing.position.z);
+      bArr[k * 6] = _chinA.x; bArr[k * 6 + 1] = _chinA.y; bArr[k * 6 + 2] = _chinA.z;
+      bArr[k * 6 + 3] = _chinB.x; bArr[k * 6 + 4] = _chinB.y; bArr[k * 6 + 5] = _chinB.z;
+    }
+    chinBeamGeo.attributes.position.needsUpdate = true;
+  } else if (chinBeams.visible) {
+    chinBeams.visible = false;
+    for (const fm of chinFlashMats) fm.opacity = 0;
+  }
+
   for (let i = 0; i < DUST_N; i++) {
     const p = dustData[i];
     if (p.life > 0) {
@@ -1277,11 +1668,12 @@ function animate(now) {
   }
   dustGeo.attributes.position.needsUpdate = true; dustGeo.attributes.aAlpha.needsUpdate = true;
 
+  grassUniforms.uTime.value = elapsedReal;
   embMat.uniforms.uTime.value = elapsedReal;
   gradePass.uniforms.uTime.value = elapsedReal;
   composer.render();
 
-  drawHUD();
+  if (hudDirty || hudTimer >= 0.05) drawHUD();
   const prevAuto = renderer.autoClear;
   renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, orthoCam);
   renderer.autoClear = prevAuto;
