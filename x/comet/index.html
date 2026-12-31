@@ -1,0 +1,1921 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Comet</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);--sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:#000;overscroll-behavior:none;user-select:none;-webkit-user-select:none;touch-action:none;font-family:ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+canvas{display:block;touch-action:none;cursor:grab;-webkit-tap-highlight-color:transparent}
+canvas:active{cursor:grabbing}
+#sa{position:fixed;top:var(--sat);bottom:var(--sab);left:var(--sal);right:var(--sar);pointer-events:none;visibility:hidden}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="sa" aria-hidden="true"></div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+const COARSE = matchMedia('(pointer:coarse)').matches;
+const V3 = THREE.Vector3, AU = 11.0, TAU = Math.PI * 2;
+const saEl = document.getElementById('sa');
+
+// ---------- presets ----------
+const PRESETS = [
+  {
+    id: 'halley', label: 'HALLEY', keyLabel: '1 HALLEY', sub: '1P/HALLEY-CLASS · PERIODIC',
+    accent: '#6cd4ff', accentRgb: [108, 212, 255],
+    e: 0.78, a: 2.65, inc: 0.14, node: 0.42, nVis: 0.064,
+    startNu: -1.16, ionGain: 0.96, dustGain: 1.24, dustSpread: 1.12, comaGain: 0.85,
+    ionCore: [0.44, 0.88, 1.0], ionEdge: [0.06, 0.36, 0.96],
+    dustNear: [1.0, 0.93, 0.72], dustFar: [0.82, 0.48, 0.16],
+    comaCol: [0.12, 0.86, 0.68], sunTint: [1.0, 0.86, 0.64], skyTint: [0.85, 0.89, 1.0],
+    bloom: 0.32, windF: 480, chimeMul: 1.0,
+  },
+  {
+    id: 'hale-bopp', label: 'HALE-BOPP', keyLabel: '2 HALE-BOPP', sub: 'C/1995 O1 · GREAT COMET',
+    accent: '#ffd285', accentRgb: [255, 210, 133],
+    e: 0.70, a: 2.95, inc: 0.22, node: -0.35, nVis: 0.058,
+    startNu: -0.92, ionGain: 0.94, dustGain: 1.62, dustSpread: 1.52, comaGain: 0.96,
+    ionCore: [0.40, 0.84, 1.0], ionEdge: [0.08, 0.32, 0.96],
+    dustNear: [1.0, 0.94, 0.76], dustFar: [0.94, 0.58, 0.20],
+    comaCol: [0.16, 0.90, 0.64], sunTint: [1.0, 0.88, 0.68], skyTint: [0.88, 0.86, 0.96],
+    bloom: 0.34, windF: 410, chimeMul: 0.88,
+  },
+  {
+    id: 'sungrazer', label: 'SUNGRAZER', keyLabel: '3 SUNGRAZER', sub: 'KREUTZ · SUNGRAZER EXTREME',
+    accent: '#ff7b47', accentRgb: [255, 123, 71],
+    e: 0.90, a: 2.60, inc: 0.19, node: 0.15, nVis: 0.032,
+    startNu: -1.18, ionGain: 1.12, dustGain: 1.56, dustSpread: 1.32, comaGain: 1.02,
+    ionCore: [0.58, 0.94, 1.0], ionEdge: [0.12, 0.56, 1.0],
+    dustNear: [1.0, 0.86, 0.52], dustFar: [0.98, 0.36, 0.08],
+    comaCol: [0.24, 0.94, 0.78], sunTint: [1.05, 0.78, 0.46], skyTint: [0.84, 0.82, 0.98],
+    bloom: 0.36, windF: 680, chimeMul: 1.25,
+  },
+];
+
+let presetIdx = 0;
+const PS = {
+  ...PRESETS[0],
+  ionCore: [...PRESETS[0].ionCore], ionEdge: [...PRESETS[0].ionEdge],
+  dustNear: [...PRESETS[0].dustNear], dustFar: [...PRESETS[0].dustFar],
+  comaCol: [...PRESETS[0].comaCol], sunTint: [...PRESETS[0].sunTint], skyTint: [...PRESETS[0].skyTint],
+};
+
+// orbital state
+let orbE = PRESETS[0].e, orbA = PRESETS[0].a, orbM = 0;
+let paused = false, scrubbing = false, viewMode = 'follow'; // 'follow' | 'system'
+let simTime = 0, orbTime = 0;
+
+// ---------- deterministic RNG & math helpers ----------
+function mulberry32(a) {
+  return function() {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const wrapPi = a => { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; };
+
+function solveKepler(M, e) {
+  M = wrapPi(M);
+  const s = M >= 0 ? 1 : -1, am = Math.abs(M);
+  let E = am < 0.02 && e > 0.82
+    ? s * Math.cbrt(6 * am)
+    : (e > 0.8 ? s * Math.PI * Math.min(1, Math.pow(am / Math.PI, 0.36)) : M + e * Math.sin(M));
+  for (let i = 0; i < 9; i++) {
+    const f = E - e * Math.sin(E) - M;
+    const f1 = 1 - e * Math.cos(E);
+    const f2 = e * Math.sin(E);
+    const denom = f1 - 0.5 * f * f2 / Math.max(f1, 1e-5);
+    const d = clamp(f / Math.max(denom, 1e-5), -0.75, 0.75);
+    E -= d;
+    if (Math.abs(d) < 1e-9) break;
+  }
+  return E;
+}
+function nuToM(nu, e) {
+  const cn = Math.cos(nu), sn = Math.sin(nu);
+  const cE = clamp((e + cn) / (1 + e * cn), -1, 1);
+  const sE = Math.sqrt(Math.max(0, 1 - e * e)) * sn / (1 + e * cn);
+  const E = Math.atan2(sE, cE);
+  return E - e * Math.sin(E);
+}
+
+const orbU = new V3(), orbV = new V3(), orbN = new V3();
+function updateOrbBasis(inc, node) {
+  const cn = Math.cos(node), sn = Math.sin(node), ci = Math.cos(inc), si = Math.sin(inc);
+  orbU.set(cn, 0, sn);
+  orbV.set(-sn * ci, si, cn * ci);
+  orbN.crossVectors(orbU, orbV).normalize();
+}
+function evalOrbit(M, e, a, outPos, outVel) {
+  const E = solveKepler(M, e);
+  const cE = Math.cos(E), sE = Math.sin(E), b = Math.sqrt(Math.max(1e-6, 1 - e * e));
+  const rAU = a * (1 - e * cE);
+  const ox = a * (cE - e) * AU, oz = a * b * sE * AU;
+  outPos.set(
+    orbU.x * ox + orbV.x * oz,
+    orbU.y * ox + orbV.y * oz,
+    orbU.z * ox + orbV.z * oz
+  );
+  if (outVel) {
+    // tangent direction proportional to d(pos)/dE
+    const vx = -sE, vz = b * cE;
+    outVel.set(
+      orbU.x * vx + orbV.x * vz,
+      orbU.y * vx + orbV.y * vz,
+      orbU.z * vx + orbV.z * vz
+    ).normalize();
+  }
+  const vKms = 29.7847 * Math.sqrt(Math.max(0, 2 / rAU - 1 / a));
+  const nu = Math.atan2(b * sE, cE - e);
+  return { rAU, vKms, E, nu };
+}
+
+// ---------- renderer / HDR composer ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+const PRMAX = Math.min(devicePixelRatio || 1, COARSE ? 1.35 : 2);
+let PR = PRMAX, ups = 0;
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.domElement.setAttribute('aria-label', 'Interactive 3D Keplerian comet simulation');
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+const canHF = renderer.capabilities.isWebGL2 && (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(46, innerWidth / Math.max(innerHeight, 1), 0.1, 1400);
+const cam0 = new THREE.Camera();
+
+const rt = new THREE.WebGLRenderTarget(
+  Math.max(1, Math.round(innerWidth * PR)),
+  Math.max(1, Math.round(innerHeight * PR)),
+  { type: canHF ? THREE.HalfFloatType : THREE.UnsignedByteType }
+);
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), PS.bloom, 0.22, 1.25);
+bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.56, 0.22, 0.06, 0.02];
+composer.addPass(bloom);
+
+const grain = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform sampler2D tDiffuse; uniform float uT, uFade; varying vec2 vUv;
+    float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+    void main(){
+      vec2 d = vUv - .5; float k = dot(d, d); vec2 o = d * k * .0024;
+      vec3 c = vec3(texture2D(tDiffuse, vUv - o).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv + o).b);
+      c = max(c, 0.);
+      float l = dot(c, vec3(.2126, .7152, .0722));
+      c = max(mix(vec3(l), c, 1.13), 0.);
+      c *= 1.12;
+      float m = max(c.r, max(c.g, c.b));
+      c *= (1. + m / 36.) / (1. + m * .72);
+      c = clamp(c, 0., 1.);
+      c = mix(c, c * c * (3. - 2. * c), .24);
+      c *= 1. - smoothstep(.20, .92, k) * .56;
+      c = mix(c * 12.92, 1.055 * pow(max(c, 0.), vec3(1. / 2.4)) - .055, step(vec3(.0031308), c));
+      l = dot(c, vec3(.3, .6, .1));
+      c += (h(vUv * 1e3 + fract(uT) * 91.) - .5) * (.005 + .030 * sqrt(max(l, 0.)));
+      gl_FragColor = vec4(clamp(c * uFade, 0., 1.), 1.);
+    }`,
+});
+composer.addPass(grain);
+
+// ---------- common GLSL noise snippet ----------
+const GLSL_NOISE = /* glsl */`
+float h31(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
+vec3 h33(vec3 p){uvec3 v=uvec3(ivec3(p)+4096)*1664525u+1013904223u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;v^=v>>16u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;return vec3(v>>8u)/16777216.;}
+float n3(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
+ return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
+            mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+1.),f.x),f.y),f.z);}
+float fbm(vec3 p,int o){float s=0.,a=.5;for(int i=0;i<o;i++){s+=a*n3(p);p=p*2.03+vec3(1.7,9.2,3.1);a*=.5;}return s;}
+vec3 bb(float T){T=max(T,850.);vec3 l=vec3(.61,.55,.465);vec3 b=1./(l*l*l*l*l*(exp(min(14388./(l*T),40.))-1.));return b/max(b.r,max(b.g,b.b));}
+`;
+
+// ---------- deep velvet space skybox (Celestial sibling of x/black-hole) ----------
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  uniforms: { uSkyTint: { value: new V3(...PS.skyTint) } },
+  vertexShader: 'varying vec3 vDir;void main(){vDir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform vec3 uSkyTint;
+    varying vec3 vDir;
+    ${GLSL_NOISE}
+    vec3 gal(vec3 d,vec3 g,vec3 t,float s,float inc,vec3 k){
+      float cg=dot(d,g); if(cg<.98) return vec3(0);
+      vec3 b=normalize(cross(g,t)); t=cross(b,g);
+      vec2 q=vec2(dot(d,t),dot(d,b)/inc)/s; float rr=length(q), th=atan(q.y,q.x), arm=.5+.5*sin(2.*th-5.*log(rr+.04));
+      return k*(exp(-rr*rr*14.)*1.5+exp(-rr*2.6)*(.14+.86*arm*arm*arm)*.46);
+    }
+    void main(){
+      vec3 d = normalize(vDir);
+      vec3 bn = normalize(vec3(.28, 1., .32));
+      float bd = dot(d, bn), band = exp(-bd * bd * 13.);
+      float cg = exp((dot(d, normalize(vec3(-.85, .28, -.42))) - 1.) * 3.2);
+      float n = fbm(d * 3.2 + 7., 5), dl = fbm(d * 9.5 + n * 2., 4), m = fbm(d * 4.4 - n * 1.5, 4);
+      vec3 c = (vec3(.05, .07, .14) + vec3(.38, .25, .14) * cg) * band * (.20 + n) * (1. - smoothstep(.36, .58, dl) * .92 * band) * .19;
+      c += (vec3(.18, .06, .28) * pow(smoothstep(.48, .88, m), 2.) + vec3(.018, .048, .12) * n * n) * (.05 + band * .36) * .38;
+      c *= uSkyTint;
+      // 3-layer windowed Gaussian blackbody stars (crisp 1px, zero cell clips)
+      for (int i = 0; i < 3; i++) {
+        float fi = float(i), s = 68. + fi * 58., k = 128. - fi * 52.;
+        vec3 q = d * s, id = floor(q), o = h33(id + fi * 500.);
+        float e = step(.945 - band * .11 - fi * .014, o.x);
+        vec3 dd = fract(q) - .5 - (o - .5) * .42;
+        c += bb(2600. + o.y * o.y * 12000.) * e * max(exp(-dot(dd, dd) * k) - .07, 0.) * (.12 + pow(o.z, 8.) * 7.8);
+      }
+      c += gal(d, normalize(vec3(.62, .22, -.75)), vec3(.2, 1., .1), .038, .50, vec3(.88, .76, .64));
+      c += gal(d, normalize(vec3(-.28, .36, .89)), vec3(1., .3, .1), .020, .38, vec3(.58, .72, 1.));
+      gl_FragColor = vec4(c, 1.);
+    }`,
+});
+const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(520, 48, 32), skyMat);
+skyMesh.renderOrder = -10; skyMesh.frustumCulled = false;
+scene.add(skyMesh);
+
+// ---------- glowing distant Sun (photosphere granulation + corona + starburst) ----------
+const sunGroup = new THREE.Group();
+scene.add(sunGroup);
+
+const SUN_R = 1.48;
+const sunMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uSunTint: { value: new V3(...PS.sunTint) } },
+  vertexShader: 'varying vec3 vN,vPos,vWPos;void main(){vN=normalize(mat3(modelMatrix)*normal);vPos=position;vec4 wp=modelMatrix*vec4(position,1.);vWPos=wp.xyz;gl_Position=projectionMatrix*viewMatrix*wp;}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uTime; uniform vec3 uSunTint;
+    varying vec3 vN, vPos, vWPos;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 p = normalize(vPos);
+      // dual-phase flow-advected boiling solar granulation
+      float t1 = fract(uTime * .06), t2 = fract(uTime * .06 + .5), w = 1. - abs(2. * t1 - 1.);
+      float g1 = fbm(p * 6.5 + vec3(t1 * 1.4, -t1 * .9, t1 * 1.1), 4);
+      float g2 = fbm(p * 6.5 + vec3(t2 * 1.4, -t2 * .9, t2 * 1.1) + 4.1, 4);
+      float gran = mix(g2, g1, w);
+      gran = .5 + (gran - .5) / sqrt(max(w * w + (1. - w) * (1. - w), .1));
+      float fine = fbm(p * 17. + gran * 1.8 - uTime * .12, 3);
+      float spot = smoothstep(.66, .79, fbm(p * 3.1 + 9.2 + uTime * .01, 3));
+      float mu = clamp(dot(normalize(vN), normalize(cameraPosition - vWPos)), 0., 1.);
+      float limb = pow(max(mu, .001), .64);
+      float T = 3000. + 2500. * limb + 1850. * (gran - .48) + 1150. * (fine - .5) - 2400. * spot;
+      vec3 c = bb(T) * (0.82 + 1.05 * limb) * (.62 + .78 * gran) * (1. - .68 * spot) * uSunTint;
+      // incandescent chromospheric limb rim
+      c += vec3(1.5, .42, .08) * pow(max(1. - mu, 0.), 3.4) * uSunTint * 1.15;
+      gl_FragColor = vec4(min(c, vec3(4.2)), 1.);
+    }`,
+});
+const sunMesh = new THREE.Mesh(new THREE.SphereGeometry(SUN_R, 48, 32), sunMat);
+sunMesh.renderOrder = 0; sunGroup.add(sunMesh);
+
+// volumetric additive corona shell with sweeping streamers
+const coronaMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide,
+  uniforms: { uTime: { value: 0 }, uSunTint: { value: new V3(...PS.sunTint) }, uBoost: { value: 0 } },
+  vertexShader: 'varying vec3 vN,vW;void main(){vN=normalize(mat3(modelMatrix)*normal);vec4 wp=modelMatrix*vec4(position,1.);vW=wp.xyz;gl_Position=projectionMatrix*viewMatrix*wp;}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uTime, uBoost; uniform vec3 uSunTint;
+    varying vec3 vN, vW;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 V = normalize(cameraPosition - vW);
+      float edge = clamp(dot(-normalize(vN), V), 0., 1.);
+      float str = .55 + .65 * fbm(vec3(normalize(vN) * 4.4 + vec3(0., uTime * .08, uTime * .05)), 3);
+      float fall = pow(max(edge, 0.), 5.4) * (1.05 + uBoost * .75);
+      vec3 c = mix(vec3(1.0, .38, .10), vec3(1.0, .86, .58), edge) * uSunTint * fall * str * .95;
+      gl_FragColor = vec4(c, 1.);
+    }`,
+});
+const coronaMesh = new THREE.Mesh(new THREE.SphereGeometry(SUN_R * 2.32, 48, 32), coronaMat);
+coronaMesh.renderOrder = 2; sunGroup.add(coronaMesh);
+
+// camera-facing HDR solar diffraction glow & subtle cross-flare rays
+const sunFlareMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uTime: { value: 0 }, uSunTint: { value: new V3(...PS.sunTint) }, uBoost: { value: 0 } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uTime, uBoost; uniform vec3 uSunTint;
+    varying vec2 vUv;
+    void main(){
+      vec2 p = vUv * 2. - 1.; float r = length(p); if (r > 1.) discard;
+      float a = atan(p.y, p.x);
+      float rays = .76 + .24 * sin(a * 8. + uTime * .15) * sin(a * 3. - uTime * .08);
+      float spike = pow(max(abs(cos(a * 2. + .3)), 0.), 72.) * .42 * exp(-r * 2.8);
+      float halo = exp(-r * r * 14.) * .72 + exp(-r * 5.2) * .30 * rays + spike;
+      float mask = smoothstep(1., .62, r);
+      vec3 c = mix(vec3(1., .46, .12), vec3(1., .92, .74), exp(-r * 4.0)) * uSunTint * halo * mask * (1. + uBoost * .42);
+      gl_FragColor = vec4(min(c, vec3(3.6)), 1.);
+    }`,
+});
+const sunFlare = new THREE.Mesh(new THREE.PlaneGeometry(SUN_R * 8.4, SUN_R * 8.4), sunFlareMat);
+sunFlare.renderOrder = 3; sunGroup.add(sunFlare);
+
+// ---------- Keplerian orbit path, perihelion marker & equal-area sweep wedge ----------
+const ORB_PTS = 180;
+const orbGeo = new THREE.BufferGeometry();
+const orbPos = new Float32Array((ORB_PTS + 1) * 3);
+const orbCol = new Float32Array((ORB_PTS + 1) * 3);
+orbGeo.setAttribute('position', new THREE.BufferAttribute(orbPos, 3));
+orbGeo.setAttribute('color', new THREE.BufferAttribute(orbCol, 3));
+const orbLine = new THREE.Line(orbGeo, new THREE.LineBasicMaterial({
+  vertexColors: true, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+orbLine.renderOrder = -2; scene.add(orbLine);
+
+// perihelion subtle tick marker
+const pMarkGeo = new THREE.BufferGeometry();
+const pMarkPos = new Float32Array(6);
+pMarkGeo.setAttribute('position', new THREE.BufferAttribute(pMarkPos, 3));
+const pMarkMat = new THREE.LineBasicMaterial({ color: 0xffd285, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false });
+const pMark = new THREE.Line(pMarkGeo, pMarkMat);
+pMark.renderOrder = -1; scene.add(pMark);
+
+// Kepler's 2nd law equal-area sweep wedge (fixed ΔM behind comet!)
+const WEDGE_SEG = 28;
+const wedgeGeo = new THREE.BufferGeometry();
+const wedgePos = new Float32Array(WEDGE_SEG * 3 * 3);
+const wedgeUvs = new Float32Array(WEDGE_SEG * 3 * 2);
+wedgeGeo.setAttribute('position', new THREE.BufferAttribute(wedgePos, 3));
+wedgeGeo.setAttribute('uv', new THREE.BufferAttribute(wedgeUvs, 2));
+const wedgeMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+  uniforms: { uCol: { value: new V3(...PS.ionCore) }, uOp: { value: 0.16 } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: 'precision highp float;uniform vec3 uCol;uniform float uOp;varying vec2 vUv;void main(){float edge=smoothstep(0.,.06,vUv.y)*smoothstep(1.,.92,vUv.y);float rad=smoothstep(.05,.96,vUv.x)*(.35+.65*vUv.x);float lead=pow(max(vUv.y,0.),1.6);gl_FragColor=vec4(uCol*(rad*lead*edge*uOp*1.35),1.);}',
+});
+const wedgeMesh = new THREE.Mesh(wedgeGeo, wedgeMat);
+wedgeMesh.frustumCulled = false; wedgeMesh.renderOrder = -3;
+scene.add(wedgeMesh);
+
+// ecliptic subtle radial guide ring around the Sun (gives instant depth cue)
+const eclGeo = new THREE.BufferGeometry();
+const eclP = new Float32Array(97 * 3);
+for (let i = 0; i <= 96; i++) {
+  const th = (i / 96) * TAU;
+  eclP[i * 3] = Math.cos(th) * AU; eclP[i * 3 + 2] = Math.sin(th) * AU;
+}
+eclGeo.setAttribute('position', new THREE.BufferAttribute(eclP, 3));
+const eclRing = new THREE.Line(eclGeo, new THREE.LineBasicMaterial({
+  color: 0x385278, transparent: true, opacity: 0.18, blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+eclRing.renderOrder = -4; scene.add(eclRing);
+
+const tmpP = new V3(), tmpV = new V3();
+function rebuildOrbitGeometry() {
+  const [ar, ag, ab] = PRESETS[presetIdx].accentRgb.map(v => v / 255);
+  for (let i = 0; i <= ORB_PTS; i++) {
+    const nu = (i / ORB_PTS) * TAU;
+    const M = nuToM(nu, orbE);
+    const { rAU } = evalOrbit(M, orbE, orbA, tmpP);
+    orbPos[i * 3] = tmpP.x; orbPos[i * 3 + 1] = tmpP.y; orbPos[i * 3 + 2] = tmpP.z;
+    const pprox = Math.exp(-Math.pow(wrapPi(nu) / 1.15, 2));
+    const q = clamp(0.14 + 0.72 * pprox, 0.12, 0.9);
+    const warm = Math.exp(-Math.pow(wrapPi(nu) / 0.52, 2));
+    orbCol[i * 3] = (ar * 0.65 + 0.35 * warm + (1 - q) * 0.14) * q;
+    orbCol[i * 3 + 1] = (ag * 0.72 + 0.16 * warm + (1 - q) * 0.22) * q;
+    orbCol[i * 3 + 2] = (ab * 0.85 - 0.24 * warm + (1 - q) * 0.36) * q;
+  }
+  orbGeo.attributes.position.needsUpdate = true;
+  orbGeo.attributes.color.needsUpdate = true;
+  // perihelion radial tick
+  const qR = orbA * (1 - orbE) * AU;
+  pMarkPos[0] = orbU.x * Math.max(SUN_R + 0.3, qR - 0.55); pMarkPos[1] = orbU.y * Math.max(SUN_R + 0.3, qR - 0.55); pMarkPos[2] = orbU.z * Math.max(SUN_R + 0.3, qR - 0.55);
+  pMarkPos[3] = orbU.x * (qR + 0.6); pMarkPos[4] = orbU.y * (qR + 0.6); pMarkPos[5] = orbU.z * (qR + 0.6);
+  pMarkGeo.attributes.position.needsUpdate = true;
+  pMarkMat.color.setRGB(ar, ag, ab);
+  // keep 1 AU reference ring oriented on orbital plane
+  eclRing.quaternion.setFromUnitVectors(new V3(0, 1, 0), orbN);
+}
+
+// ---------- fractured icy bilobed comet nucleus (67P-inspired contact binary) ----------
+function hash3(x, y, z) {
+  let n = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+function vnoise3(x, y, z) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  let fx = x - ix, fy = y - iy, fz = z - iz;
+  fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+  const a = hash3(ix, iy, iz), b = hash3(ix + 1, iy, iz);
+  const c = hash3(ix, iy + 1, iz), d = hash3(ix + 1, iy + 1, iz);
+  const e = hash3(ix, iy, iz + 1), f = hash3(ix + 1, iy, iz + 1);
+  const g = hash3(ix, iy + 1, iz + 1), h = hash3(ix + 1, iy + 1, iz + 1);
+  const x1 = a + (b - a) * fx, x2 = c + (d - c) * fx;
+  const x3 = e + (f - e) * fx, x4 = g + (h - g) * fx;
+  return (x1 + (x2 - x1) * fy) + ((x3 + (x4 - x3) * fy) - (x1 + (x2 - x1) * fy)) * fz;
+}
+function fbm3(x, y, z, oct = 4) {
+  let s = 0, a = 0.5;
+  for (let i = 0; i < oct; i++) {
+    s += a * vnoise3(x, y, z);
+    const nx = x * 2.02 + 1.3, ny = y * 2.04 - 2.1, nz = z * 2.01 + 3.7;
+    x = nx; y = ny; z = nz; a *= 0.5;
+  }
+  return s;
+}
+
+const rngN = mulberry32(67019);
+const craters = Array.from({ length: 16 }, () => {
+  const th = rngN() * TAU, ph = Math.acos(2 * rngN() - 1);
+  return {
+    dx: Math.sin(ph) * Math.cos(th), dy: Math.cos(ph), dz: Math.sin(ph) * Math.sin(th),
+    rad: 0.14 + rngN() * 0.22, depth: 0.045 + rngN() * 0.075,
+  };
+});
+
+function evalNucleus(dir, outPos) {
+  const dx = dir.x, dy = dir.y, dz = dir.z;
+  // iconic bilobed contact-binary potato silhouette (67P / Halley hybrid)
+  let r = 0.56;
+  const xBias = dx * 0.56;
+  // elongated body with big rear lobe (-X) and smaller head lobe (+X)
+  const lobeBig = Math.exp(-Math.pow((dx + 0.68) * 1.45, 2) - dy * dy * 0.55 - dz * dz * 0.48);
+  const lobeSmall = Math.exp(-Math.pow((dx - 0.72) * 1.65, 2) - dy * dy * 0.65 - dz * dz * 0.6);
+  const neckPinch = Math.exp(-Math.pow((dx - 0.14) * 3.8, 2));
+  r += 0.20 * lobeBig + 0.14 * lobeSmall - 0.16 * neckPinch;
+  // layered rocky terraces + ridged cliff strata
+  const n1 = fbm3(dx * 2.4 + 3.1, dy * 2.4 - 1.2, dz * 2.4 + 0.7, 4);
+  const strata = Math.sin((dy * 7.2 + dx * 2.6) + n1 * 4.2);
+  const ridge = 1.0 - Math.abs(fbm3(dx * 4.8 - 2.3, dy * 4.8 + 1.1, dz * 4.8 + 4.4, 3) * 2.0 - 1.0);
+  const micro = fbm3(dx * 11.5, dy * 11.5, dz * 11.5, 3);
+  r += (n1 - 0.48) * 0.11 + Math.sign(strata) * Math.pow(Math.abs(strata), 0.7) * 0.012 + (ridge * ridge - 0.35) * 0.042 + (micro - 0.5) * 0.018;
+  // fracture fissures (hairline canyon cuts)
+  const crackN = Math.abs(fbm3(dx * 5.6 + 8.1, dy * 5.6 - 4.3, dz * 5.6 + 2.2, 3) * 2.0 - 1.0);
+  const fissure = Math.pow(clamp(1.0 - crackN * 6.5, 0, 1), 2.4);
+  r -= fissure * 0.045;
+  // impact craters with gentle raised rims
+  let craterRim = 0;
+  for (let i = 0; i < craters.length; i++) {
+    const c = craters[i];
+    const dot = clamp(dx * c.dx + dy * c.dy + dz * c.dz, -1, 1);
+    const ang = Math.acos(dot);
+    if (ang < c.rad * 1.45) {
+      const q = ang / c.rad;
+      if (q < 1.0) {
+        r -= c.depth * (1.0 - q * q);
+      } else {
+        const rim = Math.exp(-Math.pow((q - 1.05) * 5.0, 2));
+        r += c.depth * 0.28 * rim;
+        craterRim = Math.max(craterRim, rim);
+      }
+    }
+  }
+  const sx = 1.24, sy = 0.76, sz = 0.84;
+  outPos.set(dx * sx * r, dy * sy * r + 0.06 * Math.sin(xBias * 3.1), dz * sz * r);
+  const ice = clamp(fissure * 1.35 + (micro > 0.62 ? (micro - 0.62) * 2.2 : 0) + craterRim * 0.42 + (neckPinch * 0.28), 0, 1);
+  const ao = clamp(1.0 - neckPinch * 0.44 - fissure * 0.58 - (0.55 - n1) * 0.35, 0.22, 1.0);
+  return { ice, ao, fissure };
+}
+
+// 8 deterministic vent sites (mostly on ridges, craters & neck fissures!)
+const ventDirs = [
+  new V3(0.18, 0.82, 0.54).normalize(),
+  new V3(0.22, -0.78, 0.58).normalize(),
+  new V3(-0.62, 0.65, 0.44).normalize(),
+  new V3(-0.55, 0.28, -0.78).normalize(),
+  new V3(0.76, 0.44, 0.47).normalize(),
+  new V3(0.84, -0.32, -0.43).normalize(),
+  new V3(-0.18, 0.91, -0.36).normalize(),
+  new V3(-0.78, -0.48, 0.40).normalize(),
+];
+const vents = ventDirs.map((d, i) => {
+  const p = new V3();
+  evalNucleus(d, p);
+  const n = p.clone().normalize();
+  return { dir: d, pos: p, norm: n, strength: 0.72 + (i % 3) * 0.22, phase: i * 1.73 };
+});
+
+function buildNucleusGeo() {
+  const geo = new THREE.SphereGeometry(1, 96, 64);
+  const posA = geo.attributes.position;
+  const count = posA.count;
+  const iceA = new Float32Array(count);
+  const aoA = new Float32Array(count);
+  const ventA = new Float32Array(count);
+  const p = new V3(), d = new V3();
+  for (let i = 0; i < count; i++) {
+    d.fromBufferAttribute(posA, i).normalize();
+    const { ice, ao } = evalNucleus(d, p);
+    posA.setXYZ(i, p.x, p.y, p.z);
+    iceA[i] = ice;
+    aoA[i] = ao;
+    let vg = 0;
+    for (let v = 0; v < vents.length; v++) {
+      const dist = p.distanceTo(vents[v].pos);
+      vg = Math.max(vg, Math.exp(-dist * dist * 46.0) * vents[v].strength);
+    }
+    ventA[i] = vg;
+  }
+  geo.setAttribute('aIce', new THREE.BufferAttribute(iceA, 1));
+  geo.setAttribute('aAO', new THREE.BufferAttribute(aoA, 1));
+  geo.setAttribute('aVent', new THREE.BufferAttribute(ventA, 1));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const cometGroup = new THREE.Group();
+scene.add(cometGroup);
+
+const nucleusMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uSunDir: { value: new V3(-1, 0, 0) },
+    uActivity: { value: 0.8 },
+    uTime: { value: 0 },
+    uComaCol: { value: new V3(...PS.comaCol) },
+    uSunTint: { value: new V3(...PS.sunTint) },
+  },
+  vertexShader: /* glsl */`
+    attribute float aIce, aAO, aVent;
+    varying vec3 vWN, vWP, vLP;
+    varying float vIce, vAO, vVent;
+    void main(){
+      vIce = aIce; vAO = aAO; vVent = aVent; vLP = position;
+      vec4 wp = modelMatrix * vec4(position, 1.);
+      vWP = wp.xyz;
+      vWN = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform vec3 uSunDir, uComaCol, uSunTint;
+    uniform float uActivity, uTime;
+    varying vec3 vWN, vWP, vLP;
+    varying float vIce, vAO, vVent;
+    ${GLSL_NOISE}
+    void main(){
+      vec3 N = normalize(vWN), V = normalize(cameraPosition - vWP), L = normalize(uSunDir);
+      float grit = fbm(vLP * 26., 4);
+      float micro = fbm(vLP * 54. + grit * 1.4, 3);
+      float dustM = fbm(vLP * 7.5 + grit * .7, 3);
+      float vein = pow(clamp(1. - abs(fbm(vLP * 12. + 4.1, 3) * 2. - 1.) * 7.5, 0., 1.), 2.2);
+      // dark carbonaceous organic crust with sharp crystalline ice veins & dusty strata
+      vec3 crust = mix(vec3(.018, .019, .024), vec3(.11, .102, .094), dustM * (.65 + .7 * grit));
+      vec3 iceCol = vec3(.66, .80, .92) * (.75 + .45 * micro);
+      float iceMask = clamp(smoothstep(.42, .92, vIce * .72 + vein * .9 + (micro - .55) * .65), 0., 1.);
+      vec3 albedo = mix(crust, iceCol, iceMask * .68);
+      // crisp sculptural Lommel-Seeliger shading with stark sunlit terminator + high-freq rock contrast
+      float ndl = max(dot(N, L), 0.), ndv = max(dot(N, V), 0.);
+      float ls = ndl / (ndl + ndv * .48 + .16);
+      float wrap = smoothstep(-.04, .14, dot(N, L));
+      vec3 H = normalize(L + V);
+      float spec = pow(max(dot(N, H), 0.), mix(14., 72., iceMask)) * (.04 + .92 * iceMask);
+      float rim = pow(max(1. - ndv, 0.), 3.8);
+      float rockRelief = 0.58 + 0.52 * grit + 0.32 * micro;
+      // restrained scattered coma glow on nightside so velvet shadows carve crisp craters
+      vec3 bounce = uComaCol * (.010 + .032 * uActivity) * (.20 + .80 * rim) * (1. - wrap * .85);
+      vec3 sunLight = uSunTint * (2.6 + 1.3 * uActivity);
+      vec3 col = albedo * (vec3(.006, .009, .015) + sunLight * mix(ndl, ls, .46) * rockRelief * 1.48) * vAO;
+      col += sunLight * spec * wrap * 1.05;
+      col += bounce * (.45 + .55 * vAO);
+      // incandescent sunlit sublimation vents erupting cyan-white right inside fissures!
+      float ventSun = smoothstep(-.02, .38, dot(N, L));
+      float flicker = .84 + .16 * sin(uTime * 16. + vLP.x * 22. + vLP.z * 19.) * sin(uTime * 9. - vLP.y * 15.);
+      float ventGlow = vVent * ventSun * (.32 + 1.4 * uActivity) * flicker;
+      col += mix(uComaCol, vec3(.90, .99, 1.0), clamp(ventGlow * .68, 0., 1.)) * ventGlow * 3.8;
+      gl_FragColor = vec4(min(col, vec3(6.5)), 1.);
+    }`,
+});
+const nucleusMesh = new THREE.Mesh(buildNucleusGeo(), nucleusMat);
+nucleusMesh.renderOrder = 1;
+cometGroup.add(nucleusMesh);
+
+// ---------- volumetric outgassing sublimation jets anchored to surface vents ----------
+const jetMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: {
+    uTime: { value: 0 },
+    uAntiSunWorld: { value: new V3(1, 0, 0) },
+    uComaCol: { value: new V3(...PS.comaCol) },
+    uCoreCol: { value: new V3(...PS.ionCore) },
+  },
+  vertexShader: /* glsl */`
+    uniform vec3 uAntiSunWorld;
+    attribute float aLen, aStr;
+    varying vec2 vUv;
+    varying float vFade, vEdge;
+    void main(){
+      vUv = uv;
+      float t = uv.y;
+      vec3 p = position;
+      p.y *= aLen;
+      p.xz *= (0.85 + 0.55 * aStr);
+      vec4 wp = modelMatrix * vec4(p, 1.);
+      wp.xyz += uAntiSunWorld * (t * t * 0.68 * aLen * 0.36);
+      vec3 wn = normalize(mat3(modelMatrix) * normal);
+      vec3 vd = normalize(cameraPosition - wp.xyz);
+      vEdge = pow(max(abs(dot(wn, vd)), 0.0), 1.85);
+      vFade = aStr;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uTime; uniform vec3 uComaCol, uCoreCol;
+    varying vec2 vUv; varying float vFade, vEdge;
+    void main(){
+      if (vFade < .01) discard;
+      float t = vUv.y;
+      // guaranteed zero opacity at t = 0 and t = 1 (silky Rosetta vapor spray, zero horn rings!)
+      float base = smoothstep(0., .07, t) * pow(max(1. - t, 0.), 2.55) * exp(-t * 1.9);
+      float st1 = .64 + .36 * sin(vUv.x * 25.13 + t * 4. - uTime * 9.);
+      float st2 = .74 + .26 * sin(vUv.x * 12.56 - t * 11. + uTime * 13.);
+      vec3 c = mix(uComaCol, vec3(.86, .97, 1.0), exp(-t * 2.6) * .80 + .20);
+      float inten = base * st1 * st2 * vEdge * vFade * 1.38;
+      gl_FragColor = vec4(c * inten, 1.);
+    }`,
+});
+
+const jetMeshes = vents.map(v => {
+  // silky flaring gas cone rooted at vent mouth (y = 0 -> y = 1)
+  const g = new THREE.CylinderGeometry(0.30, 0.032, 1.0, 16, 12, true);
+  g.translate(0, 0.5, 0);
+  const cnt = g.attributes.position.count;
+  g.setAttribute('aLen', new THREE.BufferAttribute(new Float32Array(cnt).fill(2.0), 1));
+  g.setAttribute('aStr', new THREE.BufferAttribute(new Float32Array(cnt).fill(0.0), 1));
+  const m = new THREE.Mesh(g, jetMat);
+  m.position.copy(v.pos);
+  m.quaternion.setFromUnitVectors(new V3(0, 1, 0), v.norm);
+  m.renderOrder = 7;
+  m.frustumCulled = false;
+  nucleusMesh.add(m);
+  return { mesh: m, vent: v, lenAttr: g.attributes.aLen, strAttr: g.attributes.aStr };
+});
+
+// ---------- iridescent emerald-cyan C2 coma halo (inner sublimation + outer bow shock) ----------
+function makeComaShader(isOuter) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uSunDir: { value: new V3(-1, 0, 0) },
+      uActivity: { value: 0.8 },
+      uCol: { value: new V3(...(isOuter ? PS.comaCol : PS.ionCore)) },
+      uGain: { value: isOuter ? 0.24 : 0.34 },
+      uCamFade: { value: 1.0 },
+    },
+    vertexShader: /* glsl */`
+      varying vec3 vWN, vW;
+      void main(){
+        vec4 wp = modelMatrix * vec4(position, 1.);
+        vW = wp.xyz;
+        vWN = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: /* glsl */`
+      precision highp float;
+      uniform float uTime, uActivity, uGain, uCamFade;
+      uniform vec3 uSunDir, uCol;
+      varying vec3 vWN, vW;
+      ${GLSL_NOISE}
+      void main(){
+        vec3 N = -normalize(vWN);
+        vec3 V = normalize(cameraPosition - vW);
+        float c = clamp(dot(N, V), 0., 1.);
+        // sunward crescent bow-shock enhancement with soft gas falloff (zero tennis-ball rim!)
+        float sunF = .55 + .65 * max(dot(N, normalize(uSunDir)), 0.);
+        float sh = .80 + .34 * fbm(N * 4.2 + vec3(uTime * .28, -uTime * .18, uTime * .12), 2);
+        float dens = pow(max(c, 0.), ${isOuter ? '5.2' : '4.0'}) * sunF * sh * uGain * (.22 + .95 * uActivity) * uCamFade;
+        vec3 col = ${isOuter
+          ? 'mix(uCol * vec3(.58, 1.08, .92), vec3(.14, .68, 1.0), pow(1.-c, 1.5) * .55)'
+          : 'mix(uCol, vec3(.92, 1.0, 1.0), pow(c, 2.4) * .72)'};
+        gl_FragColor = vec4(col * dens, 1.);
+      }`,
+  });
+}
+const comaInner = new THREE.Mesh(new THREE.SphereGeometry(1.18, 36, 24), makeComaShader(false));
+comaInner.renderOrder = 5; cometGroup.add(comaInner);
+const comaOuter = new THREE.Mesh(new THREE.SphereGeometry(2.75, 36, 24), makeComaShader(true));
+comaOuter.renderOrder = 6; cometGroup.add(comaOuter);
+
+// subtle crisp inner bow-shock crescent billboard aligned sunward around nucleus
+const bowMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uTime: { value: 0 }, uActivity: { value: 0.8 }, uCol: { value: new V3(...PS.comaCol) }, uCamFade: { value: 1.0 } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uTime, uActivity, uCamFade; uniform vec3 uCol; varying vec2 vUv;
+    void main(){
+      vec2 p = vUv * 2. - 1.; float r = length(p); if (r > 1.) discard;
+      float g = exp(-r * r * 18.) * .52 + exp(-r * 6.8) * .18;
+      gl_FragColor = vec4(mix(uCol, vec3(.95, 1., 1.), exp(-r * r * 30.)) * g * (.20 + .85 * uActivity) * uCamFade, 1.);
+    }`,
+});
+const bowSprite = new THREE.Mesh(new THREE.PlaneGeometry(3.3, 3.3), bowMat);
+bowSprite.renderOrder = 6; cometGroup.add(bowSprite);
+
+// ---------- Tail 1: Straight Cyan-Blue Ion (Plasma) Tail (3 crossed ribbons + plasma sheath) ----------
+const ionGroup = new THREE.Group();
+scene.add(ionGroup);
+
+const ionMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: {
+    uTime: { value: 0 },
+    uActivity: { value: 0.85 },
+    uCore: { value: new V3(...PS.ionCore) },
+    uEdge: { value: new V3(...PS.ionEdge) },
+    uGain: { value: PS.ionGain },
+    uSpeed: { value: 2.2 },
+  },
+  vertexShader: /* glsl */`
+    uniform float uTime, uSpeed;
+    varying vec2 vUv; varying float vView;
+    void main(){
+      vUv = uv;
+      vec3 p = position;
+      // subtle Alfvén solar-wind ripple accelerating down the ion tail!
+      float w = sin(uv.y * 8.5 - uTime * uSpeed * 1.45) * .065 + sin(uv.y * 19. - uTime * uSpeed * 2.5) * .022;
+      p.x += w * uv.y * 2.2;
+      vec4 wp = modelMatrix * vec4(p, 1.);
+      vec3 wn = normalize(mat3(modelMatrix) * normal);
+      vec3 vd = normalize(cameraPosition - wp.xyz);
+      vView = abs(dot(wn, vd));
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uTime, uActivity, uGain, uSpeed;
+    uniform vec3 uCore, uEdge;
+    varying vec2 vUv; varying float vView;
+    ${GLSL_NOISE}
+    void main(){
+      float x = vUv.x * 2. - 1., y = vUv.y;
+      float lat = exp(-x * x * 5.2);
+      float spine = exp(-x * x * 24.);
+      // longitudinal solar-wind filament rays + racing disconnection knots
+      float ray1 = fbm(vec3(x * 8.5, y * 4.5 - uTime * uSpeed * .95, 1.3), 3);
+      float ray2 = .5 + .5 * sin(x * 24. + sin(y * 14. - uTime * uSpeed * 1.7) * 1.4);
+      float knot = smoothstep(.52, .90, fbm(vec3(x * 3.2, y * 6.8 - uTime * uSpeed * 1.65, 5.1), 3));
+      float along = smoothstep(0., .045, y) * pow(max(1. - y, 0.), 1.55);
+      // fade ribbon cleanly at grazing edge angles so crossed planes read as true volume!
+      float vFade = smoothstep(.04, .58, vView);
+      float dens = (lat * (.42 + .78 * ray1) + spine * (.68 + .55 * ray2) + knot * lat * .75) * along * vFade;
+      vec3 col = mix(uEdge, uCore, clamp(spine * .92 + exp(-y * 3.0) * .32 + knot * .26, 0., 1.));
+      float amp = dens * uGain * (.18 + 1.02 * uActivity) * .38;
+      gl_FragColor = vec4(min(col * amp, vec3(3.1)), 1.);
+    }`,
+});
+
+function buildIonRibbon(rotY) {
+  const g = new THREE.PlaneGeometry(1, 1, 14, 48);
+  const posA = g.attributes.position;
+  for (let i = 0; i < posA.count; i++) {
+    const u = g.attributes.uv.getX(i), v = g.attributes.uv.getY(i);
+    // starts snugly inside the sunlit coma, flares straight outward anti-sunward
+    const w = 0.56 + 3.2 * Math.pow(v, 0.92);
+    posA.setXYZ(i, (u - 0.5) * w, v, 0);
+  }
+  g.rotateY(rotY);
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, ionMat);
+  m.frustumCulled = false; m.renderOrder = 4;
+  return m;
+}
+ionGroup.add(buildIonRibbon(0));
+ionGroup.add(buildIonRibbon(Math.PI / 3));
+ionGroup.add(buildIonRibbon(2 * Math.PI / 3));
+
+// subtle tapered hollow outer plasma sheath cone for 3D silhouette from end-on angles
+const sheathGeo = new THREE.CylinderGeometry(1.15, 0.24, 1.0, 24, 24, true);
+sheathGeo.translate(0, 0.5, 0);
+const ionSheathMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: {
+    uTime: ionMat.uniforms.uTime, uActivity: ionMat.uniforms.uActivity,
+    uEdge: ionMat.uniforms.uEdge, uGain: ionMat.uniforms.uGain, uSpeed: ionMat.uniforms.uSpeed,
+  },
+  vertexShader: 'varying vec2 vUv;varying float vN;void main(){vUv=uv;vec4 wp=modelMatrix*vec4(position,1.);vec3 wn=normalize(mat3(modelMatrix)*normal);vN=abs(dot(wn,normalize(cameraPosition-wp.xyz)));gl_Position=projectionMatrix*viewMatrix*wp;}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uTime, uActivity, uGain, uSpeed; uniform vec3 uEdge;
+    varying vec2 vUv; varying float vN;
+    void main(){
+      float y = vUv.y;
+      float st = .58 + .42 * sin(vUv.x * 50.26 + sin(y * 12. - uTime * uSpeed * 1.5));
+      float along = smoothstep(0., .06, y) * pow(max(1. - y, 0.), 1.85);
+      float a = pow(max(vN, 0.), .95) * st * along * uGain * (.14 + .82 * uActivity) * .38;
+      gl_FragColor = vec4(uEdge * a, 1.);
+    }`,
+});
+const ionSheath = new THREE.Mesh(sheathGeo, ionSheathMat);
+ionSheath.frustumCulled = false; ionSheath.renderOrder = 4;
+ionGroup.add(ionSheath);
+
+// ---------- Tail 2: Broad Curved Golden-Ivory Dust Tail (3-stratum monotonic Finson-Probstein syndynes) ----------
+const DUST_STRATA = [
+  { lenMul: 0.86, curve: 0.72, wTip: 4.5, op: 0.62 }, // heavy golden outer sweep
+  { lenMul: 0.96, curve: 0.44, wTip: 3.9, op: 0.56 }, // mid-weight luminous ivory fan
+  { lenMul: 1.04, curve: 0.22, wTip: 2.8, op: 0.36 }, // fine cream veil leaning toward ion tail
+];
+const DSEG = 44;
+const dustMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: {
+    uTime: { value: 0 },
+    uActivity: { value: 0.85 },
+    uNear: { value: new V3(...PS.dustNear) },
+    uFar: { value: new V3(...PS.dustFar) },
+    uGain: { value: PS.dustGain },
+  },
+  vertexShader: /* glsl */`
+    attribute float aOp;
+    varying vec2 vUv; varying float vOp, vView;
+    void main(){
+      vUv = uv; vOp = aOp;
+      vec4 wp = modelMatrix * vec4(position, 1.);
+      vec3 wn = normalize(mat3(modelMatrix) * normal);
+      vView = abs(dot(wn, normalize(cameraPosition - wp.xyz)));
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uTime, uActivity, uGain;
+    uniform vec3 uNear, uFar;
+    varying vec2 vUv; varying float vOp, vView;
+    ${GLSL_NOISE}
+    void main(){
+      float x = vUv.x * 2. - 1., y = vUv.y;
+      // lush feathery curved fan + delicate radiating synchrone ribs (zero hard edges!)
+      float crossProf = pow(max(1. - x * x, 0.), 2.0);
+      float bands = .78 + .22 * sin(y * 26. - x * 5. - uTime * .30) + .18 * fbm(vec3(x * 3.8, y * 5.4 - uTime * .20, 2.7), 2);
+      float along = smoothstep(0., .12, y) * pow(max(1. - y, 0.), 1.85);
+      float vFade = .26 + .74 * smoothstep(.04, .58, vView);
+      vec3 col = mix(uNear, uFar, smoothstep(.08, .82, y));
+      float amp = crossProf * bands * along * vFade * vOp * uGain * (.22 + 1.15 * uActivity) * .58;
+      gl_FragColor = vec4(min(col * amp, vec3(3.4)), 1.);
+    }`,
+});
+
+function createSyndyneRibbon(cfg) {
+  // 2 orthogonal ribbons per stratum so 360° orbit always reads lush & volumetric
+  const fins = [];
+  for (let f = 0; f < 2; f++) {
+    const vCount = (DSEG + 1) * 2;
+    const posA = new Float32Array(vCount * 3);
+    const nrmA = new Float32Array(vCount * 3);
+    const uvA = new Float32Array(vCount * 2);
+    const opA = new Float32Array(vCount);
+    const idx = [];
+    for (let i = 0; i <= DSEG; i++) {
+      const y = i / DSEG;
+      uvA[i * 4] = 0; uvA[i * 4 + 1] = y;
+      uvA[i * 4 + 2] = 1; uvA[i * 4 + 3] = y;
+      opA[i * 2] = cfg.op * (f === 0 ? 1.0 : 0.72);
+      opA[i * 2 + 1] = opA[i * 2];
+      if (i < DSEG) {
+        const a = i * 2;
+        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(posA, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nrmA, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uvA, 2));
+    g.setAttribute('aOp', new THREE.BufferAttribute(opA, 1));
+    g.setIndex(idx);
+    const m = new THREE.Mesh(g, dustMat);
+    m.frustumCulled = false; m.renderOrder = 3;
+    scene.add(m);
+    fins.push({ mesh: m, geo: g, posA, nrmA, isVert: f === 1 });
+  }
+  return { cfg, fins, spine: Array.from({ length: DSEG + 1 }, () => new V3()) };
+}
+const dustStrata = DUST_STRATA.map(createSyndyneRibbon);
+
+// ---------- volumetric particle motes (ion knots + curved golden dust grains + vent sparks) ----------
+const ION_N = 520, DUST_N = 880, EJ_N = 280;
+function makeGlowPointsMat(sizePx) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uPR: { value: PR }, uSize: { value: sizePx } },
+    vertexShader: /* glsl */`
+      attribute float aSz; attribute vec3 aCol;
+      uniform float uPR, uSize;
+      varying vec3 vCol;
+      void main(){
+        vCol = aCol;
+        vec4 mv = modelViewMatrix * vec4(position, 1.);
+        gl_PointSize = clamp(uSize * aSz * uPR * (22. / max(-mv.z, 1.5)), 1.6, 26.);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      precision highp float;
+      varying vec3 vCol;
+      void main(){
+        vec2 d = gl_PointCoord - .5; float r2 = dot(d, d);
+        if (r2 > .25) discard;
+        float g = exp(-r2 * 18.) * (1. - r2 * 4.);
+        gl_FragColor = vec4(vCol * g, 1.);
+      }`,
+  });
+}
+
+// Ion knot sprites
+const rngP = mulberry32(4219);
+const ionPPos = new Float32Array(ION_N * 3), ionPCol = new Float32Array(ION_N * 3), ionPSz = new Float32Array(ION_N);
+const ionPData = Array.from({ length: ION_N }, () => ({
+  u: rngP(), sp: 0.35 + rngP() * 0.72, ang: rngP() * TAU, rad: Math.pow(rngP(), 0.65),
+  sz: 0.65 + rngP() * 1.15, ph: rngP() * TAU,
+}));
+const ionPGeo = new THREE.BufferGeometry();
+ionPGeo.setAttribute('position', new THREE.BufferAttribute(ionPPos, 3));
+ionPGeo.setAttribute('aCol', new THREE.BufferAttribute(ionPCol, 3));
+ionPGeo.setAttribute('aSz', new THREE.BufferAttribute(ionPSz, 1));
+const ionPts = new THREE.Points(ionPGeo, makeGlowPointsMat(2.5));
+ionPts.frustumCulled = false; ionPts.renderOrder = 8; scene.add(ionPts);
+
+// Dust grain sprites curving across the 3 syndynes!
+const dustPPos = new Float32Array(DUST_N * 3), dustPCol = new Float32Array(DUST_N * 3), dustPSz = new Float32Array(DUST_N);
+const dustPData = Array.from({ length: DUST_N }, () => ({
+  st: Math.floor(rngP() * DUST_STRATA.length),
+  u: rngP(), sp: 0.08 + rngP() * 0.14,
+  lat: (rngP() - 0.5) * 2.0, lift: (rngP() - 0.5) * 2.0,
+  sz: 0.55 + rngP() * 1.25,
+}));
+const dustPGeo = new THREE.BufferGeometry();
+dustPGeo.setAttribute('position', new THREE.BufferAttribute(dustPPos, 3));
+dustPGeo.setAttribute('aCol', new THREE.BufferAttribute(dustPCol, 3));
+dustPGeo.setAttribute('aSz', new THREE.BufferAttribute(dustPSz, 1));
+const dustPts = new THREE.Points(dustPGeo, makeGlowPointsMat(2.3));
+dustPts.frustumCulled = false; dustPts.renderOrder = 8; scene.add(dustPts);
+
+// Vent ejecta sparks bursting directly from sunlit fissures
+const ejPos = new Float32Array(EJ_N * 3), ejCol = new Float32Array(EJ_N * 3), ejSz = new Float32Array(EJ_N);
+const ejData = Array.from({ length: EJ_N }, (_, i) => ({
+  vi: i % vents.length, t: rngP(), sp: 0.55 + rngP() * 0.9,
+  ox: (rngP() - 0.5) * 0.5, oy: (rngP() - 0.5) * 0.5, sz: 0.45 + rngP() * 0.9,
+}));
+const ejGeo = new THREE.BufferGeometry();
+ejGeo.setAttribute('position', new THREE.BufferAttribute(ejPos, 3));
+ejGeo.setAttribute('aCol', new THREE.BufferAttribute(ejCol, 3));
+ejGeo.setAttribute('aSz', new THREE.BufferAttribute(ejSz, 1));
+const ejPts = new THREE.Points(ejGeo, makeGlowPointsMat(2.0));
+ejPts.frustumCulled = false; ejPts.renderOrder = 8; scene.add(ejPts);
+
+// ---------- post-composer CanvasTexture HUD ----------
+const hudCv = document.createElement('canvas');
+const hctx = hudCv.getContext('2d');
+let hudTex = new THREE.CanvasTexture(hudCv);
+hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+hudTex.generateMipmaps = false; hudTex.colorSpace = THREE.NoColorSpace;
+const hudMat = new THREE.ShaderMaterial({
+  uniforms: { uTex: { value: hudTex } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader: 'uniform sampler2D uTex;varying vec2 vUv;void main(){vec4 c=texture2D(uTex,vUv);if(c.a<.004)discard;gl_FragColor=c;}',
+  transparent: true, depthTest: false, depthWrite: false,
+});
+const hudScene = new THREE.Scene();
+const hudQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat);
+hudQuad.frustumCulled = false; hudScene.add(hudQuad);
+
+let hudBtns = [], hudSliders = [], hoverId = null, pressInfo = null, activeSlider = null;
+let hudDirty = true, lastHudDraw = 0, hintAlpha = 1;
+let telemetry = { rAU: 0.65, vKms: 42.0, qAU: 0.58, activity: 0.85, nu: -1.0, periPulse: 0 };
+const safe = { l: 0, t: 0, r: 0, b: 0 };
+function readSafe() {
+  const b = saEl.getBoundingClientRect();
+  safe.l = b.left; safe.t = b.top;
+  safe.r = Math.max(0, innerWidth - b.right);
+  safe.b = Math.max(0, innerHeight - b.bottom);
+}
+function spacedText(str, x, y, track, align = 'left') {
+  if (!track) { hctx.textAlign = align; hctx.fillText(str, x, y); return; }
+  hctx.textAlign = 'left';
+  let w = 0;
+  for (let i = 0; i < str.length; i++) w += hctx.measureText(str[i]).width + (i < str.length - 1 ? track : 0);
+  let cx = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
+  for (let i = 0; i < str.length; i++) {
+    hctx.fillText(str[i], cx, y);
+    cx += hctx.measureText(str[i]).width + track;
+  }
+}
+function roundRect(x, y, w, h, r) {
+  hctx.beginPath();
+  hctx.moveTo(x + r, y); hctx.arcTo(x + w, y, x + w, y + h, r);
+  hctx.arcTo(x + w, y + h, x, y + h, r); hctx.arcTo(x, y + h, x, y, r);
+  hctx.arcTo(x, y, x + w, y, r); hctx.closePath();
+}
+function drawSpeaker(cx, cy, s, on, col) {
+  hctx.save();
+  hctx.strokeStyle = col; hctx.fillStyle = col; hctx.lineWidth = 1.45; hctx.lineCap = 'round'; hctx.lineJoin = 'round';
+  hctx.beginPath();
+  hctx.moveTo(cx - 5.5 * s, cy - 2.2 * s); hctx.lineTo(cx - 2.6 * s, cy - 2.2 * s);
+  hctx.lineTo(cx + 0.8 * s, cy - 5.2 * s); hctx.lineTo(cx + 0.8 * s, cy + 5.2 * s);
+  hctx.lineTo(cx - 2.6 * s, cy + 2.2 * s); hctx.lineTo(cx - 5.5 * s, cy + 2.2 * s);
+  hctx.closePath(); hctx.fill();
+  if (on) {
+    hctx.beginPath(); hctx.arc(cx + 1.5 * s, cy, 3.2 * s, -0.8, 0.8); hctx.stroke();
+    hctx.beginPath(); hctx.arc(cx + 1.5 * s, cy, 6.0 * s, -0.78, 0.78); hctx.stroke();
+  } else {
+    hctx.beginPath();
+    hctx.moveTo(cx + 3.2 * s, cy - 3.0 * s); hctx.lineTo(cx + 7.6 * s, cy + 3.0 * s);
+    hctx.moveTo(cx + 7.6 * s, cy - 3.0 * s); hctx.lineTo(cx + 3.2 * s, cy + 3.0 * s);
+    hctx.stroke();
+  }
+  hctx.restore();
+}
+
+function layoutHud() {
+  const cw = innerWidth, ch = innerHeight, mob = cw < 720;
+  hudBtns = []; hudSliders = [];
+  const gap = 6;
+  if (mob) {
+    const pad = 10, aw = Math.max(280, cw - pad * 2 - safe.l - safe.r);
+    const x0 = pad + safe.l, h = 42, sh = 40;
+    const yBtns = ch - 12 - safe.b - h;
+    const yPres = yBtns - gap - h;
+    const ySld = yPres - gap - sh;
+    // 2 sliders side-by-side above presets
+    const sw = (aw - gap * 2) / 2;
+    hudSliders.push({ id: 'ecc', label: 'ECC', x: x0, y: ySld, w: sw, h: sh, min: 0.25, max: 0.915 });
+    hudSliders.push({ id: 'orb', label: 'ORBIT', x: x0 + sw + gap * 2, y: ySld, w: sw, h: sh, min: -Math.PI, max: Math.PI });
+    const pw = (aw - gap * 2) / 3;
+    PRESETS.forEach((p, i) => {
+      hudBtns.push({ id: 'p' + i, type: 'preset', idx: i, x: x0 + i * (pw + gap), y: yPres, w: pw, h, label: p.keyLabel, acc: p.accentRgb });
+    });
+    const aw4 = (aw - gap * 3) / 4;
+    ['pause', 'view', 'reset', 'mute'].forEach((id, i) => {
+      hudBtns.push({ id, type: 'act', x: x0 + i * (aw4 + gap), y: yBtns, w: aw4, h, label: id.toUpperCase() });
+    });
+  } else {
+    const h = 38, sh = 38;
+    const defs = [
+      { id: 'p0', type: 'preset', idx: 0, w: 94, label: PRESETS[0].keyLabel, acc: PRESETS[0].accentRgb },
+      { id: 'p1', type: 'preset', idx: 1, w: 112, label: PRESETS[1].keyLabel, acc: PRESETS[1].accentRgb },
+      { id: 'p2', type: 'preset', idx: 2, w: 114, label: PRESETS[2].keyLabel, acc: PRESETS[2].accentRgb },
+      { id: 'sep1', type: 'sep', w: 8 },
+      { id: 'ecc', type: 'slider', w: 164, label: 'ECC', min: 0.25, max: 0.915 },
+      { id: 'orb', type: 'slider', w: 158, label: 'ORBIT', min: -Math.PI, max: Math.PI },
+      { id: 'sep2', type: 'sep', w: 8 },
+      { id: 'pause', type: 'act', w: 72, label: 'PAUSE' },
+      { id: 'view', type: 'act', w: 80, label: 'SYSTEM' },
+      { id: 'reset', type: 'act', w: 66, label: 'RESET' },
+      { id: 'mute', type: 'act', w: 84, label: 'SOUND' },
+    ];
+    const maxDock = cw - 36 - safe.l - safe.r;
+    const rawW = defs.reduce((s, d) => s + d.w, 0) + gap * (defs.length - 1);
+    const scale = rawW > maxDock ? maxDock / rawW : 1;
+    const tw = rawW * scale;
+    let x = (cw - tw) / 2;
+    const y = ch - 18 - safe.b - h;
+    defs.forEach(d => {
+      const w = d.w * scale;
+      if (d.type === 'slider') hudSliders.push({ ...d, x, y, w, h: sh });
+      else if (d.type !== 'sep') hudBtns.push({ ...d, x, y, w, h });
+      x += w + gap * scale;
+    });
+  }
+}
+function getSliderVal(id) {
+  if (id === 'ecc') return orbE;
+  return wrapPi(orbM);
+}
+function setSliderVal(id, v) {
+  if (id === 'ecc') {
+    orbE = clamp(v, 0.25, Math.min(0.915, 1 - 0.22 / orbA));
+    rebuildOrbitGeometry();
+  } else {
+    orbM = clamp(v, -Math.PI, Math.PI);
+  }
+  hudDirty = true;
+}
+
+function drawHud(now) {
+  const cw = innerWidth, ch = innerHeight, mob = cw < 720;
+  const cssScale = mob ? Math.max(0.9, Math.min(cw / 390, 1.1)) : Math.max(0.9, Math.min(Math.min(cw / 1280, ch / 720), 1.2));
+  const p = PRESETS[presetIdx], [ar, ag, ab] = p.accentRgb;
+  const soundOn = !!(AC && !muted);
+  const titleA = Math.min(1, t / 0.65 + 0.35);
+
+  hctx.setTransform(1, 0, 0, 1, 0, 0);
+  hctx.clearRect(0, 0, hudCv.width, hudCv.height);
+  hctx.setTransform(PR, 0, 0, PR, 0, 0);
+  hctx.textBaseline = 'top';
+
+  const lx = (mob ? 16 : 28) + safe.l, rx = cw - (mob ? 16 : 28) - safe.r, ty = (mob ? 14 : 22) + safe.t;
+  const rTxt = `${telemetry.rAU.toFixed(2)} AU`;
+  const vTxt = `${telemetry.vKms.toFixed(1)} km/s`;
+  const tailPct = `${Math.round(telemetry.activity * 100)}%`;
+
+  hctx.save();
+  hctx.shadowColor = 'rgba(0,0,0,0.9)'; hctx.shadowBlur = 10;
+
+  if (mob) {
+    hctx.font = `200 ${Math.round(20 * cssScale)}px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+    hctx.fillStyle = `rgba(248,242,232,${(0.96 * titleA).toFixed(3)})`;
+    spacedText('COMET', lx, ty, 5.2, 'left');
+
+    hctx.font = `600 10.5px ui-monospace,Consolas,monospace`;
+    hctx.fillStyle = `rgba(${ar},${ag},${ab},${(0.94 * titleA).toFixed(3)})`;
+    spacedText(p.label, lx, ty + 27, 1.4, 'left');
+
+    hctx.fillStyle = `rgba(240,234,224,${(0.88 * titleA).toFixed(3)})`;
+    hctx.textAlign = 'right';
+    hctx.fillText(`${rTxt} · ${vTxt} · tail ${tailPct}`, rx, ty + 4);
+
+    if (telemetry.periPulse > 0.08) {
+      hctx.fillStyle = `rgba(255,204,118,${(0.65 + 0.35 * telemetry.periPulse).toFixed(3)})`;
+      spacedText('PERIHELION', rx, ty + 24, 1.2, 'right');
+    } else {
+      hctx.fillStyle = `rgba(218,226,238,${(0.66 * titleA).toFixed(3)})`;
+      hctx.fillText(`e ${orbE.toFixed(2)} · q ${telemetry.qAU.toFixed(2)} AU`, rx, ty + 24);
+    }
+
+    if (hintAlpha > 0.02) {
+      hctx.font = `400 10.5px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+      hctx.fillStyle = `rgba(232,236,244,${(0.68 * hintAlpha * titleA).toFixed(3)})`;
+      hctx.textAlign = 'left';
+      hctx.fillText('drag orbit · pinch zoom · 1–3 preset · scrub orbit', lx, ty + 46);
+    }
+  } else {
+    hctx.font = `200 ${Math.round(28 * cssScale)}px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+    hctx.fillStyle = `rgba(248,242,232,${(0.96 * titleA).toFixed(3)})`;
+    spacedText('COMET', lx, ty, 7.6 * cssScale, 'left');
+
+    hctx.font = `600 11px ui-monospace,Consolas,monospace`;
+    hctx.fillStyle = `rgba(${ar},${ag},${ab},${(0.90 * titleA).toFixed(3)})`;
+    spacedText(p.sub, lx, ty + Math.round(35 * cssScale), 1.9, 'left');
+
+    if (hintAlpha > 0.02) {
+      hctx.font = `400 11.5px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+      hctx.fillStyle = `rgba(232,236,244,${(0.72 * hintAlpha * titleA).toFixed(3)})`;
+      hctx.textAlign = 'left';
+      hctx.fillText('drag orbit · scroll zoom · 1–3 preset · V view · Space pause · M sound · R reset', lx, ty + Math.round(54 * cssScale));
+    }
+
+    // top-right Keplerian live telemetry
+    hctx.font = `500 12.5px ui-monospace,Consolas,monospace`;
+    hctx.fillStyle = `rgba(244,240,232,${(0.90 * titleA).toFixed(3)})`;
+    hctx.textAlign = 'right';
+    hctx.fillText(`r ${rTxt}   ·   v ${vTxt}   ·   tail ${tailPct}`, rx, ty + 4);
+
+    // perihelion badge / q readout
+    const dotY = ty + 29;
+    hctx.font = `600 10.5px ui-monospace,Consolas,monospace`;
+    if (telemetry.periPulse > 0.08) {
+      const txt = `PERIHELION · q ${telemetry.qAU.toFixed(2)} AU`;
+      const tw = hctx.measureText(txt).width;
+      const dx = rx - tw - 11;
+      hctx.fillStyle = `rgba(255,196,102,${(0.45 + 0.55 * telemetry.periPulse).toFixed(3)})`;
+      hctx.beginPath(); hctx.arc(dx, dotY + 5, 3.3 + telemetry.periPulse * 1.8, 0, TAU); hctx.fill();
+      hctx.fillStyle = `rgba(255,214,132,${(0.92 * titleA).toFixed(3)})`;
+      hctx.textAlign = 'right';
+      hctx.fillText(txt, rx, dotY);
+    } else {
+      hctx.fillStyle = `rgba(${ar},${ag},${ab},${(0.84 * titleA).toFixed(3)})`;
+      hctx.textAlign = 'right';
+      hctx.fillText(`e ${orbE.toFixed(2)}   ·   q ${telemetry.qAU.toFixed(2)} AU   ·   ${viewMode === 'system' ? 'SYSTEM VIEW' : 'FOLLOW VIEW'}`, rx, dotY);
+    }
+  }
+  hctx.restore();
+
+  // bottom dock backdrop
+  const allItems = [...hudBtns, ...hudSliders];
+  const minX = allItems.reduce((m, b) => Math.min(m, b.x), Infinity) - 6;
+  const minY = allItems.reduce((m, b) => Math.min(m, b.y), Infinity) - 6;
+  const maxX = allItems.reduce((m, b) => Math.max(m, b.x + b.w), 0) + 6;
+  const maxY = allItems.reduce((m, b) => Math.max(m, b.y + b.h), 0) + 6;
+  hctx.save();
+  roundRect(minX, minY, maxX - minX, maxY - minY, mob ? 14 : 12);
+  hctx.fillStyle = 'rgba(7,10,18,0.52)'; hctx.fill();
+  hctx.strokeStyle = 'rgba(220,238,255,0.13)'; hctx.lineWidth = 1; hctx.stroke();
+
+  // render interactive sliders (ECCENTRICITY & ORBIT SCRUB)
+  for (const s of hudSliders) {
+    const isHov = hoverId === s.id || activeSlider === s.id;
+    roundRect(s.x, s.y, s.w, s.h, 8);
+    hctx.fillStyle = isHov ? 'rgba(255,255,255,0.10)' : 'rgba(18,22,34,0.52)';
+    hctx.strokeStyle = isHov ? `rgba(${ar},${ag},${ab},0.65)` : 'rgba(220,238,255,0.16)';
+    hctx.lineWidth = 1; hctx.fill(); hctx.stroke();
+
+    const padX = 10, tw = s.w - padX * 2;
+    const val = getSliderVal(s.id);
+    const frac = clamp((val - s.min) / (s.max - s.min), 0, 1);
+    const tyBar = s.y + s.h - 11;
+
+    hctx.font = `600 ${mob ? 9.5 : 10}px ui-monospace,Consolas,monospace`;
+    hctx.textBaseline = 'top';
+    hctx.fillStyle = 'rgba(220,230,242,0.72)'; hctx.textAlign = 'left';
+    hctx.fillText(s.label, s.x + padX, s.y + 6);
+    hctx.fillStyle = `rgba(${ar},${ag},${ab},0.96)`; hctx.textAlign = 'right';
+    const valTxt = s.id === 'ecc' ? `${orbE.toFixed(2)}` : `${Math.round((telemetry.nu * 180) / Math.PI)}°`;
+    hctx.fillText(valTxt, s.x + s.w - padX, s.y + 6);
+
+    // track
+    hctx.fillStyle = 'rgba(255,255,255,0.16)';
+    roundRect(s.x + padX, tyBar, tw, 3.2, 1.6); hctx.fill();
+    if (s.id === 'orb') {
+      // center perihelion tick P
+      const px = s.x + padX + tw * 0.5;
+      hctx.fillStyle = 'rgba(255,210,125,0.85)';
+      hctx.fillRect(px - 0.8, tyBar - 3, 1.6, 9);
+    }
+    hctx.fillStyle = `rgba(${ar},${ag},${ab},0.92)`;
+    if (s.id === 'ecc') {
+      roundRect(s.x + padX, tyBar, Math.max(4, tw * frac), 3.2, 1.6); hctx.fill();
+    }
+    const kx = s.x + padX + tw * frac;
+    hctx.beginPath(); hctx.arc(kx, tyBar + 1.6, isHov ? 5.6 : 4.5, 0, TAU);
+    hctx.fillStyle = '#ffffff'; hctx.fill();
+  }
+
+  // render buttons
+  for (const b of hudBtns) {
+    const isAct = (b.type === 'preset' && b.idx === presetIdx) || (b.id === 'pause' && paused) || (b.id === 'view' && viewMode === 'system');
+    const isMute = b.id === 'mute';
+    const isHov = hoverId === b.id;
+    const isPr = pressInfo && pressInfo.id === b.id && (now - pressInfo.t) < 220;
+    const [cr, cg, cb] = b.acc || [ar, ag, ab];
+
+    roundRect(b.x, b.y, b.w, b.h, mob ? 9 : 8);
+    if (isAct || (isMute && soundOn)) {
+      hctx.fillStyle = `rgba(${ar},${ag},${ab},${isPr ? 0.42 : isHov ? 0.30 : 0.22})`;
+      hctx.strokeStyle = `rgba(${ar},${ag},${ab},${isHov || isPr ? 0.96 : 0.78})`;
+    } else if (isMute) {
+      hctx.fillStyle = isPr ? 'rgba(255,255,255,0.16)' : isHov ? 'rgba(255,255,255,0.08)' : 'rgba(18,22,34,0.44)';
+      hctx.strokeStyle = isHov ? 'rgba(240,236,228,0.4)' : 'rgba(220,238,255,0.18)';
+    } else {
+      hctx.fillStyle = isPr ? `rgba(${cr},${cg},${cb},0.28)` : isHov ? 'rgba(255,250,240,0.14)' : 'rgba(20,24,36,0.52)';
+      hctx.strokeStyle = isHov ? `rgba(${cr},${cg},${cb},0.65)` : 'rgba(220,238,255,0.18)';
+    }
+    hctx.lineWidth = 1.1; hctx.fill(); hctx.stroke();
+
+    hctx.font = `600 ${mob ? 10 : 10.5}px ui-monospace,Consolas,monospace`;
+    hctx.textBaseline = 'middle';
+    if (isMute) {
+      const col = soundOn ? 'rgba(255,250,240,0.98)' : 'rgba(205,212,224,0.58)';
+      const cx = b.x + b.w / 2 - (mob ? 19 : 20), cy = b.y + b.h / 2;
+      drawSpeaker(cx, cy, mob ? 0.8 : 0.88, soundOn, col);
+      hctx.fillStyle = col; hctx.textAlign = 'left';
+      hctx.fillText(soundOn ? 'SOUND' : 'MUTE', cx + (mob ? 10 : 11), cy + 0.5);
+    } else {
+      let lbl = b.label;
+      if (b.id === 'pause') lbl = paused ? 'PLAY' : 'PAUSE';
+      if (b.id === 'view') lbl = viewMode === 'system' ? 'FOLLOW' : 'SYSTEM';
+      hctx.fillStyle = isAct ? '#fffaf0' : (b.type === 'preset' ? 'rgba(228,234,244,0.8)' : 'rgba(244,240,232,0.92)');
+      hctx.textAlign = 'center';
+      hctx.fillText(lbl, b.x + b.w / 2, b.y + b.h / 2 + 0.5);
+    }
+  }
+  hctx.restore();
+  hudDirty = false; lastHudDraw = now;
+}
+
+// ---------- camera rig (smooth continuous follow -> system view) ----------
+const C = { az: 0.25, el: 0.24, d: 17.5, taz: 0.25, tel: 0.24, td: 17.5 };
+const curTarget = new V3(), desiredTarget = new V3(), camOff = new V3();
+let lastInput = -1e9, autoDemo = DEMO, userInteracted = false;
+
+function alignInitialCamera() {
+  // Sun-relative azimuth 0 = broadside with Sun gleaming on the LEFT, nucleus rule-of-thirds left-center,
+  // and elevated slightly so straight cyan Ion + curved golden Dust tails fan cleanly apart!
+  C.az = C.taz = 0.06;
+  C.el = C.tel = 0.36;
+  const asp = innerWidth / Math.max(innerHeight, 1);
+  C.d = C.td = asp < 1.0 ? 29.0 : 19.8;
+}
+
+// ---------- WebAudio procedural soundscape (crystalline shimmer + solar-wind roar) ----------
+let AC, MG, roarLP, roarBP, roarG, hissG, shimmerG, shimmerLFOs = [], muted = false;
+function applyMute(ramp = 0.08) {
+  if (!AC || !MG) return;
+  const ct = AC.currentTime;
+  MG.gain.cancelScheduledValues(ct);
+  MG.gain.setValueAtTime(MG.gain.value, ct);
+  MG.gain.linearRampToValueAtTime(muted ? 0 : 0.68, ct + ramp);
+}
+function audio() {
+  if (AC) { AC.resume(); return; }
+  AC = new (window.AudioContext || window.webkitAudioContext)();
+  const sr = AC.sampleRate;
+  MG = AC.createGain(); MG.gain.setValueAtTime(0, AC.currentTime);
+  if (!muted) MG.gain.linearRampToValueAtTime(0.68, AC.currentTime + 2.6);
+  const comp = AC.createDynamicsCompressor();
+  MG.connect(comp).connect(AC.destination);
+
+  const rv = AC.createConvolver(), L = Math.floor(sr * 3.5), ib = AC.createBuffer(2, L, sr), wet = AC.createGain();
+  for (let c = 0; c < 2; c++) {
+    const d = ib.getChannelData(c);
+    for (let i = 0; i < L; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / L, 3.6);
+  }
+  rv.buffer = ib; wet.gain.value = 0.58; rv.connect(wet).connect(MG);
+  const bus = AC.createGain(); bus.connect(MG); bus.connect(rv); AC.bus = bus;
+
+  // crystalline icy shimmer choir (Lydian glass harmonics)
+  shimmerG = AC.createGain(); shimmerG.gain.value = 0.16; shimmerG.connect(bus);
+  const shimF = AC.createBiquadFilter(); shimF.type = 'bandpass'; shimF.frequency.value = 1850; shimF.Q.value = 0.7;
+  shimF.connect(shimmerG);
+  [523.25, 659.25, 783.99, 987.77, 1174.66, 1479.98].forEach((f, i) => {
+    [-4.5, 4.5].forEach(det => {
+      const o = AC.createOscillator(), g = AC.createGain(), l = AC.createOscillator(), lg = AC.createGain();
+      o.type = i % 2 ? 'sine' : 'triangle'; o.frequency.value = f; o.detune.value = det;
+      const base = 0.022 / (1 + i * 0.25);
+      g.gain.value = base;
+      l.frequency.value = 0.14 + Math.random() * 0.35; lg.gain.value = base * 0.85;
+      l.connect(lg).connect(g.gain); o.connect(g).connect(shimF);
+      o.start(); l.start(); shimmerLFOs.push(l);
+    });
+  });
+
+  // low space fifth drone + rising solar-wind roar
+  const dF = AC.createBiquadFilter(); dF.type = 'lowpass'; dF.frequency.value = 210; dF.Q.value = 2.0; dF.connect(bus);
+  [55, 82.41, 110].forEach((f, i) => {
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = i === 0 ? 'sawtooth' : 'triangle'; o.frequency.value = f; o.detune.value = i * 4 - 4;
+    g.gain.value = 0.032 / (1 + i * 0.4); o.connect(g).connect(dF); o.start();
+  });
+
+  const nb = AC.createBuffer(1, sr * 2, sr), nd = nb.getChannelData(0);
+  let lastOut = 0;
+  for (let i = 0; i < nd.length; i++) {
+    const white = Math.random() * 2 - 1;
+    lastOut = (lastOut + 0.04 * white) / 1.04;
+    nd[i] = lastOut * 2.6 + white * 0.18;
+  }
+  const ns1 = AC.createBufferSource(); ns1.buffer = nb; ns1.loop = true;
+  roarLP = AC.createBiquadFilter(); roarLP.type = 'lowpass'; roarLP.frequency.value = 180; roarLP.Q.value = 1.6;
+  roarG = AC.createGain(); roarG.gain.value = 0.08;
+  ns1.connect(roarLP).connect(roarG).connect(bus); ns1.start();
+
+  const ns2 = AC.createBufferSource(); ns2.buffer = nb; ns2.loop = true;
+  roarBP = AC.createBiquadFilter(); roarBP.type = 'bandpass'; roarBP.frequency.value = 720; roarBP.Q.value = 1.4;
+  hissG = AC.createGain(); hissG.gain.value = 0.06;
+  ns2.connect(roarBP).connect(hissG).connect(bus); ns2.start();
+}
+function toggleSound() {
+  if (!AC) { muted = false; audio(); }
+  else { AC.resume(); muted = !muted; applyMute(muted ? 0.07 : 0.18); }
+  hudDirty = true;
+}
+function chime(mul = 1.0) {
+  if (!AC || muted) return;
+  const ct = AC.currentTime;
+  [1046.5, 1318.5, 1567.98].forEach((f, i) => {
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = 'sine'; o.frequency.value = f * mul;
+    g.gain.setValueAtTime(0.0001, ct + i * 0.055);
+    g.gain.exponentialRampToValueAtTime(0.036, ct + i * 0.055 + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0001, ct + i * 0.055 + 1.15);
+    o.connect(g).connect(AC.bus); o.start(ct + i * 0.055); o.stop(ct + i * 0.055 + 1.25);
+  });
+}
+
+// ---------- preset / actions ----------
+function applyPreset(idx, resetOrbit = true) {
+  if (idx < 0 || idx >= PRESETS.length) return;
+  presetIdx = idx;
+  const pr = PRESETS[idx];
+  orbE = pr.e; orbA = pr.a;
+  updateOrbBasis(pr.inc, pr.node);
+  if (resetOrbit) orbM = nuToM(pr.startNu, orbE);
+  rebuildOrbitGeometry();
+  chime(pr.chimeMul);
+  hudDirty = true;
+}
+function setViewMode(mode) {
+  viewMode = mode;
+  const asp = innerWidth / Math.max(innerHeight, 1);
+  if (mode === 'system') {
+    C.td = asp < 1.0 ? 104 : 82;
+    C.tel = 1.02;
+    C.taz = Math.atan2(orbN.z, orbN.x) + 1.1;
+  } else {
+    C.td = asp < 1.0 ? 29.0 : 19.8;
+    C.tel = 0.36;
+    C.taz = 0.06;
+  }
+  hudDirty = true;
+}
+function resetAll() {
+  paused = false;
+  viewMode = 'follow';
+  applyPreset(presetIdx, true);
+  evalOrbit(orbM, orbE, orbA, tmpP);
+  alignInitialCamera(tmpP);
+  hudDirty = true;
+}
+
+// ---------- input ----------
+const cv = renderer.domElement, ptr = new Map(), btnPtrs = new Set();
+let pinch = 0, prevMid = null;
+const pinchDist = () => { const [a, b] = [...ptr.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+const pinchMid = () => { const [a, b] = [...ptr.values()]; return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 }; };
+const hitBtn = (x, y) => hudBtns.find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+const hitSlider = (x, y) => hudSliders.find(s => x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h);
+function sliderFromX(s, x) {
+  const padX = 10, f = clamp((x - (s.x + padX)) / Math.max(1, s.w - padX * 2), 0, 1);
+  setSliderVal(s.id, s.min + f * (s.max - s.min));
+}
+function markUser() { autoDemo = false; userInteracted = true; lastInput = performance.now(); }
+
+cv.addEventListener('pointerdown', e => {
+  markUser();
+  const hs = hitSlider(e.clientX, e.clientY);
+  if (hs) {
+    btnPtrs.add(e.pointerId); activeSlider = hs.id; scrubbing = hs.id === 'orb';
+    cv.setPointerCapture(e.pointerId); sliderFromX(hs, e.clientX);
+    audio(); return;
+  }
+  const hb = hitBtn(e.clientX, e.clientY);
+  if (hb) {
+    btnPtrs.add(e.pointerId);
+    pressInfo = { id: hb.id, t: performance.now() }; hudDirty = true;
+    if (hb.id === 'mute') toggleSound();
+    else {
+      audio();
+      if (hb.type === 'preset') applyPreset(hb.idx, true);
+      else if (hb.id === 'pause') { paused = !paused; hudDirty = true; }
+      else if (hb.id === 'view') setViewMode(viewMode === 'system' ? 'follow' : 'system');
+      else if (hb.id === 'reset') resetAll();
+    }
+    return;
+  }
+  audio();
+  cv.setPointerCapture(e.pointerId);
+  ptr.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptr.size === 2) { pinch = pinchDist(); prevMid = pinchMid(); }
+});
+cv.addEventListener('pointermove', e => {
+  if (activeSlider && btnPtrs.has(e.pointerId)) {
+    const hs = hudSliders.find(s => s.id === activeSlider);
+    if (hs) sliderFromX(hs, e.clientX);
+    return;
+  }
+  if (e.pointerType === 'mouse' && !ptr.size && !activeSlider) {
+    const hb = hitBtn(e.clientX, e.clientY) || hitSlider(e.clientX, e.clientY);
+    const nid = hb ? hb.id : null;
+    if (nid !== hoverId) { hoverId = nid; hudDirty = true; cv.style.cursor = nid ? 'pointer' : 'grab'; }
+  }
+  if (btnPtrs.has(e.pointerId)) return;
+  const p = ptr.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+  lastInput = performance.now();
+  if (ptr.size === 1) {
+    C.taz += dx * 0.006;
+    C.tel = clamp(C.tel + dy * 0.005, -1.42, 1.42);
+  } else if (ptr.size === 2) {
+    const d = pinchDist();
+    if (d > 4 && pinch > 4) { C.td = clamp(C.td * pinch / d, 2.8, 120); pinch = d; }
+    const m = pinchMid();
+    if (prevMid) {
+      C.taz += (m.x - prevMid.x) * 0.005;
+      C.tel = clamp(C.tel + (m.y - prevMid.y) * 0.004, -1.42, 1.42);
+    }
+    prevMid = m;
+  }
+});
+const ptrUp = e => {
+  if (btnPtrs.delete(e.pointerId)) { activeSlider = null; scrubbing = false; return; }
+  ptr.delete(e.pointerId);
+  if (ptr.size < 2) prevMid = null;
+};
+cv.addEventListener('pointerup', ptrUp);
+cv.addEventListener('pointercancel', ptrUp);
+cv.addEventListener('wheel', e => {
+  e.preventDefault(); markUser();
+  C.td = clamp(C.td * Math.exp(e.deltaY * 0.0012), 2.8, 120);
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === ' ' || k.startsWith('arrow')) e.preventDefault();
+  markUser();
+  if (k === 'm') { toggleSound(); return; }
+  audio();
+  if (k === '1') applyPreset(0, true);
+  else if (k === '2') applyPreset(1, true);
+  else if (k === '3') applyPreset(2, true);
+  else if (k === ' ') { paused = !paused; hudDirty = true; }
+  else if (k === 'v') setViewMode(viewMode === 'system' ? 'follow' : 'system');
+  else if (k === 'r') resetAll();
+  else if (k === 'arrowleft') C.taz -= 0.16;
+  else if (k === 'arrowright') C.taz += 0.16;
+  else if (k === 'arrowup') C.td = Math.max(2.8, C.td * 0.88);
+  else if (k === 'arrowdown') C.td = Math.min(120, C.td * 1.12);
+});
+
+function resize() {
+  const cw = Math.max(1, innerWidth), ch = Math.max(1, innerHeight);
+  renderer.setPixelRatio(PR); renderer.setSize(cw, ch);
+  composer.setPixelRatio(PR); composer.setSize(cw, ch);
+  camera.aspect = cw / ch;
+  camera.fov = cw < ch ? 56 : 46;
+  camera.updateProjectionMatrix();
+  ionPts.material.uniforms.uPR.value = PR;
+  dustPts.material.uniforms.uPR.value = PR;
+  ejPts.material.uniforms.uPR.value = PR;
+  readSafe();
+  const hw = Math.max(1, Math.round(cw * PR)), hh = Math.max(1, Math.round(ch * PR));
+  if (hudCv.width !== hw || hudCv.height !== hh) {
+    hudCv.width = hw; hudCv.height = hh;
+    hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCv);
+    hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+    hudTex.generateMipmaps = false; hudTex.colorSpace = THREE.NoColorSpace;
+    hudMat.uniforms.uTex.value = hudTex;
+  }
+  layoutHud(); hudDirty = true; lastHudDraw = 0;
+}
+addEventListener('resize', resize);
+
+// init preset 0 before first frame
+applyPreset(0, true);
+evalOrbit(orbM, orbE, orbA, tmpP);
+alignInitialCamera(tmpP);
+curTarget.copy(tmpP);
+resize();
+
+// ---------- main loop ----------
+const cometPos = new V3(), cometVel = new V3(), sunDir = new V3(), ionDir = new V3();
+const invNucQ = new THREE.Quaternion(), antiLocal = new V3();
+const sideVec = new V3(), upVec = new V3(), tangVec = new V3(), normVec = new V3(), qTmp = new THREE.Quaternion();
+const segPos = new V3(), segPrev = new V3();
+const spinAxis = new V3(0.32, 0.90, 0.28).normalize();
+let last = performance.now(), t = 0, fadeT = DEMO ? 0.65 : 0.15;
+let demoStep = 0, fAcc = 0, fN = 0, lastRo = '';
+
+function updateDustSyndynes(activity, dustLen, vKms) {
+  // True Finson-Probstein monotonic anti-sunward curve:
+  // lagOrtho is the backward orbital velocity component orthogonal to +rHat!
+  // Zero hairpin folds, zero pointing across the Sun — classic Hale-Bopp V-fan at ALL orbital angles!
+  const rHat = frameScratchA.copy(cometPos).normalize();
+  const lagOrtho = frameScratchB.copy(cometVel).negate();
+  lagOrtho.addScaledVector(rHat, -lagOrtho.dot(rHat));
+  if (lagOrtho.lengthSq() < 1e-6) lagOrtho.crossVectors(orbN, rHat);
+  lagOrtho.normalize();
+
+  const curveScale = (0.58 + 0.52 * clamp(vKms / 48.0, 0, 1.35)) * (0.78 + 0.34 * PS.dustSpread);
+  const wScale = 0.68 + 0.52 * Math.min(activity, 1.15);
+
+  for (let s = 0; s < dustStrata.length; s++) {
+    const st = dustStrata[s], cfg = st.cfg;
+    const lenS = dustLen * cfg.lenMul;
+    for (let i = 0; i <= DSEG; i++) {
+      const u = i / DSEG;
+      const dist = lenS * Math.pow(u, 0.94);
+      const bend = cfg.curve * curveScale * (0.24 * u + 0.78 * u * u);
+      st.spine[i].copy(cometPos)
+        .addScaledVector(rHat, dist)
+        .addScaledVector(lagOrtho, dist * bend);
+    }
+    // horizontal + vertical crossed volumetric ribbons along curved spine
+    for (const fin of st.fins) {
+      const { posA, nrmA, geo, isVert } = fin;
+      for (let i = 0; i <= DSEG; i++) {
+        const u = i / DSEG;
+        const p = st.spine[i];
+        if (i < DSEG) tangVec.subVectors(st.spine[i + 1], p);
+        else tangVec.subVectors(p, st.spine[i - 1]);
+        if (tangVec.lengthSq() < 1e-8) tangVec.copy(ionDir);
+        tangVec.normalize();
+        if (isVert) {
+          sideVec.copy(orbN);
+        } else {
+          sideVec.crossVectors(tangVec, orbN);
+          if (sideVec.lengthSq() < 1e-5) sideVec.set(0, 1, 0);
+          sideVec.normalize();
+        }
+        normVec.crossVectors(tangVec, sideVec).normalize();
+        const halfW = (0.28 + cfg.wTip * PS.dustSpread * Math.pow(u, 0.88)) * wScale * (isVert ? 0.58 : 1.0);
+        const o = i * 6;
+        posA[o] = p.x - sideVec.x * halfW; posA[o + 1] = p.y - sideVec.y * halfW; posA[o + 2] = p.z - sideVec.z * halfW;
+        posA[o + 3] = p.x + sideVec.x * halfW; posA[o + 4] = p.y + sideVec.y * halfW; posA[o + 5] = p.z + sideVec.z * halfW;
+        nrmA[o] = nrmA[o + 3] = normVec.x;
+        nrmA[o + 1] = nrmA[o + 4] = normVec.y;
+        nrmA[o + 2] = nrmA[o + 5] = normVec.z;
+      }
+      geo.attributes.position.needsUpdate = true;
+      geo.attributes.normal.needsUpdate = true;
+    }
+  }
+}
+
+const frameScratchA = new V3(), frameScratchB = new V3(), frameScratchC = new V3();
+function updateParticles(dt, activity, ionLen) {
+  // Ion knots streaming briskly anti-sunward
+  frameScratchA.set(1, 0, 0).cross(ionDir);
+  if (frameScratchA.lengthSq() < 1e-4) frameScratchA.set(0, 0, 1).cross(ionDir);
+  frameScratchA.normalize();
+  frameScratchB.crossVectors(ionDir, frameScratchA).normalize();
+
+  for (let i = 0; i < ION_N; i++) {
+    const d = ionPData[i];
+    d.u = (d.u + dt * d.sp * (0.28 + 0.55 * activity)) % 1;
+    if (d.u < 0) d.u += 1;
+    const u = d.u;
+    const along = u * ionLen * 0.96;
+    const spread = (0.26 + 1.45 * Math.pow(u, 0.9)) * d.rad;
+    const wave = Math.sin(u * 8.5 - t * (2.5 + activity * 2.5) + d.ph) * 0.25 * u;
+    const a = d.ang + wave;
+    ionPPos[i * 3] = cometPos.x + ionDir.x * along + (frameScratchA.x * Math.cos(a) + frameScratchB.x * Math.sin(a)) * spread;
+    ionPPos[i * 3 + 1] = cometPos.y + ionDir.y * along + (frameScratchA.y * Math.cos(a) + frameScratchB.y * Math.sin(a)) * spread;
+    ionPPos[i * 3 + 2] = cometPos.z + ionDir.z * along + (frameScratchA.z * Math.cos(a) + frameScratchB.z * Math.sin(a)) * spread;
+    const fade = Math.sin(Math.min(1, u / 0.08) * Math.PI * 0.5) * Math.pow(1 - u, 1.35) * (0.25 + 1.15 * activity) * PS.ionGain;
+    ionPCol[i * 3] = (PS.ionEdge[0] * u + PS.ionCore[0] * (1 - u)) * fade * 0.95;
+    ionPCol[i * 3 + 1] = (PS.ionEdge[1] * u + PS.ionCore[1] * (1 - u)) * fade * 0.95;
+    ionPCol[i * 3 + 2] = (PS.ionEdge[2] * u + PS.ionCore[2] * (1 - u)) * fade * 0.95;
+    ionPSz[i] = d.sz * (0.7 + 0.8 * u);
+  }
+  ionPGeo.attributes.position.needsUpdate = true;
+  ionPGeo.attributes.aCol.needsUpdate = true;
+  ionPGeo.attributes.aSz.needsUpdate = true;
+
+  // Golden dust motes curving through the analytical Keplerian syndynes
+  for (let i = 0; i < DUST_N; i++) {
+    const d = dustPData[i];
+    d.u = (d.u + dt * d.sp * (0.35 + 0.5 * activity)) % 1;
+    if (d.u < 0) d.u += 1;
+    const st = dustStrata[d.st];
+    const fi = d.u * DSEG, idx = clamp(Math.floor(fi), 0, DSEG - 1), fr = fi - idx;
+    segPrev.lerpVectors(st.spine[idx], st.spine[idx + 1], fr);
+    tangVec.subVectors(st.spine[idx + 1], st.spine[idx]).normalize();
+    sideVec.crossVectors(tangVec, orbN);
+    if (sideVec.lengthSq() < 1e-5) sideVec.set(0, 1, 0);
+    sideVec.normalize();
+    const w = (0.28 + st.cfg.wTip * PS.dustSpread * Math.pow(d.u, 0.85)) * (0.65 + 0.45 * activity);
+    dustPPos[i * 3] = segPrev.x + sideVec.x * d.lat * w + orbN.x * d.lift * w * 0.38;
+    dustPPos[i * 3 + 1] = segPrev.y + sideVec.y * d.lat * w + orbN.y * d.lift * w * 0.38;
+    dustPPos[i * 3 + 2] = segPrev.z + sideVec.z * d.lat * w + orbN.z * d.lift * w * 0.38;
+    const f = Math.min(1, d.u * 8) * Math.pow(1 - d.u, 1.25) * (0.22 + 1.05 * activity) * PS.dustGain * 0.72;
+    dustPCol[i * 3] = (PS.dustNear[0] * (1 - d.u) + PS.dustFar[0] * d.u) * f;
+    dustPCol[i * 3 + 1] = (PS.dustNear[1] * (1 - d.u) + PS.dustFar[1] * d.u) * f;
+    dustPCol[i * 3 + 2] = (PS.dustNear[2] * (1 - d.u) + PS.dustFar[2] * d.u) * f;
+    dustPSz[i] = d.sz * (0.75 + 0.65 * d.u);
+  }
+  dustPGeo.attributes.position.needsUpdate = true;
+  dustPGeo.attributes.aCol.needsUpdate = true;
+  dustPGeo.attributes.aSz.needsUpdate = true;
+
+  // Sublimation ice sparks bursting out of active sunlit vents
+  for (let i = 0; i < EJ_N; i++) {
+    const d = ejData[i];
+    const jm = jetMeshes[d.vi];
+    const vp = frameScratchA.copy(jm.vent.pos).applyQuaternion(nucleusMesh.quaternion);
+    const vn = frameScratchB.copy(jm.vent.norm).applyQuaternion(nucleusMesh.quaternion).normalize();
+    const lit = Math.max(0, (vn.dot(sunDir) + 0.04) / 1.04);
+    d.t = (d.t + dt * d.sp * (0.55 + 1.15 * activity)) % 1;
+    const tt = d.t;
+    const dist = tt * (1.2 + 2.6 * activity) * jm.vent.strength;
+    const curve = tt * tt * 1.45 * (0.6 + activity);
+    ejPos[i * 3] = cometPos.x + vp.x + vn.x * dist + ionDir.x * curve + d.ox * tt * 0.8;
+    ejPos[i * 3 + 1] = cometPos.y + vp.y + vn.y * dist + ionDir.y * curve + d.oy * tt * 0.8;
+    ejPos[i * 3 + 2] = cometPos.z + vp.z + vn.z * dist + ionDir.z * curve + (d.ox - d.oy) * tt * 0.35;
+    const a = Math.sin(tt * Math.PI) * lit * (0.18 + 1.25 * activity) * 0.85;
+    ejCol[i * 3] = (PS.comaCol[0] * 0.55 + PS.ionCore[0] * 0.45) * a;
+    ejCol[i * 3 + 1] = (PS.comaCol[1] * 0.55 + PS.ionCore[1] * 0.45) * a;
+    ejCol[i * 3 + 2] = (PS.comaCol[2] * 0.55 + PS.ionCore[2] * 0.45) * a;
+    ejSz[i] = d.sz * (1.0 - tt * 0.45);
+  }
+  ejGeo.attributes.position.needsUpdate = true;
+  ejGeo.attributes.aCol.needsUpdate = true;
+  ejGeo.attributes.aSz.needsUpdate = true;
+}
+
+function updateWedge() {
+  // Equal-area Keplerian wedge sweeping a FIXED ΔM behind the comet!
+  const dM = clamp((1 - orbE) * 0.35 + 0.032, 0.045, 0.22);
+  for (let i = 0; i < WEDGE_SEG; i++) {
+    const f0 = i / WEDGE_SEG, f1 = (i + 1) / WEDGE_SEG;
+    evalOrbit(orbM - (1 - f0) * dM, orbE, orbA, segPrev);
+    evalOrbit(orbM - (1 - f1) * dM, orbE, orbA, segPos);
+    const o = i * 9;
+    wedgePos[o] = 0; wedgePos[o + 1] = 0; wedgePos[o + 2] = 0;
+    wedgePos[o + 3] = segPrev.x; wedgePos[o + 4] = segPrev.y; wedgePos[o + 5] = segPrev.z;
+    wedgePos[o + 6] = segPos.x; wedgePos[o + 7] = segPos.y; wedgePos[o + 8] = segPos.z;
+    const uo = i * 6;
+    wedgeUvs[uo] = 0; wedgeUvs[uo + 1] = (f0 + f1) * 0.5;
+    wedgeUvs[uo + 2] = 1; wedgeUvs[uo + 3] = f0;
+    wedgeUvs[uo + 4] = 1; wedgeUvs[uo + 5] = f1;
+  }
+  wedgeGeo.attributes.position.needsUpdate = true;
+  wedgeGeo.attributes.uv.needsUpdate = true;
+}
+
+function frame(now) {
+  const dt = clamp((now - last) / 1000, 0, 0.05); last = now; t += dt; simTime += dt;
+
+  // demo choreography: Sun left, comet center-left, dual sweeping tails blazing right!
+  if (autoDemo) {
+    if (demoStep === 0 && t > 4.6) { applyPreset(1, true); demoStep = 1; }
+    else if (demoStep === 1 && t > 8.4) { applyPreset(2, true); demoStep = 2; }
+    else if (demoStep >= 2 && t > 13.0 + (demoStep - 2) * 5.2) {
+      applyPreset((presetIdx + 1) % 3, true); demoStep++;
+    }
+    C.taz = 0.06 + 0.14 * Math.sin(t * 0.42);
+    C.tel = 0.36 + 0.08 * Math.sin(t * 0.34);
+    C.td = (innerWidth < innerHeight ? 29.0 : 19.8) - 2.0 * Math.sin(t * 0.26);
+  } else if (now - lastInput > 8500 && !scrubbing && viewMode === 'follow') {
+    C.taz = Math.sin(t * 0.08) * 0.22;
+  }
+
+  // smooth preset color & gain morphing
+  const tp = PRESETS[presetIdx], pk = 1 - Math.exp(-dt * 4.2);
+  ['ionGain', 'dustGain', 'dustSpread', 'comaGain', 'bloom', 'windF', 'nVis'].forEach(k => { PS[k] += (tp[k] - PS[k]) * pk; });
+  for (let i = 0; i < 3; i++) {
+    ['ionCore', 'ionEdge', 'dustNear', 'dustFar', 'comaCol', 'sunTint', 'skyTint'].forEach(k => {
+      PS[k][i] += (tp[k][i] - PS[k][i]) * pk;
+    });
+  }
+
+  // advance true Keplerian mean anomaly at constant dM/dt (Kepler's 2nd law naturally whips perihelion!)
+  if (!paused && !scrubbing) {
+    orbTime += dt;
+    orbM = wrapPi(orbM + dt * PS.nVis);
+  }
+  const { rAU, vKms, nu } = evalOrbit(orbM, orbE, orbA, cometPos, cometVel);
+  const qAU = orbA * (1 - orbE);
+  // inverse-square solar sublimation activity (clamped cleanly 0.08..1.0+)
+  const actRaw = Math.pow(0.68 / Math.max(rAU, 0.22), 2);
+  const activity = clamp(actRaw, 0.08, 1.35);
+  const activityPct = clamp(actRaw / 1.15, 0.08, 1.0);
+  const periPulse = rAU < qAU * 1.45 ? 0.5 + 0.5 * Math.sin(t * 4.2) : 0;
+  telemetry = { rAU, vKms, qAU, activity: activityPct, nu, periPulse };
+
+  // move comet group & rotate nucleus gently around tilted spin axis
+  cometGroup.position.copy(cometPos);
+  if (!paused) nucleusMesh.rotateOnAxis(spinAxis, dt * 0.14);
+
+  // anti-sunward ion direction with tiny physical solar-wind velocity aberration (~2-4°)
+  sunDir.copy(cometPos).negate().normalize();
+  ionDir.copy(sunDir).negate().addScaledVector(cometVel, -0.055 * (vKms / 48.0)).normalize();
+
+  // update uniform palettes
+  skyMat.uniforms.uSkyTint.value.set(...PS.skyTint);
+  sunMat.uniforms.uTime.value = t;
+  sunMat.uniforms.uSunTint.value.set(...PS.sunTint);
+  const sunBoost = clamp((0.55 - rAU) * 2.2, 0, 1.2);
+  coronaMat.uniforms.uTime.value = t;
+  coronaMat.uniforms.uSunTint.value.set(...PS.sunTint);
+  coronaMat.uniforms.uBoost.value = sunBoost;
+  sunFlareMat.uniforms.uTime.value = t;
+  sunFlareMat.uniforms.uSunTint.value.set(...PS.sunTint);
+  sunFlareMat.uniforms.uBoost.value = sunBoost;
+  bloom.strength = PS.bloom + sunBoost * 0.06;
+
+  // nucleus & sunlit sublimation jets
+  nucleusMat.uniforms.uSunDir.value.copy(sunDir);
+  nucleusMat.uniforms.uActivity.value = activity;
+  nucleusMat.uniforms.uTime.value = t;
+  nucleusMat.uniforms.uComaCol.value.set(...PS.comaCol);
+  nucleusMat.uniforms.uSunTint.value.set(...PS.sunTint);
+
+  jetMat.uniforms.uTime.value = t;
+  jetMat.uniforms.uAntiSunWorld.value.copy(ionDir);
+  jetMat.uniforms.uComaCol.value.set(...PS.comaCol);
+  jetMat.uniforms.uCoreCol.value.set(...PS.ionCore);
+
+  for (const jm of jetMeshes) {
+    const wn = jm.vent.norm.clone().applyQuaternion(nucleusMesh.quaternion).normalize();
+    const lit = clamp((wn.dot(sunDir) + 0.06) / 0.65, 0, 1);
+    const pow = lit * lit * jm.vent.strength * (0.28 + 1.35 * activity);
+    const len = 0.85 + 1.65 * Math.min(activity, 1.15) * jm.vent.strength;
+    jm.lenAttr.array.fill(len); jm.strAttr.array.fill(pow);
+    jm.lenAttr.needsUpdate = true; jm.strAttr.needsUpdate = true;
+  }
+
+  // coma scale, shimmer & Rosetta close-up clarity fade (never washes out craters when zoomed in!)
+  const cDist = camera.position.distanceTo(cometPos);
+  const camFade = clamp((cDist - 2.8) / 5.2, 0, 1);
+  const cScale = (0.72 + 0.42 * Math.min(activity, 1.15)) * (0.85 + 0.20 * PS.comaGain);
+  comaInner.scale.setScalar(cScale);
+  comaOuter.scale.setScalar(cScale * 1.06);
+  comaInner.material.uniforms.uTime.value = t;
+  comaInner.material.uniforms.uSunDir.value.copy(sunDir);
+  comaInner.material.uniforms.uActivity.value = activity;
+  comaInner.material.uniforms.uCol.value.set(...PS.ionCore);
+  comaInner.material.uniforms.uCamFade.value = 0.22 + 0.78 * camFade;
+  comaOuter.material.uniforms.uTime.value = t;
+  comaOuter.material.uniforms.uSunDir.value.copy(sunDir);
+  comaOuter.material.uniforms.uActivity.value = activity;
+  comaOuter.material.uniforms.uCol.value.set(...PS.comaCol);
+  comaOuter.material.uniforms.uCamFade.value = camFade;
+  bowMat.uniforms.uTime.value = t;
+  bowMat.uniforms.uActivity.value = activity;
+  bowMat.uniforms.uCol.value.set(...PS.comaCol);
+  bowMat.uniforms.uCamFade.value = camFade;
+  bowSprite.position.copy(sunDir).multiplyScalar(0.24);
+  bowSprite.quaternion.copy(camera.quaternion);
+
+  // orient & scale straight anti-sunward Ion tail (1/r dynamic!)
+  const ionLen = clamp(21.0 * Math.pow(0.68 / Math.max(rAU, 0.24), 0.72) * (0.82 + 0.24 * PS.ionGain), 9.0, 44.0);
+  ionGroup.position.copy(cometPos);
+  qTmp.setFromUnitVectors(new V3(0, 1, 0), ionDir);
+  ionGroup.quaternion.copy(qTmp);
+  ionGroup.scale.set(1.0 + 0.20 * activity, ionLen, 1.0 + 0.20 * activity);
+  ionMat.uniforms.uTime.value = t;
+  ionMat.uniforms.uActivity.value = activity;
+  ionMat.uniforms.uCore.value.set(...PS.ionCore);
+  ionMat.uniforms.uEdge.value.set(...PS.ionEdge);
+  ionMat.uniforms.uGain.value = PS.ionGain;
+  ionMat.uniforms.uSpeed.value = 1.6 + 2.4 * Math.min(activity, 1.2);
+
+  // curved Finson-Probstein golden Dust syndynes + particles + equal-area wedge
+  const dustLen = clamp(16.8 * Math.pow(0.68 / Math.max(rAU, 0.25), 0.62) * (0.82 + 0.22 * PS.dustGain), 7.5, 32.0);
+  dustMat.uniforms.uTime.value = t;
+  dustMat.uniforms.uActivity.value = activity;
+  dustMat.uniforms.uNear.value.set(...PS.dustNear);
+  dustMat.uniforms.uFar.value.set(...PS.dustFar);
+  dustMat.uniforms.uGain.value = PS.dustGain;
+  updateDustSyndynes(activity, dustLen, vKms);
+  updateParticles(paused ? dt * 0.25 : dt, activity, ionLen);
+  updateWedge();
+  wedgeMat.uniforms.uCol.value.set(...PS.ionCore);
+  // Show Kepler equal-area sweep wedge cleanly in System / far zoom view (never slices through close-up nucleus!)
+  const wFade = viewMode === 'system' ? 0.36 : clamp((C.d - 34) / 18, 0, 1) * 0.28;
+  wedgeMat.uniforms.uOp.value = wFade;
+  wedgeMesh.visible = wFade > 0.005;
+
+  // smooth Sun-relative camera orbit in FOLLOW mode (Sun stays left, tails right!) & world orbit in SYSTEM mode
+  const ck = 1 - Math.exp(-dt * 4.5);
+  C.az += (C.taz - C.az) * ck; C.el += (C.tel - C.el) * ck; C.d += (C.td - C.d) * ck;
+  const ce = Math.cos(C.el);
+  if (viewMode === 'system') {
+    desiredTarget.set(orbU.x * (-orbA * orbE * AU * 0.85), orbU.y * (-orbA * orbE * AU * 0.85), orbU.z * (-orbA * orbE * AU * 0.85));
+    camOff.set(ce * Math.cos(C.az), Math.sin(C.el), ce * Math.sin(C.az)).multiplyScalar(C.d);
+  } else {
+    // bias subtly tailward so dual sweeping tails fill frame nicely while Sun glows on the left!
+    const tailBias = clamp((C.d - 8.5) * 0.24, 0, 3.0);
+    desiredTarget.copy(cometPos).addScaledVector(ionDir, tailBias);
+    const rHatC = frameScratchA.copy(cometPos).normalize();
+    const broadSide = frameScratchB.crossVectors(rHatC, orbN).normalize();
+    const baseAz = Math.atan2(broadSide.z, broadSide.x);
+    const effAz = baseAz + C.az;
+    camOff.set(ce * Math.cos(effAz), Math.sin(C.el), ce * Math.sin(effAz)).multiplyScalar(C.d);
+  }
+  curTarget.lerp(desiredTarget, 1 - Math.exp(-dt * 5.2));
+  camera.position.copy(curTarget).add(camOff);
+  camera.lookAt(curTarget);
+  skyMesh.position.copy(camera.position);
+  sunFlare.quaternion.copy(camera.quaternion);
+
+  // fade-in & hint
+  fadeT = Math.min(1, fadeT + dt / (DEMO ? 0.5 : 1.3));
+  grain.uniforms.uT.value = t;
+  grain.uniforms.uFade.value = fadeT * fadeT * (3 - 2 * fadeT);
+  const tgtHint = autoDemo ? 0.78 : (t > 8.0 ? 0 : 1);
+  if (Math.abs(hintAlpha - tgtHint) > 0.005) { hintAlpha += (tgtHint - hintAlpha) * Math.min(1, dt * 1.5); hudDirty = true; }
+
+  // WebAudio dynamic solar-wind surge at perihelion
+  if (AC && !muted) {
+    const ct = AC.currentTime;
+    const surge = clamp(activityPct, 0.05, 1.0);
+    roarLP.frequency.setTargetAtTime(110 + surge * 380, ct, 0.18);
+    roarG.gain.setTargetAtTime(0.03 + surge * 0.24, ct, 0.18);
+    roarBP.frequency.setTargetAtTime(PS.windF + surge * 1650, ct, 0.2);
+    hissG.gain.setTargetAtTime(0.025 + surge * 0.15, ct, 0.2);
+    shimmerG.gain.setTargetAtTime(0.08 + surge * 0.22, ct, 0.25);
+  }
+
+  composer.render(dt);
+
+  // refresh CanvasTexture HUD smoothly
+  const roStr = `${rAU.toFixed(2)}_${vKms.toFixed(1)}_${Math.round(activityPct * 100)}_${presetIdx}_${orbE.toFixed(2)}`;
+  if (roStr !== lastRo || periPulse > 0 || t < 0.9 || pressInfo || activeSlider) hudDirty = true;
+  if (pressInfo && now - pressInfo.t > 240) { pressInfo = null; hudDirty = true; }
+  if (hudDirty && (now - lastHudDraw > 36 || activeSlider || pressInfo)) {
+    lastRo = roStr; drawHud(now); hudTex.needsUpdate = true;
+  }
+  renderer.autoClear = false;
+  renderer.render(hudScene, cam0);
+  renderer.autoClear = true;
+
+  if (!window.__ready) window.__ready = true;
+
+  // adaptive DPR scaling
+  fAcc += dt; fN++;
+  if (fAcc > 1.5) {
+    const fps = fN / fAcc;
+    if (t > 3) {
+      if (fps < 44 && PR > 0.65) { PR = Math.max(0.65, PR * 0.82); resize(); }
+      else if (fps > 58 && PR < PRMAX && ups < 2) { PR = Math.min(PRMAX, PR * 1.15); ups++; resize(); }
+    }
+    fAcc = 0; fN = 0;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

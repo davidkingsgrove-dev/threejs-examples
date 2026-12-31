@@ -1,0 +1,1281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Aurora</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);--sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:#010308;overscroll-behavior:none;user-select:none;-webkit-user-select:none;touch-action:none;font-family:ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+canvas{display:block;touch-action:none;cursor:grab;-webkit-tap-highlight-color:transparent}
+canvas:active{cursor:grabbing}
+#sa{position:fixed;top:var(--sat);bottom:var(--sab);left:var(--sal);right:var(--sar);pointer-events:none;visibility:hidden}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="sa" aria-hidden="true"></div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+const COARSE = matchMedia('(pointer:coarse)').matches;
+const V3 = THREE.Vector3;
+const saEl = document.getElementById('sa');
+
+const PALETTES = [
+  {
+    id: 'emerald', label: 'EMERALD', keyLabel: '1 EMERALD', sub: 'ARCTIC EMERALD · 557.7 NM',
+    accentRgb: [66, 245, 167],
+    lowCol: [1.45, 0.12, 0.42],   // N2 660-680nm crimson-magenta lower fringe
+    midCol: [0.06, 1.25, 0.54],   // O 557.7nm emerald core
+    hiCol:  [0.34, 0.20, 1.05],   // N2+ 427.8nm violet upper veil
+    skyLow: [0.010, 0.026, 0.044], skyHi: [0.002, 0.004, 0.013],
+    lowBoost: 1.0, bloom: 0.30,
+  },
+  {
+    id: 'crimson', label: 'CRIMSON', keyLabel: '2 CRIMSON', sub: 'G5 CRIMSON STORM · 630.0 NM',
+    accentRgb: [255, 78, 122],
+    lowCol: [1.75, 0.10, 0.36],   // blazing N2 rose-magenta fringe
+    midCol: [1.18, 0.16, 0.30],   // O 630nm deep ruby body
+    hiCol:  [0.36, 0.14, 0.96],   // royal violet crown
+    skyLow: [0.020, 0.008, 0.024], skyHi: [0.002, 0.002, 0.010],
+    lowBoost: 1.45, bloom: 0.32,
+  },
+  {
+    id: 'violet', label: 'VIOLET', keyLabel: '3 VIOLET', sub: 'POLAR VIOLET · 427.8 NM',
+    accentRgb: [158, 128, 255],
+    lowCol: [0.12, 0.88, 1.15],   // cyan-teal lower edge
+    midCol: [0.46, 0.22, 1.32],   // N2+ amethyst core
+    hiCol:  [0.92, 0.18, 0.68],   // rose-violet upper veil
+    skyLow: [0.014, 0.012, 0.040], skyHi: [0.002, 0.003, 0.015],
+    lowBoost: 1.08, bloom: 0.31,
+  },
+];
+
+let palIdx = 0;
+const PS = {
+  lowCol: [...PALETTES[0].lowCol], midCol: [...PALETTES[0].midCol], hiCol: [...PALETTES[0].hiCol],
+  skyLow: [...PALETTES[0].skyLow], skyHi: [...PALETTES[0].skyHi],
+  lowBoost: PALETTES[0].lowBoost, bloom: PALETTES[0].bloom,
+};
+
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false });
+const PRMAX = Math.min(devicePixelRatio || 1, COARSE ? 1.25 : 2);
+let PR = PRMAX, ups = 0;
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.domElement.setAttribute('aria-label', 'Interactive volumetric Aurora Borealis over Norwegian fjord and from Earth orbit');
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+const canHF = renderer.capabilities.isWebGL2 && !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+const rtType = canHF ? THREE.HalfFloatType : THREE.UnsignedByteType;
+
+const GLSL_NOISE = /* glsl */`
+float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+vec3 h33(vec3 p){uvec3 v=uvec3(ivec3(p)+4096)*1664525u+1013904223u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;v^=v>>16u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;return vec3(v>>8u)/16777216.;}
+float vn2(vec2 x){vec2 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+1.),f.x),f.y);}
+float fbm2(vec2 p){float s=0.,a=.5;mat2 m=mat2(.8,.6,-.6,.8);for(int i=0;i<4;i++){s+=a*vn2(p);p=m*p*2.03+1.7;a*=.5;}return s;}
+float tri(float x){return abs(fract(x)-.5);}
+vec2 tri2(vec2 p){return vec2(tri(p.x)+tri(p.y),tri(p.y+tri(p.x)));}
+mat2 rot2(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
+float ign(vec2 p){return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));}
+vec3 bb(float T){T=max(T,1800.);vec3 l=vec3(.61,.55,.465);vec3 b=1./(l*l*l*l*l*(exp(14388./(l*T))-1.));return b/max(b.r,max(b.g,b.b));}
+vec3 starfield(vec3 d,float t,float dens){
+  vec3 bn=normalize(vec3(.38,.82,.42));float bd=dot(d,bn),band=exp(-bd*bd*14.);
+  float mn=fbm2(d.xz*4.2+d.y*3.1+4.1);
+  vec3 c=(vec3(.018,.030,.064)+vec3(.052,.042,.072)*mn)*band*dens;
+  c*=1.-smoothstep(.44,.68,fbm2(d.xz*9.+d.y*6.+mn*1.6))*.62*band;
+  for(int i=0;i<3;i++){
+    float fi=float(i),sc=72.+fi*60.,k=145.-fi*42.;
+    vec3 q=d*sc,id=floor(q),o=h33(id+fi*491.);
+    float e=step(.955-band*.055-fi*.018,o.x);
+    vec3 dd=fract(q)-.5-(o-.5)*.38;
+    float tw=.82+.18*sin(t*(1.4+o.z*4.8)+o.y*62.83);
+    c+=bb(2800.+o.y*o.y*12500.)*e*max(exp(-dot(dd,dd)*k)-.07,0.)*(.16+pow(o.z,6.)*4.4)*tw;
+  }
+  return c;
+}`;
+
+// ---------- procedural Lofoten / Norwegian fjord heightfield ----------
+const h2js = (x, z) => { const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453123; return s - Math.floor(s); };
+function vnoise(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z);
+  let fx = x - ix, fz = z - iz;
+  fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz);
+  const a = h2js(ix, iz), b = h2js(ix + 1, iz), c = h2js(ix, iz + 1), d = h2js(ix + 1, iz + 1);
+  return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
+}
+function ridged(x, z, oct = 5) {
+  let s = 0, a = 0.52, f = 1, w = 1;
+  for (let i = 0; i < oct; i++) {
+    let n = 1 - Math.abs(vnoise(x * f + i * 7.3, z * f + i * 3.1) * 2 - 1);
+    n *= n * w; w = Math.min(1, Math.max(0.2, n * 1.6)); s += n * a;
+    const nx = x * 0.8 + z * 0.6, nz = -x * 0.6 + z * 0.8; x = nx; z = nz; f *= 2.08; a *= 0.48;
+  }
+  return s;
+}
+function fbmJS(x, z, oct = 4) {
+  let s = 0, a = 0.5, f = 1;
+  for (let i = 0; i < oct; i++) {
+    s += a * vnoise(x * f + 13.1, z * f + 5.7);
+    const nx = x * 0.8 + z * 0.6, nz = -x * 0.6 + z * 0.8; x = nx; z = nz; f *= 2.05; a *= 0.5;
+  }
+  return s;
+}
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+// Hero cabin sits on a low snowy rocky peninsula right-of-center so it stays inside 16:9 AND 9:16 frames!
+const CAB_X = 6.2, CAB_Z = -10.5;
+function fjordHeight(x, z) {
+  const warp = (fbmJS(x * 0.015, z * 0.015, 3) - 0.5) * 16.0;
+  const chCenter = Math.sin(z * 0.018 + 0.3) * 6.0;
+  // Wide open glacial basin so the aurora sky reflects broadly across the mirror lake
+  const chWidth = 36.0 + Math.max(0, 18.0 - Math.abs(z - 4.0) * 0.32);
+  const dx = Math.abs(x - chCenter + warp * 0.25);
+  const bowlMask = smooth(20.0, 38.0, Math.hypot(x * 0.72, (z - 12.0) * 0.90));
+
+  // Rocky peninsula for the timber cabin
+  const penD = Math.hypot((x - (CAB_X + 1.4)) * 0.86, (z - (CAB_Z - 0.6)) * 0.92);
+  const penMask = Math.max(0, 1 - smooth(2.6, 8.8, penD));
+  const penH = penMask * (2.35 + 0.45 * fbmJS(x * 0.28, z * 0.28, 3));
+
+  const sideRise = smooth(chWidth * 0.55, chWidth + 30.0, dx) * bowlMask;
+  const rNoise = ridged(x * 0.020 + 4.2, z * 0.020 - 2.1, 5);
+  const sharp = 0.64 + 0.72 * ridged(x * 0.038, z * 0.038, 4);
+
+  // Lower, wider, razor-sharp Lofoten spires framing a wide northern aurora panorama
+  const pLeft1  = Math.exp(-((x + 48) ** 2 / 780 + (z + 78) ** 2 / 900)) * 28;
+  const pLeft2  = Math.exp(-((x + 76) ** 2 / 1100 + (z + 116) ** 2 / 1300)) * 34;
+  const pRight1 = Math.exp(-((x - 52) ** 2 / 820 + (z + 74) ** 2 / 950)) * 26;
+  const pRight2 = Math.exp(-((x - 82) ** 2 / 1200 + (z + 118) ** 2 / 1400)) * 33;
+  const pBackL  = Math.exp(-((x + 28) ** 2 / 1400 + (z + 148) ** 2 / 1200)) * 22;
+  const pBackR  = Math.exp(-((x - 30) ** 2 / 1450 + (z + 150) ** 2 / 1200)) * 21;
+  const pBackC  = Math.exp(-((x + 2) ** 2 / 1800 + (z + 162) ** 2 / 1100)) * 12;
+  const pSouth  = smooth(42.0, 96.0, z) * (10.0 + rNoise * 16.0);
+
+  let h = -2.2 + sideRise * (11.0 + rNoise * 22.0) + (pLeft1 + pLeft2 + pRight1 + pRight2 + pBackL + pBackR + pBackC) * sharp + pSouth;
+  if (h > -1.0) h += (fbmJS(x * 0.11, z * 0.11, 3) - 0.5) * 2.4 * smooth(-1.0, 3.5, h);
+  if (penMask > 0.001) {
+    h = Math.max(h, -1.6 + penH);
+    const flat = Math.max(0, 1 - smooth(1.5, 3.6, Math.hypot(x - CAB_X, z - CAB_Z)));
+    h += (1.38 - h) * flat * 0.92;
+  }
+  return h;
+}
+
+const U = {
+  uTime: { value: 0 }, uKp: { value: 4.8 }, uKpNorm: { value: 0.4 },
+  uLowCol: { value: new V3(...PS.lowCol) }, uMidCol: { value: new V3(...PS.midCol) }, uHiCol: { value: new V3(...PS.hiCol) },
+  uSkyLow: { value: new V3(...PS.skyLow) }, uSkyHi: { value: new V3(...PS.skyHi) },
+  uLowBoost: { value: PS.lowBoost }, uClipY: { value: -999.0 },
+  uAuroraGlow: { value: new V3(0.08, 0.85, 0.42) },
+};
+
+// ---------- Fjord scene ----------
+const fjordScene = new THREE.Scene();
+const mainCam = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.2, 600);
+const refCam = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.2, 600);
+
+// 1) Volumetric Raymarched Aurora Borealis Sky Dome — razor-crisp sinuous curtains over deep velvet night
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, depthTest: true,
+  uniforms: {
+    uTime: U.uTime, uKpNorm: U.uKpNorm,
+    uLowCol: U.uLowCol, uMidCol: U.uMidCol, uHiCol: U.uHiCol,
+    uSkyLow: U.uSkyLow, uSkyHi: U.uSkyHi, uLowBoost: U.uLowBoost,
+  },
+  vertexShader: 'varying vec3 vDir;void main(){vDir=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uTime, uKpNorm, uLowBoost;
+    uniform vec3 uLowCol, uMidCol, uHiCol, uSkyLow, uSkyHi;
+    varying vec3 vDir;
+    ${GLSL_NOISE}
+
+    // 3 distinct razor-sharp sinuous hanging curtain ribbons in northern sky view space
+    float ribbonField(vec2 p, float t, float spd){
+      // p.x = east-west across sky, p.y = north distance ahead (-rd.z * dist)
+      float wx = sin(p.x * 1.15 + t * 0.16 * spd) * 0.26 + sin(p.x * 2.4 - t * 0.25 * spd) * 0.095;
+      float wx2 = sin(p.x * 0.85 - 1.1 - t * 0.13 * spd) * 0.34 + cos(p.x * 2.0 + t * 0.21 * spd) * 0.12;
+      float wx3 = cos(p.x * 1.35 + 0.6 + t * 0.19 * spd) * 0.28;
+
+      // Sweeping S-curves centered cleanly in the northern fjord frame (pz ~ 1.0..2.5)
+      float c1 = 1.62 + 0.38 * sin(p.x * 0.55 + 0.2) + wx;
+      float c2 = 1.08 - 0.30 * sin(p.x * 0.48 - 0.65) + wx2;
+      float c3 = 2.42 + 0.42 * cos(p.x * 0.62 + 0.4) + wx3;
+
+      float d1 = abs(p.y - c1);
+      float d2 = abs(p.y - c2);
+      float d3 = abs(p.y - c3);
+
+      // Sharp ribbon core + delicate trailing whisper skirt
+      float r1 = exp(-d1 * d1 * 76.0) + 0.18 * exp(-d1 * 11.5);
+      float r2 = (exp(-d2 * d2 * 64.0) + 0.16 * exp(-d2 * 10.0)) * (0.72 + 0.42 * uKpNorm);
+      float r3 = (exp(-d3 * d3 * 58.0) + 0.14 * exp(-d3 * 9.0)) * (0.48 + 0.62 * uKpNorm);
+
+      // Organic folding brightness modulation (Nimitz triangle-warp for curling silk folds)
+      vec2 tp = p * 0.65 + vec2(t * 0.03 * spd, -t * 0.02 * spd);
+      float fold = 0.0; float z = 1.2;
+      for(int i=0;i<3;i++){
+        tp += tri2(tp * 1.4) * 0.28;
+        tp *= rot2(0.45);
+        fold += tri(tp.x + tri(tp.y)) / z;
+        z *= 2.0; tp *= 1.5;
+      }
+      float modF = 0.42 + 1.25 * pow(clamp(1.0 - fold * 1.15, 0.0, 1.0), 1.8);
+      // Fade ribbons gracefully at extreme left/right/far edges so night sky stays velvety
+      float endFade = exp(-p.x * p.x * 0.14);
+      return max(max(r1, r2 * 0.94), r3 * 0.85) * modF * (0.28 + 0.85 * endFade);
+    }
+
+    vec4 marchAurora(vec3 rd, float t){
+      vec3 sum = vec3(0.0);
+      float acc = 0.0;
+      float spd = 0.65 + uKpNorm * 1.35;
+      float j = ign(gl_FragCoord.xy);
+      const int N = 32;
+      float dt = 1.0 / float(N);
+      float rdy = max(rd.y, 0.048);
+      vec2 magTilt = vec2(0.05, 0.16);
+
+      for(int i = 0; i < N; i++){
+        float u = (float(i) + j) * dt;
+        float h = u * u * 0.78 + u * 0.22; // denser near crisp bottom crimson fringe
+        float alt = 0.47 + h * (0.64 + 0.30 * uKpNorm);
+        float planeDist = min(alt / rdy, 8.5);
+        // x = lateral sweep, y = northern depth (-rd.z)
+        vec2 p = vec2(rd.x, -rd.z) * planeDist;
+        // Converge rays subtly toward overhead magnetic zenith
+        p.x *= 1.0 - h * 0.12;
+        p += magTilt * h;
+
+        float sheet = ribbonField(p, t, spd);
+        if(sheet < 0.012) continue;
+
+        // Crisp vertical magnetic-field-line organ-pipe ray striations
+        float n1 = vn2(vec2(p.x * 4.5 + t * 0.16 * spd, p.y * 3.8));
+        float s1 = 0.5 + 0.5 * sin(p.x * 26.0 + p.y * 14.0 + n1 * 5.2 - t * 1.25 * spd);
+        float s2 = 0.5 + 0.5 * sin(p.x * 58.0 - p.y * 22.0 + n1 * 3.4 + t * 1.85 * spd);
+        float rays = mix(0.28, 1.42, pow(s1, 2.4) * 0.68 + pow(s2, 3.2) * 0.52);
+
+        // Razor-sharp lower curtain edge + silky upward taper into stars
+        float env = smoothstep(0.0, 0.048, h) * exp(-h * mix(3.6, 2.25, uKpNorm));
+
+        // Physical altitude emission spectrum: N2 crimson fringe -> O 557.7nm emerald -> N2+ violet veil
+        float fLow = exp(-h * 20.0) * smoothstep(0.0, 0.025, h) * (0.55 + 2.55 * uKpNorm) * uLowBoost;
+        float fMid = exp(-pow((h - 0.16) / 0.22, 2.0));
+        float fHi  = smoothstep(0.18, 0.56, h) * exp(-max(h - 0.46, 0.0) * 2.2) * (0.65 + 0.65 * uKpNorm);
+        vec3 spec = uLowCol * fLow + uMidCol * fMid * (0.95 + 0.42 * uKpNorm) + uHiCol * fHi * 0.88;
+        // Pale mint/emerald shimmer filament inside hottest folds (real G5 red+green aurora!)
+        vec3 coreTint = mix(vec3(0.32, 0.55, 0.48), vec3(0.18, 0.88, 0.52), smoothstep(1.15, 1.42, uLowBoost));
+        spec += coreTint * pow(clamp(sheet * rays, 0.0, 2.0), 2.8) * fMid * 0.22;
+
+        float distAtt = exp(-max(planeDist - 1.5, 0.0) * 0.22) * smoothstep(0.02, 0.14, rd.y);
+        float d = sheet * rays * env * distAtt * dt * (3.2 + 2.2 * uKpNorm);
+        sum += spec * d * (1.0 - acc * 0.38);
+        acc = clamp(acc + d * 0.26, 0.0, 0.88);
+      }
+      return vec4(sum, acc);
+    }
+
+    void main(){
+      vec3 d = normalize(vDir);
+      float h = clamp(d.y, 0.0, 1.0);
+      vec3 col = mix(uSkyLow, uSkyHi, pow(h, 0.48));
+      // Restrained dark northern horizon airglow (keeps night sky deep velvet obsidian!)
+      col += mix(uMidCol, uLowCol, clamp(uKpNorm * 0.35 * (uLowBoost - 0.5), 0.0, 0.6)) * exp(-h * 9.5) * (0.022 + 0.032 * uKpNorm);
+      // Twinkling crisp blackbody starfield
+      col += starfield(d, uTime, 0.92) * smoothstep(-0.02, 0.16, d.y);
+      if(d.y > 0.005){
+        vec4 au = marchAurora(d, uTime);
+        col = col * (1.0 - au.a * 0.48) + au.rgb;
+      }
+      // Subtle horizon haze
+      col = mix(col, uSkyLow * 1.15, exp(-max(d.y, 0.0) * 24.0) * 0.38);
+      gl_FragColor = vec4(min(col, vec3(9.0)), 1.0);
+    }`,
+});
+const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(320, 48, 32), skyMat);
+skyMesh.frustumCulled = false;
+fjordScene.add(skyMesh);
+
+// 2) Crisp High-Contrast Norwegian Fjord Terrain
+const terrGeo = new THREE.PlaneGeometry(260, 260, 168, 168);
+terrGeo.rotateX(-Math.PI / 2);
+const tPos = terrGeo.attributes.position;
+for (let i = 0; i < tPos.count; i++) {
+  const x = tPos.getX(i), z = tPos.getZ(i) - 42;
+  tPos.setZ(i, z); tPos.setY(i, fjordHeight(x, z));
+}
+terrGeo.computeVertexNormals();
+const terrMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uAuroraGlow: U.uAuroraGlow, uLowCol: U.uLowCol, uSkyLow: U.uSkyLow, uKpNorm: U.uKpNorm,
+    uClipY: U.uClipY, uTime: U.uTime, uCabinPos: { value: new V3(CAB_X, 1.38, CAB_Z) },
+  },
+  vertexShader: 'varying vec3 vWorld,vNorm;void main(){vec4 w=modelMatrix*vec4(position,1.0);vWorld=w.xyz;vNorm=normalize(normalMatrix*normal);gl_Position=projectionMatrix*viewMatrix*w;}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform vec3 uAuroraGlow, uLowCol, uSkyLow, uCabinPos;
+    uniform float uKpNorm, uClipY, uTime;
+    varying vec3 vWorld, vNorm;
+    ${GLSL_NOISE}
+    void main(){
+      if(vWorld.y < uClipY) discard;
+      vec3 N = normalize(vNorm);
+      vec3 V = normalize(cameraPosition - vWorld);
+      float dist = length(cameraPosition - vWorld);
+      float n = fbm2(vWorld.xz * 0.16);
+      float micro = vn2(vWorld.xz * 1.15);
+      // Granite cliff vs snow slope masking
+      float snowSlope = smoothstep(0.58, 0.80, N.y + (n - 0.5) * 0.26 + smoothstep(6.0, 20.0, vWorld.y) * 0.14);
+      float snow = snowSlope * smoothstep(-0.08, 1.2, vWorld.y + n * 0.8);
+      float shoreWet = smoothstep(0.85, 0.0, vWorld.y);
+      vec3 rock = mix(vec3(0.015, 0.020, 0.028), vec3(0.044, 0.052, 0.068), micro) * (1.0 - shoreWet * 0.55);
+      vec3 snowCol = mix(vec3(0.26, 0.34, 0.46), vec3(0.48, 0.58, 0.72), n);
+      vec3 albedo = mix(rock, snowCol, snow);
+      // Frost rim at waterline
+      albedo = mix(albedo, vec3(0.40, 0.52, 0.66), smoothstep(0.22, 0.01, abs(vWorld.y - 0.04)) * (0.4 + 0.6 * n) * 0.65);
+
+      // High-contrast moonlight + restrained directional aurora bounce (never washed pastel!)
+      vec3 auDir = normalize(vec3(-0.22, 0.84, -0.50));
+      vec3 moonDir = normalize(vec3(0.62, 0.45, 0.64));
+      float ndlAu = max(dot(N, auDir), 0.0);
+      float ndlMoon = max(dot(N, moonDir), 0.0);
+      float hemi = N.y * 0.5 + 0.5;
+      float ao = smoothstep(-0.5, 4.5, vWorld.y) * 0.45 + 0.55;
+      float spec = pow(max(dot(reflect(-auDir, N), V), 0.0), mix(18.0, 34.0, snow));
+
+      vec3 col = albedo * (vec3(0.014, 0.028, 0.056) * hemi + vec3(0.18, 0.28, 0.44) * ndlMoon * 0.68) * ao;
+      col += albedo * uAuroraGlow * (ndlAu * 0.28 + hemi * 0.12) * (0.45 + 0.55 * uKpNorm) * ao;
+      col += uAuroraGlow * spec * mix(0.04, 0.14, snow) * (0.35 + 0.65 * uKpNorm);
+
+      // Warm amber cabin light spilling richly across the snowy peninsula
+      float dCab = length(vWorld - (uCabinPos + vec3(-0.5, 0.9, 0.6)));
+      float cabLight = exp(-dCab * dCab * 0.11) * (0.55 + 0.45 * max(dot(N, normalize(uCabinPos + vec3(0, 1.6, 0) - vWorld)), 0.0));
+      col += albedo * vec3(2.8, 1.38, 0.42) * cabLight * 0.95;
+
+      // Very light dark-navy distance haze so silhouettes & trees stay razor-grounded
+      float fog = 1.0 - exp(-dist * 0.0036);
+      col = mix(col, uSkyLow * 1.15, fog * 0.62);
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+fjordScene.add(new THREE.Mesh(terrGeo, terrMat));
+
+// 3) Grounded Nordic Spruce / Pine Silhouettes (only on shoreline & foothills)
+function makePineGeo() {
+  const parts = [];
+  const trunk = new THREE.CylinderGeometry(0.09, 0.15, 1.25, 5); trunk.translate(0, 0.55, 0); parts.push(trunk);
+  for (const tr of [{ r: 0.85, h: 1.6, y: 1.25 }, { r: 0.66, h: 1.45, y: 2.1 }, { r: 0.44, h: 1.3, y: 2.9 }, { r: 0.24, h: 0.95, y: 3.5 }]) {
+    const c = new THREE.ConeGeometry(tr.r, tr.h, 6); c.translate(0, tr.y, 0); parts.push(c);
+  }
+  let tv = 0;
+  for (const g of parts) tv += (g.index ? g.toNonIndexed() : g).attributes.position.count;
+  const pos = new Float32Array(tv * 3), norm = new Float32Array(tv * 3); let off = 0;
+  for (const g of parts) {
+    const ni = g.index ? g.toNonIndexed() : g; ni.computeVertexNormals();
+    pos.set(ni.attributes.position.array, off * 3); norm.set(ni.attributes.normal.array, off * 3);
+    off += ni.attributes.position.count; if (ni !== g) ni.dispose(); g.dispose();
+  }
+  const m = new THREE.BufferGeometry();
+  m.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  m.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  return m;
+}
+const pineGeo = makePineGeo();
+const pineMat = new THREE.ShaderMaterial({
+  uniforms: { uAuroraGlow: U.uAuroraGlow, uSkyLow: U.uSkyLow, uKpNorm: U.uKpNorm, uClipY: U.uClipY, uCabinPos: { value: new V3(CAB_X, 1.38, CAB_Z) } },
+  vertexShader: 'varying vec3 vWorld,vNorm;varying float vY;void main(){vec4 w=modelMatrix*instanceMatrix*vec4(position,1.0);vWorld=w.xyz;vY=position.y;vNorm=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*w;}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform vec3 uAuroraGlow, uSkyLow, uCabinPos; uniform float uKpNorm, uClipY;
+    varying vec3 vWorld, vNorm; varying float vY;
+    void main(){
+      if(vWorld.y < uClipY) discard;
+      vec3 N = normalize(vNorm);
+      float snowTip = smoothstep(0.58, 0.88, N.y) * smoothstep(1.2, 3.2, vY);
+      vec3 base = mix(vec3(0.006, 0.012, 0.016), vec3(0.20, 0.28, 0.38), snowTip * 0.65);
+      vec3 col = base + uAuroraGlow * max(N.y * 0.7 + 0.25, 0.0) * (0.02 + 0.09 * snowTip) * (0.4 + 0.6 * uKpNorm);
+      float dCab = length(vWorld - (uCabinPos + vec3(0.0, 1.1, 0.0)));
+      col += vec3(2.1, 1.05, 0.32) * exp(-dCab * dCab * 0.10) * 0.42;
+      float fog = 1.0 - exp(-length(cameraPosition - vWorld) * 0.0040);
+      col = mix(col, uSkyLow * 1.1, fog * 0.58);
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const pinePts = [];
+const rng = (i) => { const s = Math.sin(i * 12.9898 + 78.233) * 43758.5453; return s - Math.floor(s); };
+for (let i = 0; i < 4800 && pinePts.length < 340; i++) {
+  const x = (rng(i * 3 + 1) - 0.5) * 185, z = -112 + rng(i * 3 + 2) * 138;
+  // Clear direct sightline to cabin, jetty & open lake (wider clearance keeps hero cabin iconic!)
+  if (Math.hypot(x - CAB_X, z - CAB_Z) < 4.7) continue;
+  if (x > 0.5 && x < CAB_X + 2.2 && z > CAB_Z - 1.5 && z < CAB_Z + 9.0) continue;
+  if (Math.hypot(x, z - 22) < 16) continue;
+  const y = fjordHeight(x, z);
+  if (y < 0.55 || y > 7.4) continue;
+  const slope = Math.hypot(fjordHeight(x + 0.8, z) - y, fjordHeight(x, z + 0.8) - y);
+  if (slope > 0.62) continue;
+  pinePts.push({ x, y: y - 0.28, z, s: 0.46 + rng(i * 3 + 3) * 0.52, rot: rng(i * 7) * 6.28 });
+}
+const pines = new THREE.InstancedMesh(pineGeo, pineMat, pinePts.length);
+const dummy = new THREE.Object3D();
+pinePts.forEach((p, i) => {
+  dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.rot, 0);
+  dummy.scale.set(p.s * (0.9 + rng(i) * 0.22), p.s * (0.88 + rng(i + 9) * 0.34), p.s * (0.9 + rng(i) * 0.22));
+  dummy.updateMatrix(); pines.setMatrixAt(i, dummy.matrix);
+});
+pines.instanceMatrix.needsUpdate = true;
+fjordScene.add(pines);
+
+// 4) Cozy Norwegian Timber Cabin + Overhanging Snow Roof + Jetty + Warm Lantern + Chimney Smoke
+const cabinGroup = new THREE.Group();
+const cabY = fjordHeight(CAB_X, CAB_Z);
+cabinGroup.position.set(CAB_X, cabY - 0.08, CAB_Z);
+cabinGroup.rotation.y = -0.58;
+const woodMat = new THREE.MeshBasicMaterial({ color: 0x2a100e });
+const roofSnowMat = new THREE.MeshBasicMaterial({ color: 0x5c7592 });
+const winMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.4, 1.85, 0.65) });
+const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(4.5, 2.35, 0.80) });
+const cBody = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.4, 1.9), woodMat); cBody.position.y = 0.7; cabinGroup.add(cBody);
+const gable = new THREE.ConeGeometry(1.86, 1.0, 4); gable.rotateY(Math.PI / 4); gable.scale(1.16, 1.0, 0.96);
+const roof = new THREE.Mesh(gable, roofSnowMat); roof.position.y = 1.88; cabinGroup.add(roof);
+const chim = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.88, 0.3), new THREE.MeshBasicMaterial({ color: 0x161920 }));
+chim.position.set(-0.62, 2.08, -0.32); cabinGroup.add(chim);
+for (const wx of [-0.58, 0.56]) {
+  const wm = new THREE.Mesh(new THREE.PlaneGeometry(0.52, 0.48), winMat); wm.position.set(wx, 0.8, 0.965); cabinGroup.add(wm);
+  const mv = new THREE.Mesh(new THREE.PlaneGeometry(0.045, 0.50), woodMat); mv.position.set(wx, 0.8, 0.972); cabinGroup.add(mv);
+  const mh = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.045), woodMat); mh.position.set(wx, 0.8, 0.972); cabinGroup.add(mh);
+}
+const sWin = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 0.42), winMat); sWin.rotation.y = -Math.PI / 2; sWin.position.set(-1.265, 0.82, 0.0); cabinGroup.add(sWin);
+const porchLamp = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 8), lampMat); porchLamp.position.set(0, 1.12, 1.1); cabinGroup.add(porchLamp);
+fjordScene.add(cabinGroup);
+
+const jettyMat = new THREE.MeshBasicMaterial({ color: 0x171210 });
+const jetty = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.12, 4.4), jettyMat);
+jetty.position.set(CAB_X - 3.6, 0.16, CAB_Z + 2.8); jetty.rotation.y = 0.82; fjordScene.add(jetty);
+for (let i = 0; i < 4; i++) {
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.85, 6), jettyMat);
+  post.position.set(CAB_X - 2.3 - i * 0.95, 0.14, CAB_Z + 1.9 + i * 0.72); fjordScene.add(post);
+}
+const lanX = CAB_X - 5.1, lanZ = CAB_Z + 4.15;
+const dPost = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 1.38, 6), jettyMat);
+dPost.position.set(lanX, 0.68, lanZ); fjordScene.add(dPost);
+const dLan = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), lampMat);
+dLan.position.set(lanX, 1.40, lanZ); fjordScene.add(dLan);
+
+// Chimney smoke
+const smokeN = 26, smokePos = new Float32Array(smokeN * 3), smokePh = new Float32Array(smokeN);
+for (let i = 0; i < smokeN; i++) smokePh[i] = i / smokeN;
+const smokeGeo = new THREE.BufferGeometry();
+smokeGeo.setAttribute('position', new THREE.BufferAttribute(smokePos, 3));
+smokeGeo.setAttribute('aLife', new THREE.BufferAttribute(smokePh, 1));
+const smokePts = new THREE.Points(smokeGeo, new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, uniforms: { uAuroraGlow: U.uAuroraGlow },
+  vertexShader: 'attribute float aLife;varying float vLife;void main(){vLife=aLife;vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=(14.+aLife*50.)*(40./max(-mv.z,2.));gl_Position=projectionMatrix*mv;}',
+  fragmentShader: 'precision highp float;uniform vec3 uAuroraGlow;varying float vLife;void main(){float d=length(gl_PointCoord-.5);float a=exp(-d*d*14.)*sin(vLife*3.14159)*.12;gl_FragColor=vec4(mix(vec3(.32,.30,.36),uAuroraGlow*.28+vec3(.12,.16,.24),vLife),a);}',
+}));
+fjordScene.add(smokePts);
+const chimWorld = new V3(-0.62, 2.58, -0.32).applyMatrix4(new THREE.Matrix4().compose(cabinGroup.position, cabinGroup.quaternion, cabinGroup.scale));
+
+// Subtle Arctic diamond-dust motes
+const moteN = 150, moteArr = new Float32Array(moteN * 3);
+for (let i = 0; i < moteN; i++) { moteArr[i * 3] = (Math.random() - 0.5) * 42; moteArr[i * 3 + 1] = 0.6 + Math.random() * 14; moteArr[i * 3 + 2] = -24 + Math.random() * 48; }
+const moteGeo = new THREE.BufferGeometry(); moteGeo.setAttribute('position', new THREE.BufferAttribute(moteArr, 3));
+const motes = new THREE.Points(moteGeo, new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uTime: U.uTime, uAuroraGlow: U.uAuroraGlow },
+  vertexShader: 'uniform float uTime;varying float vTw;void main(){vec3 p=position;p.x+=sin(uTime*.3+position.y*1.4+position.z*.3)*.6;p.y=mod(p.y-uTime*.16,14.)+.5;vTw=.4+.6*sin(uTime*2.4+position.x*7.1+position.z*5.3);vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=clamp(22./max(-mv.z,2.),1.3,3.6);gl_Position=projectionMatrix*mv;}',
+  fragmentShader: 'precision highp float;uniform vec3 uAuroraGlow;varying float vTw;void main(){float d=length(gl_PointCoord-.5);float a=exp(-d*d*20.)*vTw*.32;gl_FragColor=vec4((vec3(.7,.86,1.)+uAuroraGlow*.4)*a,a);}',
+}));
+fjordScene.add(motes);
+
+// 5) Mirror-Still Glacial Lake (true planar reflection RT)
+let refW = Math.max(2, Math.round(innerWidth * PR * 0.62)), refH = Math.max(2, Math.round(innerHeight * PR * 0.62));
+const refRT = new THREE.WebGLRenderTarget(refW, refH, { type: rtType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+const lakeGeo = new THREE.PlaneGeometry(240, 240, 1, 1); lakeGeo.rotateX(-Math.PI / 2);
+const lake = new THREE.Mesh(lakeGeo, new THREE.ShaderMaterial({
+  uniforms: {
+    uRef: { value: refRT.texture }, uTime: U.uTime, uAuroraGlow: U.uAuroraGlow, uSkyLow: U.uSkyLow, uKpNorm: U.uKpNorm,
+    uLanternPos: { value: new V3(lanX, 1.40, lanZ) },
+  },
+  vertexShader: 'varying vec3 vWorld;varying vec4 vClip;void main(){vec4 w=modelMatrix*vec4(position,1.0);vWorld=w.xyz;vClip=projectionMatrix*viewMatrix*w;gl_Position=vClip;}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform sampler2D uRef; uniform float uTime, uKpNorm; uniform vec3 uAuroraGlow, uSkyLow, uLanternPos;
+    varying vec3 vWorld; varying vec4 vClip;
+    ${GLSL_NOISE}
+    void main(){
+      vec2 suv = (vClip.xy / max(vClip.w, 1e-4)) * 0.5 + 0.5;
+      vec2 p = vWorld.xz * 0.45;
+      float r1 = sin(p.x * 2.2 + p.y * 5.2 - uTime * 0.65) * 0.5 + sin(p.x * 5.5 - p.y * 3.1 + uTime * 0.45) * 0.5;
+      float r2 = vn2(p * 1.8 + vec2(uTime * 0.05, -uTime * 0.08)) - 0.5;
+      float r3 = vn2(p * 4.8 + vec2(-uTime * 0.07, uTime * 0.05)) - 0.5;
+      float dist = length(cameraPosition - vWorld);
+      float damp = exp(-dist * 0.016);
+      vec2 rip = vec2(r1 * 0.0018 + r2 * 0.0038, r2 * 0.0062 + r3 * 0.0032) * damp;
+      vec2 ruv = vec2(clamp(suv.x + rip.x, 0.002, 0.998), clamp(1.0 - suv.y + rip.y, 0.002, 0.998));
+      vec3 refl = texture2D(uRef, ruv).rgb;
+      vec3 N = normalize(vec3((r2 * 0.036 + r3 * 0.022) * damp, 1.0, (r1 * 0.024 + r2 * 0.048) * damp));
+      vec3 V = normalize(cameraPosition - vWorld);
+      float fres = 0.28 + 0.68 * pow(1.0 - max(dot(N, V), 0.0), 3.4);
+      vec3 waterDeep = vec3(0.002, 0.006, 0.014);
+      vec3 col = mix(waterDeep, refl * 0.90, fres);
+      vec3 L = normalize(uLanternPos - vWorld), H = normalize(L + V);
+      float dLan = length(vWorld.xz - uLanternPos.xz);
+      col += vec3(2.8, 1.4, 0.42) * pow(max(dot(N, H), 0.0), 170.0) * 5.2 * exp(-dLan * 0.052);
+      col += vec3(1.5, 0.78, 0.25) * exp(-dLan * dLan * 0.11) * 0.36;
+      col = mix(col, uSkyLow * 1.1, (1.0 - exp(-dist * 0.0040)) * 0.55);
+      gl_FragColor = vec4(min(col, vec3(9.0)), 1.0);
+    }`,
+}));
+lake.position.set(0, 0, -40);
+fjordScene.add(lake);
+
+// ---------- Orbit View: NASA Black Marble Earth + Crisp Volumetric Polar Auroral Oval ----------
+const orbitScene = new THREE.Scene();
+const orbitU = {
+  uCamPos: { value: new V3(0, 2.0, 2.0) },
+  uF: { value: new V3() }, uR: { value: new V3() }, uU: { value: new V3() },
+  uAsp: { value: innerWidth / innerHeight }, uTan: { value: Math.tan(25 * Math.PI / 180) },
+  uTime: U.uTime, uKpNorm: U.uKpNorm,
+  uLowCol: U.uLowCol, uMidCol: U.uMidCol, uHiCol: U.uHiCol, uLowBoost: U.uLowBoost,
+  uSpin: { value: 0 },
+};
+const orbitMat = new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false, uniforms: orbitU,
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform vec3 uCamPos, uF, uR, uU, uLowCol, uMidCol, uHiCol;
+    uniform float uAsp, uTan, uTime, uKpNorm, uLowBoost, uSpin;
+    varying vec2 vUv;
+    ${GLSL_NOISE}
+
+    // Distance to ellipse in (lonDeg, latDeg) space
+    float ell(vec2 p, vec2 c, vec2 r, float ang){
+      vec2 d = rot2(ang) * (p - c) / r;
+      return 1.0 - length(d);
+    }
+    // Distance to capsule segment in (lonDeg, latDeg) space for sleeker continental peninsulas
+    float cap(vec2 p, vec2 a, vec2 b, float r){
+      vec2 pa = p - a, ba = b - a;
+      float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
+      return (r - length(pa - ba * h)) / r;
+    }
+
+    float earthLand(vec2 ll, float w){
+      float m = -1.0;
+      // Western & Central Europe (more organic tapered shapes!)
+      m = max(m, cap(ll, vec2(-2.5, 45.5), vec2(22.0, 50.5), 6.2));   // France -> Poland
+      m = max(m, cap(ll, vec2(4.0, 46.8), vec2(14.5, 47.0), 4.6));    // Alps / Germany
+      m = max(m, ell(ll, vec2(-4.2, 40.2), vec2(5.4, 3.8), 0.05));    // Iberia
+      m = max(m, cap(ll, vec2(8.6, 45.2), vec2(16.0, 39.2), 1.9));    // Italy boot
+      m = max(m, cap(ll, vec2(17.0, 44.8), vec2(25.0, 40.5), 3.6));   // Balkans
+      m = max(m, ell(ll, vec2(28.0, 47.5), vec2(7.5, 4.8), 0.1));     // Ukraine/E.Europe
+      // Great Britain & Ireland
+      m = max(m, cap(ll, vec2(-4.2, 50.6), vec2(-2.6, 58.2), 2.3));
+      m = max(m, ell(ll, vec2(-8.2, 53.3), vec2(1.8, 2.0), 0.1));
+      // Scandinavia (distinctive curved Norway/Sweden/Lapland + Denmark)
+      m = max(m, cap(ll, vec2(7.2, 59.0), vec2(15.2, 67.5), 3.4));
+      m = max(m, cap(ll, vec2(15.2, 67.5), vec2(27.5, 70.0), 3.1));
+      m = max(m, cap(ll, vec2(14.5, 59.5), vec2(25.5, 64.5), 4.4));
+      m = max(m, ell(ll, vec2(9.4, 56.2), vec2(1.6, 1.8), 0.0));
+      // Russia / Siberia / Kola
+      m = max(m, ell(ll, vec2(54.0, 58.5), vec2(30.0, 12.2), 0.08));
+      m = max(m, cap(ll, vec2(68.0, 62.0), vec2(152.0, 64.5), 11.5));
+      m = max(m, cap(ll, vec2(31.0, 67.5), vec2(40.0, 66.8), 3.2));   // Kola
+      // Iceland & Svalbard
+      m = max(m, ell(ll, vec2(-18.8, 65.0), vec2(4.2, 1.8), 0.08));
+      m = max(m, ell(ll, vec2(18.5, 78.6), vec2(3.8, 1.7), 0.0));
+      // Greenland (tapered south tip)
+      m = max(m, cap(ll, vec2(-44.0, 61.5), vec2(-42.0, 77.5), 10.5));
+      // North America / Canada / Alaska
+      m = max(m, ell(ll, vec2(-102.0, 52.0), vec2(35.0, 13.5), -0.06));
+      m = max(m, ell(ll, vec2(-150.0, 64.0), vec2(14.5, 5.5), 0.12));
+      m = max(m, ell(ll, vec2(-75.0, 68.5), vec2(8.5, 4.2), -0.35));
+      // North Africa / Anatolia
+      m = max(m, ell(ll, vec2(10.0, 27.5), vec2(34.0, 10.0), 0.0));
+      m = max(m, cap(ll, vec2(27.0, 39.2), vec2(42.0, 39.2), 3.0));
+      // Carve seas with organic warped edges
+      m = min(m, -ell(ll, vec2(3.6, 56.5), vec2(3.2, 3.8), -0.15));   // North Sea
+      m = min(m, -cap(ll, vec2(14.8, 55.2), vec2(22.5, 63.8), 2.3));  // Baltic / Bothnia
+      m = min(m, -cap(ll, vec2(-4.5, 36.2), vec2(28.0, 34.8), 3.2));  // Mediterranean
+      m = min(m, -ell(ll, vec2(34.2, 43.2), vec2(5.2, 2.2), 0.0));    // Black Sea
+      m = min(m, -ell(ll, vec2(-84.5, 59.5), vec2(8.5, 5.8), 0.0));   // Hudson Bay
+      return m + w * 0.28;
+    }
+
+    float cityHubs(vec2 ll){
+      float c = 0.0;
+      c += exp(-length((ll - vec2(-0.1, 51.5)) / vec2(2.6, 2.0))) * 1.45;  // London
+      c += exp(-length((ll - vec2(2.3, 48.8)) / vec2(2.8, 2.0))) * 1.25;   // Paris
+      c += exp(-length((ll - vec2(6.5, 51.3)) / vec2(4.2, 2.4))) * 1.40;   // Benelux/Ruhr
+      c += exp(-length((ll - vec2(10.5, 45.2)) / vec2(4.0, 2.2))) * 1.15;  // Milan/Po Valley
+      c += exp(-length((ll - vec2(14.2, 51.5)) / vec2(5.5, 2.8))) * 0.90;  // Central EU
+      c += exp(-length((ll - vec2(-3.7, 40.4)) / vec2(2.8, 1.8))) * 0.85;  // Madrid
+      c += exp(-length((ll - vec2(12.5, 55.7)) / vec2(2.2, 1.5))) * 0.72;  // Copenhagen
+      c += exp(-length((ll - vec2(10.8, 59.9)) / vec2(2.2, 1.5))) * 0.68;  // Oslo
+      c += exp(-length((ll - vec2(18.1, 59.3)) / vec2(2.4, 1.5))) * 0.76;  // Stockholm
+      c += exp(-length((ll - vec2(25.0, 60.2)) / vec2(2.0, 1.3))) * 0.55;  // Helsinki
+      c += exp(-length((ll - vec2(37.6, 55.7)) / vec2(4.2, 2.8))) * 1.25;  // Moscow
+      c += exp(-length((ll - vec2(30.3, 59.9)) / vec2(2.4, 1.5))) * 0.85;  // St Petersburg
+      c += exp(-length((ll - vec2(-75.0, 41.2)) / vec2(7.5, 3.6))) * 1.30; // NE US/Canada
+      c += exp(-length((ll - vec2(-2.2, 53.5)) / vec2(2.2, 1.8))) * 1.05;  // N. England
+      return clamp(c, 0.0, 1.6);
+    }
+
+    // Razor-thin gossamer 3D Polar Auroral Oval wrapping around tilted geomagnetic north pole
+    vec4 marchOval(vec3 ro, vec3 rd, float tMax){
+      const float R0 = 1.015, R1 = 1.155;
+      float b = dot(ro, rd), c0 = dot(ro, ro) - R1 * R1;
+      float disc = b * b - c0;
+      if(disc <= 0.0) return vec4(0.0);
+      float s = sqrt(disc);
+      float tA = max(0.0, -b - s), tB = min(tMax, -b + s);
+      if(tB <= tA) return vec4(0.0);
+
+      vec3 magAxis = normalize(vec3(-0.14, 0.985, 0.10));
+      vec3 magX = normalize(cross(vec3(0.0, 0.0, 1.0), magAxis));
+      vec3 magZ = cross(magAxis, magX);
+
+      // Oval expands dramatically equatorward as Kp rises (2 -> 9)
+      float ovalColat = mix(0.30, 0.64, uKpNorm);
+      float speed = 0.55 + uKpNorm * 1.3;
+      float j = ign(gl_FragCoord.xy);
+      const int STEPS = 32;
+      float dt = (tB - tA) / float(STEPS);
+      vec3 sum = vec3(0.0); float acc = 0.0;
+
+      for(int i = 0; i < STEPS; i++){
+        float tt = tA + (float(i) + j) * dt;
+        vec3 p = ro + rd * tt;
+        float r = length(p);
+        if(r < R0 || r > R1) continue;
+        float h = (r - R0) / (R1 - R0);
+        vec3 n = p / r;
+        float colat = acos(clamp(dot(n, magAxis), -1.0, 1.0));
+        float mlon = atan(dot(n, magZ), dot(n, magX));
+
+        float sub = 0.65 + 0.40 * cos(mlon - 0.8 + sin(uTime * 0.14));
+        float w1 = 0.042 * sin(mlon * 5.0 - uTime * 0.42 * speed) + 0.022 * sin(mlon * 12.0 + uTime * 0.72 * speed);
+        float w2 = 0.030 * cos(mlon * 7.0 + uTime * 0.36 * speed + 1.2) + 0.015 * sin(mlon * 16.0 - uTime * 0.92 * speed);
+        float d1 = abs(colat - (ovalColat + w1));
+        float d2 = abs(colat - (ovalColat - 0.072 - 0.04 * uKpNorm + w2));
+
+        // Razor-thin silk ribbons with crisp dark separation between folds
+        float width = 0.011 + 0.011 * uKpNorm;
+        float rib1 = exp(-d1 * d1 / (width * width * 0.52)) + 0.18 * exp(-d1 / (width * 2.1));
+        float rib2 = (exp(-d2 * d2 / (width * width * 0.72)) + 0.15 * exp(-d2 / (width * 2.2))) * (0.48 + 0.62 * uKpNorm);
+        float sheet = max(rib1, rib2 * 0.82) * sub;
+        if(sheet < 0.02) continue;
+
+        float st = 0.5 + 0.5 * sin(mlon * 72.0 + vn2(vec2(mlon * 16.0, colat * 26.0 + uTime * 0.16 * speed)) * 5.2 - uTime * 1.15 * speed);
+        float rays = mix(0.32, 1.45, pow(st, 2.5));
+        float bot = smoothstep(0.0, 0.09, h);
+        float top = exp(-h * mix(3.8, 2.3, uKpNorm));
+        float fLow = exp(-h * 16.0) * bot * (0.55 + 2.3 * uKpNorm) * uLowBoost;
+        float fMid = exp(-pow((h - 0.22) / 0.22, 2.0));
+        float fHi  = smoothstep(0.24, 0.62, h) * exp(-max(h - 0.56, 0.0) * 2.5);
+
+        vec3 spec = uLowCol * fLow + uMidCol * fMid * (1.0 + 0.42 * uKpNorm) + uHiCol * fHi * 0.88;
+        float dens = sheet * rays * bot * top * dt * (6.2 + 5.2 * uKpNorm);
+        sum += spec * dens * (1.0 - acc * 0.4);
+        acc = clamp(acc + dens * 0.28, 0.0, 0.86);
+      }
+      return vec4(sum, acc);
+    }
+
+    void main(){
+      vec2 uv = vUv * 2.0 - 1.0;
+      vec3 ro = uCamPos;
+      vec3 rd = normalize(uF + uv.x * uAsp * uTan * uR + uv.y * uTan * uU);
+      vec3 col = vec3(0.001, 0.003, 0.010) + starfield(rd, uTime, 0.98) * 0.92;
+
+      float b = dot(ro, rd), c = dot(ro, ro) - 1.0, disc = b * b - c;
+      float tEarth = 1e6;
+      // Push twilight terminator onto the far back-left horizon limb (never a red stripe across the pole!)
+      vec3 sunDir = normalize(vec3(-0.68, -0.34, -0.65));
+
+      if(disc > 0.0){
+        float th = -b - sqrt(disc);
+        if(th > 0.0){
+          tEarth = th;
+          vec3 p = ro + rd * th, n = normalize(p), V = -rd;
+          float lon = atan(n.x, n.z) * 57.29578 + uSpin;
+          float lat = asin(clamp(n.y, -1.0, 1.0)) * 57.29578;
+          vec2 ll = vec2(mod(lon + 180.0, 360.0) - 180.0, lat);
+
+          // Two-octave coastline warp turns analytical shapes into crisp realistic fjords & bays
+          float w = (fbm2(n.xz * 7.2 + n.y * 5.8) - 0.5) * 0.88 + (fbm2(n.xz * 22.0 - n.y * 17.0) - 0.5) * 0.34;
+          float lVal = earthLand(ll, w);
+          float land = smoothstep(-0.018, 0.022, lVal);
+          float coast = smoothstep(0.045, 0.0, abs(lVal));
+          float ice = clamp(smoothstep(74.0, 82.0, lat + w * 9.0) + smoothstep(0.05, 0.45, ell(ll, vec2(-42.0, 72.5), vec2(11.5, 9.0), 0.22)), 0.0, 1.0);
+
+          float ndl = dot(n, sunDir);
+          float day = smoothstep(-0.10, 0.35, ndl);
+          float twi = exp(-pow((ndl + 0.02) * 11.0, 2.0));
+          vec3 surf = mix(vec3(0.004, 0.010, 0.026), vec3(0.010, 0.015, 0.024), land);
+          surf = mix(surf, vec3(0.032, 0.048, 0.078), ice * 0.68);
+          surf += vec3(0.018, 0.046, 0.088) * coast * 0.85;
+          surf += mix(vec3(0.05, 0.16, 0.42), vec3(0.45, 0.22, 0.14), twi * 0.40) * (twi * 0.28 + day * 0.62);
+
+          // Sparse, authentic NASA Black Marble city clusters & spiderweb highways
+          float cMask = land * (1.0 - ice * 0.88) * cityHubs(ll);
+          if(cMask > 0.05){
+            vec2 g = ll * 1.9;
+            vec2 gi = floor(g), gf = fract(g);
+            float hubs = 0.0;
+            for(int dy=-1;dy<=1;dy++) for(int dx=-1;dx<=1;dx++){
+              vec2 o = vec2(float(dx), float(dy));
+              vec2 rnd = vec2(h21(gi + o), h21(gi + o + 31.7));
+              float pick = step(0.62 - min(cMask, 1.3) * 0.28, h21(gi + o + 77.2));
+              vec2 dp = gf - o - rnd * 0.76 - 0.12;
+              hubs += exp(-dot(dp, dp) * (58.0 + 55.0 * rnd.x)) * pick * (0.55 + pow(rnd.y, 2.1) * 2.6);
+            }
+            float roadN = 1.0 - abs(vn2(ll * 2.8 + vec2(3.1, 1.7)) * 2.0 - 1.0);
+            float roads = pow(roadN, 15.0) * smoothstep(0.14, 0.68, cMask) * 0.72;
+            vec3 cityCol = mix(vec3(1.0, 0.58, 0.16), vec3(1.0, 0.90, 0.62), clamp(hubs * 0.55, 0.0, 1.0));
+            surf += cityCol * (hubs * 1.45 * cMask + roads * 0.52) * (1.0 - day * 0.85);
+          }
+
+          // Soft drifting clouds & subtle emerald/crimson auroral ground reflection
+          float cld = smoothstep(0.48, 0.82, fbm2(vec2(lon * 0.052 + uTime * 0.006, lat * 0.068)));
+          vec3 magAxis = normalize(vec3(-0.14, 0.985, 0.10));
+          float mColat = acos(clamp(dot(n, magAxis), -1.0, 1.0));
+          float ovalColat = mix(0.30, 0.64, uKpNorm);
+          float auGround = exp(-pow((mColat - ovalColat) / (0.11 + 0.06 * uKpNorm), 2.0));
+          vec3 auTint = mix(uMidCol, uLowCol, uKpNorm * 0.36 * (uLowBoost - 0.5));
+          surf += auTint * auGround * (0.02 + 0.07 * ice + 0.09 * cld) * (0.45 + 0.65 * uKpNorm);
+          surf = mix(surf, surf * 0.58 + auTint * auGround * 0.08 + vec3(0.02, 0.03, 0.05) * twi, cld * 0.45);
+
+          // Crisp thin sapphire Rayleigh limb scatter
+          float fres = pow(1.0 - max(dot(n, V), 0.0), 4.8);
+          vec3 limbCol = mix(vec3(0.08, 0.30, 0.82), vec3(0.32, 0.65, 1.0), twi * 0.6 + day * 0.5);
+          surf += (limbCol + auTint * auGround * 0.25 * uKpNorm) * fres * 0.92;
+
+          // Subtle tiny amber fjord beacon at Tromso (69.6N, 19.0E)
+          float dT = length((ll - vec2(19.0, 69.6)) * vec2(0.45, 1.0));
+          surf += vec3(2.2, 1.4, 0.5) * exp(-dT * dT * 18.0) * (0.65 + 0.35 * sin(uTime * 3.8));
+          col = surf;
+        }
+      }
+
+      // Outer sapphire Rayleigh halo past the curved Earth limb
+      float dRay = length(cross(ro, rd));
+      if(dRay > 0.996 && dot(ro, -rd) > 0.0){
+        float alt = dRay - 1.0;
+        float halo = exp(-alt * 34.0);
+        vec3 pc = normalize(ro + rd * max(0.0, -b));
+        float limbSun = smoothstep(-0.35, 0.45, dot(pc, sunDir));
+        col += mix(vec3(0.06, 0.28, 0.82), vec3(0.28, 0.62, 1.0), limbSun) * halo * (0.72 + 0.55 * limbSun);
+      }
+
+      vec4 ov = marchOval(ro, rd, tEarth);
+      col = col * (1.0 - ov.a * 0.45) + ov.rgb;
+      gl_FragColor = vec4(min(col, vec3(9.0)), 1.0);
+    }`,
+});
+const orbitQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), orbitMat);
+orbitQuad.frustumCulled = false;
+orbitScene.add(orbitQuad);
+const cam0 = new THREE.Camera();
+
+// ---------- Post-processing Composer ----------
+const fjordRT = new THREE.WebGLRenderTarget(Math.max(1, Math.round(innerWidth * PR)), Math.max(1, Math.round(innerHeight * PR)), { type: rtType });
+const orbitRT = new THREE.WebGLRenderTarget(Math.max(1, Math.round(innerWidth * PR)), Math.max(1, Math.round(innerHeight * PR)), { type: rtType });
+const blendScene = new THREE.Scene();
+const blendU = { tFjord: { value: fjordRT.texture }, tOrbit: { value: orbitRT.texture }, uBlend: { value: 0.0 }, uVeil: { value: 0.0 }, uGlowCol: U.uAuroraGlow, uTime: U.uTime };
+const blendQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false, uniforms: blendU,
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader: 'precision highp float;uniform sampler2D tFjord,tOrbit;uniform float uBlend,uVeil,uTime;uniform vec3 uGlowCol;varying vec2 vUv;void main(){vec3 c=mix(texture2D(tFjord,vUv).rgb,texture2D(tOrbit,vUv).rgb,smoothstep(0.,1.,uBlend));float r=length(vUv-.5);float s=.7+.3*sin(atan(vUv.y-.5,vUv.x-.5)*16.+uTime*3.5);c+=(uGlowCol*.5+vec3(.12,.22,.42))*uVeil*(.35+.65*smoothstep(0.,.75,r))*s;gl_FragColor=vec4(c,1.);}',
+}));
+blendQuad.frustumCulled = false; blendScene.add(blendQuad);
+
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(Math.max(1, Math.round(innerWidth * PR)), Math.max(1, Math.round(innerHeight * PR)), { type: rtType }));
+composer.addPass(new RenderPass(blendScene, cam0));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), PS.bloom, 0.28, 1.05);
+bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.56, 0.24, 0.08, 0.02];
+composer.addPass(bloom);
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: /* glsl */`
+    uniform sampler2D tDiffuse; uniform float uT, uFade; varying vec2 vUv;
+    float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+    void main(){
+      vec2 d=vUv-.5;float k=dot(d,d);vec2 o=d*k*.002;
+      vec3 c=vec3(texture2D(tDiffuse,vUv-o).r,texture2D(tDiffuse,vUv).g,texture2D(tDiffuse,vUv+o).b);
+      c=max(c,0.);float l=dot(c,vec3(.2126,.7152,.0722));c=max(mix(vec3(l),c,1.14),0.);
+      c*=1.16;float m=max(c.r,max(c.g,c.b));c*=(1.+m/30.)/(1.+m*.70);
+      c=clamp(c,0.,1.);c=mix(c,c*c*(3.-2.*c),.24);c*=1.-smoothstep(.24,.94,k)*.54;
+      c=mix(c*12.92,1.055*pow(max(c,0.),vec3(1./2.4))-.055,step(vec3(.0031308),c));
+      l=dot(c,vec3(.3,.6,.1));c+=(h(vUv*1e3+fract(uT)*91.)-.5)*(.004+.024*sqrt(max(l,0.)));
+      gl_FragColor=vec4(clamp(c*uFade,0.,1.),1.);
+    }`,
+});
+composer.addPass(gradePass);
+
+// ---------- Post-composer CanvasTexture HUD ----------
+const hudCv = document.createElement('canvas');
+const hctx = hudCv.getContext('2d');
+let hudTex = new THREE.CanvasTexture(hudCv);
+hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+hudTex.generateMipmaps = false; hudTex.colorSpace = THREE.NoColorSpace;
+const hudMat = new THREE.ShaderMaterial({
+  uniforms: { uTex: { value: hudTex } },
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader: 'uniform sampler2D uTex;varying vec2 vUv;void main(){vec4 c=texture2D(uTex,vUv);if(c.a<.004)discard;gl_FragColor=c;}',
+  transparent: true, depthTest: false, depthWrite: false,
+});
+const hudScene = new THREE.Scene();
+const hudQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat);
+hudQuad.frustumCulled = false; hudScene.add(hudQuad);
+
+let hudBtns = [], sliderRect = null, hoverId = null, pressInfo = null, hudDirty = true, lastHudDraw = 0;
+let hintAlpha = 1, lastRoStr = '';
+const safe = { l: 0, t: 0, r: 0, b: 0 };
+function readSafe() { const b = saEl.getBoundingClientRect(); safe.l = b.left; safe.t = b.top; safe.r = Math.max(0, innerWidth - b.right); safe.b = Math.max(0, innerHeight - b.bottom); }
+function spacedText(str, x, y, track, align = 'left') {
+  if (!track) { hctx.textAlign = align; hctx.fillText(str, x, y); return; }
+  hctx.textAlign = 'left'; let w = 0;
+  for (let i = 0; i < str.length; i++) w += hctx.measureText(str[i]).width + (i < str.length - 1 ? track : 0);
+  let cx = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
+  for (let i = 0; i < str.length; i++) { hctx.fillText(str[i], cx, y); cx += hctx.measureText(str[i]).width + track; }
+}
+function roundRect(x, y, w, h, r) {
+  hctx.beginPath(); hctx.moveTo(x + r, y); hctx.arcTo(x + w, y, x + w, y + h, r); hctx.arcTo(x + w, y + h, x, y + h, r);
+  hctx.arcTo(x, y + h, x, y, r); hctx.arcTo(x, y, x + w, y, r); hctx.closePath();
+}
+function drawSpeaker(cx, cy, s, on, col) {
+  hctx.save(); hctx.strokeStyle = col; hctx.fillStyle = col; hctx.lineWidth = 1.45; hctx.lineCap = 'round'; hctx.lineJoin = 'round';
+  hctx.beginPath(); hctx.moveTo(cx - 5.5 * s, cy - 2.2 * s); hctx.lineTo(cx - 2.6 * s, cy - 2.2 * s);
+  hctx.lineTo(cx + 0.8 * s, cy - 5.2 * s); hctx.lineTo(cx + 0.8 * s, cy + 5.2 * s);
+  hctx.lineTo(cx - 2.6 * s, cy + 2.2 * s); hctx.lineTo(cx - 5.5 * s, cy + 2.2 * s); hctx.closePath(); hctx.fill();
+  if (on) {
+    hctx.beginPath(); hctx.arc(cx + 1.5 * s, cy, 3.2 * s, -0.8, 0.8); hctx.stroke();
+    hctx.beginPath(); hctx.arc(cx + 1.5 * s, cy, 6.0 * s, -0.78, 0.78); hctx.stroke();
+  } else {
+    hctx.beginPath(); hctx.moveTo(cx + 3.2 * s, cy - 3.0 * s); hctx.lineTo(cx + 7.6 * s, cy + 3.0 * s);
+    hctx.moveTo(cx + 7.6 * s, cy - 3.0 * s); hctx.lineTo(cx + 3.2 * s, cy + 3.0 * s); hctx.stroke();
+  }
+  hctx.restore();
+}
+const kpScaleLabel = (k) => { const r = Math.round(k); return r <= 3 ? 'QUIET' : r === 4 ? 'UNSETTLED' : r === 5 ? 'G1 MINOR' : r === 6 ? 'G2 MOD' : r === 7 ? 'G3 STRONG' : r === 8 ? 'G4 SEVERE' : 'G5 EXTREME'; };
+function layoutHud() {
+  const cw = innerWidth, ch = innerHeight, mob = cw < 720; hudBtns = [];
+  const gap = 6, h = mob ? 42 : 40;
+  if (mob) {
+    const pad = 10, aw = Math.max(280, cw - pad * 2 - safe.l - safe.r);
+    const x0 = pad + safe.l, y2 = ch - 12 - safe.b - h, y1 = y2 - gap - h, yS = y1 - gap - 38;
+    sliderRect = { x: x0, y: yS, w: aw, h: 38, padX: 54 };
+    const pw = (aw - gap * 2) / 3;
+    PALETTES.forEach((p, i) => hudBtns.push({ id: 'p' + i, type: 'preset', idx: i, x: x0 + i * (pw + gap), y: y1, w: pw, h, label: p.keyLabel, acc: p.accentRgb }));
+    const aw3 = (aw - gap * 2) / 3;
+    hudBtns.push({ id: 'orbit', type: 'act', x: x0, y: y2, w: aw3, h, label: 'ORBIT' });
+    hudBtns.push({ id: 'reset', type: 'act', x: x0 + aw3 + gap, y: y2, w: aw3, h, label: 'RESET' });
+    hudBtns.push({ id: 'mute', type: 'act', x: x0 + (aw3 + gap) * 2, y: y2, w: aw3, h, label: 'SOUND' });
+  } else {
+    const defs = [
+      { id: 'p0', type: 'preset', idx: 0, w: 96, label: PALETTES[0].keyLabel, acc: PALETTES[0].accentRgb },
+      { id: 'p1', type: 'preset', idx: 1, w: 96, label: PALETTES[1].keyLabel, acc: PALETTES[1].accentRgb },
+      { id: 'p2', type: 'preset', idx: 2, w: 88, label: PALETTES[2].keyLabel, acc: PALETTES[2].accentRgb },
+      { id: 'sep1', type: 'sep', w: 10 }, { id: 'slider', type: 'slider', w: 190 }, { id: 'sep2', type: 'sep', w: 10 },
+      { id: 'orbit', type: 'act', w: 96, label: 'ORBIT' }, { id: 'reset', type: 'act', w: 68, label: 'RESET' }, { id: 'mute', type: 'act', w: 88, label: 'SOUND' },
+    ];
+    let x = (cw - defs.reduce((s, d) => s + d.w, 0) - gap * (defs.length - 1)) / 2;
+    const y = ch - 18 - safe.b - h; sliderRect = null;
+    defs.forEach(d => { if (d.type === 'slider') sliderRect = { x, y, w: d.w, h, padX: 38 }; else if (d.type !== 'sep') hudBtns.push({ ...d, x, y, h }); x += d.w + gap; });
+  }
+}
+function drawHud(now) {
+  const cw = innerWidth, ch = innerHeight, mob = cw < 720;
+  const sc = mob ? Math.max(0.92, Math.min(cw / 390, 1.12)) : Math.max(0.9, Math.min(Math.min(cw / 1280, ch / 720), 1.25));
+  const p = PALETTES[palIdx], [ar, ag, ab] = p.accentRgb;
+  const soundOn = !!(AC && !muted), titleA = Math.min(1, t / 0.7 + 0.25);
+  const solarWind = Math.round(310 + (kp - 2) * 86 + Math.sin(t * 0.7) * 9);
+  const viewLbl = orbitTarget > 0.5 ? 'ORBIT' : 'FJORD';
+
+  hctx.setTransform(1, 0, 0, 1, 0, 0); hctx.clearRect(0, 0, hudCv.width, hudCv.height);
+  hctx.setTransform(PR, 0, 0, PR, 0, 0); hctx.textBaseline = 'top';
+
+  // Soft elliptical top-left scrim (fades strictly to alpha 0 inside canvas bounds — zero hard edge!)
+  hctx.save();
+  const srx = mob ? 280 : 480, sry = mob ? 110 : 120;
+  hctx.translate(0, 0); hctx.scale(1, sry / srx);
+  const sg = hctx.createRadialGradient(0, 0, 10, 0, 0, srx);
+  sg.addColorStop(0, 'rgba(2,5,12,0.52)'); sg.addColorStop(0.65, 'rgba(2,5,12,0.22)'); sg.addColorStop(1, 'rgba(2,5,12,0)');
+  hctx.fillStyle = sg; hctx.beginPath(); hctx.arc(0, 0, srx, 0, Math.PI * 2); hctx.fill();
+  hctx.restore();
+
+  hctx.save(); hctx.shadowColor = 'rgba(0,0,0,0.92)'; hctx.shadowBlur = 10;
+  const lx = (mob ? 16 : 28) + safe.l, rx = cw - (mob ? 16 : 28) - safe.r, ty = (mob ? 14 : 22) + safe.t;
+  const kpTxt = `Kp ${kp.toFixed(1)} · ${kpScaleLabel(kp)}`, windTxt = `${solarWind} km/s`;
+
+  if (mob) {
+    hctx.font = `200 ${Math.round(20 * sc)}px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+    hctx.fillStyle = `rgba(248,246,242,${(0.96 * titleA).toFixed(3)})`;
+    spacedText('AURORA', lx, ty, 5.2, 'left');
+    hctx.font = `600 10.5px ui-monospace,Consolas,monospace`;
+    hctx.fillStyle = `rgba(${ar},${ag},${ab},${(0.94 * titleA).toFixed(3)})`;
+    spacedText(`${viewLbl} · ${p.label}`, lx, ty + 27, 1.3, 'left');
+    hctx.fillStyle = `rgba(240,246,244,${(0.90 * titleA).toFixed(3)})`; hctx.textAlign = 'right'; hctx.fillText(kpTxt, rx, ty + 4);
+    hctx.fillStyle = `rgba(205,222,220,${(0.80 * titleA).toFixed(3)})`; hctx.fillText(windTxt, rx, ty + 20);
+    if (hintAlpha > 0.02) {
+      hctx.font = `400 10.5px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+      hctx.fillStyle = `rgba(234,240,244,${(0.74 * hintAlpha * titleA).toFixed(3)})`; hctx.textAlign = 'left';
+      hctx.fillText('drag orbit · pinch zoom · slider Kp · O orbit', lx, ty + 46);
+    }
+  } else {
+    hctx.font = `200 ${Math.round(28 * sc)}px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+    hctx.fillStyle = `rgba(248,246,242,${(0.96 * titleA).toFixed(3)})`;
+    spacedText('AURORA', lx, ty, 8.2 * sc, 'left');
+    hctx.font = `600 11px ui-monospace,Consolas,monospace`;
+    hctx.fillStyle = `rgba(${ar},${ag},${ab},${(0.92 * titleA).toFixed(3)})`;
+    spacedText(p.sub, lx, ty + Math.round(35 * sc), 1.8, 'left');
+    if (hintAlpha > 0.02) {
+      hctx.font = `400 11.5px ui-sans-serif,system-ui,"Segoe UI",sans-serif`;
+      hctx.fillStyle = `rgba(234,240,244,${(0.75 * hintAlpha * titleA).toFixed(3)})`; hctx.textAlign = 'left';
+      hctx.fillText('drag orbit · scroll zoom · O fjord/orbit · Kp slider · 1–3 palette · M sound · R reset', lx, ty + Math.round(54 * sc));
+    }
+    hctx.font = `600 12px ui-monospace,Consolas,monospace`;
+    hctx.fillStyle = `rgba(244,248,246,${(0.94 * titleA).toFixed(3)})`; hctx.textAlign = 'right';
+    hctx.fillText(`${viewLbl}   ·   ${kpTxt}   ·   ${windTxt}`, rx, ty + 4);
+    const bw = 188, bx = rx - bw, by = ty + 24;
+    roundRect(bx, by, bw, 4, 2); hctx.fillStyle = 'rgba(255,255,255,0.16)'; hctx.fill();
+    const g = hctx.createLinearGradient(bx, 0, bx + bw, 0);
+    g.addColorStop(0, '#42f5a7'); g.addColorStop(0.58, '#f0d85a'); g.addColorStop(1, '#ff4f7a');
+    roundRect(bx, by, bw * Math.max(0.02, (kp - 2) / 7), 4, 2); hctx.fillStyle = g; hctx.fill();
+  }
+  hctx.restore();
+
+  // Bottom dock
+  const dockL = Math.min(...hudBtns.map(b => b.x), sliderRect.x) - 6;
+  const dockT = Math.min(...hudBtns.map(b => b.y), sliderRect.y) - 6;
+  const dockR = Math.max(...hudBtns.map(b => b.x + b.w), sliderRect.x + sliderRect.w) + 6;
+  const dockB = Math.max(...hudBtns.map(b => b.y + b.h), sliderRect.y + sliderRect.h) + 6;
+  hctx.save();
+  roundRect(dockL, dockT, dockR - dockL, dockB - dockT, mob ? 14 : 13);
+  hctx.fillStyle = 'rgba(4,8,14,0.58)'; hctx.fill();
+  hctx.strokeStyle = 'rgba(220,240,238,0.14)'; hctx.lineWidth = 1; hctx.stroke();
+  if (!mob) {
+    const p2 = hudBtns[2]; hctx.strokeStyle = 'rgba(220,240,238,0.18)';
+    hctx.beginPath(); hctx.moveTo(p2.x + p2.w + 11, p2.y + 8); hctx.lineTo(p2.x + p2.w + 11, p2.y + p2.h - 8);
+    hctx.moveTo(sliderRect.x + sliderRect.w + 11, p2.y + 8); hctx.lineTo(sliderRect.x + sliderRect.w + 11, p2.y + p2.h - 8); hctx.stroke();
+  }
+  // Kp slider
+  const s = sliderRect, tx0 = s.x + s.padX, tw = s.w - s.padX - 14, cy = s.y + s.h * 0.5;
+  roundRect(s.x, s.y, s.w, s.h, mob ? 9 : 8);
+  hctx.fillStyle = 'rgba(16,22,34,0.56)'; hctx.fill();
+  hctx.strokeStyle = draggingSlider || hoverId === 'slider' ? `rgba(${ar},${ag},${ab},0.65)` : 'rgba(220,240,238,0.18)';
+  hctx.lineWidth = 1.05; hctx.stroke();
+  hctx.font = '600 10.5px ui-monospace,Consolas,monospace'; hctx.textBaseline = 'middle'; hctx.textAlign = 'left';
+  hctx.fillStyle = `rgba(${ar},${ag},${ab},0.94)`; hctx.fillText(`Kp ${kp.toFixed(0)}`, s.x + 10, cy + 0.5);
+  const kn = (kp - 2) / 7, tg = hctx.createLinearGradient(tx0, 0, tx0 + tw, 0);
+  tg.addColorStop(0, '#42f5a7'); tg.addColorStop(0.55, '#e8d95b'); tg.addColorStop(1, '#ff4572');
+  roundRect(tx0, cy - 3, tw, 6, 3); hctx.fillStyle = 'rgba(255,255,255,0.16)'; hctx.fill();
+  roundRect(tx0, cy - 3, Math.max(6, tw * kn), 6, 3); hctx.fillStyle = tg; hctx.fill();
+  for (let i = 0; i <= 7; i++) { hctx.fillStyle = 'rgba(255,255,255,0.28)'; hctx.fillRect(tx0 + tw * (i / 7) - 0.5, cy + 5.5, 1, 3); }
+  hctx.beginPath(); hctx.arc(tx0 + tw * kn, cy, draggingSlider ? 8.5 : 7.2, 0, Math.PI * 2);
+  hctx.fillStyle = '#f8fcfa'; hctx.fill(); hctx.strokeStyle = `rgba(${ar},${ag},${ab},0.95)`; hctx.lineWidth = 2; hctx.stroke();
+
+  for (const b of hudBtns) {
+    const isAct = (b.type === 'preset' && b.idx === palIdx) || (b.id === 'orbit' && orbitTarget > 0.5);
+    const isMute = b.id === 'mute', isHov = hoverId === b.id, isPr = pressInfo && pressInfo.id === b.id && (now - pressInfo.t) < 220;
+    const [cr, cg, cb] = b.acc || [ar, ag, ab];
+    roundRect(b.x, b.y, b.w, b.h, mob ? 9 : 8);
+    if (isAct || (isMute && soundOn)) { hctx.fillStyle = `rgba(${ar},${ag},${ab},${isPr ? 0.42 : isHov ? 0.30 : 0.22})`; hctx.strokeStyle = `rgba(${ar},${ag},${ab},${isHov || isPr ? 0.96 : 0.78})`; }
+    else if (isMute) { hctx.fillStyle = isPr ? 'rgba(255,255,255,0.16)' : isHov ? 'rgba(255,255,255,0.08)' : 'rgba(14,20,30,0.44)'; hctx.strokeStyle = isHov ? 'rgba(220,240,238,0.4)' : 'rgba(220,240,238,0.18)'; }
+    else { hctx.fillStyle = isPr ? `rgba(${cr},${cg},${cb},0.28)` : isHov ? 'rgba(235,248,244,0.14)' : 'rgba(16,22,34,0.52)'; hctx.strokeStyle = isHov ? `rgba(${cr},${cg},${cb},0.65)` : 'rgba(220,240,238,0.19)'; }
+    hctx.lineWidth = 1.1; hctx.fill(); hctx.stroke();
+    hctx.font = `600 ${mob ? 10.5 : 11}px ui-monospace,Consolas,monospace`; hctx.textBaseline = 'middle';
+    if (isMute) {
+      const col = soundOn ? 'rgba(246,252,250,0.98)' : 'rgba(198,210,214,0.58)';
+      const cx = b.x + b.w / 2 - (mob ? 19 : 21), cyb = b.y + b.h / 2;
+      drawSpeaker(cx, cyb, mob ? 0.84 : 0.92, soundOn, col);
+      hctx.fillStyle = col; hctx.textAlign = 'left'; hctx.fillText(soundOn ? 'SOUND' : 'MUTE', cx + (mob ? 10.5 : 12), cyb + 0.5);
+    } else {
+      hctx.fillStyle = isAct ? '#f7fffb' : (b.type === 'preset' ? 'rgba(222,234,232,0.80)' : 'rgba(238,246,244,0.92)');
+      hctx.textAlign = 'center'; hctx.fillText(b.id === 'orbit' ? (orbitTarget > 0.5 ? 'O FJORD' : 'O ORBIT') : b.label, b.x + b.w / 2, b.y + b.h / 2 + 0.5);
+    }
+  }
+  hctx.restore();
+  hudDirty = false; lastHudDraw = now;
+}
+
+// ---------- State & Camera ----------
+let kp = 4.8, kpTarget = 4.8, orbitTarget = 0, orbitBlend = 0;
+let autoDemo = DEMO, lastInput = -1e9, draggingSlider = false;
+// Slightly lower pitch frames generous mirror lake reflection AND full 3-ribbon aurora sky!
+// Orbit pullback d=3.15 frames the ENTIRE curved Earth + sapphire limb + polar auroral oval cleanly!
+const FC = { yaw: -0.02, pitch: 0.145, zoom: 0, tyaw: -0.02, tpitch: 0.145, tzoom: 0 };
+const OC = { az: 0.18, el: 0.96, d: 3.15, taz: 0.18, tel: 0.96, td: 3.15 };
+const OPos = new V3(), OF = new V3(), OR = new V3(), OU = new V3();
+
+function setPalette(i) { if (i >= 0 && i < PALETTES.length) { palIdx = i; hudDirty = true; if (AC && !muted) chime(520 + i * 110, 0.045); } }
+function toggleOrbit() { orbitTarget = orbitTarget > 0.5 ? 0 : 1; hudDirty = true; if (AC && !muted) sfxWhoosh(orbitTarget > 0.5); }
+function setKp(v) { kpTarget = THREE.MathUtils.clamp(v, 2.0, 9.0); kp = kpTarget; hudDirty = true; }
+function resetView() {
+  orbitTarget = 0; setPalette(0); kpTarget = 4.8; kp = 4.8;
+  Object.assign(FC, { tyaw: -0.02, tpitch: 0.145, tzoom: 0 });
+  Object.assign(OC, { taz: 0.18, tel: 0.96, td: 3.15 }); hudDirty = true;
+}
+
+// ---------- WebAudio ----------
+let AC, MG, padF, subG, crackG, crackF, muted = false, crackAcc = 0;
+function applyMute(r = 0.08) { if (!AC || !MG) return; const ct = AC.currentTime; MG.gain.cancelScheduledValues(ct); MG.gain.setValueAtTime(MG.gain.value, ct); MG.gain.linearRampToValueAtTime(muted ? 0 : 0.65, ct + r); }
+function audio() {
+  if (AC) { AC.resume(); return; }
+  AC = new (window.AudioContext || window.webkitAudioContext)(); const sr = AC.sampleRate;
+  MG = AC.createGain(); MG.gain.setValueAtTime(0, AC.currentTime); if (!muted) MG.gain.linearRampToValueAtTime(0.65, AC.currentTime + 2.8);
+  MG.connect(AC.createDynamicsCompressor()).connect(AC.destination);
+  const rv = AC.createConvolver(), L = Math.floor(sr * 4.5), ib = AC.createBuffer(2, L, sr), wet = AC.createGain();
+  for (let c = 0; c < 2; c++) { const d = ib.getChannelData(c); for (let i = 0; i < L; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / L) ** 3.6; }
+  rv.buffer = ib; wet.gain.value = 0.62; rv.connect(wet).connect(MG);
+  const bus = AC.createGain(); bus.connect(MG); bus.connect(rv); AC.bus = bus;
+  padF = AC.createBiquadFilter(); padF.type = 'lowpass'; padF.frequency.value = 520; padF.Q.value = 2.0; padF.connect(bus);
+  [92.5, 138.59, 207.65, 277.18, 369.99, 415.30].forEach((f, i) => [-4.5, 4.5].forEach(det => {
+    const o = AC.createOscillator(), g = AC.createGain(), l = AC.createOscillator(), lg = AC.createGain();
+    o.type = i < 2 ? 'triangle' : 'sine'; o.frequency.value = f; o.detune.value = det; g.gain.value = 0.036 / (1 + i * 0.28);
+    l.frequency.value = 0.04 + Math.random() * 0.09; lg.gain.value = g.gain.value * 0.72;
+    l.connect(lg).connect(g.gain); o.connect(g).connect(padF); o.start(); l.start();
+  }));
+  const sub = AC.createOscillator(); subG = AC.createGain(); sub.type = 'sine'; sub.frequency.value = 46.25; subG.gain.value = 0.08; sub.connect(subG).connect(bus); sub.start();
+  const nb = AC.NB = AC.createBuffer(1, sr * 2, sr), nd = nb.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const ns = AC.createBufferSource(); ns.buffer = nb; ns.loop = true;
+  crackF = AC.createBiquadFilter(); crackF.type = 'bandpass'; crackF.frequency.value = 1450; crackF.Q.value = 1.6;
+  crackG = AC.createGain(); crackG.gain.value = 0.012; ns.connect(crackF).connect(crackG).connect(bus); ns.start();
+}
+function chime(f, v = 0.04) { if (!AC || muted) return; const a = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine'; o.frequency.setValueAtTime(f, a); o.frequency.exponentialRampToValueAtTime(f * 1.5, a + 0.65); g.gain.setValueAtTime(0.0001, a); g.gain.exponentialRampToValueAtTime(v, a + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, a + 0.85); o.connect(g).connect(AC.bus); o.start(a); o.stop(a + 0.9); }
+function sfxWhoosh(up) { if (!AC || muted) return; const a = AC.currentTime, ns = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); ns.buffer = AC.NB; f.type = 'bandpass'; f.Q.value = 1.4; f.frequency.setValueAtTime(up ? 220 : 1850, a); f.frequency.exponentialRampToValueAtTime(up ? 1950 : 210, a + 1.45); g.gain.setValueAtTime(0.0001, a); g.gain.linearRampToValueAtTime(0.095, a + 0.48); g.gain.exponentialRampToValueAtTime(0.0001, a + 1.65); ns.connect(f).connect(g).connect(AC.bus); ns.start(a); ns.stop(a + 1.7); }
+function sfxCrackle(k) { if (!AC || muted) return; const a = AC.currentTime, ns = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); ns.buffer = AC.NB; f.type = 'bandpass'; f.frequency.value = 1600 + Math.random() * 2600; f.Q.value = 5.5; g.gain.setValueAtTime(0.0001, a); g.gain.exponentialRampToValueAtTime(0.015 + k * 0.045, a + 0.003); g.gain.exponentialRampToValueAtTime(0.0001, a + 0.026 + Math.random() * 0.032); ns.connect(f).connect(g).connect(AC.bus); ns.start(a); ns.stop(a + 0.07); }
+function toggleSound() { if (!AC) { muted = false; audio(); } else { AC.resume(); muted = !muted; applyMute(muted ? 0.07 : 0.16); } hudDirty = true; }
+
+// ---------- Input ----------
+const cv = renderer.domElement, ptr = new Map(), btnPtrs = new Set();
+let pinch = 0, sliderPtr = null;
+const pinchDist = () => { const [a, b] = [...ptr.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+const hitBtn = (x, y) => hudBtns.find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+const hitSlider = (x, y) => sliderRect && x >= sliderRect.x && x <= sliderRect.x + sliderRect.w && y >= sliderRect.y - 6 && y <= sliderRect.y + sliderRect.h + 6;
+function applySliderX(x) { const tw = sliderRect.w - sliderRect.padX - 14; setKp(2.0 + THREE.MathUtils.clamp((x - sliderRect.x - sliderRect.padX) / Math.max(tw, 1), 0, 1) * 7.0); }
+function markUser() { autoDemo = false; lastInput = performance.now(); }
+
+cv.addEventListener('pointerdown', e => {
+  markUser();
+  if (hitSlider(e.clientX, e.clientY)) { sliderPtr = e.pointerId; draggingSlider = true; cv.setPointerCapture(e.pointerId); audio(); applySliderX(e.clientX); return; }
+  const hb = hitBtn(e.clientX, e.clientY);
+  if (hb) {
+    btnPtrs.add(e.pointerId); pressInfo = { id: hb.id, t: performance.now() }; hudDirty = true;
+    if (hb.id === 'mute') { toggleSound(); return; }
+    audio(); if (hb.type === 'preset') setPalette(hb.idx); else if (hb.id === 'orbit') toggleOrbit(); else if (hb.id === 'reset') resetView(); return;
+  }
+  audio(); cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (ptr.size === 2) pinch = pinchDist();
+});
+cv.addEventListener('pointermove', e => {
+  if (sliderPtr === e.pointerId) { applySliderX(e.clientX); return; }
+  if (e.pointerType === 'mouse' && !ptr.size) {
+    const nid = hitSlider(e.clientX, e.clientY) ? 'slider' : (hitBtn(e.clientX, e.clientY)?.id || null);
+    if (nid !== hoverId) { hoverId = nid; hudDirty = true; cv.style.cursor = nid === 'slider' ? 'ew-resize' : (nid ? 'pointer' : 'grab'); }
+  }
+  if (btnPtrs.has(e.pointerId)) return;
+  const p = ptr.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; lastInput = performance.now();
+  if (ptr.size === 1) {
+    if (orbitTarget > 0.5) { OC.taz -= dx * 0.0055; OC.tel = THREE.MathUtils.clamp(OC.tel + dy * 0.005, -0.35, 1.48); }
+    else { FC.tyaw += dx * 0.0040; FC.tpitch = THREE.MathUtils.clamp(FC.tpitch + dy * 0.0038, -0.06, 1.18); }
+  } else if (ptr.size === 2) {
+    const d = pinchDist();
+    if (d > 4 && pinch > 4) {
+      if (orbitTarget > 0.5) OC.td = THREE.MathUtils.clamp(OC.td * pinch / d, 1.48, 4.2);
+      else FC.tzoom = THREE.MathUtils.clamp(FC.tzoom + (d - pinch) * 0.055, -6, 12);
+      pinch = d;
+    }
+  }
+});
+const ptrUp = e => { if (sliderPtr === e.pointerId) { sliderPtr = null; draggingSlider = false; hudDirty = true; return; } btnPtrs.delete(e.pointerId); ptr.delete(e.pointerId); };
+cv.addEventListener('pointerup', ptrUp); cv.addEventListener('pointercancel', ptrUp);
+cv.addEventListener('wheel', e => {
+  e.preventDefault(); markUser();
+  if (orbitTarget > 0.5) OC.td = THREE.MathUtils.clamp(OC.td * Math.exp(e.deltaY * 0.0012), 1.48, 4.2);
+  else FC.tzoom = THREE.MathUtils.clamp(FC.tzoom - e.deltaY * 0.015, -6, 12);
+}, { passive: false });
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase(); if (k === ' ' || k.startsWith('arrow')) e.preventDefault(); markUser();
+  if (k === 'm') { if (!AC) muted = !muted; else { muted = !muted; applyMute(muted ? 0.07 : 0.16); } hudDirty = true; return; }
+  audio();
+  if (k === '1') setPalette(0); else if (k === '2') setPalette(1); else if (k === '3') setPalette(2);
+  else if (k === 'o') toggleOrbit(); else if (k === 'r') resetView();
+  else if (k === '+' || k === '=') setKp(kp + 0.5); else if (k === '-' || k === '_') setKp(kp - 0.5);
+  else if (k === 'arrowleft') { if (orbitTarget > 0.5) OC.taz -= 0.18; else FC.tyaw += 0.14; }
+  else if (k === 'arrowright') { if (orbitTarget > 0.5) OC.taz += 0.18; else FC.tyaw -= 0.14; }
+  else if (k === 'arrowup') { if (orbitTarget > 0.5) OC.td = Math.max(1.48, OC.td * 0.9); else FC.tpitch = Math.min(1.18, FC.tpitch + 0.09); }
+  else if (k === 'arrowdown') { if (orbitTarget > 0.5) OC.td = Math.min(4.2, OC.td * 1.1); else FC.tpitch = Math.max(-0.06, FC.tpitch - 0.09); }
+});
+
+function resize() {
+  const cw = Math.max(1, innerWidth), ch = Math.max(1, innerHeight);
+  renderer.setPixelRatio(PR); renderer.setSize(cw, ch); composer.setPixelRatio(PR); composer.setSize(cw, ch);
+  const pw = Math.max(1, Math.round(cw * PR)), ph = Math.max(1, Math.round(ch * PR));
+  fjordRT.setSize(pw, ph); orbitRT.setSize(pw, ph);
+  refW = Math.max(2, Math.round(pw * 0.62)); refH = Math.max(2, Math.round(ph * 0.62)); refRT.setSize(refW, refH);
+  const asp = cw / ch; mainCam.aspect = asp; refCam.aspect = asp;
+  const fov = asp < 1.0 ? 66 : 52; mainCam.fov = fov; refCam.fov = fov;
+  mainCam.updateProjectionMatrix(); refCam.updateProjectionMatrix();
+  orbitU.uAsp.value = asp; orbitU.uTan.value = Math.tan((asp < 1.0 ? 33 : 25) * Math.PI / 180);
+  if (!autoDemo && asp < 0.85 && Math.abs(FC.tyaw + 0.02) < 0.01) { FC.yaw = -0.14; FC.tyaw = -0.14; }
+  readSafe();
+  if (hudCv.width !== pw || hudCv.height !== ph) {
+    hudCv.width = pw; hudCv.height = ph; hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCv); hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter;
+    hudTex.generateMipmaps = false; hudTex.colorSpace = THREE.NoColorSpace; hudMat.uniforms.uTex.value = hudTex;
+  }
+  layoutHud(); hudDirty = true; lastHudDraw = 0;
+}
+addEventListener('resize', resize);
+resize();
+
+// Pre-warm Orbit shader once during startup so toggling O / entering demo orbit causes ZERO stutter
+renderer.setRenderTarget(orbitRT);
+renderer.render(orbitScene, cam0);
+renderer.setRenderTarget(null);
+
+let last = performance.now(), t = 0, fadeT = DEMO ? 0.55 : 0, fAcc = 0, fN = 0;
+const tmpLook = new V3(), tmpDir = new V3();
+
+function updateSmoke(dt) {
+  const arr = smokeGeo.attributes.position.array, ph = smokeGeo.attributes.aLife.array;
+  for (let i = 0; i < smokeN; i++) {
+    ph[i] = (ph[i] + dt * 0.14) % 1; const u = ph[i];
+    arr[i * 3] = chimWorld.x + u * 2.1 + Math.sin(t * 0.7 + i) * u * 0.4;
+    arr[i * 3 + 1] = chimWorld.y + u * 3.8;
+    arr[i * 3 + 2] = chimWorld.z - u * 0.9 + Math.cos(t * 0.5 + i * 0.7) * u * 0.25;
+  }
+  smokeGeo.attributes.position.needsUpdate = true; smokeGeo.attributes.aLife.needsUpdate = true;
+}
+
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05); last = now; t += dt;
+
+  if (autoDemo) {
+    const c = t % 17.5;
+    if (c < 2.9) {
+      orbitTarget = 0; palIdx = 0; kpTarget = 5.0 + 0.5 * Math.sin(c * 1.2);
+      FC.tyaw = -0.04 + c * 0.024; FC.tpitch = 0.145 + 0.02 * Math.sin(c * 0.5); FC.tzoom = c * 0.4;
+    } else if (c < 5.7) {
+      const k = smooth(2.9, 4.7, c);
+      orbitTarget = 0; kpTarget = 5.2 + k * 3.7;
+      if (c > 3.6 && palIdx !== 1) palIdx = 1;
+      FC.tyaw = 0.03 + (c - 2.9) * 0.02; FC.tpitch = 0.16 + k * 0.035; FC.tzoom = 1.2 + k * 1.0;
+    } else if (c < 14.5) {
+      orbitTarget = 1; kpTarget = 8.4;
+      if (c > 9.4 && palIdx !== 0) palIdx = 0;
+      else if (c <= 9.4 && palIdx !== 1 && c < 8.0) palIdx = 1;
+      OC.taz = 0.16 + (c - 5.7) * 0.088;
+      OC.tel = 0.96 + 0.10 * Math.sin((c - 5.7) * 0.35);
+      OC.td = 3.18 - 0.18 * Math.sin((c - 5.7) * 0.42);
+    } else {
+      orbitTarget = 0; palIdx = 2; kpTarget = 6.2; FC.tyaw = -0.05; FC.tpitch = 0.145; FC.tzoom = 0;
+    }
+    kp += (kpTarget - kp) * Math.min(1, dt * 2.5);
+  } else if (now - lastInput > 8500) {
+    if (orbitTarget > 0.5) OC.taz += dt * 0.032; else FC.tyaw += Math.sin(t * 0.09) * dt * 0.008;
+  }
+
+  const tp = PALETTES[palIdx], pk = 1 - Math.exp(-dt * 3.2);
+  for (let i = 0; i < 3; i++) {
+    PS.lowCol[i] += (tp.lowCol[i] - PS.lowCol[i]) * pk; PS.midCol[i] += (tp.midCol[i] - PS.midCol[i]) * pk;
+    PS.hiCol[i] += (tp.hiCol[i] - PS.hiCol[i]) * pk; PS.skyLow[i] += (tp.skyLow[i] - PS.skyLow[i]) * pk; PS.skyHi[i] += (tp.skyHi[i] - PS.skyHi[i]) * pk;
+  }
+  PS.lowBoost += (tp.lowBoost - PS.lowBoost) * pk; PS.bloom += (tp.bloom - PS.bloom) * pk;
+  const kpNorm = (kp - 2.0) / 7.0;
+  U.uTime.value = t; U.uKp.value = kp; U.uKpNorm.value = kpNorm;
+  U.uLowCol.value.set(...PS.lowCol); U.uMidCol.value.set(...PS.midCol); U.uHiCol.value.set(...PS.hiCol);
+  U.uSkyLow.value.set(...PS.skyLow); U.uSkyHi.value.set(...PS.skyHi); U.uLowBoost.value = PS.lowBoost;
+  U.uAuroraGlow.value.set(PS.midCol[0] * 0.65 + PS.lowCol[0] * kpNorm * 0.35, PS.midCol[1] * 0.65 + PS.lowCol[1] * kpNorm * 0.16, PS.midCol[2] * 0.65 + PS.hiCol[2] * 0.25);
+  bloom.strength = PS.bloom + kpNorm * 0.05;
+
+  orbitBlend += Math.sign(orbitTarget - orbitBlend) * Math.min(Math.abs(orbitTarget - orbitBlend), dt * (orbitTarget > orbitBlend ? 0.68 : 0.72));
+  const obE = orbitBlend * orbitBlend * (3 - 2 * orbitBlend);
+  const ck = 1 - Math.exp(-dt * 4.2);
+  FC.yaw += (FC.tyaw - FC.yaw) * ck; FC.pitch += (FC.tpitch - FC.pitch) * ck; FC.zoom += (FC.tzoom - FC.zoom) * ck;
+  OC.az += (OC.taz - OC.az) * ck; OC.el += (OC.tel - OC.el) * ck; OC.d += (OC.td - OC.d) * ck;
+
+  if (obE < 0.995) {
+    const camX = -1.4 + Math.sin(FC.yaw) * 3.8, camY = 2.65 + Math.pow(obE, 1.8) * 58.0, baseZ = 22.0 - FC.zoom;
+    const pitch = FC.pitch + obE * 0.85;
+    mainCam.position.set(camX, camY, baseZ);
+    tmpDir.set(-Math.sin(FC.yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(FC.yaw) * Math.cos(pitch));
+    tmpLook.copy(mainCam.position).add(tmpDir); mainCam.lookAt(tmpLook);
+    skyMesh.position.copy(mainCam.position); updateSmoke(dt);
+    if (obE < 0.62) {
+      refCam.position.set(mainCam.position.x, -mainCam.position.y, mainCam.position.z);
+      refCam.up.set(0, 1, 0); refCam.lookAt(tmpLook.x, -tmpLook.y, tmpLook.z);
+      skyMesh.position.copy(refCam.position); lake.visible = false; motes.visible = false; U.uClipY.value = -0.06;
+      renderer.setRenderTarget(refRT); renderer.clear(); renderer.render(fjordScene, refCam);
+      lake.visible = true; motes.visible = true; skyMesh.position.copy(mainCam.position); U.uClipY.value = -999.0;
+    }
+    renderer.setRenderTarget(fjordRT); renderer.clear(); renderer.render(fjordScene, mainCam);
+  }
+  if (obE > 0.005) {
+    const entry = smooth(0.32, 1.0, obE);
+    const mobPull = orbitU.uAsp.value < 0.9 ? 1.38 : 1.0;
+    const dO = (1.48 + (OC.d - 1.48) * (0.25 + 0.75 * entry)) * mobPull, ce = Math.cos(OC.el);
+    OPos.set(ce * Math.sin(OC.az), Math.sin(OC.el), ce * Math.cos(OC.az)).multiplyScalar(dO);
+    OF.copy(OPos).negate().normalize(); OR.crossVectors(OF, new V3(0, 1, 0)).normalize();
+    if (OR.lengthSq() < 1e-4) OR.set(1, 0, 0);
+    OU.crossVectors(OR, OF).normalize();
+    orbitU.uCamPos.value.copy(OPos); orbitU.uF.value.copy(OF); orbitU.uR.value.copy(OR); orbitU.uU.value.copy(OU); orbitU.uSpin.value = t * 0.35;
+    renderer.setRenderTarget(orbitRT); renderer.clear(); renderer.render(orbitScene, cam0);
+  }
+
+  blendU.uBlend.value = smooth(0.30, 0.72, obE);
+  blendU.uVeil.value = Math.sin(Math.PI * smooth(0.18, 0.84, obE)) ** 2 * 0.56;
+  fadeT = Math.min(1, fadeT + dt / (DEMO ? 0.45 : 1.25));
+  gradePass.uniforms.uT.value = t; gradePass.uniforms.uFade.value = fadeT * fadeT * (3 - 2 * fadeT);
+  renderer.setRenderTarget(null); composer.render(dt);
+
+  if (AC && !muted && AC.state === 'running') {
+    const ct = AC.currentTime;
+    padF.frequency.setTargetAtTime(420 + kpNorm * 920 + obE * 280, ct, 0.35);
+    subG.gain.setTargetAtTime(0.055 + kpNorm * 0.145, ct, 0.4);
+    crackG.gain.setTargetAtTime(0.008 + kpNorm * 0.048, ct, 0.28);
+    crackF.frequency.setTargetAtTime(1150 + kpNorm * 1600, ct, 0.3);
+    crackAcc += dt * (0.4 + kpNorm * 5.8); if (crackAcc >= 1) { crackAcc = 0; if (Math.random() < 0.72) sfxCrackle(kpNorm); }
+  }
+
+  const targetHint = autoDemo ? 0.84 : (t > 8.5 ? 0 : 1);
+  if (Math.abs(hintAlpha - targetHint) > 0.005) { hintAlpha += (targetHint - hintAlpha) * Math.min(1, dt * 1.4); hudDirty = true; }
+  const roStr = `${kp.toFixed(1)}_${palIdx}_${orbitTarget}_${Math.round(t * 2)}`;
+  if (roStr !== lastRoStr) { lastRoStr = roStr; hudDirty = true; }
+  if (pressInfo && now - pressInfo.t >= 260) { pressInfo = null; hudDirty = true; }
+  if (hudDirty && (now - lastHudDraw > 32 || pressInfo || draggingSlider)) { drawHud(now); hudTex.needsUpdate = true; }
+  renderer.autoClear = false; renderer.render(hudScene, cam0); renderer.autoClear = true;
+  if (!window.__ready) window.__ready = true;
+
+  fAcc += dt; fN++;
+  if (fAcc > 1.5) {
+    const fps = fN / fAcc;
+    if (t > 3) {
+      if (fps < 44 && PR > 0.65) { PR = Math.max(0.65, PR * 0.82); resize(); }
+      else if (fps > 58 && PR < PRMAX && ups < 2) { PR = Math.min(PRMAX, PR * 1.15); ups++; resize(); }
+    }
+    fAcc = 0; fN = 0;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

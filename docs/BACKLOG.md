@@ -16,7 +16,7 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 3 | unicorn-runner | Rainbow Unicorn Runner | js13k-style lane runner, rainbow ribbon trail, synth SFX | S | shipped (2026-12-30) |
 | 4 | wormhole | ☄ Wormhole | Ellis-wormhole ray tracing: a sphere showing a second lensed universe; fly through it (scroll/hold) and arrive on the other side; Interstellar vibe | S–M | shipped (2026-12-30) |
 | 5 | neon-city-drive | Neon Infinite City Drive | Endless instanced cyberpunk city, shader-lit windows, fog, bloom; drive/hover | S–M | shipped (2026-12-30) |
-| 6 | pulsar | ☄ Pulsar / Magnetar | Spinning neutron star, dipole magnetic field lines, sweeping lighthouse beams, pulse clicks sonified in sync; spin-up/glitch & magnetar flare on click | S | wip (2026-12-30, main chat) |
+| 6 | pulsar | ☄ Pulsar / Magnetar | Spinning neutron star, dipole magnetic field lines, sweeping lighthouse beams, pulse clicks sonified in sync; spin-up/glitch & magnetar flare on click | S | shipped (2026-12-30) |
 | 7 | tiny-planet | Tiny Planet Walker | Spherical gravity walker, light stars to form constellations | S–M | shipped (2026-12-30) |
 | 8 | sun-surface | ☄ Living Star | Close-up star: granulation convection shader, limb darkening, prominence loops along magnetic arcs, click to trigger a flare + coronal mass ejection | M | shipped (2026-12-30) |
 | 9 | cymatics | Cymatics Plate | Particles settle to Chladni nodal lines; frequency slider / mic | S | shipped (2026-12-30) |
@@ -28,13 +28,13 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 15 | grass-field | Grass Field | 100k instanced blades, vertex-shader wind, bend around cursor/player | S–M | shipped (2026-12-30) |
 | 16 | nebula-flight | ☄ Nebula Fly-through | Raymarched emission + dust clouds (Pillars-of-Creation palette), embedded young stars, free-fly camera | M | shipped (2026-12-30) |
 | 17 | flight-sim | Vibe Flight Sim | Arcade flight model, procedural terrain/clouds, HUD, rings | M | shipped (2026-12-30) |
-| 18 | comet | ☄ Comet | Keplerian orbit speeding up at perihelion; ion tail anti-sunward + curved dust tail, coma glow, outgassing jets; drag to set orbit | S | wip (2026-12-30, main chat) |
+| 18 | comet | ☄ Comet | Keplerian orbit speeding up at perihelion; ion tail anti-sunward + curved dust tail, coma glow, outgassing jets; drag to set orbit | S | shipped (2026-12-30) |
 | 19 | ocean-boat | Gerstner Ocean + Boat | Sum-of-Gerstner waves, buoyant boat, foam, storm slider | M | shipped (2026-12-30) |
-| 20 | eclipse | ☄ Total Eclipse | Moon slides over the sun: corona streamers, Baily's beads, diamond ring, sky darkens over a procedural landscape | S | wip (2026-12-30, main chat) |
+| 20 | eclipse | ☄ Total Eclipse | Moon slides over the sun: corona streamers, Baily's beads, diamond ring, sky darkens over a procedural landscape | S | shipped (2026-12-30) |
 | 21 | hand-particles | Hand-Tracked Particles | MediaPipe Hands (CDN) push/pull particles; mouse fallback; builds on #2 | S–M | shipped (2026-12-30) |
-| 22 | aurora | ☄ Aurora | Curtains of aurora (ray-marched sheets) over a snowy procedural landscape, solar-wind strength control; view from orbit toggle | S–M | wip (2026-12-30, main chat) |
+| 22 | aurora | ☄ Aurora | Curtains of aurora (ray-marched sheets) over a snowy procedural landscape, solar-wind strength control; view from orbit toggle | S–M | shipped (2026-12-30) |
 | 23 | slow-roads | Slow Roads Lite | Endless noise terrain + spline road, relaxing drive | M | shipped (2026-12-30) |
-| 24 | binary-accretion | ☄ Binary Mass Transfer | Roche-lobe overflow stream spiralling onto a white dwarf's accretion disk; accumulate → nova flash | M | wip (2026-12-30, main chat) |
+| 24 | binary-accretion | ☄ Binary Mass Transfer | Roche-lobe overflow stream spiralling onto a white dwarf's accretion disk; accumulate → nova flash | M | shipped (2026-12-30) |
 | 25 | sdf-tiny | Tiny SDF Demo (≤2 KB) | Golfed raymarch scene: soft shadows, domain repetition | S | shipped (2026-12-30) |
 | 26 | tank-arena | Tank Arena | Primitive tanks, bouncing shells, destructible crates, bots | S–M | shipped (2026-12-30) |
 | 27 | mesh-slicer | Mesh Slicer | Swipe to slice meshes along a plane, cap & separate halves | M–L | shipped (2026-12-30) |
@@ -43,7 +43,7 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 30 | clay-boulder | Clay Terrain + Boulder | Sculpt terrain, boulder rolls along slope | M | wip (2026-12-30, chat 5122d2a0) |
 | 31 | island-god | Island God Game | Hex island reshaped by choice cards | M | wip (2026-12-30, chat 5122d2a0) |
 | 32 | mini-rts | Mini RTS (cut scope) | Select/move units, gather, one bot | L | wip (2026-12-30, chat 5122d2a0) |
-| 33 | scale-zoom | ☄ Ocean Floor → Black Hole | Powers-of-ten scroll journey reusing black-hole / seed-planet / ocean / nebula | L | wip (2026-12-30, main chat) |
+| 33 | scale-zoom | ☄ Ocean Floor → Black Hole | Powers-of-ten scroll journey reusing black-hole / seed-planet / ocean / nebula | L | shipped (2026-12-30) |
 | 34 | shadow-play | Shadow Play | Shadowmatic-style puzzle: rotate a procedurally generated abstract sculpture under a spotlight until its shadow snaps into a recognisable silhouette; seeded levels | S–M | shipped (2026-12-30) |
 | 35 | jelly-lab | Jelly Lab | Soft-body (Verlet + pressure/shape-matching) jelly creatures you poke, squish, fling and stack; wobbly shading, squelch audio | M | shipped (2026-12-30) |
 | 36 | cloud-sculpt | Volumetric Cloud Playground | Interactive raymarched 3D volumetric cumulus/anvil/sunset clouds: fly through, sculpt/carve with wind & updrafts, paint puffs, sun angle, silver lining & lightning | S–M | shipped (2026-12-30) |
