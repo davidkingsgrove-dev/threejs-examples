@@ -38,11 +38,11 @@ Refresh this list (web search r/threejs, r/WebGames, r/aigamedev, r/proceduralge
 | 25 | sdf-tiny | Tiny SDF Demo (≤2 KB) | Golfed raymarch scene: soft shadows, domain repetition | S | shipped (2026-12-30) |
 | 26 | tank-arena | Tank Arena | Primitive tanks, bouncing shells, destructible crates, bots | S–M | shipped (2026-12-30) |
 | 27 | mesh-slicer | Mesh Slicer | Swipe to slice meshes along a plane, cap & separate halves | M–L | shipped (2026-12-30) |
-| 28 | domino-chain | Domino / Marble Chain | Chain reaction physics (custom solver or cannon-es CDN) | M | wip (2026-12-30, chat 5122d2a0) |
-| 29 | capybara-delivery | Capybara Delivery | Cozy low-poly town delivery loop with timer | M | wip (2026-12-30, chat 5122d2a0) |
-| 30 | clay-boulder | Clay Terrain + Boulder | Sculpt terrain, boulder rolls along slope | M | wip (2026-12-30, chat 5122d2a0) |
-| 31 | island-god | Island God Game | Hex island reshaped by choice cards | M | wip (2026-12-30, chat 5122d2a0) |
-| 32 | mini-rts | Mini RTS (cut scope) | Select/move units, gather, one bot | L | wip (2026-12-30, chat 5122d2a0) |
+| 28 | domino-chain | Domino / Marble Chain | Chain reaction physics (custom solver or cannon-es CDN) | M | shipped (2026-12-30) |
+| 29 | capybara-delivery | Capybara Delivery | Cozy low-poly town delivery loop with timer | M | shipped (2026-12-30) |
+| 30 | clay-boulder | Clay Terrain + Boulder | Sculpt terrain, boulder rolls along slope | M | shipped (2026-12-30) |
+| 31 | island-god | Island God Game | Hex island reshaped by choice cards | M | shipped (2026-12-30) |
+| 32 | mini-rts | Mini RTS (cut scope) | Select/move units, gather, one bot | L | shipped (2026-12-30) |
 | 33 | scale-zoom | ☄ Ocean Floor → Black Hole | Powers-of-ten scroll journey reusing black-hole / seed-planet / ocean / nebula | L | shipped (2026-12-30) |
 | 34 | shadow-play | Shadow Play | Shadowmatic-style puzzle: rotate a procedurally generated abstract sculpture under a spotlight until its shadow snaps into a recognisable silhouette; seeded levels | S–M | shipped (2026-12-30) |
 | 35 | jelly-lab | Jelly Lab | Soft-body (Verlet + pressure/shape-matching) jelly creatures you poke, squish, fling and stack; wobbly shading, squelch audio | M | shipped (2026-12-30) |

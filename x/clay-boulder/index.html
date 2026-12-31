@@ -1,0 +1,1718 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Clay Terrain + Boulder</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#24211f;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+let demoAuto = DEMO;
+
+const PI = Math.PI, TAU = PI * 2;
+const { abs, sin, cos, atan2, hypot, min, max, sqrt, round, floor, exp, pow } = Math;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+let _seed = (parseInt(params.get('seed'), 10) || (DEMO ? 3042 : ((Date.now() & 0xffff) ^ 8219))) >>> 0;
+function rng() {
+  _seed = (_seed + 0x6D2B79F5) >>> 0;
+  let t = Math.imul(_seed ^ (_seed >>> 15), 1 | _seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const rr = (a, b) => a + rng() * (b - a);
+
+// Constants
+const GRID = 128, N = GRID + 1, SIZE = 22.0, HALF = SIZE * 0.5, CELL = SIZE / GRID;
+const BASE_Y = -1.65, H_MIN = -1.15, H_MAX = 4.65;
+const BALL_R = 0.78, MAX_BOULDERS = 5, GRAV = 22.5, STORE_KEY = 'clay_boulder_v1';
+
+let bestScore = 0;
+try { const s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); if (s && typeof s.best === 'number') bestScore = s.best; } catch {}
+function saveBest(sc) { if (sc > bestScore) { bestScore = sc; try { localStorage.setItem(STORE_KEY, JSON.stringify({ best: bestScore })); } catch {} } }
+
+// Gesture-Gated WebAudio Synth (silent in ?demo)
+let actx = null, masterGain = null, muted = false;
+let rollGain = null, rollFilter = null, rollOsc = null;
+let brushGain = null, brushFilter = null, brushOsc = null;
+
+function makeNoiseBuf(ctx, secs = 2.0) {
+  const n = (ctx.sampleRate * secs) | 0, buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+  let b0 = 0, b1 = 0, b2 = 0;
+  for (let i = 0; i < n; i++) {
+    const w = Math.random() * 2 - 1;
+    b0 = 0.997 * b0 + w * 0.029; b1 = 0.985 * b1 + w * 0.032; b2 = 0.950 * b2 + w * 0.048;
+    d[i] = clamp((b0 + b1 + b2 + w * 0.03) * 2.2, -1, 1);
+  }
+  return buf;
+}
+
+function initAudio() {
+  if (DEMO || actx) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    actx = new AC();
+    masterGain = actx.createGain(); masterGain.gain.value = muted ? 0 : 0.44; masterGain.connect(actx.destination);
+    const nb = makeNoiseBuf(actx, 2.2);
+
+    const rSrc = actx.createBufferSource(); rSrc.buffer = nb; rSrc.loop = true;
+    rollFilter = actx.createBiquadFilter(); rollFilter.type = 'bandpass'; rollFilter.frequency.value = 110; rollFilter.Q.value = 1.4;
+    rollGain = actx.createGain(); rollGain.gain.value = 0.0001;
+    rSrc.connect(rollFilter); rollFilter.connect(rollGain); rollGain.connect(masterGain); rSrc.start();
+    rollOsc = actx.createOscillator(); rollOsc.type = 'triangle'; rollOsc.frequency.value = 60;
+    const roG = actx.createGain(); roG.gain.value = 0.28; rollOsc.connect(roG); roG.connect(rollGain); rollOsc.start();
+
+    const bSrc = actx.createBufferSource(); bSrc.buffer = nb; bSrc.loop = true;
+    brushFilter = actx.createBiquadFilter(); brushFilter.type = 'bandpass'; brushFilter.frequency.value = 340; brushFilter.Q.value = 2.0;
+    brushGain = actx.createGain(); brushGain.gain.value = 0.0001;
+    bSrc.connect(brushFilter); brushFilter.connect(brushGain); brushGain.connect(masterGain); bSrc.start();
+    brushOsc = actx.createOscillator(); brushOsc.type = 'sine'; brushOsc.frequency.value = 148;
+    const boG = actx.createGain(); boG.gain.value = 0.16; brushOsc.connect(boG); boG.connect(brushGain); brushOsc.start();
+  } catch {}
+}
+
+function setMuted(m) { muted = m; if (masterGain && actx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.44, actx.currentTime, 0.03); }
+
+function updateContinuousAudio(maxRollSpd, sculpting, toolIdx) {
+  if (DEMO || !actx || muted || actx.state === 'suspended') return;
+  const now = actx.currentTime;
+  rollGain.gain.setTargetAtTime(maxRollSpd > 0.35 ? clamp((maxRollSpd - 0.35) / 14, 0, 1) * 0.24 : 0.0001, now, 0.05);
+  rollFilter.frequency.setTargetAtTime(75 + clamp(maxRollSpd * 18, 0, 220), now, 0.05);
+  rollOsc.frequency.setTargetAtTime(48 + clamp(maxRollSpd * 4.5, 0, 72), now, 0.05);
+  brushGain.gain.setTargetAtTime(sculpting ? 0.13 : 0.0001, now, 0.04);
+  brushFilter.frequency.setTargetAtTime(toolIdx === 0 ? 410 : (toolIdx === 1 ? 260 : 560), now, 0.05);
+  brushOsc.frequency.setTargetAtTime(toolIdx === 0 ? 156 : (toolIdx === 1 ? 112 : 196), now, 0.05);
+}
+
+function sfx(kind, val = 0) {
+  if (DEMO || muted || !actx) return;
+  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  const t = actx.currentTime;
+  const tone = (f0, f1, d, v, type = 'sine', delay = 0) => {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type; o.frequency.setValueAtTime(max(24, f0), t + delay);
+    if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(max(24, f1), t + delay + d);
+    g.gain.setValueAtTime(0.0001, t + delay); g.gain.linearRampToValueAtTime(v, t + delay + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + delay + d);
+    o.connect(g); g.connect(masterGain); o.start(t + delay); o.stop(t + delay + d + 0.02);
+  };
+  const burst = (d, v, freq, q = 1.4, delay = 0) => {
+    const n = max(1, (actx.sampleRate * d) | 0), b = actx.createBuffer(1, n, actx.sampleRate), ch = b.getChannelData(0);
+    for (let i = 0; i < n; i++) ch[i] = (Math.random() * 2 - 1) * pow(1 - i / n, 1.8);
+    const s = actx.createBufferSource(), f = actx.createBiquadFilter(), g = actx.createGain();
+    s.buffer = b; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+    g.gain.setValueAtTime(v, t + delay); g.gain.exponentialRampToValueAtTime(0.0001, t + delay + d);
+    s.connect(f); f.connect(g); g.connect(masterGain); s.start(t + delay);
+  };
+  if (kind === 'thud') {
+    const p = clamp(val / 14, 0.25, 1.0);
+    tone(108 * (0.85 + p * 0.3), 32, 0.26, 0.42 * p, 'sine'); tone(72, 28, 0.22, 0.28 * p, 'triangle'); burst(0.14, 0.22 * p, 340, 0.9);
+  } else if (kind === 'pin') {
+    const f = 540 + (val % 5) * 68 + rr(-24, 24);
+    tone(f, f * 0.88, 0.09, 0.22, 'triangle'); tone(f * 1.92, f * 1.72, 0.07, 0.14, 'sine', 0.01); burst(0.055, 0.16, 1850, 2.4);
+  } else if (kind === 'ring') {
+    const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+    const base = notes[min(val, notes.length - 1)];
+    tone(base, base * 1.003, 0.44, 0.24, 'sine'); tone(base * 1.5, base * 1.504, 0.36, 0.13, 'triangle', 0.045); tone(base * 2.0, base * 2.005, 0.28, 0.09, 'sine', 0.095);
+  } else if (kind === 'strike') {
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => tone(f, f * 1.004, 0.34, 0.16, 'triangle', i * 0.055));
+  } else if (kind === 'clack') { tone(1420, 920, 0.05, 0.22, 'triangle'); burst(0.04, 0.18, 2800, 3.0); }
+  else if (kind === 'spawn') { tone(240, 420, 0.14, 0.18, 'sine'); tone(480, 620, 0.12, 0.10, 'triangle', 0.04); }
+  else if (kind === 'rim') { tone(160, 96, 0.08, 0.15, 'triangle'); }
+}
+
+// Renderer, Scene & Golden-Hour Ceramics Atelier Lighting
+const isCoarse = matchMedia('(pointer: coarse)').matches;
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = min(devicePixelRatio || 1, isCoarse ? 1.25 : 2);
+renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.96;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(37, innerWidth / innerHeight, 0.4, 180);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.20;
+pmrem.dispose();
+
+// Dramatic raking golden-hour sunlight + cool slate fill for rich sculptural relief!
+scene.add(new THREE.HemisphereLight(0x9bc4e8, 0x4b2f20, 0.56));
+const sunL = new THREE.DirectionalLight(0xffe6bc, 2.05);
+sunL.position.set(19, 16.5, 9.5);
+sunL.castShadow = true;
+sunL.shadow.mapSize.set(isCoarse ? 1024 : 2048, isCoarse ? 1024 : 2048);
+sunL.shadow.camera.left = -17; sunL.shadow.camera.right = 17;
+sunL.shadow.camera.top = 17; sunL.shadow.camera.bottom = -17;
+sunL.shadow.camera.near = 6; sunL.shadow.camera.far = 62;
+sunL.shadow.bias = -0.0004; sunL.shadow.normalBias = 0.032;
+scene.add(sunL);
+
+const rimL = new THREE.DirectionalLight(0x78b4eb, 0.46);
+rimL.position.set(-18, 11, -14);
+scene.add(rimL);
+
+const warmBounce = new THREE.DirectionalLight(0xf4a46a, 0.22);
+warmBounce.position.set(-5, 4, 18);
+scene.add(warmBounce);
+
+// Warm Atmospheric Kyoto Pottery Workshop Backdrop Dome (deep figure-ground contrast!)
+const skyMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(120, 28, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    vertexShader: `varying vec3 vD;void main(){vD=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+    fragmentShader: `
+      varying vec3 vD;
+      void main(){
+        float h = clamp(vD.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 deep = pow(vec3(0.14, 0.13, 0.14), vec3(2.2));
+        vec3 wall = pow(vec3(0.28, 0.23, 0.20), vec3(2.2));
+        vec3 haze = pow(vec3(0.42, 0.34, 0.28), vec3(2.2));
+        vec3 sky  = pow(vec3(0.20, 0.27, 0.36), vec3(2.2));
+        vec3 c = mix(deep, wall, smoothstep(0.22, 0.46, h));
+        c = mix(c, haze, smoothstep(0.46, 0.56, h));
+        c = mix(c, sky, smoothstep(0.56, 0.92, h));
+        vec3 sunD = normalize(vec3(0.68, 0.50, 0.34));
+        float sd = max(dot(normalize(vD), sunD), 0.0);
+        c += pow(vec3(0.98, 0.78, 0.52), vec3(2.2)) * pow(sd, 7.0) * 0.28;
+        gl_FragColor = vec4(c, 1.0);
+      }`
+  })
+);
+skyMesh.frustumCulled = false;
+scene.add(skyMesh);
+
+// Post-Processing (HalfFloatType + Tight Bloom + Subtle Filmic Grade)
+function makeComposerTarget(w, h) {
+  const gl = renderer.getContext();
+  const hasHalf = renderer.capabilities.isWebGL2 && !!(gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'));
+  return new THREE.WebGLRenderTarget(max(1, w), max(1, h), {
+    type: hasHalf ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true, stencilBuffer: false
+  });
+}
+const composer = new EffectComposer(renderer, makeComposerTarget(round(innerWidth * PR), round(innerHeight * PR)));
+composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.20, 0.96);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uFlash: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uFlash; varying vec2 vUv;
+    void main(){
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      float lum = dot(c, vec3(0.299, 0.587, 0.114));
+      c = clamp(mix(vec3(lum), c, 1.12), 0.0, 1.0);
+      c = mix(c, c * c * (3.0 - 2.0 * c), 0.09);
+      vec2 p = vUv - 0.5;
+      float vig = smoothstep(0.98, 0.34, length(p * vec2(0.88, 0.86)));
+      c *= mix(vec3(0.80, 0.76, 0.72), vec3(1.0), vig);
+      c = mix(c, vec3(1.0, 0.95, 0.82), uFlash * 0.16);
+      gl_FragColor = vec4(c, 1.0);
+    }`
+});
+composer.addPass(gradePass);
+
+// Dark Roasted-Slate Studio Workbench + Sculpted Walnut & Brass Plinth + Potter's Props
+function makeTableTex() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(256, 256, 30, 256, 256, 270);
+  gr.addColorStop(0, '#5a493e'); gr.addColorStop(0.45, '#3b312b'); gr.addColorStop(1, '#1f1b19');
+  g.fillStyle = gr; g.fillRect(0, 0, 512, 512);
+  // Soft organic plaster & stoneware studio surface mottling (zero straight stripes!)
+  for (let i = 0; i < 650; i++) {
+    const x = rr(0, 512), y = rr(0, 512), r = rr(8, 36);
+    g.fillStyle = i % 2 ? 'rgba(255,224,190,0.018)' : 'rgba(12,8,6,0.026)';
+    g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const studioFloor = new THREE.Mesh(
+  new THREE.CylinderGeometry(48, 48, 0.4, 56),
+  new THREE.MeshStandardMaterial({ map: makeTableTex(), roughness: 0.88, metalness: 0.04 })
+);
+studioFloor.position.y = BASE_Y - 1.15; studioFloor.receiveShadow = true;
+scene.add(studioFloor);
+
+function makeWoodTex() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#472d1d'; g.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y += 2) {
+    const v = sin(y * 0.09) * 8 + sin(y * 0.27) * 4;
+    g.fillStyle = `rgba(${30 + v},${17 + v * 0.6},${10 + v * 0.4},0.38)`; g.fillRect(0, y, 512, 2);
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+const walnutMat = new THREE.MeshStandardMaterial({ map: makeWoodTex(), roughness: 0.58, metalness: 0.06 });
+const brassMat = new THREE.MeshStandardMaterial({ color: 0xdca542, roughness: 0.26, metalness: 0.88 });
+
+const plinthGroup = new THREE.Group(); scene.add(plinthGroup);
+const plinthBase = new THREE.Mesh(new THREE.BoxGeometry(SIZE + 1.0, 0.82, SIZE + 1.0), walnutMat);
+plinthBase.position.y = BASE_Y - 0.41; plinthBase.castShadow = true; plinthBase.receiveShadow = true;
+plinthGroup.add(plinthBase);
+const plinthFoot = new THREE.Mesh(new THREE.BoxGeometry(SIZE + 1.55, 0.22, SIZE + 1.55), new THREE.MeshStandardMaterial({ color: 0x2b1b12, roughness: 0.72, metalness: 0.05 }));
+plinthFoot.position.y = BASE_Y - 0.86; plinthFoot.castShadow = true; plinthFoot.receiveShadow = true;
+plinthGroup.add(plinthFoot);
+const brassTrim = new THREE.Mesh(new THREE.BoxGeometry(SIZE + 1.10, 0.09, SIZE + 1.10), brassMat);
+brassTrim.position.y = BASE_Y - 0.05;
+plinthGroup.add(brassTrim);
+for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+  const stud = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.15, 14), brassMat);
+  stud.position.set(sx * (HALF + 0.32), BASE_Y + 0.02, sz * (HALF + 0.32));
+  plinthGroup.add(stud);
+}
+
+// Artisan Ceramics Studio Props on Workbench (slip bowl, wooden rib & glaze cup outside slab!)
+{
+  const bowlPts = [[0, 0], [0.95, 0], [1.28, 0.45], [1.38, 0.95], [1.22, 0.98], [1.06, 0.46], [0.78, 0.16], [0, 0.16]].map(([r, y]) => new THREE.Vector2(r, y));
+  const bowl = new THREE.Mesh(new THREE.LatheGeometry(bowlPts, 24), new THREE.MeshStandardMaterial({ color: 0x567a63, roughness: 0.30, metalness: 0.08 }));
+  bowl.position.set(-13.4, BASE_Y - 0.94, -7.2); bowl.castShadow = true; bowl.receiveShadow = true;
+  plinthGroup.add(bowl);
+  const slip = new THREE.Mesh(new THREE.CircleGeometry(1.12, 24), new THREE.MeshStandardMaterial({ color: 0xb06b49, roughness: 0.16, metalness: 0.05 }));
+  slip.rotation.x = -PI * 0.5; slip.position.set(-13.4, BASE_Y - 0.24, -7.2);
+  plinthGroup.add(slip);
+  const rib = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 1.15), walnutMat);
+  rib.position.set(-13.3, BASE_Y - 0.87, -3.9); rib.rotation.y = 0.42; rib.castShadow = true;
+  plinthGroup.add(rib);
+  // Small bisque stoneware cup on opposite corner
+  const cupPts = [[0, 0], [0.58, 0], [0.68, 0.5], [0.64, 1.05], [0.56, 1.06], [0.52, 0.5], [0.46, 0.12], [0, 0.12]].map(([r, y]) => new THREE.Vector2(r, y));
+  const cup = new THREE.Mesh(new THREE.LatheGeometry(cupPts, 20), new THREE.MeshStandardMaterial({ color: 0xc87a52, roughness: 0.62, metalness: 0.04 }));
+  cup.position.set(13.3, BASE_Y - 0.94, -6.5); cup.castShadow = true; cup.receiveShadow = true;
+  plinthGroup.add(cup);
+}
+
+// 128x128 Deformable Clay Heightfield + Live Curvature AO + Cutaway Skirt
+const H = new Float32Array(N * N), wet = new Float32Array(N * N), cav = new Float32Array(N * N), sculptVel = new Float32Array(N * N);
+const terrainGeo = new THREE.BufferGeometry();
+const tPos = new Float32Array(N * N * 3), tNorm = new Float32Array(N * N * 3), tIdx = new Uint32Array(GRID * GRID * 6);
+for (let iz = 0; iz < N; iz++) for (let ix = 0; ix < N; ix++) {
+  const k = iz * N + ix;
+  tPos[k * 3] = -HALF + ix * CELL; tPos[k * 3 + 2] = -HALF + iz * CELL; tNorm[k * 3 + 1] = 1;
+}
+let ptr = 0;
+for (let iz = 0; iz < GRID; iz++) for (let ix = 0; ix < GRID; ix++) {
+  const a = iz * N + ix, b = a + 1, c = a + N, d = c + 1;
+  tIdx[ptr++] = a; tIdx[ptr++] = c; tIdx[ptr++] = b; tIdx[ptr++] = b; tIdx[ptr++] = c; tIdx[ptr++] = d;
+}
+terrainGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
+terrainGeo.setAttribute('normal', new THREE.BufferAttribute(tNorm, 3));
+terrainGeo.setAttribute('aWet', new THREE.BufferAttribute(wet, 1));
+terrainGeo.setAttribute('aCav', new THREE.BufferAttribute(cav, 1));
+terrainGeo.setIndex(new THREE.BufferAttribute(tIdx, 1));
+terrainGeo.boundingBox = new THREE.Box3(new THREE.Vector3(-HALF - 1, BASE_Y - 1, -HALF - 1), new THREE.Vector3(HALF + 1, H_MAX + 2, HALF + 1));
+terrainGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.5, 0), 22);
+
+const clayUniforms = {
+  uBrush: { value: new THREE.Vector4(0, 0, 2.5, 0) },
+  uBrushVis: { value: 0 }, uBrushTool: { value: 0 }, uTime: { value: 0 }
+};
+
+const clayMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.02 });
+clayMat.onBeforeCompile = shader => {
+  shader.uniforms.uBrush = clayUniforms.uBrush;
+  shader.uniforms.uBrushVis = clayUniforms.uBrushVis;
+  shader.uniforms.uBrushTool = clayUniforms.uBrushTool;
+  shader.uniforms.uTime = clayUniforms.uTime;
+
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>\nattribute float aWet, aCav;\nvarying vec3 vWPos, vWNorm;\nvarying float vWet, vCav;`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>\nvWPos = transformed;\nvWNorm = normalize(objectNormal);\nvWet = aWet;\nvCav = aCav;`);
+
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `
+      #include <common>
+      uniform vec4 uBrush; uniform float uBrushVis, uBrushTool, uTime;
+      varying vec3 vWPos, vWNorm; varying float vWet, vCav;
+      float cHash(vec2 p){ vec3 p3=fract(vec3(p.xyx)*0.1031); p3+=dot(p3,p3.yzx+33.33); return fract((p3.x+p3.y)*p3.z); }
+      float cNoise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(cHash(i),cHash(i+vec2(1.,0.)),f.x),mix(cHash(i+vec2(0.,1.)),cHash(i+vec2(1.,1.)),f.x),f.y); }
+    `)
+    .replace('#include <color_fragment>', `
+      #include <color_fragment>
+      float h = vWPos.y;
+      vec3 wn = normalize(vWNorm);
+      float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
+      float n1 = cNoise(vWPos.xz * 0.85), n2 = cNoise(vWPos.xz * 3.8 + 17.3);
+      float grog = cHash(floor(vWPos.xz * 15.0));
+
+      // Calibrated Linear Ceramic Palette (ZERO white peak blowout under ACES!)
+      vec3 celadon = pow(vec3(0.18, 0.36, 0.30), vec3(2.2));
+      vec3 matcha  = pow(vec3(0.32, 0.47, 0.25), vec3(2.2));
+      vec3 olive   = pow(vec3(0.47, 0.54, 0.29), vec3(2.2));
+      vec3 terraD  = pow(vec3(0.56, 0.24, 0.14), vec3(2.2));
+      vec3 terra   = pow(vec3(0.74, 0.37, 0.20), vec3(2.2));
+      vec3 ochre   = pow(vec3(0.80, 0.54, 0.30), vec3(2.2));
+      vec3 sand    = pow(vec3(0.84, 0.69, 0.47), vec3(2.2));
+      vec3 peak    = pow(vec3(0.87, 0.76, 0.56), vec3(2.2));
+
+      float he = h + (n1 - 0.5) * 0.22;
+      vec3 col = mix(celadon, matcha, smoothstep(-0.95, -0.15, he));
+      col = mix(col, olive, smoothstep(-0.10, 0.38, he));
+      col = mix(col, terra, smoothstep(0.32, 0.96, he));
+      col = mix(col, ochre, smoothstep(1.45, 2.35, he));
+      col = mix(col, sand,  smoothstep(2.30, 3.25, he));
+      col = mix(col, peak,  smoothstep(3.30, 4.35, he));
+
+      // Steep carved faces reveal kiln-fired sedimentary terracotta strata
+      float cliff = smoothstep(0.16, 0.52, slope);
+      float strata = 0.5 + 0.5 * sin(h * 12.5 + n1 * 2.0);
+      col = mix(col, mix(terraD, terra, strata * 0.72 + 0.16), cliff * 0.74);
+
+      // Crisp anti-aliased ceramic topographic contours + tactile grog tooth
+      float cCoord = h * 2.25;
+      float cLine = 1.0 - smoothstep(0.60, 1.50, abs(fract(cCoord - 0.5) - 0.5) / max(fwidth(cCoord), 0.0001));
+      col *= 1.0 - cLine * (0.115 + cliff * 0.075);
+      col *= 0.94 + n2 * 0.09 + (grog - 0.5) * 0.05;
+
+      // Sculpted Curvature Cavity AO (darkens concave troughs, lifts convex ramp ridges!)
+      float cavAO = clamp(1.0 - max(0.0, vCav) * 0.36, 0.62, 1.0);
+      float ridgeHi = max(0.0, -vCav) * 0.12;
+      col = col * cavAO + col * ridgeHi;
+
+      // Wet slip darkening on freshly sculpted & rolled clay
+      col *= mix(1.0, 0.78, clamp(vWet, 0.0, 1.0));
+      diffuseColor.rgb = col;
+    `)
+    .replace('#include <roughnessmap_fragment>', `
+      #include <roughnessmap_fragment>
+      float poolGlaze = smoothstep(-0.35, -0.95, vWPos.y);
+      roughnessFactor = mix(0.86, 0.34, clamp(vWet * 0.95 + poolGlaze * 0.65, 0.0, 1.0));
+    `)
+    .replace('#include <emissivemap_fragment>', `
+      #include <emissivemap_fragment>
+      if (uBrushVis > 0.01) {
+        vec2 dp = vWPos.xz - uBrush.xy;
+        float bd = length(dp);
+        float br = max(0.2, uBrush.z);
+        float ang = atan(dp.y, dp.x);
+        float ticks = 0.62 + 0.38 * smoothstep(-0.1, 0.4, sin(ang * 24.0 + uTime * 1.6));
+        float ring = smoothstep(0.075, 0.018, abs(bd - br)) * ticks;
+        float centerDot = smoothstep(0.14, 0.04, bd) * (0.35 + uBrush.w * 0.45);
+        float pulse = smoothstep(0.06, 0.015, abs(bd - br * fract(uTime * 1.35))) * uBrush.w * 0.42;
+        vec3 bc = uBrushTool < 0.5 ? vec3(0.95, 0.56, 0.16) : (uBrushTool < 1.5 ? vec3(0.18, 0.78, 0.56) : vec3(0.82, 0.76, 0.64));
+        float gain = mix(0.45, 0.98, uBrush.w);
+        totalEmissiveRadiance += bc * (ring * gain + centerDot * gain + pulse) * uBrushVis;
+      }
+    `);
+};
+
+const terrainMesh = new THREE.Mesh(terrainGeo, clayMat);
+terrainMesh.castShadow = true; terrainMesh.receiveShadow = true; terrainMesh.frustumCulled = false;
+scene.add(terrainMesh);
+
+// Cutaway 4-Wall Ceramic Cross-Section Skirt
+const skirtGeo = new THREE.BufferGeometry();
+const sPos = new Float32Array(4 * N * 2 * 3), sNorm = new Float32Array(4 * N * 2 * 3), sIdx = new Uint32Array(4 * GRID * 6);
+{
+  let ip = 0;
+  for (let s = 0; s < 4; s++) {
+    const base = s * N * 2;
+    for (let i = 0; i < GRID; i++) {
+      const a = base + i * 2, b = a + 1, c = a + 2, d = a + 3;
+      sIdx[ip++] = a; sIdx[ip++] = b; sIdx[ip++] = c; sIdx[ip++] = c; sIdx[ip++] = b; sIdx[ip++] = d;
+    }
+  }
+}
+skirtGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+skirtGeo.setAttribute('normal', new THREE.BufferAttribute(sNorm, 3));
+skirtGeo.setIndex(new THREE.BufferAttribute(sIdx, 1));
+
+const skirtMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.02 });
+skirtMat.onBeforeCompile = shader => {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vSPos;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSPos = transformed;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vSPos;')
+    .replace('#include <color_fragment>', `
+      #include <color_fragment>
+      float y = vSPos.y;
+      float band = 0.5 + 0.5 * sin(y * 10.5 + sin(vSPos.x * 0.45 + vSPos.z * 0.45) * 0.85);
+      vec3 darkClay = pow(vec3(0.32, 0.18, 0.12), vec3(2.2));
+      vec3 midClay  = pow(vec3(0.52, 0.27, 0.16), vec3(2.2));
+      vec3 topClay  = pow(vec3(0.70, 0.42, 0.24), vec3(2.2));
+      vec3 c = mix(mix(darkClay, midClay, smoothstep(-1.65, 0.0, y)), topClay, smoothstep(0.0, 2.4, y));
+      diffuseColor.rgb = c * (0.86 + band * 0.18);
+    `);
+};
+const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
+skirtMesh.castShadow = true; skirtMesh.receiveShadow = true; skirtMesh.frustumCulled = false;
+scene.add(skirtMesh);
+
+function updateSkirt() {
+  const sides = [
+    i => ({ ix: i, iz: GRID, nx: 0, nz: 1 }),
+    i => ({ ix: GRID - i, iz: 0, nx: 0, nz: -1 }),
+    i => ({ ix: GRID, iz: GRID - i, nx: 1, nz: 0 }),
+    i => ({ ix: 0, iz: i, nx: -1, nz: 0 })
+  ];
+  for (let s = 0; s < 4; s++) {
+    const base = s * N * 2, fn = sides[s];
+    for (let i = 0; i < N; i++) {
+      const { ix, iz, nx, nz } = fn(i), x = -HALF + ix * CELL, z = -HALF + iz * CELL, y = H[iz * N + ix];
+      const k0 = (base + i * 2) * 3, k1 = k0 + 3;
+      sPos[k0] = x; sPos[k0 + 1] = y; sPos[k0 + 2] = z; sPos[k1] = x; sPos[k1 + 1] = BASE_Y; sPos[k1 + 2] = z;
+      sNorm[k0] = nx; sNorm[k0 + 1] = 0; sNorm[k0 + 2] = nz; sNorm[k1] = nx; sNorm[k1 + 1] = 0; sNorm[k1 + 2] = nz;
+    }
+  }
+  skirtGeo.attributes.position.needsUpdate = true; skirtGeo.attributes.normal.needsUpdate = true;
+}
+
+function updateTerrainNormals(x0 = 0, x1 = GRID, z0 = 0, z1 = GRID) {
+  const ix0 = max(0, x0), ix1 = min(GRID, x1), iz0 = max(0, z0), iz1 = min(GRID, z1);
+  const eightC = CELL * 8;
+  for (let iz = iz0; iz <= iz1; iz++) {
+    const zU = max(0, iz - 1), zD = min(GRID, iz + 1), zU2 = max(0, iz - 2), zD2 = min(GRID, iz + 2);
+    for (let ix = ix0; ix <= ix1; ix++) {
+      const k = iz * N + ix, hk = H[k];
+      tPos[k * 3 + 1] = hk;
+      const xL = max(0, ix - 1), xR = min(GRID, ix + 1), xL2 = max(0, ix - 2), xR2 = min(GRID, ix + 2);
+      // 3x3 Sobel normal eliminates quad-diagonal sawtooth on steep sculpted cliffs!
+      const dhx = (H[zU * N + xL] + 2 * H[iz * N + xL] + H[zD * N + xL]) - (H[zU * N + xR] + 2 * H[iz * N + xR] + H[zD * N + xR]);
+      const dhz = (H[zU * N + xL] + 2 * H[zU * N + ix] + H[zU * N + xR]) - (H[zD * N + xL] + 2 * H[zD * N + ix] + H[zD * N + xR]);
+      const inv = 1 / sqrt(dhx * dhx + eightC * eightC + dhz * dhz);
+      tNorm[k * 3] = dhx * inv; tNorm[k * 3 + 1] = eightC * inv; tNorm[k * 3 + 2] = dhz * inv;
+      // Wide 2-cell smooth Laplacian curvature for silky ceramic cavity AO (zero checkerboard teeth!)
+      const avg2 = (H[iz * N + xL2] + H[iz * N + xR2] + H[zU2 * N + ix] + H[zD2 * N + ix]
+                  + H[zU * N + xL] + H[zU * N + xR] + H[zD * N + xL] + H[zD * N + xR]) * 0.125;
+      cav[k] = clamp((avg2 - hk) * 2.35, -1.0, 1.0);
+    }
+  }
+  terrainGeo.attributes.position.needsUpdate = true;
+  terrainGeo.attributes.normal.needsUpdate = true;
+  terrainGeo.attributes.aWet.needsUpdate = true;
+  terrainGeo.attributes.aCav.needsUpdate = true;
+  if (ix0 === 0 || ix1 === GRID || iz0 === 0 || iz1 === GRID) updateSkirt();
+}
+
+function sampleHeight(x, z) {
+  const gx = clamp((x + HALF) / CELL, 0, GRID - 0.001), gz = clamp((z + HALF) / CELL, 0, GRID - 0.001);
+  const ix = gx | 0, iz = gz | 0, fx = gx - ix, fz = gz - iz, i00 = iz * N + ix;
+  const h0 = H[i00] + (H[i00 + 1] - H[i00]) * fx;
+  const h1 = H[i00 + N] + (H[i00 + N + 1] - H[i00 + N]) * fx;
+  return h0 + (h1 - h0) * fz;
+}
+
+function sampleNormal(x, z, out) {
+  const eps = CELL * 0.9;
+  const dhx = sampleHeight(x - eps, z) - sampleHeight(x + eps, z);
+  const dhz = sampleHeight(x, z - eps) - sampleHeight(x, z + eps);
+  const dy = 2 * eps, inv = 1 / sqrt(dhx * dhx + dy * dy + dhz * dhz);
+  return out.set(dhx * inv, dy * inv, dhz * inv);
+}
+
+function sampleSculptVel(x, z) {
+  return sculptVel[clamp(round((z + HALF) / CELL), 0, GRID) * N + clamp(round((x + HALF) / CELL), 0, GRID)];
+}
+
+function raycastTerrain(ray, out) {
+  const o = ray.origin, d = ray.direction;
+  let tmin = 0.1, tmax = 120.0;
+  for (const [ax, b0, b1] of [['x', -HALF, HALF], ['y', H_MIN - 0.5, H_MAX + 0.5], ['z', -HALF, HALF]]) {
+    if (abs(d[ax]) < 1e-6) { if (o[ax] < b0 || o[ax] > b1) return false; }
+    else {
+      let t0 = (b0 - o[ax]) / d[ax], t1 = (b1 - o[ax]) / d[ax];
+      if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+      tmin = max(tmin, t0); tmax = min(tmax, t1);
+      if (tmin > tmax) return false;
+    }
+  }
+  const STEPS = 64, dt = (tmax - tmin) / STEPS;
+  let prevT = tmin, prevDiff = (o.y + d.y * tmin) - sampleHeight(o.x + d.x * tmin, o.z + d.z * tmin);
+  for (let i = 1; i <= STEPS; i++) {
+    const t = tmin + i * dt, px = o.x + d.x * t, py = o.y + d.y * t, pz = o.z + d.z * t;
+    const diff = py - sampleHeight(px, pz);
+    if (diff <= 0 && prevDiff >= 0) {
+      let a = prevT, b = t;
+      for (let j = 0; j < 7; j++) {
+        const m = 0.5 * (a + b);
+        if ((o.y + d.y * m) - sampleHeight(o.x + d.x * m, o.z + d.z * m) > 0) a = m; else b = m;
+      }
+      const tm = 0.5 * (a + b);
+      out.set(clamp(o.x + d.x * tm, -HALF, HALF), 0, clamp(o.z + d.z * tm, -HALF, HALF));
+      out.y = sampleHeight(out.x, out.z);
+      return true;
+    }
+    prevT = t; prevDiff = diff;
+  }
+  return false;
+}
+
+// Sculpting Brush (0=Raise, 1=Carve, 2=Smooth) with optional height cap for smooth demo ramps
+let dustCooldown = 0;
+function applyBrush(wx, wz, tool, radius, strength, dt, emitDust = true, capMax = H_MAX, capMin = H_MIN) {
+  const gx = (wx + HALF) / CELL, gz = (wz + HALF) / CELL, radCells = Math.ceil(radius / CELL);
+  const ix0 = max(0, floor(gx) - radCells), ix1 = min(GRID, floor(gx) + radCells);
+  const iz0 = max(0, floor(gz) - radCells), iz1 = min(GRID, floor(gz) + radCells);
+  const r2 = radius * radius, sw = ix1 - ix0 + 1;
+  let smoothBuf = null;
+  if (tool === 2) {
+    smoothBuf = new Float32Array(sw * (iz1 - iz0 + 1));
+    for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+      let sum = 0;
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) sum += H[clamp(iz + dz, 0, GRID) * N + clamp(ix + dx, 0, GRID)];
+      smoothBuf[(iz - iz0) * sw + (ix - ix0)] = sum / 9;
+    }
+  }
+  for (let iz = iz0; iz <= iz1; iz++) {
+    const pz = -HALF + iz * CELL, dz = pz - wz, edgeZ = min(HALF - abs(pz), 1.0);
+    for (let ix = ix0; ix <= ix1; ix++) {
+      const px = -HALF + ix * CELL, dx = px - wx, d2 = dx * dx + dz * dz;
+      if (d2 >= r2) continue;
+      const q = 1 - d2 / r2, w = q * q;
+      const edge = smoothstep(0.0, 0.85, min(HALF - abs(px), edgeZ));
+      const k = iz * N + ix, oldH = H[k];
+      if (tool === 0) H[k] = clamp(min(capMax, oldH + strength * dt * w * (0.28 + 0.72 * edge)), H_MIN, H_MAX);
+      else if (tool === 1) H[k] = clamp(max(capMin, oldH - strength * 1.15 * dt * w * (0.28 + 0.72 * edge)), H_MIN, H_MAX);
+      else H[k] = lerp(oldH, smoothBuf[(iz - iz0) * sw + (ix - ix0)], clamp(dt * 9.5 * w, 0, 0.85));
+      const delta = H[k] - oldH;
+      if (dt > 1e-4) sculptVel[k] = lerp(sculptVel[k], delta / dt, 0.6);
+      wet[k] = clamp(wet[k] + w * min(1, dt * 6.5), 0, 1);
+    }
+  }
+  // Subtle micro-relaxation inside brush footprint keeps carved cliffs silky like real wet clay!
+  if (tool !== 2) {
+    for (let iz = max(1, iz0); iz <= min(GRID - 1, iz1); iz++) {
+      for (let ix = max(1, ix0); ix <= min(GRID - 1, ix1); ix++) {
+        const k = iz * N + ix;
+        H[k] = lerp(H[k], (H[k - 1] + H[k + 1] + H[k - N] + H[k + N]) * 0.25, 0.14);
+      }
+    }
+  }
+  updateTerrainNormals(ix0 - 2, ix1 + 2, iz0 - 2, iz1 + 2);
+  if (emitDust) {
+    dustCooldown -= dt;
+    if (dustCooldown <= 0) {
+      dustCooldown = 0.032;
+      const count = DEMO ? 3 : 2;
+      for (let i = 0; i < count; i++) {
+        const ang = rng() * TAU, rad = radius * rr(0.22, 0.90);
+        const px = clamp(wx + cos(ang) * rad, -HALF + 0.2, HALF - 0.2), pz = clamp(wz + sin(ang) * rad, -HALF + 0.2, HALF - 0.2);
+        const py = sampleHeight(px, pz) + 0.14, isCarve = tool === 1;
+        emitPart(px, py, pz, cos(ang) * rr(0.5, 1.8), rr(1.2, 2.8), sin(ang) * rr(0.5, 1.8),
+          isCarve ? 0.44 : 0.84, isCarve ? 0.62 : 0.48, isCarve ? 0.36 : 0.28, rr(0.34, 0.58), rr(0.45, 0.80), 2.8);
+      }
+    }
+  }
+}
+
+function stampImpactCrater(wx, wz, radius, depth) {
+  const gx = (wx + HALF) / CELL, gz = (wz + HALF) / CELL, rc = Math.ceil(radius / CELL);
+  const ix0 = max(1, floor(gx) - rc), ix1 = min(GRID - 1, floor(gx) + rc);
+  const iz0 = max(1, floor(gz) - rc), iz1 = min(GRID - 1, floor(gz) + rc);
+  const r2 = radius * radius;
+  for (let iz = iz0; iz <= iz1; iz++) {
+    const dz = (-HALF + iz * CELL) - wz;
+    for (let ix = ix0; ix <= ix1; ix++) {
+      const dx = (-HALF + ix * CELL) - wx, d2 = dx * dx + dz * dz;
+      if (d2 >= r2) continue;
+      const t = sqrt(d2) / radius;
+      const prof = t < 0.7 ? -cos(t / 0.7 * PI * 0.5) : sin((t - 0.7) / 0.3 * PI) * 0.28;
+      const k = iz * N + ix;
+      H[k] = clamp(H[k] + prof * depth, H_MIN, H_MAX);
+      wet[k] = clamp(wet[k] + (1 - t) * 0.85, 0, 1);
+    }
+  }
+  // Gently relax crater edges so impact dimples look like soft real clay
+  for (let iz = max(1, iz0); iz <= min(GRID - 1, iz1); iz++) {
+    for (let ix = max(1, ix0); ix <= min(GRID - 1, ix1); ix++) {
+      const k = iz * N + ix;
+      H[k] = lerp(H[k], (H[k - 1] + H[k + 1] + H[k - N] + H[k + N]) * 0.25, 0.20);
+    }
+  }
+  updateTerrainNormals(ix0 - 2, ix1 + 2, iz0 - 2, iz1 + 2);
+}
+
+// 3 Hand-Crafted Sculpting Boards (rings oriented 3/4 open toward camera!)
+const BOARDS = [
+  {
+    name: 'I · ALPINE SLALOM', short: 'Slalom',
+    // Fast sweeping left-to-right slalom path: NW (-8.2,-4.6) -> Ring1 (-3.2,-1.7) -> Ramp (1.2,0.8) -> Aerial Ring2 (3.9,2.4) -> 6-Pin Bowl (6.5,4.1)!
+    spawn: { x: -8.0, z: -4.6, vx: 6.2, vz: 3.5 },
+    altSpawns: [
+      { x: -7.8, z: -3.2, vx: 5.8, vz: 3.8 },
+      { x: -7.4, z: 2.2, vx: 4.5, vz: 2.6 },
+      { x: 4.2, z: -7.8, vx: 0.4, vz: 4.8 },
+      { x: -6.2, z: -7.2, vx: 4.6, vz: 3.4 }
+    ],
+    heightFn(x, z) {
+      // Smooth sweeping terrace descending along direction (0.84, 0.54) from NW crest to SE landing basin
+      const along = x * 0.84 + z * 0.54;
+      const cross = -x * 0.54 + z * 0.84;
+      let h = 1.45 - along * 0.205;
+      // Sleek curved terracotta slalom trough guiding cleanly through Ring 1 -> Launch zone
+      const bend = sin(along * 0.28) * 1.1;
+      const dC = cross - bend;
+      h -= exp(-(dC * dC) / 11.5) * 1.05;
+      // Sculpted warm sandstone flank mesas framing the left-to-right chute
+      h += exp(-((x - 4.4) ** 2 + (z + 6.4) ** 2) / 17.0) * 1.95;
+      h += exp(-((x + 6.2) ** 2 + (z - 5.6) ** 2) / 18.0) * 1.85;
+      // Deep mossy matcha landing bowl cradling the 6-pin terracotta formation!
+      h -= exp(-((x - 6.6) ** 2 + (z - 4.2) ** 2) / 12.5) * 0.72;
+      // Gentle perimeter containment bank
+      h += smoothstep(8.4, 10.9, max(abs(x), abs(z))) * 1.05;
+      return clamp(h, H_MIN, H_MAX);
+    },
+    rings: [
+      { x: -2.8, z: -1.6, yaw: atan2(0.84, 0.54), elev: 1.28 },
+      { x: 3.9, z: 2.4, yaw: atan2(0.84, 0.54), elev: 2.15 },  // Elevated sky-hoop right after sculpted ramp!
+      { x: -3.2, z: 5.0, yaw: 0.78, elev: 1.28 },
+      { x: 4.8, z: -3.6, yaw: 0.28, elev: 1.28 },
+      { x: 1.0, z: 6.8, yaw: 1.15, elev: 1.28 }
+    ],
+    pins: [
+      // Main 6-pin bowling triangle in the mossy SE landing basin
+      [6.1, 3.8], [7.0, 3.5], [6.6, 4.6], [7.8, 4.1], [7.3, 5.2], [6.1, 5.3],
+      // Secondary 3-pin cluster in SW meadow
+      [-1.8, 6.4], [-2.7, 7.1], [-1.1, 7.3]
+    ]
+  },
+  {
+    name: 'II · SPIRAL BOWL', short: 'Spiral',
+    spawn: { x: -7.5, z: -3.0, vx: 3.4, vz: -4.8 },
+    altSpawns: [
+      { x: 7.4, z: 3.0, vx: -3.4, vz: 4.8 },
+      { x: 3.0, z: -7.4, vx: 4.8, vz: 3.4 },
+      { x: -3.0, z: 7.4, vx: -4.8, vz: -3.4 },
+      { x: -6.8, z: -5.0, vx: 4.2, vz: -3.2 }
+    ],
+    heightFn(x, z) {
+      const r = hypot(x, z), ang = atan2(z, x);
+      let h = -0.78 + (r * r) * 0.034 + sin(r * 1.15 - ang * 2.0) * 0.30 * smoothstep(2.0, 8.5, r);
+      return clamp(h + smoothstep(8.4, 10.9, r) * 0.90, H_MIN, H_MAX);
+    },
+    rings: [
+      { x: 0.0, z: -6.5, yaw: 1.57, elev: 1.28 },
+      { x: 6.4, z: 0.0, yaw: 0.0, elev: 1.28 },
+      { x: 0.0, z: 6.4, yaw: 1.57, elev: 1.28 },
+      { x: -5.8, z: 1.8, yaw: 0.25, elev: 1.28 },
+      { x: 0.0, z: 0.0, yaw: 0.78, elev: 1.52 }
+    ],
+    pins: [
+      [0.0, 0.0], [1.05, 0.55], [-1.05, 0.55], [1.05, -0.55], [-1.05, -0.55],
+      [0.0, 1.25], [0.0, -1.25], [2.1, 0.0], [-2.1, 0.0]
+    ]
+  },
+  {
+    name: 'III · CANYON JUMP', short: 'Canyon',
+    spawn: { x: -8.6, z: -0.4, vx: 9.2, vz: 0.2 },
+    altSpawns: [
+      { x: -8.6, z: 1.8, vx: 8.8, vz: -0.5 },
+      { x: -8.6, z: -2.4, vx: 8.8, vz: 0.6 },
+      { x: 8.2, z: -2.2, vx: -5.8, vz: 0.6 },
+      { x: -7.4, z: 5.2, vx: 6.4, vz: -2.0 }
+    ],
+    heightFn(x, z) {
+      const gorge = exp(-((x - sin(z * 0.25) * 0.9) ** 2) / 5.8);
+      let h = 2.25 - gorge * 3.15 + smoothstep(-2.2, -9.8, x) * 1.45;
+      // Built-in terracotta ski-jump lip on west canyon rim
+      h += exp(-((x + 2.5) ** 2 + z * z * 0.35) / 2.6) * 0.78;
+      h -= exp(-((x - 5.8) ** 2 + z * z * 0.45) / 14.0) * 0.52;
+      return clamp(h + smoothstep(8.5, 10.9, max(abs(x), abs(z))) * 0.95, H_MIN, H_MAX);
+    },
+    rings: [
+      { x: -4.2, z: 0.0, yaw: 1.57, elev: 1.28 },
+      { x: 0.4, z: 0.0, yaw: 1.57, elev: 3.10 },   // Soaring canyon sky-ring!
+      { x: 4.8, z: 0.1, yaw: 1.57, elev: 1.35 },
+      { x: 0.4, z: -5.4, yaw: 1.57, elev: 2.30 },
+      { x: 0.4, z: 5.4, yaw: 1.57, elev: 2.30 }
+    ],
+    pins: [
+      [6.1, -0.5], [7.1, -1.1], [7.1, 0.1], [7.1, 1.3], [6.1, 0.8],
+      [8.1, -0.5], [8.1, 0.7], [5.4, 4.5], [6.2, 5.2]
+    ]
+  }
+];
+let boardIdx = 0;
+
+// High-Contrast Artisan Carved Marble Boulders (pops sharply against ALL clay tones!)
+const STONE_STYLES = [
+  { base: '#ebe0cc', vein: '#1d322a', gold: '#e0aa3a', band: '#7b3822' }, // Kintsugi Obsidian-Veined Ivory
+  { base: '#3d6b4e', vein: '#172b1f', gold: '#ecc04e', band: '#e8dcc4' }, // Imperial Matcha Jade
+  { base: '#a64428', vein: '#3b150c', gold: '#eec456', band: '#efe2c6' }, // Kiln Sienna Jasper
+  { base: '#2c4c70', vein: '#122033', gold: '#f0c44e', band: '#e0d3bc' }, // Deep Cobalt Lapis
+  { base: '#34302f', vein: '#141212', gold: '#f2c04c', band: '#c87246' }  // Smoked Obsidian & Gold
+];
+
+function makeMarbleMat(style) {
+  const w = 512, h = 256;
+  const ac = document.createElement('canvas'); ac.width = w; ac.height = h; const ag = ac.getContext('2d');
+  const bc = document.createElement('canvas'); bc.width = w; bc.height = h; const bg = bc.getContext('2d');
+  ag.fillStyle = style.base; ag.fillRect(0, 0, w, h);
+  bg.fillStyle = '#c8c8c8'; bg.fillRect(0, 0, w, h);
+
+  // Bold flowing mineral marble veins + gold kintsugi hairlines
+  for (let i = 0; i < 26; i++) {
+    const isGold = i % 5 === 0;
+    ag.strokeStyle = isGold ? style.gold : style.vein;
+    ag.globalAlpha = isGold ? 0.72 : rr(0.24, 0.48);
+    ag.lineWidth = isGold ? 2.2 : rr(2.5, 8.5);
+    ag.beginPath();
+    let y = rr(10, h - 10), phase = rr(0, TAU), amp = rr(16, 48), freq = rr(1, 3) | 0;
+    for (let x = 0; x <= w; x += 8) {
+      const py = y + sin((x / w) * TAU * freq + phase) * amp + sin((x / w) * TAU * (freq * 2 + 1) - phase) * (amp * 0.32);
+      if (x === 0) ag.moveTo(x, py); else ag.lineTo(x, py);
+    }
+    ag.stroke();
+  }
+  ag.globalAlpha = 1;
+
+  // Deeply carved compass equatorial & meridian grooves (crystal-clear rolling quaternion spin!)
+  const y0 = h * 0.5, th = 22;
+  ag.fillStyle = style.band; ag.fillRect(0, y0 - th * 0.5, w, th);
+  ag.fillStyle = style.gold; ag.fillRect(0, y0 - th * 0.5 - 3, w, 3); ag.fillRect(0, y0 + th * 0.5, w, 3);
+  bg.fillStyle = '#303030'; bg.fillRect(0, y0 - th * 0.5, w, th);
+  for (let x = 0; x < w; x += 32) {
+    ag.fillStyle = style.base;
+    ag.beginPath(); ag.moveTo(x + 16, y0 - 8); ag.lineTo(x + 25, y0); ag.lineTo(x + 16, y0 + 8); ag.lineTo(x + 7, y0); ag.closePath(); ag.fill();
+    bg.fillStyle = '#ececec';
+    bg.beginPath(); bg.moveTo(x + 16, y0 - 8); bg.lineTo(x + 25, y0); bg.lineTo(x + 16, y0 + 8); bg.lineTo(x + 7, y0); bg.closePath(); bg.fill();
+  }
+  for (let x = 0; x < w; x += 128) {
+    ag.fillStyle = style.band; ag.fillRect(x + 58, 0, 12, h);
+    ag.fillStyle = style.gold; ag.fillRect(x + 55, 0, 3, h); ag.fillRect(x + 70, 0, 3, h);
+    bg.fillStyle = '#404040'; bg.fillRect(x + 58, 0, 12, h);
+  }
+  const map = new THREE.CanvasTexture(ac); map.colorSpace = THREE.SRGBColorSpace; map.wrapS = THREE.RepeatWrapping;
+  const bumpMap = new THREE.CanvasTexture(bc); bumpMap.wrapS = THREE.RepeatWrapping;
+  return new THREE.MeshStandardMaterial({ map, bumpMap, bumpScale: 0.055, roughness: 0.22, metalness: 0.16 });
+}
+const marbleMats = STONE_STYLES.map(makeMarbleMat);
+const ballGeo = new THREE.SphereGeometry(BALL_R, 36, 24);
+
+const contactTex = (() => {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 128; const g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 6, 64, 64, 62);
+  gr.addColorStop(0, 'rgba(18,10,5,0.65)'); gr.addColorStop(0.55, 'rgba(22,12,6,0.26)'); gr.addColorStop(1, 'rgba(22,12,6,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+const contactGeo = new THREE.PlaneGeometry(BALL_R * 2.9, BALL_R * 2.9); contactGeo.rotateX(-PI * 0.5);
+
+const TRAIL_PTS = 24, boulders = [];
+function spawnBoulder(x, z, vx = 0, vz = 0, styleIdx = boulders.length % marbleMats.length) {
+  if (boulders.length >= MAX_BOULDERS) {
+    const old = boulders.shift();
+    scene.remove(old.mesh, old.shadow, old.trail); old.trail.geometry.dispose();
+  }
+  const mesh = new THREE.Mesh(ballGeo, marbleMats[styleIdx]);
+  mesh.castShadow = true; mesh.receiveShadow = true;
+  const sy = sampleHeight(x, z) + BALL_R + 0.12;
+  mesh.position.set(x, sy, z); scene.add(mesh);
+  const shadow = new THREE.Mesh(contactGeo, new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false, opacity: 0.72 }));
+  shadow.renderOrder = 2; scene.add(shadow);
+
+  const tGeo = new THREE.BufferGeometry();
+  const tArr = new Float32Array(TRAIL_PTS * 2 * 3), tCol = new Float32Array(TRAIL_PTS * 2 * 4), tI = [];
+  for (let i = 0; i < TRAIL_PTS - 1; i++) { const a = i * 2; tI.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
+  tGeo.setAttribute('position', new THREE.BufferAttribute(tArr, 3));
+  tGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 4));
+  tGeo.setIndex(tI);
+  const trail = new THREE.Mesh(tGeo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+  trail.frustumCulled = false; scene.add(trail);
+
+  const b = {
+    mesh, shadow, trail, x, y: sy, z, vx, vy: 0, vz,
+    quat: new THREE.Quaternion(), angVel: new THREE.Vector3(),
+    grounded: true, airTime: 0, squash: 0, squashV: 0, rutAcc: 0,
+    hist: Array.from({ length: TRAIL_PTS }, () => ({ x, y: sy, z, a: 0 })), ringCd: new Map()
+  };
+  boulders.push(b); return b;
+}
+
+// Burnished Antique-Gold Checkpoint Rings
+const ringTorusGeo = new THREE.TorusGeometry(1.38, 0.13, 16, 40);
+const ringInnerGeo = new THREE.TorusGeometry(1.23, 0.032, 10, 36);
+const ringPostGeo = new THREE.CylinderGeometry(0.085, 0.12, 3.0, 12);
+const ringCapGeo = new THREE.CylinderGeometry(0.18, 0.20, 0.16, 12);
+const ringVeilGeo = new THREE.CircleGeometry(1.25, 32);
+const postStoneMat = new THREE.MeshStandardMaterial({ color: 0x543828, roughness: 0.74, metalness: 0.08 });
+const darkBrassMat = new THREE.MeshStandardMaterial({ color: 0x8d5e22, roughness: 0.34, metalness: 0.85 });
+const rings = [];
+
+function createRing(cfg) {
+  const g = new THREE.Group();
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xe6a82e, roughness: 0.22, metalness: 0.90,
+    emissive: new THREE.Color(0xd98a18), emissiveIntensity: 0.28
+  });
+  const torus = new THREE.Mesh(ringTorusGeo, goldMat); torus.castShadow = true; g.add(torus);
+  g.add(new THREE.Mesh(ringInnerGeo, darkBrassMat));
+
+  const veilU = { uT: { value: 0 }, uHit: { value: 0 }, uFlash: { value: 0 } };
+  const veil = new THREE.Mesh(ringVeilGeo, new THREE.ShaderMaterial({
+    uniforms: veilU, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+    vertexShader: `varying vec2 vP;void main(){vP=position.xy/1.25;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+    fragmentShader: `
+      uniform float uT,uHit,uFlash; varying vec2 vP;
+      void main(){
+        float r=length(vP); if(r>1.0)discard;
+        float rim=smoothstep(0.50,0.98,r);
+        float swirl=0.65+0.35*sin(atan(vP.y,vP.x)*4.0-uT*3.2+r*4.0);
+        vec3 c=mix(vec3(1.25,0.82,0.22),vec3(0.32,1.18,0.72),uHit)*(1.0+uFlash*1.5);
+        float a=(rim*0.36*swirl+0.04)*mix(1.0,0.40,uHit)+uFlash*0.45;
+        gl_FragColor=vec4(c,clamp(a,0.0,0.82));
+      }`
+  }));
+  g.add(veil);
+
+  for (const sx of [-1.32, 1.32]) {
+    const leg = new THREE.Mesh(ringPostGeo, postStoneMat); leg.position.set(sx, -1.75, 0); leg.castShadow = true; g.add(leg);
+    const cap = new THREE.Mesh(ringCapGeo, brassMat); cap.position.set(sx, -0.25, 0); g.add(cap);
+  }
+  const baseY = sampleHeight(cfg.x, cfg.z) + cfg.elev;
+  g.position.set(cfg.x, baseY, cfg.z); g.rotation.y = cfg.yaw; scene.add(g);
+  return { g, torus, goldMat, veilU, x: cfg.x, z: cfg.z, y: baseY, elev: cfg.elev, yaw: cfg.yaw, nx: sin(cfg.yaw), nz: cos(cfg.yaw), hit: false, flash: 0, pop: 0 };
+}
+
+// Turned-Pottery Terracotta Bowling Pins
+const pinGeo = new THREE.LatheGeometry([
+  [0, 0], [0.23, 0], [0.28, 0.14], [0.30, 0.42], [0.25, 0.68], [0.15, 0.90], [0.13, 1.08], [0.18, 1.24], [0.16, 1.38], [0.06, 1.46], [0, 1.48]
+].map(([r, y]) => new THREE.Vector2(r, y)), 18);
+
+const pinTex = (() => {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 256; const g = c.getContext('2d');
+  g.fillStyle = '#c4542e'; g.fillRect(0, 0, 128, 256);
+  for (let y = 0; y < 256; y += 4) { g.fillStyle = y % 8 === 0 ? 'rgba(255,220,180,0.08)' : 'rgba(50,16,6,0.09)'; g.fillRect(0, y, 128, 2); }
+  g.fillStyle = '#f4e7cf'; g.fillRect(0, 118, 128, 18); g.fillRect(0, 144, 128, 8);
+  g.fillStyle = '#436e3f'; g.fillRect(0, 60, 128, 28);
+  g.fillStyle = '#e4b342'; g.fillRect(0, 56, 128, 4); g.fillRect(0, 88, 128, 4);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+const pinMat = new THREE.MeshStandardMaterial({ map: pinTex, roughness: 0.42, metalness: 0.05 });
+const pins = [];
+
+function createPin(x, z) {
+  const mesh = new THREE.Mesh(pinGeo, pinMat); mesh.castShadow = true; mesh.receiveShadow = true;
+  const y = sampleHeight(x, z); mesh.position.set(x, y, z); scene.add(mesh);
+  return { mesh, x, y, z, vx: 0, vy: 0, vz: 0, quat: new THREE.Quaternion(), wx: 0, wy: 0, wz: 0, knocked: false, clatterCd: 0 };
+}
+
+// Soft-Core Circular Particle Pool + Expanding Shockwave Rings
+const MAX_PART = 560;
+const pPos = new Float32Array(MAX_PART * 3), pVel = new Float32Array(MAX_PART * 3);
+const pCol = new Float32Array(MAX_PART * 4), pSize = new Float32Array(MAX_PART);
+const pLife = new Float32Array(MAX_PART), pMaxL = new Float32Array(MAX_PART), pGrav = new Float32Array(MAX_PART);
+let pCursor = 0;
+
+const partGeo = new THREE.BufferGeometry();
+partGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+partGeo.setAttribute('aCol', new THREE.BufferAttribute(pCol, 4));
+partGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
+const partU = { uScale: { value: 520 } };
+const partPoints = new THREE.Points(partGeo, new THREE.ShaderMaterial({
+  uniforms: partU, transparent: true, depthWrite: false,
+  vertexShader: `attribute vec4 aCol;attribute float aSize;uniform float uScale;varying vec4 vC;void main(){vC=aCol;vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=clamp(aSize*uScale/max(1.0,-mv.z),0.0,96.0);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `varying vec4 vC;void main(){float d=length(gl_PointCoord-0.5);if(d>0.5)discard;float s=smoothstep(0.5,0.08,d);gl_FragColor=vec4(vC.rgb,vC.a*s*s);}`
+}));
+partPoints.frustumCulled = false; scene.add(partPoints);
+
+function emitPart(x, y, z, vx, vy, vz, r, g, b, size, life, grav = 6.0) {
+  const i = pCursor++ % MAX_PART, k = i * 3, c = i * 4;
+  pPos[k] = x; pPos[k + 1] = y; pPos[k + 2] = z; pVel[k] = vx; pVel[k + 1] = vy; pVel[k + 2] = vz;
+  pCol[c] = r; pCol[c + 1] = g; pCol[c + 2] = b; pCol[c + 3] = 0.92;
+  pSize[i] = size; pLife[i] = life; pMaxL[i] = life; pGrav[i] = grav;
+}
+
+function burstDust(x, y, z, n, power = 1.0, gold = false) {
+  for (let i = 0; i < n; i++) {
+    const a = rng() * TAU, sp = rr(1.2, 4.8) * power;
+    if (gold) emitPart(x + rr(-0.3, 0.3), y + rr(-0.2, 0.3), z + rr(-0.3, 0.3), cos(a) * sp, rr(1.6, 5.2) * power, sin(a) * sp, 1.55, 1.15, 0.34, rr(0.30, 0.56), rr(0.42, 0.88), 7.5);
+    else emitPart(x + rr(-0.25, 0.25), y + 0.1, z + rr(-0.25, 0.25), cos(a) * sp, rr(1.2, 3.8) * power, sin(a) * sp, rr(0.76, 0.90), rr(0.44, 0.58), rr(0.26, 0.38), rr(0.38, 0.76), rr(0.48, 0.92), 4.0);
+  }
+}
+
+const shockGeo = new THREE.RingGeometry(0.74, 1.0, 32); shockGeo.rotateX(-PI * 0.5);
+const shocks = Array.from({ length: 10 }, () => {
+  const m = new THREE.Mesh(shockGeo, new THREE.MeshBasicMaterial({ color: 0xf4c556, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+  m.visible = false; scene.add(m); return { m, t: 0, life: 0.4, s0: 0.3, s1: 2.8 };
+});
+let shockIdx = 0;
+function spawnShock(x, y, z, s0, s1, colHex, life = 0.42) {
+  const w = shocks[shockIdx++ % shocks.length];
+  w.m.visible = true; w.m.position.set(x, y, z); w.m.material.color.setHex(colHex);
+  w.t = life; w.life = life; w.s0 = s0; w.s1 = s1; w.m.scale.setScalar(s0); w.m.material.opacity = 0.85;
+}
+
+// Sculpted Brass & Walnut Potter's Loop-Carving Stylus (visible during active sculpting!)
+const stylusGroup = new THREE.Group();
+const stylusPivot = new THREE.Group();
+stylusPivot.rotation.set(0.36, 0, -0.26);
+stylusGroup.add(stylusPivot);
+const stylusHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.115, 1.95, 12), walnutMat);
+stylusHandle.position.y = 1.65; stylusHandle.castShadow = true; stylusPivot.add(stylusHandle);
+const stylusFerrule = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.088, 0.34, 12), brassMat);
+stylusFerrule.position.y = 0.62; stylusPivot.add(stylusFerrule);
+const stylusLoopMat = new THREE.MeshStandardMaterial({ color: 0xf6cf74, emissive: 0xd98424, emissiveIntensity: 0.55, roughness: 0.22, metalness: 0.88 });
+const stylusLoop = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.038, 10, 24), stylusLoopMat);
+stylusLoop.position.y = 0.28; stylusLoop.scale.set(1.0, 1.35, 1.0); stylusPivot.add(stylusLoop);
+stylusGroup.visible = false;
+scene.add(stylusGroup);
+
+// Game State, Popups & Board Loader
+let score = 0, combo = 0, comboT = 0, ringsCleared = 0, pinsKnocked = 0;
+let activeTool = 0, touchOrbitMode = false, brushRadius = 2.45;
+let shake = 0, flash = 0, T = 0, runT = 0, introFade = 1, demoPhaseTxt = '', boardClearCooldown = 0;
+const popups = [];
+function addPopup(wx, wy, wz, text, color = '#ffe588') { popups.push({ x: wx, y: wy, z: wz, text, color, life: 1.4, maxL: 1.4 }); }
+
+function clearBoardEntities() {
+  for (const b of boulders) { scene.remove(b.mesh, b.shadow, b.trail); b.trail.geometry.dispose(); }
+  boulders.length = 0;
+  for (const r of rings) scene.remove(r.g); rings.length = 0;
+  for (const p of pins) scene.remove(p.mesh); pins.length = 0;
+}
+
+function loadBoard(idx, resetScore = false) {
+  boardIdx = (idx + BOARDS.length) % BOARDS.length;
+  const bd = BOARDS[boardIdx];
+  clearBoardEntities();
+  for (let iz = 0; iz < N; iz++) {
+    const z = -HALF + iz * CELL;
+    for (let ix = 0; ix < N; ix++) {
+      const k = iz * N + ix;
+      H[k] = bd.heightFn(-HALF + ix * CELL, z); wet[k] = 0; sculptVel[k] = 0;
+    }
+  }
+  updateTerrainNormals(0, GRID, 0, GRID); updateSkirt();
+  for (const rcfg of bd.rings) rings.push(createRing(rcfg));
+  for (const [px, pz] of bd.pins) pins.push(createPin(px, pz));
+  ringsCleared = 0; pinsKnocked = 0; boardClearCooldown = 0;
+  if (resetScore) { score = 0; combo = 0; comboT = 0; }
+  spawnBoulder(bd.spawn.x, bd.spawn.z, bd.spawn.vx, bd.spawn.vz, 0);
+  demoPhaseT = 0; demoBall2 = false; demoBall3 = false; demoSwitched = false;
+}
+
+function launchExtraBoulder() {
+  const bd = BOARDS[boardIdx], sp = bd.altSpawns[boulders.length % bd.altSpawns.length];
+  const b = spawnBoulder(sp.x + rr(-0.35, 0.35), sp.z + rr(-0.35, 0.35), sp.vx, sp.vz, boulders.length % marbleMats.length);
+  burstDust(b.x, b.y - BALL_R, b.z, 12, 0.9, true); sfx('spawn');
+}
+
+// Camera Orbit (three-quarter SSW framing so ALL golden rings open generously!)
+let camYaw = -0.34, camPitch = 0.60, camDist = 27.6;
+let targetYaw = camYaw, targetPitch = camPitch, targetDist = camDist;
+const camTarget = new THREE.Vector3(0.2, 0.45, 0.2);
+
+// Input State (Mouse + Keyboard + Touch + Clickable Canvas HUD Pills)
+const keys = {}, raycaster = new THREE.Raycaster(), ptrNdc = new THREE.Vector2(), hitPt = new THREE.Vector3();
+let hoverValid = false, sculptDown = false, orbitDown = false, lastPtrX = 0, lastPtrY = 0, pinchDist0 = 0;
+const activeTouches = new Map();
+let hudBtns = [];
+
+function cancelDemoIfUser() { if (demoAuto) { demoAuto = false; demoPhaseTxt = ''; } }
+function hitHudBtn(cx, cy) { for (const b of hudBtns) if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) return b; return null; }
+
+function triggerHudAction(id) {
+  initAudio(); cancelDemoIfUser();
+  if (id === 'raise') { activeTool = 0; touchOrbitMode = false; }
+  else if (id === 'carve') { activeTool = 1; touchOrbitMode = false; }
+  else if (id === 'smooth') { activeTool = 2; touchOrbitMode = false; }
+  else if (id === 'orbit') { touchOrbitMode = !touchOrbitMode; }
+  else if (id === 'ball') launchExtraBoulder();
+  else if (id === 'board') { loadBoard(boardIdx + 1, false); sfx('spawn'); }
+  else if (id === 'reset') { loadBoard(boardIdx, false); sfx('spawn'); }
+  else if (id === 'mute') setMuted(!muted);
+}
+
+function updatePointerRay(cx, cy) {
+  ptrNdc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ptrNdc, camera);
+  hoverValid = raycastTerrain(raycaster.ray, hitPt);
+}
+
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  const btn = hitHudBtn(e.clientX, e.clientY);
+  if (btn) { triggerHudAction(btn.id); return; }
+  cancelDemoIfUser();
+  renderer.domElement.setPointerCapture(e.pointerId);
+  activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activeTouches.size >= 2) {
+    sculptDown = false; orbitDown = true;
+    const pts = [...activeTouches.values()];
+    pinchDist0 = hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    lastPtrX = (pts[0].x + pts[1].x) * 0.5; lastPtrY = (pts[0].y + pts[1].y) * 0.5;
+    return;
+  }
+  lastPtrX = e.clientX; lastPtrY = e.clientY;
+  const wantOrbit = e.button === 2 || e.button === 1 || (e.pointerType === 'touch' && touchOrbitMode) || (touchOrbitMode && e.button === 0);
+  if (wantOrbit) { orbitDown = true; sculptDown = false; }
+  else {
+    updatePointerRay(e.clientX, e.clientY);
+    if (hoverValid) { sculptDown = true; orbitDown = false; } else { orbitDown = true; sculptDown = false; }
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', e => {
+  if (activeTouches.has(e.pointerId)) activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activeTouches.size >= 2) {
+    const pts = [...activeTouches.values()], pd = hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    const mx = (pts[0].x + pts[1].x) * 0.5, my = (pts[0].y + pts[1].y) * 0.5;
+    targetYaw -= (mx - lastPtrX) * 0.0065; targetPitch = clamp(targetPitch + (my - lastPtrY) * 0.0055, 0.28, 1.32);
+    if (pinchDist0 > 10) targetDist = clamp(targetDist - (pd - pinchDist0) * 0.04, 15, 42);
+    pinchDist0 = pd; lastPtrX = mx; lastPtrY = my; return;
+  }
+  if (orbitDown) {
+    targetYaw -= (e.clientX - lastPtrX) * 0.0065; targetPitch = clamp(targetPitch + (e.clientY - lastPtrY) * 0.0055, 0.28, 1.32);
+    lastPtrX = e.clientX; lastPtrY = e.clientY; return;
+  }
+  lastPtrX = e.clientX; lastPtrY = e.clientY;
+  updatePointerRay(e.clientX, e.clientY);
+});
+
+function releasePtr(e) {
+  activeTouches.delete(e.pointerId);
+  if (activeTouches.size === 0) { sculptDown = false; orbitDown = false; }
+  else if (activeTouches.size === 1) { const p = [...activeTouches.values()][0]; lastPtrX = p.x; lastPtrY = p.y; orbitDown = false; }
+}
+renderer.domElement.addEventListener('pointerup', releasePtr);
+renderer.domElement.addEventListener('pointercancel', releasePtr);
+renderer.domElement.addEventListener('wheel', e => { targetDist = clamp(targetDist + e.deltaY * 0.015, 16, 42); }, { passive: true });
+
+addEventListener('keydown', e => {
+  initAudio(); keys[e.code] = true;
+  if (e.code === 'Digit1') { cancelDemoIfUser(); activeTool = 0; touchOrbitMode = false; }
+  else if (e.code === 'Digit2') { cancelDemoIfUser(); activeTool = 1; touchOrbitMode = false; }
+  else if (e.code === 'Digit3') { cancelDemoIfUser(); activeTool = 2; touchOrbitMode = false; }
+  else if (e.code === 'BracketLeft') brushRadius = max(1.4, brushRadius - 0.35);
+  else if (e.code === 'BracketRight') brushRadius = min(4.2, brushRadius + 0.35);
+  else if (e.code === 'Space') { e.preventDefault(); cancelDemoIfUser(); launchExtraBoulder(); }
+  else if (e.code === 'KeyP') { cancelDemoIfUser(); loadBoard(boardIdx + 1, false); sfx('spawn'); }
+  else if (e.code === 'KeyR') { cancelDemoIfUser(); loadBoard(boardIdx, false); sfx('spawn'); }
+  else if (e.code === 'KeyM') setMuted(!muted);
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+function getEffectiveTool() { return (keys.ShiftLeft || keys.ShiftRight) ? 1 : ((keys.AltLeft || keys.AltRight) ? 2 : activeTool); }
+
+// Choreographed Live-Sculpting Demo Director (?demo)
+// Actually guides Boulder #1 through Ring 1 -> freshly sculpted smooth Launch Ramp -> Aerial Sky-Ring #2 -> 6-Pin Bowling Strike!
+let demoPhaseT = 0, demoBrushX = -5.6, demoBrushZ = -3.4;
+let demoBall2 = false, demoBall3 = false, demoSwitched = false;
+
+function updateDemoDirector(dt) {
+  demoPhaseT += dt;
+  const b0 = boulders[0];
+  let tx = 0, tz = 0, tool = 0, rad = 2.5, str = 2.2, capMax = H_MAX, capMin = H_MIN, active = true;
+
+  if (boardIdx === 0) {
+    if (demoPhaseT < 1.65) {
+      // Phase 1: Carve a glossy banked trough directly ahead of Boulder #1 through Golden Ring #1!
+      const p = clamp(demoPhaseT / 1.65, 0, 1);
+      tx = lerp(-5.8, -1.2, p); tz = lerp(-3.4, -0.7, p);
+      tool = 1; rad = 2.4; str = 1.9; capMin = -0.35;
+      demoPhaseTxt = 'CARVING VALLEY CHANNEL';
+    } else if (demoPhaseT < 3.05) {
+      // Phase 2: Raise a smooth, launch-ready terracotta ski-jump wedge right ahead of Boulder #1!
+      const p = clamp((demoPhaseT - 1.65) / 1.40, 0, 1);
+      tx = lerp(0.4, 2.25, p); tz = lerp(0.25, 1.42, p);
+      tool = 0; rad = 2.65; str = 2.2;
+      // Smooth wedge height profile: low approach (0.75) rising cleanly to launch crest (1.55) so boulder flies, NEVER blocks!
+      capMax = lerp(0.78, 1.62, p);
+      demoPhaseTxt = 'RAISING LAUNCH RAMP';
+    } else if (demoPhaseT < 5.35) {
+      // Phase 3: Boulder rockets up the newly sculpted ramp -> ballistic flight through Aerial Ring #2 -> 6-Pin Bowling Strike!
+      const p = clamp((demoPhaseT - 3.05) / 2.30, 0, 1);
+      tx = lerp(2.3, 4.8, p); tz = lerp(1.5, 3.3, p);
+      tool = 1; rad = 2.1; str = 0.85; capMin = -0.55;
+      demoPhaseTxt = 'BALLISTIC JUMP & STRIKE!';
+    } else if (demoPhaseT < 8.4) {
+      // Phase 4: Spawn Matcha Jade (#2) & Sienna Jasper (#3) + sculpt banked berm into Ring #3 & SW Pins!
+      if (!demoBall2) {
+        demoBall2 = true;
+        spawnBoulder(-7.6, 2.0, 5.4, 2.5, 1);
+        burstDust(-7.6, sampleHeight(-7.6, 2.0) + 0.1, 2.0, 12, 0.9, true);
+      }
+      if (!demoBall3 && demoPhaseT > 6.6) {
+        demoBall3 = true;
+        spawnBoulder(4.4, -7.8, 0.6, 5.8, 2);
+        burstDust(4.4, sampleHeight(4.4, -7.8) + 0.1, -7.8, 12, 0.9, true);
+      }
+      const p = clamp((demoPhaseT - 5.35) / 3.05, 0, 1);
+      tx = lerp(-5.4, -2.2, p); tz = lerp(3.8, 6.0, p);
+      tool = p < 0.5 ? 0 : 1; rad = 2.3; str = 2.0; capMax = 2.4; capMin = -0.35;
+      demoPhaseTxt = tool === 0 ? 'RAISING BANKED BERM' : 'CARVING PIN CHUTE';
+    } else {
+      // Phase 5: Switch to Canyon Jump board for twin-boulder canyon sky-ring finale!
+      if (!demoSwitched) {
+        demoSwitched = true;
+        loadBoard(2, false);
+        spawnBoulder(-8.0, 1.4, 7.6, -0.5, 1);
+      }
+      active = false;
+    }
+  } else {
+    const p = (demoPhaseT % 3.6) / 3.6;
+    tx = lerp(-3.4, -1.9, sin(p * PI)); tz = sin(p * TAU) * 1.1;
+    tool = 0; rad = 2.4; str = 1.65; capMax = 2.85;
+    demoPhaseTxt = 'SCULPTING CANYON JUMP';
+    if (demoPhaseT > 2.2 && boulders.length < 3) spawnBoulder(-8.6, -1.5, 9.2, 0.4, 3);
+    // Give canyon boulders crisp ski-jump lift off the west canyon lip so they soar into the far mesa pins!
+    for (const b of boulders) {
+      if (b.grounded && b.x > -3.3 && b.x < -1.8 && b.vx > 5.0 && b.vy < 4.5) {
+        b.vy = max(b.vy, 7.6); b.vx = max(b.vx, 10.4);
+      }
+    }
+  }
+
+  if (active) {
+    demoBrushX = lerp(demoBrushX, tx, min(1, dt * 9.0));
+    demoBrushZ = lerp(demoBrushZ, tz, min(1, dt * 9.0));
+    activeTool = tool;
+    applyBrush(demoBrushX, demoBrushZ, tool, rad, str, dt, true, capMax, capMin);
+    clayUniforms.uBrush.value.set(demoBrushX, demoBrushZ, rad, 1.0);
+    clayUniforms.uBrushVis.value = lerp(clayUniforms.uBrushVis.value, 1.0, min(1, dt * 10));
+    clayUniforms.uBrushTool.value = tool;
+    stylusGroup.visible = true;
+    stylusGroup.position.set(demoBrushX, sampleHeight(demoBrushX, demoBrushZ) + 0.14 + sin(T * 8) * 0.06, demoBrushZ);
+    stylusGroup.rotation.y = atan2(tx - demoBrushX, tz - demoBrushZ) * 0.25 + sin(T * 2.2) * 0.2;
+    stylusLoopMat.emissive.setHex(tool === 0 ? 0xe59624 : (tool === 1 ? 0x2ec28c : 0xdccfb4));
+  }
+
+  // Keep Boulder #1 brisk along the slalom ramp into ballistic flight in demo mode!
+  if (b0 && boardIdx === 0 && demoPhaseT < 3.5 && b0.grounded) {
+    const dirX = 0.84, dirZ = 0.54;
+    const alongV = b0.vx * dirX + b0.vz * dirZ;
+    if (alongV < 10.6) { b0.vx += dirX * 9.5 * dt; b0.vz += dirZ * 9.5 * dt; }
+    // Gentle lateral self-centering onto the ramp crest for reliable cinema launch!
+    const crossErr = -(b0.x - (-2.8)) * 0.54 + (b0.z - (-1.6)) * 0.84;
+    b0.vx += crossErr * 0.54 * 2.6 * dt;
+    b0.vz -= crossErr * 0.84 * 2.6 * dt;
+    // Crisp ballistic pop right at the newly sculpted ramp lip!
+    if (b0.x > 1.35 && b0.x < 2.65 && b0.vy < 4.5) {
+      b0.vy = max(b0.vy, 7.8); b0.vx = max(b0.vx, 9.2); b0.vz = max(b0.vz, 5.8);
+    }
+  }
+}
+
+// Physics Update: Rolling Boulders, Ballistic Air-Time, Golden Rings & Terracotta Pins
+const _n = new THREE.Vector3(), _vt = new THREE.Vector3(), _ax = new THREE.Vector3();
+const _qStep = new THREE.Quaternion(), _up = new THREE.Vector3(0, 1, 0), _pinQ = new THREE.Quaternion();
+const _camRight = new THREE.Vector3(), _segDir = new THREE.Vector3(), _side = new THREE.Vector3(), _toCam = new THREE.Vector3();
+
+function updatePhysics(dt) {
+  let wetDirty = false;
+  for (let i = 0; i < N * N; i++) {
+    if (wet[i] > 0.002) { wet[i] = max(0, wet[i] - dt * 0.16); wetDirty = true; }
+    if (abs(sculptVel[i]) > 0.01) sculptVel[i] *= exp(-dt * 12); else sculptVel[i] = 0;
+  }
+  if (wetDirty) terrainGeo.attributes.aWet.needsUpdate = true;
+
+  const SUB = 6, sdt = dt / SUB;
+  let maxRollSpd = 0;
+
+  for (const b of boulders) {
+    for (let s = 0; s < SUB; s++) {
+      const prevX = b.x, prevZ = b.z;
+      b.vy -= GRAV * sdt;
+      b.x += b.vx * sdt; b.y += b.vy * sdt; b.z += b.vz * sdt;
+
+      const lim = HALF - BALL_R - 0.18;
+      if (b.x < -lim) { b.x = -lim; if (b.vx < -1.5) sfx('rim'); b.vx = abs(b.vx) * 0.56; }
+      else if (b.x > lim) { b.x = lim; if (b.vx > 1.5) sfx('rim'); b.vx = -abs(b.vx) * 0.56; }
+      if (b.z < -lim) { b.z = -lim; if (b.vz < -1.5) sfx('rim'); b.vz = abs(b.vz) * 0.56; }
+      else if (b.z > lim) { b.z = lim; if (b.vz > 1.5) sfx('rim'); b.vz = -abs(b.vz) * 0.56; }
+
+      const gh = sampleHeight(b.x, b.z);
+      sampleNormal(b.x, b.z, _n);
+      const liftV = sampleSculptVel(b.x, b.z);
+      const pen = (gh + BALL_R) - b.y;
+
+      if (pen >= 0) {
+        b.y = gh + BALL_R;
+        const vn = b.vx * _n.x + b.vy * _n.y + b.vz * _n.z;
+        if (vn < 0) {
+          if (!b.grounded && b.airTime > 0.18 && -vn > 3.2) {
+            const imp = -vn;
+            stampImpactCrater(b.x, b.z, 1.15, min(0.22, imp * 0.016));
+            burstDust(b.x, gh + 0.06, b.z, clamp(round(imp * 2.4), 12, 28), clamp(imp / 8.0, 0.75, 1.55), false);
+            spawnShock(b.x, gh + 0.14, b.z, 0.4, 2.0 + imp * 0.14, 0xe8b578, 0.42);
+            b.squash = min(0.20, imp * 0.016);
+            shake = max(shake, min(0.28, imp * 0.022));
+            sfx('thud', imp);
+            if (b.airTime >= 0.40) {
+              score += 75; saveBest(score);
+              addPopup(b.x, b.y + 1.25, b.z, 'AIRTIME! +75', '#ffe89c');
+            }
+          }
+          const rest = (!b.grounded && b.airTime > 0.18 && -vn > 4.6) ? 0.18 : 0.02;
+          b.vx -= (1 + rest) * vn * _n.x; b.vy -= (1 + rest) * vn * _n.y; b.vz -= (1 + rest) * vn * _n.z;
+        }
+        if (liftV > 0.45) b.vy += min(liftV * 0.65, 6.2) * sdt * 8.0;
+        const damp = exp(-0.15 * sdt);
+        b.vx *= damp; b.vy *= damp; b.vz *= damp;
+
+        const vDotN = b.vx * _n.x + b.vy * _n.y + b.vz * _n.z;
+        _vt.set(b.vx - vDotN * _n.x, b.vy - vDotN * _n.y, b.vz - vDotN * _n.z);
+        const sp = _vt.length();
+        if (sp > 0.002) {
+          _ax.crossVectors(_n, _vt).normalize();
+          const omega = sp / BALL_R;
+          _qStep.setFromAxisAngle(_ax, omega * sdt);
+          b.quat.premultiply(_qStep).normalize();
+          b.angVel.copy(_ax).multiplyScalar(omega);
+        }
+        b.grounded = true; b.airTime = 0;
+        if (sp > maxRollSpd) maxRollSpd = sp;
+      } else {
+        b.grounded = false; b.airTime += sdt;
+        const wLen = b.angVel.length();
+        if (wLen > 0.01) {
+          _ax.copy(b.angVel).divideScalar(wLen);
+          _qStep.setFromAxisAngle(_ax, wLen * sdt);
+          b.quat.premultiply(_qStep).normalize();
+        }
+      }
+
+      // Golden Checkpoint Ring Crossing Check (with anti-spam cooldown!)
+      for (let ri = 0; ri < rings.length; ri++) {
+        const rg = rings[ri];
+        if ((b.ringCd.get(ri) || 0) > 0) continue;
+        const d0 = (prevX - rg.x) * rg.nx + (prevZ - rg.z) * rg.nz;
+        const d1 = (b.x - rg.x) * rg.nx + (b.z - rg.z) * rg.nz;
+        if ((d0 * d1 <= 0) || abs(d1) < 0.48) {
+          const dist2 = (b.x - rg.x) ** 2 + (b.y - rg.y) ** 2 + (b.z - rg.z) ** 2;
+          if (dist2 < 1.62 * 1.62) {
+            b.ringCd.set(ri, 4.5);
+            const firstHit = !rg.hit;
+            rg.hit = true; rg.flash = 1.0; rg.pop = 1.0;
+            if (firstHit) ringsCleared++;
+            combo = comboT > 0 ? min(combo + 1, 8) : 1;
+            comboT = 4.6;
+            const airBonus = !b.grounded && b.airTime > 0.14;
+            const pts = (airBonus ? 180 : 100) * combo;
+            score += pts; saveBest(score);
+            flash = max(flash, 0.42); shake = max(shake, 0.12);
+            burstDust(rg.x, rg.y, rg.z, 26, 1.25, true);
+            spawnShock(rg.x, rg.y, rg.z, 0.45, 3.2, 0xffe066, 0.48);
+            sfx('ring', combo - 1);
+            addPopup(rg.x, rg.y + 1.5, rg.z, airBonus ? `SKY RING! +${pts}` : `RING x${combo}! +${pts}`, '#ffe470');
+          }
+        }
+      }
+    }
+
+    for (const [ri, v] of b.ringCd) { if (v - dt <= 0) b.ringCd.delete(ri); else b.ringCd.set(ri, v - dt); }
+
+    const hSpd = hypot(b.vx, b.vz);
+    if (b.grounded && hSpd > 1.4) {
+      b.rutAcc += hSpd * dt;
+      if (b.rutAcc > 0.34) {
+        b.rutAcc = 0;
+        const ix = clamp(round((b.x + HALF) / CELL), 1, GRID - 1), iz = clamp(round((b.z + HALF) / CELL), 1, GRID - 1);
+        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) wet[(iz + dz) * N + (ix + dx)] = max(wet[(iz + dz) * N + (ix + dx)], 0.56);
+        terrainGeo.attributes.aWet.needsUpdate = true;
+        if (hSpd > 4.2) emitPart(b.x + rr(-0.24, 0.24), b.y - BALL_R + 0.08, b.z + rr(-0.24, 0.24), -b.vx * 0.14 + rr(-0.4, 0.4), rr(0.5, 1.3), -b.vz * 0.14 + rr(-0.4, 0.4), 0.84, 0.54, 0.34, rr(0.26, 0.44), rr(0.32, 0.54), 2.5);
+      }
+    }
+
+    b.squashV += (-160 * b.squash - 16 * b.squashV) * dt;
+    b.squash = clamp(b.squash + b.squashV * dt, -0.14, 0.24);
+    const sy = 1 - b.squash, sxz = 1 + b.squash * 0.58;
+    b.mesh.position.set(b.x, b.y - b.squash * BALL_R * 0.45, b.z);
+    b.mesh.quaternion.copy(b.quat); b.mesh.scale.set(sxz, sy, sxz);
+
+    const gh = sampleHeight(b.x, b.z), alt = max(0, b.y - BALL_R - gh);
+    b.shadow.position.set(b.x, gh + 0.04, b.z);
+    b.shadow.scale.setScalar(1.0 + alt * 0.26);
+    b.shadow.material.opacity = clamp(0.72 / (1 + alt * 0.62), 0.08, 0.72);
+
+    b.hist.pop();
+    // Only show glowing ballistic ribbon while cleanly airborne above the clay (zero ground clipping!)
+    const airRibbon = (!b.grounded && b.airTime > 0.12) ? smoothstep(0.22, 0.72, alt) : 0.0;
+    b.hist.unshift({ x: b.x, y: b.y + 0.14, z: b.z, a: airRibbon });
+    const posA = b.trail.geometry.attributes.position.array, colA = b.trail.geometry.attributes.color.array;
+    _camRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    _toCam.subVectors(camera.position, b.mesh.position);
+    for (let i = 0; i < TRAIL_PTS; i++) {
+      const p = b.hist[i], next = b.hist[min(TRAIL_PTS - 1, i + 1)];
+      _segDir.set(p.x - next.x, p.y - next.y, p.z - next.z);
+      if (_segDir.lengthSq() > 1e-6) _side.crossVectors(_segDir, _toCam).normalize(); else _side.copy(_camRight);
+      const frac = 1 - i / (TRAIL_PTS - 1), w = 0.24 * frac * p.a, k = i * 6, c = i * 8;
+      posA[k] = p.x - _side.x * w; posA[k + 1] = p.y - _side.y * w; posA[k + 2] = p.z - _side.z * w;
+      posA[k + 3] = p.x + _side.x * w; posA[k + 4] = p.y + _side.y * w; posA[k + 5] = p.z + _side.z * w;
+      const alpha = frac * frac * p.a * 0.68;
+      colA[c] = 1.45; colA[c + 1] = 1.02; colA[c + 2] = 0.34; colA[c + 3] = alpha;
+      colA[c + 4] = 1.45; colA[c + 5] = 1.02; colA[c + 6] = 0.34; colA[c + 7] = alpha;
+    }
+    b.trail.geometry.attributes.position.needsUpdate = true; b.trail.geometry.attributes.color.needsUpdate = true;
+  }
+
+  // Boulder-Boulder elastic collisions
+  for (let i = 0; i < boulders.length; i++) for (let j = i + 1; j < boulders.length; j++) {
+    const a = boulders[i], b = boulders[j];
+    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, d = sqrt(dx * dx + dy * dy + dz * dz), minD = BALL_R * 2.02;
+    if (d < minD && d > 1e-4) {
+      const nx = dx / d, ny = dy / d, nz = dz / d, push = (minD - d) * 0.5;
+      a.x -= nx * push; a.y -= ny * push; a.z -= nz * push; b.x += nx * push; b.y += ny * push; b.z += nz * push;
+      const vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz;
+      if (vn < 0) {
+        const imp = -vn * 0.88;
+        a.vx -= imp * nx; a.vy -= imp * ny; a.vz -= imp * nz; b.vx += imp * nx; b.vy += imp * ny; b.vz += imp * nz;
+        if (imp > 1.5) { burstDust((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5, 10, 0.85, true); sfx('clack'); }
+      }
+    }
+  }
+
+  // Golden Rings follow live clay elevation
+  for (const rg of rings) {
+    rg.y = lerp(rg.y, sampleHeight(rg.x, rg.z) + rg.elev, min(1, dt * 8));
+    rg.flash = max(0, rg.flash - dt * 1.9); rg.pop = max(0, rg.pop - dt * 3.5);
+    rg.g.position.set(rg.x, rg.y + sin(T * 2.2 + rg.x) * 0.04, rg.z);
+    rg.g.scale.setScalar(1 + sin(rg.pop * PI) * 0.16);
+    rg.veilU.uT.value = T; rg.veilU.uHit.value = rg.hit ? 1 : 0; rg.veilU.uFlash.value = rg.flash;
+    rg.goldMat.emissive.setHex(rg.hit ? 0x35c984 : 0xd98a18);
+    rg.goldMat.emissiveIntensity = (rg.hit ? 0.44 : (0.26 + sin(T * 3.2 + rg.x) * 0.08)) + rg.flash * 1.5;
+  }
+
+  // Terracotta Bowling Pins (upright seating + boulder impact + pin-to-pin domino chains!)
+  const prevKnocked = pinsKnocked;
+  for (let i = 0; i < pins.length; i++) {
+    const p = pins[i]; p.clatterCd = max(0, p.clatterCd - dt);
+    if (!p.knocked) {
+      p.y = lerp(p.y, sampleHeight(p.x, p.z), min(1, dt * 14));
+      sampleNormal(p.x, p.z, _n);
+      if (1 - _n.y > 0.42) {
+        p.knocked = true; pinsKnocked++; p.vx = _n.x * 4.5; p.vy = 2.0; p.vz = _n.z * 4.5;
+        p.wx = rr(-6, 6); p.wy = rr(-4, 4); p.wz = rr(-6, 6); score += 50; saveBest(score); sfx('pin', i);
+      } else {
+        _pinQ.setFromUnitVectors(_up, _n); p.quat.slerp(_pinQ, min(1, dt * 10));
+        p.mesh.position.set(p.x, p.y, p.z); p.mesh.quaternion.copy(p.quat);
+      }
+      for (const b of boulders) {
+        const dx = p.x - b.x, dz = p.z - b.z;
+        if (sqrt(dx * dx + (p.y + 0.72 - b.y) ** 2 + dz * dz) < BALL_R + 0.50) {
+          p.knocked = true; pinsKnocked++;
+          const inv = 1 / max(0.1, hypot(dx, dz)), bSpd = max(5.2, hypot(b.vx, b.vz));
+          p.vx = b.vx * 0.85 + dx * inv * (bSpd * 0.55 + 2.6) + rr(-1.0, 1.0);
+          p.vy = rr(3.6, 6.2) + max(0, b.vy * 0.35);
+          p.vz = b.vz * 0.85 + dz * inv * (bSpd * 0.55 + 2.6) + rr(-1.0, 1.0);
+          p.wx = rr(-11, 11); p.wy = rr(-7, 7); p.wz = rr(-11, 11);
+          b.vx *= 0.94; b.vz *= 0.94; score += 50; saveBest(score);
+          burstDust(p.x, p.y + 0.45, p.z, 8, 0.78, false); sfx('pin', i); shake = max(shake, 0.09); break;
+        }
+      }
+    } else {
+      p.vy -= GRAV * dt;
+      p.x = clamp(p.x + p.vx * dt, -HALF + 0.3, HALF - 0.3); p.y += p.vy * dt; p.z = clamp(p.z + p.vz * dt, -HALF + 0.3, HALF - 0.3);
+      const gh = sampleHeight(p.x, p.z) + 0.25;
+      if (p.y < gh) {
+        p.y = gh; if (p.vy < -2.2 && p.clatterCd <= 0) { sfx('pin', i + 2); p.clatterCd = 0.14; }
+        p.vy = abs(p.vy) * 0.34; p.vx *= 0.74; p.vz *= 0.74; p.wx *= 0.72; p.wy *= 0.72; p.wz *= 0.72;
+        if (p.vy < 0.45) p.vy = 0;
+      }
+      if (hypot(p.vx, p.vz) > 1.7) {
+        for (let j = 0; j < pins.length; j++) {
+          const o = pins[j]; if (o.knocked) continue;
+          const dx = o.x - p.x, dz = o.z - p.z;
+          if (dx * dx + dz * dz < 0.80 * 0.80 && abs(o.y + 0.5 - p.y) < 1.2) {
+            o.knocked = true; pinsKnocked++;
+            o.vx = p.vx * 0.80 + dx * 2.8; o.vy = rr(2.6, 4.8); o.vz = p.vz * 0.80 + dz * 2.8;
+            o.wx = rr(-9, 9); o.wy = rr(-6, 6); o.wz = rr(-9, 9);
+            score += 50; saveBest(score); burstDust(o.x, o.y + 0.4, o.z, 6, 0.68, false); sfx('pin', j);
+          }
+        }
+      }
+      const wLen = sqrt(p.wx * p.wx + p.wy * p.wy + p.wz * p.wz);
+      if (wLen > 0.02) { _ax.set(p.wx / wLen, p.wy / wLen, p.wz / wLen); _qStep.setFromAxisAngle(_ax, wLen * dt); p.quat.premultiply(_qStep).normalize(); }
+      p.mesh.position.set(p.x, p.y, p.z); p.mesh.quaternion.copy(p.quat);
+    }
+  }
+
+  if (pinsKnocked > prevKnocked) {
+    const ref = boulders[0] || { x: 0, y: 2, z: 0 };
+    if (pinsKnocked === pins.length && pins.length > 0) {
+      score += 250; saveBest(score); sfx('strike'); flash = max(flash, 0.50);
+      addPopup(ref.x, ref.y + 1.8, ref.z, 'ALL PINS STRIKE! +250', '#ffdc6b');
+    } else if (pinsKnocked - prevKnocked >= 2) {
+      addPopup(ref.x, ref.y + 1.4, ref.z, `STRIKE! +${(pinsKnocked - prevKnocked) * 50}`, '#ffbd72');
+    }
+  }
+
+  if (ringsCleared >= rings.length && pinsKnocked >= pins.length && rings.length > 0) {
+    boardClearCooldown += dt;
+    if (boardClearCooldown > 2.4 && !demoAuto) {
+      boardClearCooldown = 0; for (const rg of rings) rg.hit = false; ringsCleared = 0;
+      for (const p of pins) scene.remove(p.mesh); pins.length = 0;
+      for (const [px, pz] of BOARDS[boardIdx].pins) pins.push(createPin(px, pz));
+      pinsKnocked = 0; sfx('strike'); addPopup(0, 3.0, 0, 'FRESH RINGS & PINS!', '#a6f0c8');
+    }
+  }
+
+  updateContinuousAudio(maxRollSpd, sculptDown, getEffectiveTool());
+}
+
+// WebGL Canvas HUD Overlay (rendered AFTER post-processing!)
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+let hudTex = null;
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+
+const _proj = new THREE.Vector3();
+let lastHudMs = 0;
+function drawHUD(now) {
+  if (now - lastHudMs < 32 && popups.length === 0) return;
+  lastHudMs = now;
+  const W = hudCanvas.width, Hh = hudCanvas.height, s = PR, cssW = W / s, cssH = Hh / s, mob = cssW < 640;
+  const g = hudCtx;
+  g.clearRect(0, 0, W, Hh); g.save(); g.scale(s, s);
+  const font = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+  const effTool = getEffectiveTool(), toolNames = ['RAISE', 'CARVE', 'SMOOTH'], toolCols = ['#f3ad4b', '#4cd2a8', '#e6dac4'];
+  const pad = mob ? 12 : 18;
+
+  // Top-Left Title & Board Card
+  const titleW = mob ? min(cssW - 140, 232) : 292, titleH = mob ? 56 : 62;
+  roundRect(g, pad, pad, titleW, titleH, 13);
+  g.fillStyle = 'rgba(26, 18, 14, 0.80)'; g.fill();
+  g.strokeStyle = 'rgba(232, 184, 108, 0.45)'; g.lineWidth = 1.4; g.stroke();
+  g.fillStyle = '#fbf3e4'; g.font = `700 ${mob ? 13 : 16}px ${font}`; g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillText('CLAY TERRAIN + BOULDER', pad + 13, pad + (mob ? 19 : 21));
+  g.font = `600 ${mob ? 10.5 : 11.5}px ${font}`; g.fillStyle = '#d9bea2';
+  g.fillText(BOARDS[boardIdx].name, pad + 13, pad + (mob ? 40 : 43));
+
+  const dotW = mob ? 48 : 62, dotX = pad + titleW - dotW - 10;
+  roundRect(g, dotX, pad + (mob ? 30 : 33), dotW, 20, 10);
+  g.fillStyle = 'rgba(255,255,255,0.10)'; g.fill();
+  g.fillStyle = touchOrbitMode ? '#8ec8ff' : toolCols[effTool];
+  g.font = `700 ${mob ? 9.5 : 10}px ${font}`; g.textAlign = 'center';
+  g.fillText(touchOrbitMode ? 'ORBIT' : toolNames[effTool], dotX + dotW * 0.5, pad + (mob ? 40 : 43));
+
+  // Top-Right Score & Objective Card
+  const scW = mob ? 116 : 192, scH = mob ? 56 : 62, scX = cssW - pad - scW;
+  roundRect(g, scX, pad, scW, scH, 13);
+  g.fillStyle = 'rgba(26, 18, 14, 0.80)'; g.fill();
+  g.strokeStyle = 'rgba(232, 184, 108, 0.45)'; g.lineWidth = 1.4; g.stroke();
+  g.textAlign = 'right'; g.fillStyle = '#ffd978'; g.font = `800 ${mob ? 16 : 20}px ${font}`;
+  g.fillText(`${score}`, scX + scW - 13, pad + (mob ? 20 : 22));
+  g.textAlign = 'left'; g.fillStyle = '#cbb298'; g.font = `700 ${mob ? 9.5 : 10.5}px ${font}`;
+  g.fillText('SCORE', scX + 12, pad + (mob ? 20 : 22));
+  g.font = `600 ${mob ? 10.5 : 11.5}px ${font}`; g.fillStyle = '#f5e6d0';
+  g.fillText(mob ? `◎ ${ringsCleared}/${rings.length}  ▲ ${pinsKnocked}/${pins.length}` : `RINGS ${ringsCleared}/${rings.length} · PINS ${pinsKnocked}/${pins.length}`, scX + 12, pad + (mob ? 41 : 44));
+
+  // Demo Live Action Pill
+  if (demoAuto && demoPhaseTxt) {
+    const dw = mob ? 200 : 238, dx = (cssW - dw) * 0.5, dy = mob ? pad + 64 : pad + 14;
+    roundRect(g, dx, dy, dw, 32, 16);
+    g.fillStyle = 'rgba(26, 18, 14, 0.80)'; g.fill();
+    g.strokeStyle = toolCols[effTool]; g.lineWidth = 1.5; g.stroke();
+    g.fillStyle = toolCols[effTool]; g.beginPath(); g.arc(dx + 16, dy + 16, 4.5, 0, TAU); g.fill();
+    g.fillStyle = '#fff5e4'; g.font = `700 ${mob ? 10.5 : 11.5}px ${font}`; g.textAlign = 'center';
+    g.fillText(demoPhaseTxt, dx + dw * 0.5 + 6, dy + 16.5);
+  }
+
+  // Fading Controls Hint Line (cleanly spaced above dock on both desktop & mobile!)
+  if (introFade > 0.02) {
+    g.save(); g.globalAlpha = introFade * 0.92;
+    const hint = mob ? 'Drag clay to Sculpt · Orbit pill rotates · +Ball spawns marble' : 'Left-Drag Raise · Shift+Drag Carve · Right-Drag Orbit · 1-3 Tools · Space +Ball · P Board · R Reset · M Mute';
+    g.font = `600 ${mob ? 10.5 : 12}px ${font}`;
+    const tw = min(cssW - 24, g.measureText(hint).width + 26), hx = (cssW - tw) * 0.5;
+    const hy = cssH - (mob ? 138 : 88);
+    roundRect(g, hx, hy, tw, 26, 13);
+    g.fillStyle = 'rgba(24, 16, 12, 0.78)'; g.fill();
+    g.fillStyle = '#f8e9d2'; g.textAlign = 'center';
+    g.fillText(hint, cssW * 0.5, hy + 13.5, tw - 16);
+    g.restore();
+  }
+
+  // Interactive Pill Dock (>=42px tall touch buttons on mobile!)
+  hudBtns = [];
+  const defs = mob ? [
+    [
+      { id: 'raise', label: 'Raise', on: !touchOrbitMode && effTool === 0, col: '#f3ad4b' },
+      { id: 'carve', label: 'Carve', on: !touchOrbitMode && effTool === 1, col: '#4cd2a8' },
+      { id: 'smooth', label: 'Smooth', on: !touchOrbitMode && effTool === 2, col: '#e6dac4' },
+      { id: 'orbit', label: 'Orbit', on: touchOrbitMode, col: '#8ec8ff' }
+    ], [
+      { id: 'ball', label: `+Ball (${boulders.length})`, on: false, col: '#ffd978' },
+      { id: 'board', label: BOARDS[boardIdx].short, on: false, col: '#e8b888' },
+      { id: 'reset', label: 'Reset', on: false, col: '#e89d7c' },
+      { id: 'mute', label: muted ? 'Muted' : 'Audio', on: !muted && !DEMO, col: '#c7e3b6' }
+    ]
+  ] : [[
+    { id: 'raise', label: '1 Raise', on: !touchOrbitMode && effTool === 0, col: '#f3ad4b' },
+    { id: 'carve', label: '2 Carve', on: !touchOrbitMode && effTool === 1, col: '#4cd2a8' },
+    { id: 'smooth', label: '3 Smooth', on: !touchOrbitMode && effTool === 2, col: '#e6dac4' },
+    { id: 'orbit', label: 'Orbit', on: touchOrbitMode, col: '#8ec8ff' },
+    { id: 'ball', label: `+Ball (${boulders.length}/${MAX_BOULDERS})`, on: false, col: '#ffd978' },
+    { id: 'board', label: 'Board (P)', on: false, col: '#e8b888' },
+    { id: 'reset', label: 'Reset (R)', on: false, col: '#e89d7c' },
+    { id: 'mute', label: muted ? 'Muted (M)' : 'Audio (M)', on: !muted && !DEMO, col: '#c7e3b6' }
+  ]];
+
+  const btnH = mob ? 42 : 34, gap = mob ? 6 : 7;
+  defs.forEach((row, rIdx) => {
+    const bw = mob ? floor((cssW - pad * 2 - gap * (row.length - 1)) / row.length) : 96;
+    const totalW = row.length * bw + (row.length - 1) * gap;
+    let bx = (cssW - totalW) * 0.5;
+    const by = cssH - pad - (defs.length - rIdx) * btnH - (defs.length - 1 - rIdx) * gap;
+    for (const item of row) {
+      roundRect(g, bx, by, bw, btnH, 11);
+      g.fillStyle = item.on ? 'rgba(66, 44, 28, 0.92)' : 'rgba(26, 18, 14, 0.80)'; g.fill();
+      g.strokeStyle = item.on ? item.col : 'rgba(228, 190, 142, 0.34)'; g.lineWidth = item.on ? 2.0 : 1.2; g.stroke();
+      g.fillStyle = item.on ? item.col : '#f4e6d2'; g.font = `700 ${mob ? 12 : 11.5}px ${font}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(item.label, bx + bw * 0.5, by + btnH * 0.5 + 0.5);
+      hudBtns.push({ id: item.id, x: bx, y: by, w: bw, h: btnH });
+      bx += bw + gap;
+    }
+  });
+
+  // Floating 3D-Projected Score / Airtime / Strike Popups
+  for (const pp of popups) {
+    const f = 1 - pp.life / pp.maxL;
+    _proj.set(pp.x, pp.y + f * 1.4, pp.z).project(camera);
+    if (_proj.z > 1) continue;
+    const px = (_proj.x * 0.5 + 0.5) * cssW, py = (-_proj.y * 0.5 + 0.5) * cssH;
+    g.save(); g.globalAlpha = clamp(pp.life / 0.35, 0, 1);
+    g.font = `800 ${mob ? 14 : 18}px ${font}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineWidth = 4.5; g.strokeStyle = 'rgba(24,14,8,0.88)'; g.strokeText(pp.text, px, py);
+    g.fillStyle = pp.color; g.fillText(pp.text, px, py); g.restore();
+  }
+  g.restore();
+  if (hudTex) hudTex.needsUpdate = true;
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setPixelRatio(PR); renderer.setSize(w, h);
+  composer.setPixelRatio(PR); composer.setSize(w, h); bloomPass.setSize(w, h);
+  camera.aspect = w / h; camera.fov = w < h ? 46 : 36; camera.updateProjectionMatrix();
+  if (hudTex) hudTex.dispose();
+  hudCanvas.width = max(1, round(w * PR)); hudCanvas.height = max(1, round(h * PR));
+  hudTex = new THREE.CanvasTexture(hudCanvas);
+  hudTex.colorSpace = THREE.SRGBColorSpace; hudTex.minFilter = hudTex.magFilter = THREE.LinearFilter;
+  hudMat.map = hudTex; hudMat.needsUpdate = true; lastHudMs = 0;
+}
+addEventListener('resize', resize);
+
+// Main Update Loop
+function update(dt) {
+  T += dt; runT += dt;
+  clayUniforms.uTime.value = T;
+  introFade = runT < 2.8 ? 1 : clamp(1 - (runT - 2.8) / 1.3, 0, 1);
+  comboT = max(0, comboT - dt); if (comboT <= 0) combo = 0;
+
+  if (keys.KeyA || keys.ArrowLeft) targetYaw += 1.15 * dt;
+  if (keys.KeyD || keys.ArrowRight) targetYaw -= 1.15 * dt;
+  if (keys.KeyW || keys.ArrowUp) targetPitch = clamp(targetPitch + 0.75 * dt, 0.28, 1.32);
+  if (keys.KeyS || keys.ArrowDown) targetPitch = clamp(targetPitch - 0.75 * dt, 0.28, 1.32);
+
+  if (demoAuto) {
+    updateDemoDirector(dt);
+    // Sweeping golden-hour 3/4 view framing NW crest -> Ramp -> Aerial Ring -> SE Terracotta Pins!
+    targetYaw = -0.34 + sin(T * 0.24) * 0.28;
+    targetPitch = 0.56 + cos(T * 0.30) * 0.06;
+    targetDist = 26.8 + sin(T * 0.20) * 1.2;
+  } else {
+    const effTool = getEffectiveTool();
+    if (sculptDown && hoverValid) {
+      updatePointerRay(lastPtrX, lastPtrY);
+      if (hoverValid) applyBrush(hitPt.x, hitPt.z, effTool, brushRadius, 3.6, dt, true);
+    }
+    if (hoverValid && !orbitDown && !touchOrbitMode) {
+      clayUniforms.uBrush.value.set(hitPt.x, hitPt.z, brushRadius, sculptDown ? 1.0 : 0.0);
+      clayUniforms.uBrushVis.value = lerp(clayUniforms.uBrushVis.value, 1.0, min(1, dt * 12));
+      clayUniforms.uBrushTool.value = effTool;
+      stylusGroup.visible = sculptDown;
+      if (sculptDown) {
+        stylusGroup.position.set(hitPt.x, hitPt.y + 0.14 + sin(T * 8) * 0.05, hitPt.z);
+        stylusGroup.rotation.y = sin(T * 3) * 0.22;
+        stylusLoopMat.emissive.setHex(effTool === 0 ? 0xe59624 : (effTool === 1 ? 0x2ec28c : 0xdccfb4));
+      }
+    } else {
+      clayUniforms.uBrushVis.value = lerp(clayUniforms.uBrushVis.value, 0.0, min(1, dt * 10));
+      stylusGroup.visible = false;
+    }
+  }
+
+  updatePhysics(dt);
+
+  for (let i = 0; i < MAX_PART; i++) {
+    if (pLife[i] <= 0) { pSize[i] = 0; continue; }
+    pLife[i] -= dt; const k = i * 3;
+    pVel[k + 1] -= pGrav[i] * dt;
+    pPos[k] += pVel[k] * dt; pPos[k + 1] += pVel[k + 1] * dt; pPos[k + 2] += pVel[k + 2] * dt;
+    pCol[i * 4 + 3] = max(0, pLife[i] / pMaxL[i]) * 0.88;
+  }
+  partGeo.attributes.position.needsUpdate = true; partGeo.attributes.aCol.needsUpdate = true; partGeo.attributes.aSize.needsUpdate = true;
+
+  for (const w of shocks) {
+    if (w.t <= 0) continue; w.t -= dt;
+    if (w.t <= 0) { w.m.visible = false; continue; }
+    const f = 1 - w.t / w.life;
+    w.m.scale.setScalar(lerp(w.s0, w.s1, 1 - pow(1 - f, 3))); w.m.material.opacity = (1 - f) * 0.85;
+  }
+  for (let i = popups.length - 1; i >= 0; i--) { popups[i].life -= dt; if (popups[i].life <= 0) popups.splice(i, 1); }
+
+  shake *= exp(-dt * 9.5); flash *= exp(-dt * 7.0); gradePass.uniforms.uFlash.value = flash;
+
+  const port = camera.aspect < 0.85;
+  const effDist = targetDist * (port ? 1.88 : 1.0);
+  const effPitch = port ? clamp(targetPitch + 0.12, 0.34, 1.32) : targetPitch;
+  camYaw = lerp(camYaw, targetYaw, min(1, dt * 7.5));
+  camPitch = lerp(camPitch, effPitch, min(1, dt * 7.5));
+  camDist = lerp(camDist, effDist, min(1, dt * 7.5));
+
+  const sk = shake * 0.52;
+  camera.position.set(
+    sin(camYaw) * cos(camPitch) * camDist + (rng() - 0.5) * sk,
+    sin(camPitch) * camDist + 1.0 + (rng() - 0.5) * sk * 0.6,
+    cos(camYaw) * cos(camPitch) * camDist + (rng() - 0.5) * sk
+  );
+  camera.lookAt(camTarget.x, port ? -0.45 : 0.35, camTarget.z);
+  partU.uScale.value = innerHeight * PR * 0.5 / Math.tan(camera.fov * PI / 360);
+}
+
+resize();
+loadBoard(0, true);
+
+let lastTime = performance.now(), firstFrame = true, fpsAcc = 0, fpsCnt = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), rawDt = (now - lastTime) / 1000; lastTime = now;
+  update(min(rawDt, 0.05));
+  composer.render();
+  drawHUD(now);
+  renderer.render(hudScene, hudCam);
+  if (firstFrame) { firstFrame = false; window.__ready = true; }
+  fpsAcc += rawDt;
+  if (++fpsCnt >= 90) { if (fpsAcc / fpsCnt > 1 / 45 && PR > 1) { PR = max(1, PR - 0.25); resize(); } fpsAcc = fpsCnt = 0; }
+});
+</script>
+</body>
+</html>
