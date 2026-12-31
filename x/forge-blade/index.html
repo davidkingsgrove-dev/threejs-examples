@@ -1,0 +1,960 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Damascus Forge</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#060507;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas.forge{cursor:crosshair}canvas.ui{cursor:pointer}canvas.drag{cursor:grabbing}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as T from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+let autoDemo = DEMO;
+const M = Math, sin = M.sin, cos = M.cos, pow = M.pow, max = M.max, min = M.min, abs = M.abs, rnd = M.random, PI = M.PI;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const sstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+const V2 = T.Vector2, V3 = T.Vector3;
+
+const GLSL_N = `float h21(vec2 p){p=fract(p*vec2(127.1,311.7));p+=dot(p,p+34.23);return fract(p.x*p.y);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(h21(i),h21(i+vec2(1.0,0.0)),f.x),mix(h21(i+vec2(0.0,1.0)),h21(i+vec2(1.0,1.0)),f.x),f.y);}
+float fbm3(vec2 p){float v=0.0,a=0.5;mat2 m=mat2(0.8,0.6,-0.6,0.8);for(int i=0;i<3;i++){v+=a*vn(p);p=m*p*2.03;a*=0.5;}return v;}`;
+const VS_UV = `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`;
+const VS_W = `varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.0);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`;
+const VS_WN = `varying vec3 vW,vN;void main(){vec4 w=modelMatrix*vec4(position,1.0);vW=w.xyz;vN=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*w;}`;
+const VS_LWN = `varying vec3 vL,vW,vN;void main(){vL=position;vec4 w=modelMatrix*vec4(position,1.0);vW=w.xyz;vN=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*w;}`;
+
+const PATTERNS = [
+  { name: 'FEATHER', len: 1.66, accent: '#f0b86c' },
+  { name: 'RAINDRP', len: 1.54, accent: '#8cc8ff' },
+  { name: 'LADDER',  len: 1.60, accent: '#ff9658' },
+  { name: 'TWIST',   len: 1.70, accent: '#c5d4ec' },
+];
+let patIdx = 0;
+
+const renderer = new T.WebGLRenderer({ powerPreference: 'high-performance', antialias: false });
+const PRMAX = min(devicePixelRatio || 1, matchMedia('(pointer:coarse)').matches ? 1.5 : 2);
+let PR = PRMAX, ups = 0;
+renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = T.NoToneMapping; renderer.outputColorSpace = T.SRGBColorSpace; renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new T.Scene();
+scene.background = new T.Color(0x060507); scene.fog = new T.FogExp2(0x060507, 0.042);
+const camera = new T.PerspectiveCamera(38, innerWidth / innerHeight, 0.12, 55);
+
+const composer = new EffectComposer(renderer, new T.WebGLRenderTarget(max(1, M.floor(innerWidth * PR)), max(1, M.floor(innerHeight * PR)), { type: T.HalfFloatType }));
+composer.setPixelRatio(PR); composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new V2(innerWidth, innerHeight), 0.22, 0.18, 1.15);
+composer.addPass(bloomPass);
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 1 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.0,1.0);}`,
+  fragmentShader: `precision highp float;uniform sampler2D tDiffuse;uniform float uT,uFade;varying vec2 vUv;
+float h12(vec2 p){vec3 q=fract(vec3(p.xyx)*0.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+void main(){
+  vec3 c=max(texture2D(tDiffuse,vUv).rgb,vec3(0.0));
+  c=clamp((c*(2.51*c+0.028))/(c*(2.43*c+0.62)+0.15),0.0,1.0);
+  c=mix(vec3(dot(c,vec3(0.2126,0.7152,0.0722))),c,1.10);
+  vec2 d=vUv-0.5;c*=clamp(1.0-dot(d,d)*0.54,0.54,1.0);
+  gl_FragColor=vec4(clamp(c+(h12(gl_FragCoord.xy+fract(uT)*113.7)-0.5)*0.007,0.0,1.0)*uFade,1.0);
+}`
+});
+composer.addPass(gradePass); composer.addPass(new OutputPass());
+
+{
+  const pm = new T.PMREMGenerator(renderer), es = new T.Scene(); es.background = new T.Color(0x070609);
+  for (const [w, h, r, g, b, px, py, pz, rx, ry] of [
+    [9.5, 4.5, 2.8, 0.92, 0.18, -7.2, 1.8, -5.2, 0.12, 0.85],
+    [8.5, 5.2, 1.65, 2.05, 2.65, 6.2, 6.8, 4.2, 0.55, -0.78],
+    [11, 2.6, 1.85, 1.82, 1.75, -0.4, 8.2, 2.0, 1.28, 0],
+    [7.5, 3.8, 0.68, 0.98, 1.42, 2.0, 3.6, -7.8, 0.25, -0.25],
+    [12, 12, 0.12, 0.07, 0.05, 0, -5.5, 0, -1.57, 0]
+  ]) {
+    const m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ color: new T.Color(r, g, b), side: T.DoubleSide }));
+    m.position.set(px, py, pz); m.rotation.set(rx, ry, 0); es.add(m);
+  }
+  scene.environment = pm.fromScene(es, 0.035).texture; pm.dispose();
+}
+
+const FLOOR_Y = -2.25, ANVIL_Y = 0.026, HEARTH_POS = new V3(-2.75, -0.18, -2.05), VAT_POS = new V3(2.26, -0.52, -0.34);
+scene.add(new T.HemisphereLight(0x526b91, 0x24120b, 0.48));
+const addDL = (c, i, x, y, z) => { const l = new T.DirectionalLight(c, i); l.position.set(x, y, z); scene.add(l); return l; };
+const addPL = (c, i, d, dc, x, y, z) => { const l = new T.PointLight(c, i, d, dc); l.position.set(x, y, z); scene.add(l); return l; };
+addDL(0xb2cff2, 1.65, 4.5, 7.4, 4.6); addDL(0x6b90bd, 0.72, 1.8, 3.8, -6.0);
+const hearthLight = addPL(0xff6818, 16.5, 16, 1.7, HEARTH_POS.x + 0.35, HEARTH_POS.y + 0.58, HEARTH_POS.z + 0.42);
+const billetLight = addPL(0xff741c, 5.2, 6.2, 1.85, 0.18, 0.32, 0);
+const quenchLight = addPL(0xff8424, 0, 7.5, 1.7, VAT_POS.x, VAT_POS.y + 0.45, VAT_POS.z);
+
+const smithyDomeMat = new T.ShaderMaterial({
+  side: T.BackSide, depthWrite: false,
+  uniforms: { uT: { value: 0 }, uF: { value: 1 }, uS: { value: 0 }, uH: { value: HEARTH_POS } },
+  vertexShader: VS_W,
+  fragmentShader: `precision highp float;uniform float uT,uF,uS;uniform vec3 uH;varying vec3 vW;${GLSL_N}
+void main(){
+  vec3 d=normalize(vW);float az=atan(d.z,d.x),el=d.y;
+  vec2 wuv=vec2(az*5.2,el*7.5);float row=floor(wuv.y*2.4),sx=wuv.x*1.45+mod(row,2.0)*0.5;
+  vec2 fc=vec2(fract(sx),fract(wuv.y*2.4));
+  float mt=smoothstep(0.02,0.09,fc.x)*smoothstep(0.02,0.09,1.0-fc.x)*smoothstep(0.03,0.12,fc.y)*smoothstep(0.03,0.12,1.0-fc.y);
+  vec3 st=mix(vec3(0.006,0.006,0.008),vec3(0.015,0.013,0.017),h21(vec2(floor(sx),row))*0.5+fbm3(wuv*4.2)*0.5);
+  vec3 c=st*mix(0.56,1.0,mt*smoothstep(0.52,0.08,el))*smoothstep(0.75,-0.15,el);
+  float tm=clamp(smoothstep(0.93,0.985,abs(cos(az*4.0)))*smoothstep(0.52,-0.35,el)+smoothstep(0.04,0.01,abs(el-0.34))+smoothstep(0.89,0.97,abs(cos(az*6.0)))*smoothstep(0.30,0.72,el),0.0,1.0);
+  c=mix(c,vec3(0.005,0.004,0.005)*(0.8+0.35*vn(wuv*12.0)),tm*0.88);
+  c+=vec3(0.46,0.11,0.014)*pow(max(dot(d,normalize(uH)),0.0),5.2)*(0.32+0.12*uF+0.28*uS)*smoothstep(0.58,-0.22,el)*(0.55+0.60*fbm3(vec2(az*3.2,el*4.2-uT*0.12)));
+  float wA=smoothstep(0.22,0.10,abs(az+0.82))*smoothstep(0.14,0.22,el)*smoothstep(0.52,0.38,el);
+  float mul=smoothstep(0.012,0.028,abs(az+0.82))*smoothstep(0.014,0.030,abs(el-0.32));
+  c+=vec3(0.075,0.135,0.235)*wA*(0.24+0.76*mul)+vec3(0.018,0.034,0.062)*pow(max(dot(d,normalize(vec3(0.55,0.58,-0.52))),0.0),5.0);
+  gl_FragColor=vec4(c,1.0);
+}`
+});
+scene.add(new T.Mesh(new T.SphereGeometry(22, 28, 18), smithyDomeMat));
+
+const floorMat = new T.ShaderMaterial({
+  uniforms: { uH: { value: HEARTH_POS }, uV: { value: VAT_POS }, uF: { value: 1 }, uS: { value: 0 }, uQ: { value: 0 } },
+  vertexShader: VS_W,
+  fragmentShader: `precision highp float;uniform vec3 uH,uV;uniform float uF,uS,uQ;varying vec3 vW;${GLSL_N}
+void main(){
+  vec2 p=vW.xz*0.86;float row=floor(p.y);vec2 q=vec2(p.x+mod(row,2.0)*0.48,p.y),f=fract(q);
+  float g=smoothstep(0.015,0.075,f.x)*smoothstep(0.015,0.075,1.0-f.x)*smoothstep(0.015,0.075,f.y)*smoothstep(0.015,0.075,1.0-f.y);
+  float grit=fbm3(vW.xz*3.4),micro=vn(vW.xz*14.0);
+  vec3 slab=mix(vec3(0.006,0.006,0.008),vec3(0.016,0.015,0.019),h21(floor(q))*0.42+grit*0.58);
+  vec3 c=slab*mix(0.42,1.0,g);
+  vec2 dv=vW.xz-uV.xz;
+  float ao=(1.0-0.84*exp(-dot(vW.xz,vW.xz)*0.92))*(1.0-0.80*exp(-dot(dv,dv)*1.5));
+  c*=ao;
+  vec3 V=normalize(cameraPosition-vW),N=normalize(vec3((grit-0.5)*0.12,1.0,(micro-0.5)*0.12));
+  vec3 Lh=normalize(uH-vW),Lm=normalize(vec3(0.45,0.75,0.42));
+  float sH=pow(max(dot(N,normalize(Lh+V)),0.0),28.0)*(0.35+0.65*g);
+  float sM=pow(max(dot(N,normalize(Lm+V)),0.0),42.0)*(0.25+0.75*g);
+  float hAtt=exp(-length(vW.xz-uH.xz)*0.62)*(0.52+0.18*uF+0.42*uS);
+  c+=(vec3(0.18,0.048,0.007)*g+vec3(0.55,0.16,0.022)*sH)*hAtt*ao;
+  c+=vec3(0.65,0.22,0.032)*exp(-length(dv)*0.72)*uQ*(0.45+0.55*g);
+  c+=vec3(0.030,0.048,0.078)*(sM*0.65+0.25*exp(-length(vW.xz-vec2(1.2,1.4))*0.35)*g)*ao;
+  gl_FragColor=vec4(mix(vec3(0.006,0.005,0.008),c,smoothstep(16.0,5.5,length(vW.xz))),1.0);
+}`
+});
+const floorMesh = new T.Mesh(new T.CircleGeometry(20, 48), floorMat);
+floorMesh.rotation.x = -PI * 0.5; floorMesh.position.y = FLOOR_Y; scene.add(floorMesh);
+
+const mkStd = (color, roughness, metalness, side = T.FrontSide) => new T.MeshStandardMaterial({ color, roughness, metalness, side });
+const darkIronMat = mkStd(0x1a1a1f, 0.46, 0.86), forgedSteelMat = mkStd(0x4b515c, 0.28, 0.92);
+const oakWoodMat = mkStd(0x26150d, 0.82, 0.06), leatherMat = mkStd(0x381b10, 0.72, 0.08), brassMat = mkStd(0xae8138, 0.30, 0.90);
+const addM = (p, g, m, x, y, z, rx = 0, ry = 0, rz = 0) => { const o = new T.Mesh(g, m); o.position.set(x, y, z); o.rotation.set(rx, ry, rz); p.add(o); return o; };
+const Box = (w, h, d) => new T.BoxGeometry(w, h, d), Cyl = (r1, r2, h, s = 14, o = false) => new T.CylinderGeometry(r1, r2, h, s, 1, o);
+
+// Banded Charred-Oak Stump & Horned London-Pattern Cast-Steel Anvil
+const anvilGroup = new T.Group(); scene.add(anvilGroup);
+const stumpMat = new T.ShaderMaterial({
+  uniforms: { uH: { value: HEARTH_POS }, uF: { value: 1 }, uS: { value: 0 } },
+  vertexShader: VS_LWN,
+  fragmentShader: `precision highp float;uniform vec3 uH;uniform float uF,uS;varying vec3 vL,vW,vN;${GLSL_N}
+void main(){
+  vec3 N=normalize(vN),V=normalize(cameraPosition-vW);
+  float bg=fbm3(vec2(atan(vL.z,vL.x)*9.0,vL.y*5.2)),rg=0.5+0.5*sin(length(vL.xz)*44.0+fbm3(vL.xz*7.0)*4.5);
+  vec3 alb=mix(mix(vec3(0.026,0.014,0.009),vec3(0.078,0.044,0.024),bg)*mix(0.68,1.0,smoothstep(0.74,0.15,vL.y)),mix(vec3(0.055,0.032,0.018),vec3(0.11,0.068,0.036),rg),smoothstep(0.62,0.72,vL.y));
+  vec3 c=alb*(0.28+0.62*max(dot(N,normalize(vec3(0.48,0.78,0.50))),0.0)*vec3(0.76,0.88,1.08))+alb*vec3(2.2,0.62,0.10)*max(dot(N,normalize(uH-vW)),0.0)*(0.65+0.18*uF+0.35*uS)*0.72;
+  gl_FragColor=vec4(c+vec3(0.08,0.06,0.05)*pow(1.0-clamp(dot(N,V),0.0,1.0),3.0)*0.25,1.0);
+}`
+});
+{
+  const sg = new T.CylinderGeometry(0.76, 0.88, 1.48, 36, 8), sp = sg.attributes.position;
+  for (let i = 0; i < sp.count; i++) {
+    const x = sp.getX(i), y = sp.getY(i), z = sp.getZ(i);
+    if (M.hypot(x, z) > 0.1) { const a = M.atan2(z, x), b = 1 + 0.028 * sin(a * 11 + y * 1.4) + 0.016 * cos(a * 23 - y * 2.2); sp.setX(i, x * b); sp.setZ(i, z * b); }
+  }
+  sg.computeVertexNormals(); addM(anvilGroup, sg, stumpMat, 0, -1.515, 0);
+  for (const [by, br] of [[-1.02, 0.805], [-1.92, 0.862]]) {
+    addM(anvilGroup, Cyl(br, br + 0.008, 0.095, 36, true), darkIronMat, 0, by, 0);
+    for (let k = 0; k < 10; k++) { const a = k * PI * 0.2; addM(anvilGroup, new T.SphereGeometry(0.022, 8, 6), forgedSteelMat, cos(a) * (br + 0.01), by, sin(a) * (br + 0.01)); }
+  }
+  for (const sx of [-0.62, 0.66]) {
+    addM(anvilGroup, Box(0.09, 0.04, 0.64), darkIronMat, sx, -0.75, 0);
+    for (const sz of [-0.30, 0.30]) addM(anvilGroup, Cyl(0.022, 0.022, 0.12, 8), darkIronMat, sx, -0.77, sz);
+  }
+}
+
+const anvilBodyMat = new T.ShaderMaterial({
+  uniforms: { uH: { value: HEARTH_POS }, uBP: { value: new V3(0.18, 0.08, 0) }, uBH: { value: 1 }, uIF: { value: 0 }, uIX: { value: 0.2 }, uF: { value: 1 }, uS: { value: 0 } },
+  vertexShader: VS_WN,
+  fragmentShader: `precision highp float;uniform vec3 uH,uBP;uniform float uBH,uIF,uIX,uF,uS;varying vec3 vW,vN;${GLSL_N}
+void main(){
+  vec3 N=normalize(vN),V=normalize(cameraPosition-vW);float ndv=clamp(dot(N,V),0.0,1.0);
+  float burn=clamp(smoothstep(0.002,0.022,vW.y)*smoothstep(0.65,0.92,N.y)+smoothstep(-0.74,-0.92,vW.x)*smoothstep(-0.14,0.02,vW.y)*0.65,0.0,1.0);
+  float pit=fbm3(vW.xz*18.0+vW.xy*11.0),dn=vn(vW.xz*34.0)*0.55+vn(vW.xz*78.0)*0.45;
+  vec3 alb=mix(mix(vec3(0.032,0.034,0.042),vec3(0.072,0.075,0.088),pit),mix(vec3(0.24,0.25,0.29),vec3(0.45,0.47,0.52),dn),clamp(burn+smoothstep(0.18,0.245,abs(vW.z))*smoothstep(-0.08,0.026,vW.y)*0.45,0.0,1.0));
+  vec3 nP=normalize(N+vec3((dn-0.5)*0.08,0.0,(pit-0.5)*0.08)*burn);
+  float sp=mix(36.0,115.0,burn),fr=0.08+0.92*pow(1.0-ndv,4.0);
+  vec3 Ls=normalize(vec3(0.48,0.80,0.46)),Lr=normalize(vec3(0.24,0.55,-0.78)),Lh=normalize(uH-vW);
+  vec3 c=alb*(0.28+0.52*max(dot(nP,Ls),0.0)*vec3(0.76,0.88,1.08))+vec3(0.72,0.86,1.15)*pow(max(dot(nP,normalize(Ls+V)),0.0),sp)*mix(0.22,0.88,burn)+vec3(0.42,0.60,0.88)*pow(max(dot(nP,normalize(Lr+V)),0.0),sp*0.7)*mix(0.18,0.50,burn);
+  c+=(alb*0.55+vec3(0.45))*vec3(1.55,0.46,0.06)*(max(dot(nP,Lh),0.0)*0.32+pow(max(dot(nP,normalize(Lh+V)),0.0),sp*0.45)*0.65)*(0.72+0.18*uF+0.36*uS)/(1.0+length(uH-vW)*0.32);
+  vec3 dB=vW-uBP;float bG=exp(-dot(dB.xz,dB.xz)*2.4-abs(dB.y)*3.8)*uBH;
+  c+=vec3(1.65,0.48,0.05)*(bG*0.55+pow(max(dot(nP,normalize(normalize(uBP+vec3(0.0,0.18,0.0)-vW)+V)),0.0),32.0)*bG*0.88)*(0.45+0.65*burn);
+  c+=vec3(2.1,0.96,0.22)*exp(-length(vec2(vW.x-uIX,vW.z))*3.4)*uIF*(0.55+0.65*burn)+vec3(0.18,0.24,0.34)*fr*mix(0.22,0.58,burn);
+  gl_FragColor=vec4(c,1.0);
+}`
+});
+{
+  const sh = new T.Shape();
+  sh.moveTo(-0.80, -0.78); sh.lineTo(-0.34, -0.78); sh.quadraticCurveTo(0, -0.63, 0.36, -0.78);
+  sh.lineTo(0.84, -0.78); sh.lineTo(0.84, -0.66); sh.quadraticCurveTo(0.56, -0.62, 0.48, -0.44);
+  sh.quadraticCurveTo(0.42, -0.26, 0.62, -0.20); sh.quadraticCurveTo(0.88, -0.15, 1.08, -0.10);
+  sh.lineTo(1.08, 0); sh.lineTo(-0.62, 0); sh.lineTo(-0.62, -0.072); sh.lineTo(-0.86, -0.072);
+  sh.lineTo(-0.86, -0.26); sh.quadraticCurveTo(-0.46, -0.34, -0.48, -0.52); sh.quadraticCurveTo(-0.52, -0.65, -0.80, -0.67); sh.closePath();
+  const bg = new T.ExtrudeGeometry(sh, { depth: 0.44, bevelEnabled: true, bevelThickness: 0.032, bevelSize: 0.026, bevelSegments: 3, curveSegments: 18 });
+  bg.translate(0, 0, -0.22); addM(anvilGroup, bg, anvilBodyMat, 0, 0, 0);
+  const hs = 20, hr = 22, hp = [], hi = [], str = hr + 1;
+  for (let i = 0; i <= hs; i++) {
+    const t = i / hs, x = lerp(-0.80, -1.72, t), rx = lerp(0.175, 0.014, pow(t, 0.86)), rz = lerp(0.205, 0.016, pow(t, 0.88)), yc = lerp(-0.195, -0.042, pow(t, 0.72));
+    for (let j = 0; j <= hr; j++) { const a = (j / hr) * PI * 2; hp.push(x, yc + sin(a) * rx, cos(a) * rz); }
+  }
+  for (let i = 0; i < hs; i++) for (let j = 0; j < hr; j++) { const a = i * str + j, b = a + str; hi.push(a, a + 1, b, b, a + 1, b + 1); }
+  const hg = new T.BufferGeometry(); hg.setAttribute('position', new T.Float32BufferAttribute(hp, 3)); hg.setIndex(hi); hg.computeVertexNormals();
+  addM(anvilGroup, hg, anvilBodyMat, 0, 0, 0);
+  const holeM = new T.MeshBasicMaterial({ color: 0x050406 });
+  addM(anvilGroup, Box(0.125, 0.008, 0.125), forgedSteelMat, 0.78, ANVIL_Y - 0.002, 0);
+  addM(anvilGroup, Box(0.102, 0.012, 0.102), holeM, 0.78, ANVIL_Y - 0.001, 0);
+  addM(anvilGroup, Cyl(0.032, 0.032, 0.012, 14), holeM, 0.96, ANVIL_Y - 0.001, 0.095);
+}
+
+// Rear-Left Glowing Coal Forge Hearth & Articulated Double Bellows
+const hearthGroup = new T.Group(); hearthGroup.position.copy(HEARTH_POS); hearthGroup.rotation.y = 0.56; scene.add(hearthGroup);
+const stoneHearthMat = new T.ShaderMaterial({
+  uniforms: { uF: { value: 1 }, uS: { value: 0 } },
+  vertexShader: `varying vec3 vL,vN;void main(){vL=position;vN=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+  fragmentShader: `precision highp float;uniform float uF,uS;varying vec3 vL,vN;${GLSL_N}
+void main(){
+  vec3 N=normalize(vN);vec2 bp=vec2((vL.x+vL.z*0.75)*2.2,vL.y*3.8);float row=floor(bp.y);vec2 f=vec2(fract(bp.x+mod(row,2.0)*0.5),fract(bp.y));
+  float m=smoothstep(0.03,0.10,f.x)*smoothstep(0.03,0.10,1.0-f.x)*smoothstep(0.04,0.13,f.y)*smoothstep(0.04,0.13,1.0-f.y);
+  vec3 alb=mix(vec3(0.008,0.007,0.008),mix(vec3(0.026,0.019,0.017),vec3(0.058,0.039,0.030),h21(vec2(floor(bp.x+mod(row,2.0)*0.5),row)))*(0.68+0.44*fbm3(bp*2.4)),0.35+0.65*m)*(1.0-0.60*smoothstep(0.08,1.35,vL.y)*exp(-abs(vL.x)*1.05));
+  vec3 toC=vec3(0.0,0.14,0.08)-vL;
+  gl_FragColor=vec4(alb*(0.24+0.42*max(dot(N,normalize(vec3(0.4,0.8,0.5))),0.0)*vec3(0.76,0.88,1.05))+alb*vec3(3.2,0.78,0.08)*exp(-length(toC)*1.28)*(0.42+0.58*max(dot(N,normalize(toC)),0.0))*(0.85+0.22*uF+0.65*uS),1.0);
+}`
+});
+addM(hearthGroup, Box(2.35, 2.08, 1.85), stoneHearthMat, 0, -1.04, 0);
+addM(hearthGroup, Box(2.48, 0.14, 1.98), darkIronMat, 0, -0.02, 0);
+addM(hearthGroup, Box(2.35, 2.65, 0.46), stoneHearthMat, 0, 1.32, -0.74);
+for (const sx of [-1.02, 1.02]) addM(hearthGroup, Box(0.28, 1.25, 1.45), stoneHearthMat, sx, 0.58, -0.10);
+const hoodGeo = Cyl(0.46, 1.35, 1.85, 4); hoodGeo.rotateY(PI * 0.25);
+addM(hearthGroup, hoodGeo, darkIronMat, 0, 2.08, 0.06);
+addM(hearthGroup, Cyl(0.36, 0.44, 2.4, 16), darkIronMat, 0, 3.8, -0.05);
+
+const coalMat = new T.ShaderMaterial({
+  uniforms: { uT: { value: 0 }, uF: { value: 1 }, uS: { value: 0 } },
+  vertexShader: `varying vec3 vL,vN;void main(){vL=position;vN=normalize(normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+  fragmentShader: `precision highp float;uniform float uT,uF,uS;varying vec3 vL,vN;${GLSL_N}
+void main(){
+  vec2 p=vL.xz*4.8;float n1=fbm3(p+vec2(0.0,uT*0.06)),ch=smoothstep(0.34,0.72,vn(p*2.6-vec2(n1*1.4,-uT*0.14)));
+  float h=clamp((1.05-length(vL.xz)*0.82)*(1.0-ch*0.74)*(0.74+0.18*sin(uT*3.8+n1*7.0)+0.14*uF+0.58*uS),0.0,1.45);
+  vec3 ck=vec3(0.022,0.018,0.020)*(0.7+0.6*ch),em=mix(vec3(0.35,0.012,0.002),vec3(1.25,0.18,0.010),smoothstep(0.12,0.48,h));
+  em=mix(mix(em,vec3(1.75,0.58,0.045),smoothstep(0.46,0.88,h)),vec3(2.10,1.12,0.18),smoothstep(0.86,1.32,h));
+  gl_FragColor=vec4(mix(ck,em,smoothstep(0.16,0.65,h))+ck*max(dot(normalize(vN),vec3(0.3,0.9,0.4)),0.0)*0.4,1.0);
+}`
+});
+{
+  const cg = new T.SphereGeometry(0.88, 28, 16, 0, PI * 2, 0, PI * 0.54), cp = cg.attributes.position;
+  for (let i = 0; i < cp.count; i++) { const x = cp.getX(i), y = cp.getY(i), z = cp.getZ(i), b = 1 + 0.16 * sin(x * 13) * cos(z * 11) + 0.09 * sin((x + z) * 23); cp.setXYZ(i, x * b, y * 0.46 * b, z * 0.82 * b); }
+  cg.computeVertexNormals(); addM(hearthGroup, cg, coalMat, 0, 0.01, 0.12);
+}
+const hearthFlameMat = new T.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: T.AdditiveBlending, side: T.DoubleSide,
+  uniforms: { uT: { value: 0 }, uS: { value: 0 } }, vertexShader: VS_UV,
+  fragmentShader: `precision highp float;uniform float uT,uS;varying vec2 vUv;${GLSL_N}
+void main(){
+  vec2 q=vUv*2.0-1.0;float t=uT*(2.6+uS*1.8),w=fbm3(vec2(q.x*3.2+sin(q.y*3.0-t)*0.35,q.y*2.4-t*1.4));
+  float fl=clamp((w-0.18)*1.45*smoothstep(0.95,0.12,abs(q.x))*smoothstep(1.0,-0.35,q.y)*smoothstep(-1.0,-0.55,q.y)*(0.85+uS*1.15),0.0,1.0);
+  gl_FragColor=vec4(mix(vec3(1.15,0.22,0.012),vec3(1.95,0.92,0.14),smoothstep(0.25,0.85,fl))*fl*0.55,fl*0.55);
+}`
+});
+for (let i = 0; i < 3; i++) addM(hearthGroup, new T.PlaneGeometry(1.15, 1.12), hearthFlameMat, (i - 1) * 0.14, 0.54, 0.04 + i * 0.12, 0, (i - 1) * 0.35, 0);
+
+const bellowsGroup = new T.Group(); bellowsGroup.position.set(-1.38, 0.16, 0.36); bellowsGroup.rotation.y = 0.22; hearthGroup.add(bellowsGroup);
+let bellowsTopPivot = null, bellowsBag = null;
+{
+  const bs = new T.Shape(); bs.moveTo(0.42, 0); bs.quadraticCurveTo(0.05, 0.30, -0.42, 0.36); bs.absarc(-0.42, 0, 0.36, PI * 0.5, PI * 1.5, false); bs.quadraticCurveTo(0.05, -0.30, 0.42, 0);
+  const pg = new T.ExtrudeGeometry(bs, { depth: 0.045, bevelEnabled: true, bevelSize: 0.012, bevelThickness: 0.012, bevelSegments: 2 }); pg.rotateX(PI * 0.5);
+  addM(bellowsGroup, pg, oakWoodMat, 0, 0, 0);
+  for (const sz of [-0.22, 0.22]) addM(bellowsGroup, Cyl(0.04, 0.05, 2.22, 10), oakWoodMat, -0.45, -1.12, sz);
+  addM(bellowsGroup, Cyl(0.032, 0.068, 0.65, 14), darkIronMat, 0.68, 0.04, -0.02, 0, 0, -PI * 0.5);
+  addM(bellowsGroup, Cyl(0.075, 0.075, 0.08, 14), brassMat, 0.40, 0.04, -0.02, 0, 0, -PI * 0.5);
+  const bagG = new T.ExtrudeGeometry(bs, { depth: 0.36, bevelEnabled: false }); bagG.rotateX(-PI * 0.5); bagG.scale(0.92, 1, 0.92);
+  bellowsBag = addM(bellowsGroup, bagG, leatherMat, 0, 0.01, 0);
+  bellowsTopPivot = new T.Group(); bellowsTopPivot.position.set(0.40, 0.08, 0); bellowsGroup.add(bellowsTopPivot);
+  addM(bellowsTopPivot, pg, oakWoodMat, -0.40, 0.30, 0); addM(bellowsTopPivot, Box(0.65, 0.02, 0.06), brassMat, -0.42, 0.33, 0);
+  addM(bellowsTopPivot, Cyl(0.022, 0.026, 0.72, 10), oakWoodMat, -1.06, 0.32, 0, 0, 0, PI * 0.48);
+}
+
+// Right-Side Iron-Banded Oil Quench Vat
+const vatGroup = new T.Group(); vatGroup.position.set(VAT_POS.x, FLOOR_Y, VAT_POS.z); scene.add(vatGroup);
+const VAT_H = 1.84, VAT_R = 0.58;
+addM(vatGroup, Cyl(VAT_R, VAT_R * 0.92, VAT_H, 28, true), oakWoodMat, 0, VAT_H * 0.5, 0);
+const rimG = new T.TorusGeometry(VAT_R - 0.015, 0.042, 10, 32); rimG.rotateX(PI * 0.5); addM(vatGroup, rimG, oakWoodMat, 0, VAT_H, 0);
+addM(vatGroup, Cyl(VAT_R - 0.03, VAT_R - 0.05, VAT_H * 0.95, 24, true), mkStd(0x0a0706, 0.55, 0.25, T.BackSide), 0, VAT_H * 0.5, 0);
+for (const [hy, hr] of [[0.28, VAT_R * 0.945], [0.95, VAT_R * 0.98], [1.62, VAT_R * 1.008]]) {
+  addM(vatGroup, Cyl(hr, hr - 0.004, 0.085, 28, true), darkIronMat, 0, hy, 0);
+  for (let k = 0; k < 8; k++) { const a = k * PI * 0.25; addM(vatGroup, new T.SphereGeometry(0.018, 6, 5), forgedSteelMat, cos(a) * (hr + 0.008), hy, sin(a) * (hr + 0.008)); }
+}
+const oilMat = new T.ShaderMaterial({
+  uniforms: { uT: { value: 0 }, uB: { value: 0 }, uFl: { value: 0 }, uH: { value: HEARTH_POS }, uF: { value: 1 } },
+  vertexShader: `varying vec2 vUv;varying vec3 vW;void main(){vUv=uv;vec4 w=modelMatrix*vec4(position,1.0);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `precision highp float;uniform float uT,uB,uFl,uF;uniform vec3 uH;varying vec2 vUv;varying vec3 vW;${GLSL_N}
+void main(){
+  vec2 q=vUv*2.0-1.0;float r=length(q),rip=sin(r*28.0-uT*11.5)*exp(-r*2.2)*uB*0.18;
+  vec3 N=normalize(vec3((q.x/max(r,0.01))*rip+(vn(q*11.0+uT*1.6)-0.5)*(0.04+0.16*uB),1.0,(q.y/max(r,0.01))*rip+(vn(q*11.0-uT*1.4)-0.5)*(0.04+0.16*uB)));
+  vec3 V=normalize(cameraPosition-vW),Ls=normalize(vec3(0.45,0.82,0.45)),Lh=normalize(uH-vW);
+  float fr=0.06+0.94*pow(1.0-clamp(dot(N,V),0.0,1.0),4.0);
+  vec3 c=vec3(0.010,0.008,0.007)+vec3(0.032,0.022,0.010)*smoothstep(0.95,0.2,r)+vec3(0.42,0.58,0.82)*(pow(max(dot(N,normalize(Ls+V)),0.0),120.0)*0.85+fr*0.18)+vec3(1.15,0.36,0.05)*pow(max(dot(N,normalize(Lh+V)),0.0),42.0)*(0.45+0.15*uF);
+  c+=vec3(0.55,0.36,0.20)*smoothstep(0.52,0.82,fbm3(q*7.5+vec2(uT*1.8,-uT*2.2))*uB)*smoothstep(0.88,0.10,r)*uB*0.65+vec3(2.2,0.95,0.16)*exp(-r*r*5.2)*uFl*(0.7+0.5*vn(q*9.0-uT*8.0));
+  gl_FragColor=vec4(c,1.0);
+}`
+});
+const oilMesh = addM(vatGroup, new T.CircleGeometry(VAT_R - 0.035, 32), oilMat, 0, VAT_H - 0.11, 0, -PI * 0.5, 0, 0);
+
+// Blade + Tongs Rig (56 × 28 Real-Time Deformable Folded-Steel Billet, Zero GC)
+const bladeRig = new T.Group(); scene.add(bladeRig);
+const tongsGroup = new T.Group(); bladeRig.add(tongsGroup);
+for (const s of [-1, 1]) {
+  addM(tongsGroup, Box(0.24, 0.045, 0.074), darkIronMat, -0.58, 0.042, s * 0.04, 0, -s * 0.08, 0);
+  addM(tongsGroup, Cyl(0.017, 0.024, 1.62, 10), darkIronMat, -1.52, 0.065, s * 0.075, 0, s * 0.05, PI * 0.5);
+}
+addM(tongsGroup, Cyl(0.056, 0.056, 0.074, 14), forgedSteelMat, -0.72, 0.046, 0);
+addM(tongsGroup, Cyl(0.024, 0.024, 0.095, 10), brassMat, -0.72, 0.046, 0);
+
+const ST = 56, RING = 28, COLS = RING + 1, VCOUNT = ST * COLS;
+const F32 = n => new Float32Array(n);
+const bWidth = F32(ST), bThick = F32(ST), bBevel = F32(ST), bCurve = F32(ST), bDent = F32(ST), bTemp = F32(ST), bEtch = F32(ST), bProg = F32(ST), tmpArr = F32(ST);
+const tWidth = F32(ST), tThick = F32(ST), tCurve = F32(ST), tBevel = F32(ST);
+const bPos = F32(VCOUNT * 3), bNorm = F32(VCOUNT * 3), bData = F32(VCOUNT * 4), bWork = F32(VCOUNT * 2);
+const bIdx = new Uint16Array((ST - 1) * RING * 6);
+for (let i = 0, p = 0; i < ST - 1; i++) for (let j = 0; j < RING; j++) { const a = i * COLS + j, b = a + COLS; bIdx[p++] = a; bIdx[p++] = b; bIdx[p++] = b + 1; bIdx[p++] = a; bIdx[p++] = b + 1; bIdx[p++] = a + 1; }
+const bladeGeo = new T.BufferGeometry(); bladeGeo.setIndex(new T.BufferAttribute(bIdx, 1));
+const mkDyn = (arr, item) => { const a = new T.BufferAttribute(arr, item); a.setUsage(T.DynamicDrawUsage); return a; };
+const bPosAttr = mkDyn(bPos, 3), bNormAttr = mkDyn(bNorm, 3), bDataAttr = mkDyn(bData, 4), bWorkAttr = mkDyn(bWork, 2);
+bladeGeo.setAttribute('position', bPosAttr); bladeGeo.setAttribute('normal', bNormAttr);
+bladeGeo.setAttribute('aData', bDataAttr); bladeGeo.setAttribute('aWork', bWorkAttr);
+bladeGeo.boundingSphere = new T.Sphere(new V3(0.25, 0.05, 0), 2.3);
+
+function computeTargets(pIdx) {
+  for (let i = 0; i < ST; i++) {
+    const u = i / (ST - 1), tang = sstep(0.08, 0.17, u), bv = tang * sstep(1, 0.96, u);
+    let w, th, cv;
+    if (pIdx === 0) { w = lerp(0.048, 0.128 * (0.94 - 0.15 * u) * pow(sstep(1, 0.82, u), 0.56), tang); th = lerp(0.036, 0.035 * (1 - 0.42 * u), tang); cv = -0.18 * pow(max(u - 0.14, 0), 1.85); }
+    else if (pIdx === 1) { w = lerp(0.050, (0.114 + 0.062 * sin(clamp((u - 0.12) / 0.88, 0, 1) * PI * 0.82)) * pow(sstep(1, 0.72, u), 0.64), tang); th = lerp(0.036, 0.031 * (1 - 0.46 * u), tang); cv = 0.055 * sin(u * PI) + 0.12 * pow(max(u - 0.62, 0) / 0.38, 2); }
+    else if (pIdx === 2) { w = lerp(0.046, 0.130 * (0.85 + 0.25 * sin(u * PI * 1.15)) * pow(sstep(1, 0.68, u), 0.76), tang); th = lerp(0.035, 0.037 * (1 - 0.50 * u), tang); cv = 0.11 * sin((u - 0.15) * PI * 1.35) - 0.06 * u; }
+    else { w = lerp(0.052, 0.148 * (1 - 0.12 * u) * pow(sstep(1, 0.74, u), 0.60), tang); th = lerp(0.038, 0.035 * (1 - 0.36 * u), tang); cv = 0; }
+    if (i === 0 || i === ST - 1) w = th = 0.003;
+    tWidth[i] = max(w, 0.003); tThick[i] = max(th, 0.003); tCurve[i] = cv; tBevel[i] = bv;
+  }
+}
+
+let billetLen = 1.06, avgTemp = 1085, forgePct = 0, etchWave = -0.25, etchActive = false;
+const BILLET_X0 = -0.52;
+function resetBillet(startT = 1090) {
+  computeTargets(patIdx); billetLen = 1.06; etchWave = -0.25; etchActive = false;
+  for (let i = 0; i < ST; i++) {
+    const u = i / (ST - 1), tang = sstep(0.07, 0.16, u), cap = i === 0 || i === ST - 1 ? 0.06 : (i === 1 || i === ST - 2 ? 0.76 : 1);
+    bWidth[i] = lerp(0.048, 0.104, tang) * cap; bThick[i] = lerp(0.044, 0.082, tang) * cap;
+    bBevel[i] = 0.06 * tang; bCurve[i] = 0; bDent[i] = 0.08;
+    bTemp[i] = startT - (1 - tang) * 210 - pow(u, 2.2) * 35; bEtch[i] = 0; bProg[i] = 0;
+  }
+  avgTemp = startT - 25; forgePct = 0; rebuildBladeGeo();
+}
+
+const bladeMat = new T.ShaderMaterial({
+  uniforms: { uT: { value: 0 }, uP: { value: 0 }, uE: { value: -0.25 }, uH: { value: HEARTH_POS }, uF: { value: 1 }, uS: { value: 0 } },
+  vertexShader: `attribute vec4 aData;attribute vec2 aWork;varying vec3 vW,vN;varying vec4 vD;varying vec2 vWk;
+void main(){vD=aData;vWk=aWork;vec4 w=modelMatrix*vec4(position,1.0);vW=w.xyz;vN=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader: `precision highp float;uniform float uT,uP,uE,uF,uS;uniform vec3 uH;varying vec3 vW,vN;varying vec4 vD;varying vec2 vWk;${GLSL_N}
+vec3 envS(vec3 R,vec3 wp){
+  vec3 e=mix(vec3(0.012,0.011,0.016),vec3(0.042,0.054,0.082),smoothstep(-0.25,0.78,R.y));
+  e+=vec3(1.42,1.45,1.52)*smoothstep(0.42,0.74,R.y)*smoothstep(0.97,0.76,R.y)*smoothstep(0.68,0.05,abs(R.z-0.24))*1.12;
+  e+=vec3(0.84,1.10,1.50)*pow(max(dot(R,normalize(vec3(0.48,0.76,0.44))),0.0),18.0)*1.24+vec3(0.44,0.65,0.96)*pow(max(dot(R,normalize(vec3(0.18,0.45,-0.86))),0.0),12.0)*0.60;
+  float fD=max(dot(R,normalize(uH-wp)),0.0);
+  e+=(vec3(2.05,0.62,0.08)*pow(fD,16.0)*1.15+vec3(0.85,0.20,0.025)*pow(fD,4.0)*0.34)*(0.85+0.20*uF+0.45*uS);
+  return e;
+}
+float damF(vec2 uv,float bv,float p){
+  float u=uv.x,v=uv.y,bd=bv*(1.0-abs(v))*2.2,r=0.0;
+  if(p<0.5){float av=abs(v);r=sin((av*11.5-u*4.8+exp(-av*7.2)*2.65+sin(u*20.0+sin(v*7.0)*0.8)*0.26+fbm3(vec2(u*5.2,av*4.5))*0.65+bd*1.35)*6.28318);}
+  else if(p<1.5){vec2 cl=vec2(u*9.5,v*3.8),g=floor(cl),gf=fract(cl)-0.5;float dp=length(gf-vec2(h21(g)-0.5,h21(g+17.3)-0.5)*0.42);r=sin((v*3.2+bd*1.5+fbm3(vec2(u*5.0,v*4.0))*0.85+exp(-dp*dp*12.5)*2.4)*14.5);}
+  else if(p<2.5){r=sin((v*6.5+bd*1.85+sin(u*44.0+v*2.2)*0.85+sin(u*22.0)*0.35+fbm3(vec2(u*6.0,v*5.0))*0.45)*11.5);}
+  else{float sd=sign(v+0.0001),av=abs(v),tw=sin(u*28.0+sd*av*16.0)*cos(u*14.0-sd*av*9.0);r=sin((u*16.0+av*8.0*sd)+tw*2.4+bd*3.2+fbm3(vec2(u*6.0,v*6.0))*1.4);}
+  return r;
+}
+vec3 steelBB(float tc,float scM,float ndv,float edgeAbs){
+  float h=smoothstep(490.0,1140.0,tc);
+  vec3 c=mix(vec3(0.0),vec3(0.46,0.011,0.001),smoothstep(0.0,0.26,h));
+  c=mix(mix(mix(c,vec3(1.18,0.105,0.004),smoothstep(0.22,0.54,h)),vec3(1.62,0.34,0.016),smoothstep(0.50,0.80,h)),vec3(1.88,0.64,0.058),smoothstep(0.76,1.00,h));
+  float eCool=mix(1.0,0.58,smoothstep(0.68,0.98,edgeAbs));
+  return c*mix(1.0,0.32,scM*0.84)*mix(0.54,1.06,pow(max(ndv,0.0001),0.72))*eCool*smoothstep(0.0,0.04,h);
+}
+void main(){
+  vec3 N=normalize(vN),V=normalize(cameraPosition-vW);
+  float u=vD.x,vc=vD.y,tc=80.0+vD.z*1080.0,et=vD.w,dn=vWk.x,bv=vWk.y,isB=smoothstep(0.09,0.16,u);
+  float peen=vn(vec2(u*42.0,vc*16.0))*0.55+vn(vec2(u*84.0,vc*34.0))*0.45,sc=fbm3(vec2(u*18.0,vc*12.0)),scM=smoothstep(0.30,0.68,sc)*(1.0-et*0.92);
+  vec2 duv=vec2(u,vc);float d0=damF(duv,bv,uP),dU=damF(duv+vec2(0.004,0.0),bv,uP),dV=damF(duv+vec2(0.0,0.012),bv,uP);
+  float st=clamp(smoothstep(-0.34,0.34,d0)*0.84+(0.5+0.5*sin(d0*5.2+sc*3.0))*0.16,0.0,1.0);
+  vec3 T=normalize(cross(N,abs(N.z)<0.92?vec3(0.0,0.0,1.0):vec3(0.0,1.0,0.0))),B=normalize(cross(N,T));
+  float bE=et*isB*0.36,bP=(1.0-et*0.75)*dn*0.24;
+  vec3 nB=normalize(N+T*((dU-d0)*bE+(peen-0.5)*bP)+B*((dV-d0)*bE));
+  float ndv=clamp(dot(nB,V),0.0,1.0),eB=smoothstep(0.84,0.98,vc)*bv*isB*(0.22+0.78*et);
+  vec3 alb=mix(mix(mix(vec3(0.032,0.031,0.038),vec3(0.26,0.28,0.33),(1.0-scM)*(0.35+0.65*bv)),mix(vec3(0.024,0.027,0.035),vec3(0.88,0.92,0.98),st),et*isB),vec3(0.95,0.97,1.0),eB*0.78);
+  float met=mix(0.44+0.44*(1.0-scM),mix(0.62,0.96,st),et*isB),gls=max(mix(mix(0.20,0.58,1.0-scM),mix(0.26,0.94,st),et*isB),eB*0.95);
+  float fr=mix(0.06,0.88,met)+(1.0-mix(0.06,0.88,met))*pow(1.0-ndv,4.2),sExp=mix(24.0,175.0,gls);
+  vec3 Ls=normalize(vec3(0.46,0.82,0.48)),Lh=normalize(uH-vW);
+  vec3 c=alb*(1.0-met*0.68)*(max(dot(nB,Ls),0.0)*0.55+0.25)+alb*envS(reflect(-V,nB),vW)*fr*mix(0.44,1.26,gls);
+  c+=mix(vec3(0.86,0.92,1.04),alb,0.5)*pow(max(dot(nB,normalize(Ls+V)),0.0),sExp)*mix(0.22,1.18,gls)+vec3(1.48,0.44,0.06)*pow(max(dot(nB,normalize(Lh+V)),0.0),sExp*0.45)*mix(0.20,0.72,gls)*(0.78+0.22*uF+0.40*uS);
+  float wD=abs(u-uE);c+=vec3(0.44,0.82,0.98)*(0.65+0.35*sin(vc*18.0+uT*9.0))*exp(-wD*wD*260.0)*step(0.02,uE)*step(uE,1.08)*0.55;
+  gl_FragColor=vec4(c+steelBB(tc,scM,ndv,abs(vc)),1.0);
+}`
+});
+const bladeMesh = new T.Mesh(bladeGeo, bladeMat); bladeMesh.frustumCulled = false; bladeRig.add(bladeMesh);
+
+function rebuildBladeGeo() {
+  const isD = patIdx >= 2, hasF = patIdx === 1 || patIdx === 3;
+  for (let i = 0; i < ST; i++) {
+    const u = i / (ST - 1), x = BILLET_X0 + u * billetLen, hw = bWidth[i], ht = bThick[i], bv = bBevel[i], cv = bCurve[i], dn = bDent[i];
+    const tN = clamp((bTemp[i] - 80) / 1080, 0, 1), et = bEtch[i], ful = hasF ? sstep(0.16, 0.26, u) * sstep(0.84, 0.68, u) * bv : 0, bV = i * COLS;
+    for (let j = 0; j < COLS; j++) {
+      const a = (j / RING) * PI * 2, ca = cos(a), sa = sin(a), rZ = M.sign(ca) * pow(abs(ca), 0.55), rY = M.sign(sa) * pow(abs(sa), 0.55);
+      let bY;
+      if (isD) { bY = M.sign(sa) * pow(max(1 - abs(ca), 0.001), 0.88); if (ful > 0.01) bY *= (1 - 0.34 * ful * M.exp(-ca * ca * 14)); }
+      else { const sF = clamp((ca + 1) * 0.5, 0, 1); bY = M.sign(sa) * pow(abs(sa), 0.45) * (sF < 0.38 ? lerp(0.82, 1, sF / 0.38) : pow(max(1 - (sF - 0.38) / 0.62, 0.0005), 0.78)); if (ful > 0.01) bY *= (1 - 0.24 * ful * M.exp(-pow((sF - 0.24) * 7.5, 2))); }
+      const vi = bV + j, p3 = vi * 3, d4 = vi * 4, w2 = vi * 2;
+      bPos[p3] = x; bPos[p3 + 1] = (lerp(rY, bY, bv) + 1) * ht; bPos[p3 + 2] = lerp(rZ, ca, bv) * hw + cv;
+      bData[d4] = u; bData[d4 + 1] = ca; bData[d4 + 2] = tN; bData[d4 + 3] = et; bWork[w2] = dn; bWork[w2 + 1] = bv;
+    }
+  }
+  for (let i = 0; i < ST; i++) {
+    const bV = i * COLS;
+    if (i === 0 || i === ST - 1) { const nx = i === 0 ? -1 : 1; for (let j = 0; j < COLS; j++) { const vi = (bV + j) * 3; bNorm[vi] = nx; bNorm[vi + 1] = bNorm[vi + 2] = 0; } continue; }
+    for (let j = 0; j < COLS; j++) {
+      const jW = j === RING ? 0 : j, p1 = ((i - 1) * COLS + jW) * 3, p2 = ((i + 1) * COLS + jW) * 3, q1 = (i * COLS + (jW + RING - 1) % RING) * 3, q2 = (i * COLS + (jW + 1) % RING) * 3;
+      const tux = bPos[p2] - bPos[p1], tuy = bPos[p2 + 1] - bPos[p1 + 1], tuz = bPos[p2 + 2] - bPos[p1 + 2];
+      const ttx = bPos[q2] - bPos[q1], tty = bPos[q2 + 1] - bPos[q1 + 1], ttz = bPos[q2 + 2] - bPos[q1 + 2];
+      const nx = tuy * ttz - tuz * tty, ny = tuz * ttx - tux * ttz, nz = tux * tty - tuy * ttx, inv = 1 / (M.hypot(nx, ny, nz) || 1), vi = (bV + j) * 3;
+      bNorm[vi] = nx * inv; bNorm[vi + 1] = ny * inv; bNorm[vi + 2] = nz * inv;
+    }
+  }
+  bPosAttr.needsUpdate = bNormAttr.needsUpdate = bDataAttr.needsUpdate = bWorkAttr.needsUpdate = true;
+}
+
+// Articulated 3D Forged Cross-Peen Hammer
+const hammerPivot = new T.Group(); hammerPivot.position.set(0.72, -0.62, -0.66); scene.add(hammerPivot);
+const hammerArm = new T.Group(); hammerArm.rotation.set(-0.04, 1.35, 0.06); hammerPivot.add(hammerArm);
+{
+  const hg = Cyl(0.028, 0.036, 1.08, 12); hg.rotateX(PI * 0.5); addM(hammerArm, hg, oakWoodMat, 0, 0, -0.34);
+  addM(hammerArm, Cyl(0.032, 0.032, 0.14, 12), darkIronMat, 0, 0, -0.84, PI * 0.5, 0, 0);
+  addM(hammerArm, Box(0.132, 0.155, 0.124), darkIronMat, 0, -0.02, -0.92);
+  addM(hammerArm, Box(0.118, 0.036, 0.114), forgedSteelMat, 0, -0.108, -0.92);
+  const pg = Cyl(0.022, 0.078, 0.115, 4); pg.rotateY(PI * 0.25); pg.scale(1.12, 1, 0.86); addM(hammerArm, pg, forgedSteelMat, 0, 0.10, -0.92);
+}
+
+// Ballistic Velocity-Stretched Bouncing Iron Sparks (Zero GC)
+const SPARK_N = 240, spPos = F32(SPARK_N * 3), spVel = F32(SPARK_N * 3), spLife = F32(SPARK_N * 2);
+const spQuad = new T.InstancedBufferGeometry();
+spQuad.setAttribute('position', new T.BufferAttribute(new Float32Array([-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0]), 3));
+spQuad.setIndex([0, 1, 2, 0, 2, 3]);
+const mkInst = (arr, item) => { const a = new T.InstancedBufferAttribute(arr, item); a.setUsage(T.DynamicDrawUsage); return a; };
+const spPosAttr = mkInst(spPos, 3), spVelAttr = mkInst(spVel, 3), spLifeAttr = mkInst(spLife, 2);
+spQuad.setAttribute('aPos', spPosAttr); spQuad.setAttribute('aVel', spVelAttr); spQuad.setAttribute('aLife', spLifeAttr); spQuad.instanceCount = SPARK_N;
+const sparkMat = new T.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: T.AdditiveBlending, side: T.DoubleSide,
+  uniforms: { uD: { value: DEMO ? 1.32 : 1.0 } },
+  vertexShader: `attribute vec3 aPos,aVel;attribute vec2 aLife;uniform float uD;varying vec2 vUv;varying float vH;
+void main(){
+  vUv=vec2(position.x+0.5,position.y);vH=aLife.x;float spd=length(aVel);vec3 dir=spd>0.01?aVel/spd:vec3(0.0,1.0,0.0);
+  vec3 p=mix(aPos-dir*clamp(spd*0.044,0.036,0.25)*uD*(0.45+0.55*aLife.x),aPos,position.y);
+  vec3 side=normalize(cross(dir,normalize(cameraPosition-p))+vec3(0.0001,0.0002,0.0));
+  gl_Position=projectionMatrix*viewMatrix*vec4(p+side*position.x*(0.009+0.006*aLife.x)*uD*(0.55+0.45*position.y)*2.0*step(0.005,aLife.x),1.0);
+}`,
+  fragmentShader: `precision highp float;varying vec2 vUv;varying float vH;
+void main(){
+  float core=pow(max(1.0-abs(vUv.x*2.0-1.0),0.0),1.5)*smoothstep(0.0,0.82,vUv.y),a=core*smoothstep(0.0,0.18,vH);
+  vec3 c=mix(mix(vec3(1.25,0.14,0.01),vec3(1.98,0.74,0.08),smoothstep(0.15,0.72,vH)),vec3(2.35,1.55,0.42),smoothstep(0.68,1.0,vH)*smoothstep(0.45,1.0,vUv.y));
+  gl_FragColor=vec4(c*a*1.18,a);
+}`
+});
+const sparkMesh = new T.Mesh(spQuad, sparkMat); sparkMesh.frustumCulled = false; sparkMesh.renderOrder = 12; scene.add(sparkMesh);
+let sparkCur = 0;
+function spawnSparks(ix, iy, iz, n, hot) {
+  for (let k = 0; k < min(n, SPARK_N); k++) {
+    const i = (sparkCur++) % SPARK_N, p3 = i * 3, a = rnd() * PI * 2, spd = (1.6 + rnd() * 4.8) * (0.55 + 0.65 * hot);
+    spPos[p3] = ix + (rnd() - 0.5) * 0.06; spPos[p3 + 1] = iy + 0.02 + rnd() * 0.03; spPos[p3 + 2] = iz + (rnd() - 0.5) * 0.06;
+    spVel[p3] = cos(a) * spd; spVel[p3 + 1] = (1.5 + rnd() * 3.5) * (0.6 + 0.5 * hot); spVel[p3 + 2] = sin(a) * spd;
+    spLife[i * 2] = 1; spLife[i * 2 + 1] = 0.45 + rnd() * 0.85;
+  }
+}
+
+// Rising Hearth Embers & Oil-Quench Volumetric Steam / Flame Plume
+const EMBER_N = 120, emPos = F32(EMBER_N * 3), emVel = F32(EMBER_N * 3), emLife = F32(EMBER_N), emMax = F32(EMBER_N), emSize = F32(EMBER_N);
+function respawnEmber(i, surge = 0) {
+  const k = i * 3, a = rnd() * PI * 2, r = rnd() * 0.68;
+  emPos[k] = HEARTH_POS.x + cos(a) * r; emPos[k + 1] = HEARTH_POS.y + 0.14 + rnd() * 0.24; emPos[k + 2] = HEARTH_POS.z + sin(a) * r;
+  emVel[k] = (rnd() - 0.5) * 0.45 + 0.12; emVel[k + 1] = 0.85 + rnd() * 1.45 + surge * 1.8; emVel[k + 2] = (rnd() - 0.5) * 0.45 + 0.10;
+  emMax[i] = 1.2 + rnd() * 1.8; emLife[i] = emMax[i]; emSize[i] = (DEMO ? 10.5 : 8.2) + rnd() * 6.5;
+}
+for (let i = 0; i < EMBER_N; i++) { respawnEmber(i, 0); emLife[i] = rnd() * emMax[i]; emPos[i * 3 + 1] += (emMax[i] - emLife[i]) * 0.8; }
+const emGeo = new T.BufferGeometry(), emPosAttr = mkDyn(emPos, 3), emLifeAttr = mkDyn(emLife, 1);
+emGeo.setAttribute('position', emPosAttr); emGeo.setAttribute('aLife', emLifeAttr); emGeo.setAttribute('aSize', new T.BufferAttribute(emSize, 1));
+const emberMat = new T.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: T.AdditiveBlending, uniforms: { uPr: { value: PR } },
+  vertexShader: `attribute float aLife,aSize;uniform float uPr;varying float vL;void main(){vL=aLife;vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=clamp(aSize*uPr*(4.8/max(-mv.z,0.8)),2.0,22.0);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `precision highp float;varying float vL;void main(){float d=length(gl_PointCoord-0.5)*2.0,c=exp(-d*d*4.5)*(1.0-smoothstep(0.82,1.0,d)),f=clamp(vL*1.1,0.0,1.0);gl_FragColor=vec4(mix(vec3(1.4,0.24,0.02),vec3(2.2,1.25,0.25),c)*c*f*0.92,c*f);}`
+});
+scene.add(new T.Points(emGeo, emberMat));
+
+const STEAM_N = 148, stPos = F32(STEAM_N * 3), stVel = F32(STEAM_N * 3), stLife = F32(STEAM_N * 3);
+const stGeo = new T.BufferGeometry(), stPosAttr = mkDyn(stPos, 3), stLifeAttr = mkDyn(stLife, 3);
+stGeo.setAttribute('position', stPosAttr); stGeo.setAttribute('aLife', stLifeAttr);
+const steamMat = new T.ShaderMaterial({
+  transparent: true, depthWrite: false, uniforms: { uPr: { value: PR }, uT: { value: 0 }, uFl: { value: 0 } },
+  vertexShader: `attribute vec3 aLife;uniform float uPr;varying vec3 vL;void main(){vL=aLife;vec4 mv=modelViewMatrix*vec4(position,1.0);float sz=mix(112.0*mix(0.85,2.55,1.0-aLife.x),42.0*(0.55+0.65*aLife.x),aLife.z);gl_PointSize=clamp(sz*uPr*(4.8/max(-mv.z,0.8))*step(0.005,aLife.x),0.0,320.0);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader: `precision highp float;uniform float uT,uFl;varying vec3 vL;${GLSL_N}
+void main(){
+  vec2 uv=gl_PointCoord-0.5;float seed=vL.y*7.3;
+  vec2 wq=uv+vec2(fbm3(uv*2.6+vec2(seed,-uT*0.65))-0.5,fbm3(uv*2.6+vec2(-seed,uT*0.55))-0.5)*0.28;
+  float r=length(wq)*2.0,wisp=fbm3(wq*3.4+vec2(seed*0.7,-uT*1.15));
+  float soft=exp(-r*r*2.45)*smoothstep(1.0,0.22,r)*smoothstep(0.16,0.84,wisp);
+  float flSh=exp(-dot(vec2(uv.x*2.4,uv.y*1.45),vec2(uv.x*2.4,uv.y*1.45))*3.2)*smoothstep(0.20,0.82,wisp);
+  float ev=smoothstep(0.0,0.28,vL.x)*smoothstep(1.0,0.70,vL.x);
+  vec3 sC=mix(vec3(0.32,0.40,0.54),vec3(1.15,0.48,0.14),clamp(pow(max(vL.x,0.0),1.5)*0.68+uFl*0.75,0.0,1.0));
+  vec3 fC=mix(vec3(1.75,0.34,0.02),vec3(2.35,1.15,0.16),smoothstep(0.25,0.85,wisp));
+  gl_FragColor=vec4(mix(sC,fC,vL.z),mix(soft*ev*0.26,flSh*ev*0.58,vL.z));
+}`
+});
+const steamPoints = new T.Points(stGeo, steamMat); steamPoints.renderOrder = 15; scene.add(steamPoints);
+let steamCur = 0;
+function spawnSteam(fl = false) {
+  const i = (steamCur++) % STEAM_N, k = i * 3, a = rnd() * PI * 2, r = rnd() * (fl ? 0.18 : 0.36);
+  stPos[k] = VAT_POS.x + cos(a) * r; stPos[k + 1] = VAT_POS.y + (fl ? 0.04 : 0.06 + rnd() * 0.14); stPos[k + 2] = VAT_POS.z + sin(a) * r;
+  stVel[k] = cos(a) * (fl ? 0.25 : 0.34); stVel[k + 1] = fl ? (1.35 + rnd() * 1.15) : (0.58 + rnd() * 0.85); stVel[k + 2] = sin(a) * (fl ? 0.25 : 0.34);
+  stLife[k] = 1; stLife[k + 1] = fl ? (0.35 + rnd() * 0.28) : (1.55 + rnd() * 1.35); stLife[k + 2] = fl ? 1 : 0;
+}
+
+// Blacksmith WebAudio Synthesizer (Post-gesture only, silent in ?demo)
+let audioCtx = null, masterGain = null, muted = false, audioStarted = false, noiseBuf = null, hearthGain = null;
+function initAudio() {
+  if (DEMO || audioStarted) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    audioCtx = new AC(); masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.44; masterGain.connect(audioCtx.destination);
+    const len = audioCtx.sampleRate * 2; noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const ch = noiseBuf.getChannelData(0); for (let i = 0, b0 = 0; i < len; i++) { const w = rnd() * 2 - 1; b0 = 0.94 * b0 + 0.06 * w; ch[i] = b0 * 2.2 + w * 0.32; }
+    const src = audioCtx.createBufferSource(), flt = audioCtx.createBiquadFilter(); src.buffer = noiseBuf; src.loop = true;
+    flt.type = 'lowpass'; flt.frequency.value = 165; flt.Q.value = 1.4; hearthGain = audioCtx.createGain(); hearthGain.gain.value = 0.22;
+    src.connect(flt).connect(hearthGain).connect(masterGain); src.start(); audioStarted = true;
+  } catch (_) {}
+}
+function playTone(type, f0, f1, atk, dec, amp) {
+  const now = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, now); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, now + dec * 0.85);
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(amp, now + atk); g.gain.exponentialRampToValueAtTime(0.0001, now + dec);
+  o.connect(g).connect(masterGain); o.start(now); o.stop(now + dec + 0.04);
+}
+function playNoise(type, f0, f1, q, atk, dec, amp) {
+  const now = audioCtx.currentTime, s = audioCtx.createBufferSource(), flt = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+  s.buffer = noiseBuf; flt.type = type; flt.Q.value = q; flt.frequency.setValueAtTime(f0, now);
+  if (f1 !== f0) flt.frequency.exponentialRampToValueAtTime(f1, now + dec * 0.85);
+  g.gain.setValueAtTime(0.0001, now); g.gain.exponentialRampToValueAtTime(amp, now + atk); g.gain.exponentialRampToValueAtTime(0.0001, now + dec);
+  s.connect(flt).connect(g).connect(masterGain); s.start(now); s.stop(now + dec + 0.05);
+}
+function playAnvilRing(tempC, uHit) {
+  if (!audioStarted || muted || !audioCtx) return;
+  const cool = clamp(1 - (tempC - 350) / 760, 0.18, 1), baseF = lerp(1160, 1420, uHit), dec = lerp(0.55, 1.75, cool);
+  for (const [m, a] of [[1, 0.20], [1.52, 0.13], [2.19, 0.09], [2.94, 0.055], [3.88, 0.03]]) playTone('sine', baseF * m, baseF * m, 0.003, dec / M.sqrt(m), a * (0.35 + 0.65 * cool));
+  playTone('triangle', 118, 48, 0.002, 0.14, 0.32);
+}
+function playBellowsSfx() { if (audioStarted && !muted && audioCtx && noiseBuf) playNoise('bandpass', 340, 960, 1.8, 0.25, 1.15, 0.34); }
+function playQuenchSfx(hot) { if (!audioStarted || muted || !audioCtx || !noiseBuf) return; playTone('sine', 150, 42, 0.01, 0.30, 0.26 * (0.4 + 0.6 * hot)); playNoise('bandpass', 3600, 1450, 0.85, 0.06, 2.25, 0.42 * (0.35 + 0.65 * hot)); }
+function playEtchSfx() { if (!audioStarted || muted || !audioCtx || !noiseBuf) return; playNoise('highpass', 4600, 4600, 1, 0.25, 1.85, 0.10); playTone('sine', 1760, 1760, 0.12, 1.6, 0.06); playTone('sine', 2637, 2637, 0.12, 1.6, 0.04); }
+
+// Forging State & Actions
+let stateMode = 'anvil', stateTimer = 0, bellowsTimer = 0, quenchTimer = 0, quenchDur = 1.55, oilBoil = 0, oilFlash = 0;
+let hammerTimer = 0, hammerDur = 0.28, hammerStruck = false, hammerTargetU = 0.52, hammerIdle = 1.0;
+let impactFlash = 0, impactX = 0.2, camShake = 0, hintTimer = 0, autoEtchPending = false;
+
+function pickNextU() {
+  let bU = 0.55, lo = 2;
+  for (let i = 10; i < ST - 4; i += 3) if (bProg[i] < lo) { lo = bProg[i]; bU = i / (ST - 1); }
+  return clamp(bU + (rnd() - 0.5) * 0.06, 0.18, 0.92);
+}
+function triggerStrike(uT = null) {
+  if (hammerTimer > 0.10) return;
+  stateMode = 'anvil'; autoEtchPending = false; etchActive = false; hammerIdle = 0;
+  hammerTargetU = uT !== null ? clamp(uT, 0.16, 0.94) : pickNextU();
+  hammerTimer = hammerDur; hammerStruck = false;
+}
+function applyImpact(uHit) {
+  const idx = clamp(M.round(uHit * (ST - 1)), 6, ST - 2), localT = bTemp[idx], hot = sstep(320, 1020, localT), mal = 0.28 + 0.72 * hot;
+  const hx = BILLET_X0 + uHit * billetLen, hz = bCurve[idx], hy = ANVIL_Y + bThick[idx] * 2;
+  for (let i = 3; i < ST; i++) {
+    const w = M.exp(-pow((i / (ST - 1) - uHit) / 0.22, 2)); if (w < 0.01) continue;
+    const st = clamp(w * 0.46 * mal, 0, 0.56);
+    bProg[i] = clamp(bProg[i] + st, 0, 1); bWidth[i] = lerp(bWidth[i], tWidth[i], st); bThick[i] = lerp(bThick[i], tThick[i], st);
+    bBevel[i] = lerp(bBevel[i], tBevel[i], st * 1.15); bCurve[i] = lerp(bCurve[i], tCurve[i], st * 0.98);
+    bDent[i] = clamp(bDent[i] + w * 0.28, 0, 1); bTemp[i] = clamp(bTemp[i] + w * 24 * hot, 80, 1150); bEtch[i] = max(0, bEtch[i] - w * 0.7);
+  }
+  billetLen = lerp(billetLen, PATTERNS[patIdx].len, 0.26 * mal);
+  spawnSparks(hx, max(hy, ANVIL_Y + 0.04), hz, M.round(115 + 55 * hot), max(hot, 0.35));
+  impactFlash = 0.70 + 0.65 * hot; impactX = hx; camShake = 0.040 + 0.022 * hot; playAnvilRing(localT, uHit);
+}
+function triggerBellows() {
+  stateMode = 'reheat'; stateTimer = 2.05; bellowsTimer = 1.65; autoEtchPending = false; etchActive = false;
+  playBellowsSfx(); for (let k = 0; k < 28; k++) respawnEmber(M.floor(rnd() * EMBER_N), 1.2);
+}
+function triggerQuench(dur = 1.55) {
+  stateMode = 'quench'; stateTimer = dur; quenchTimer = dur; quenchDur = dur; etchActive = false;
+  const hot = sstep(260, 960, avgTemp); oilBoil = max(oilBoil, 0.75 + 0.65 * hot);
+  if (hot > 0.25) { oilFlash = 0.92 + 0.48 * hot; for (let k = 0; k < 22; k++) spawnSteam(true); }
+  for (let k = 0; k < 56; k++) spawnSteam(false); playQuenchSfx(hot);
+}
+function triggerEtch() {
+  if (forgePct < 45) {
+    for (let i = 3; i < ST; i++) { bProg[i] = max(bProg[i], 0.85); bWidth[i] = lerp(bWidth[i], tWidth[i], 0.85); bThick[i] = lerp(bThick[i], tThick[i], 0.85); bBevel[i] = lerp(bBevel[i], tBevel[i], 0.90); bCurve[i] = lerp(bCurve[i], tCurve[i], 0.90); }
+    billetLen = lerp(billetLen, PATTERNS[patIdx].len, 0.88);
+  }
+  if (avgTemp > 280) { autoEtchPending = true; triggerQuench(1.15); return; }
+  stateMode = 'showcase'; etchActive = true; etchWave = 0; playEtchSfx();
+}
+function setPattern(idx) {
+  patIdx = ((idx % PATTERNS.length) + PATTERNS.length) % PATTERNS.length;
+  computeTargets(patIdx); bladeMat.uniforms.uP.value = patIdx;
+  for (let i = 1; i < ST; i++) if (bProg[i] > 0.05) {
+    const p = bProg[i]; bWidth[i] = lerp(bWidth[i], tWidth[i], p * 0.85); bThick[i] = lerp(bThick[i], tThick[i], p * 0.85); bBevel[i] = lerp(bBevel[i], tBevel[i], p * 0.85); bCurve[i] = lerp(bCurve[i], tCurve[i], p * 0.92);
+  }
+  if (forgePct > 25) billetLen = lerp(billetLen, PATTERNS[patIdx].len, 0.75);
+}
+
+// Post-Bloom Crisp CanvasTexture HUD
+const hudCanvas = document.createElement('canvas'), hudCtx = hudCanvas.getContext('2d');
+const hudScene = new T.Scene(), hudCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudTex = new T.CanvasTexture(hudCanvas); hudTex.colorSpace = T.SRGBColorSpace; hudTex.minFilter = T.LinearFilter;
+const hudMesh = new T.Mesh(new T.PlaneGeometry(2, 2), new T.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+hudScene.add(hudMesh);
+let hudW = 1, hudH = 1, hudButtons = [];
+function resizeHud() {
+  hudW = max(1, M.floor(innerWidth * PR)); hudH = max(1, M.floor(innerHeight * PR)); hudCanvas.width = hudW; hudCanvas.height = hudH;
+  if (hudMesh.material.map) hudMesh.material.map.dispose();
+  const t = new T.CanvasTexture(hudCanvas); t.colorSpace = T.SRGBColorSpace; t.minFilter = T.LinearFilter; hudMesh.material.map = t; hudMesh.material.needsUpdate = true;
+}
+function pillBox(c, x, y, w, h, r, fill, stroke, lw) {
+  c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+  c.fillStyle = fill; c.fill(); if (stroke) { c.lineWidth = lw; c.strokeStyle = stroke; c.stroke(); }
+}
+const FM = 'ui-monospace,Consolas,monospace';
+const tempCol = t => (t >= 940 ? '#ffbc48' : t >= 700 ? '#ff7426' : t >= 420 ? '#e64938' : '#7ad8ff');
+
+function drawHud(elapsed) {
+  const ctx = hudCtx, W = hudW, H = hudH, s = PR, mob = innerWidth < 680;
+  ctx.clearRect(0, 0, W, H); hudButtons = [];
+  const alpha = clamp((elapsed - 0.06) / 0.55, 0, 1), padX = (mob ? 10 : 22) * s, padY = (mob ? 12 : 18) * s;
+  const pat = PATTERNS[patIdx], tD = M.round(avgTemp), fD = M.round(forgePct), eA = bEtch[M.floor(ST * 0.55)];
+
+  ctx.save(); ctx.globalAlpha = alpha;
+  const tStr = mob ? 'D A M A S C U S  F O R G E' : 'D A M A S C U S   F O R G E';
+  const tF = `600 ${(mob ? 11 : 18) * s}px Georgia,serif`, sF = `600 ${(mob ? 8.3 : 10.4) * s}px ${FM}`;
+  const pref = `${pat.name} · ${eA > 0.65 ? 'ETCHED' : 'FORGED'} ${fD}% · `, tPart = `${tD}°C`;
+  ctx.font = tF; const tW = ctx.measureText(tStr).width; ctx.font = sF; const sW = ctx.measureText(pref + tPart).width;
+  const tpP = (mob ? 10 : 15) * s, tpW = min(max(tW, sW) + tpP * 2, (mob ? 236 : 386) * s), tpH = (mob ? 40 : 48) * s;
+  pillBox(ctx, padX, padY, tpW, tpH, 12 * s, 'rgba(8,6,8,0.74)', 'rgba(255,198,138,0.24)', s);
+  ctx.font = tF; ctx.fillStyle = 'rgba(252,242,226,0.96)'; ctx.fillText(tStr, padX + tpP, padY + (mob ? 16.5 : 21) * s);
+  ctx.font = sF; ctx.fillStyle = 'rgba(220,198,174,0.88)'; ctx.fillText(pref, padX + tpP, padY + (mob ? 30.5 : 37.5) * s);
+  ctx.fillStyle = tempCol(avgTemp); ctx.fillText(tPart, padX + tpP + ctx.measureText(pref).width, padY + (mob ? 30.5 : 37.5) * s);
+
+  const gW = (mob ? 112 : 168) * s, gH = (mob ? 40 : 44) * s, gX = W - padX - gW;
+  pillBox(ctx, gX, padY, gW, gH, 12 * s, 'rgba(8,6,8,0.74)', 'rgba(255,198,138,0.24)', s);
+  ctx.font = `600 ${(mob ? 8 : 9.2) * s}px ${FM}`; ctx.fillStyle = 'rgba(202,184,168,0.78)'; ctx.fillText(mob ? 'STEEL' : 'THERMAL', gX + 10 * s, padY + (mob ? 15.5 : 17) * s);
+  ctx.font = `700 ${(mob ? 10.2 : 12.2) * s}px ${FM}`; ctx.fillStyle = tempCol(avgTemp); ctx.textAlign = 'right'; ctx.fillText(tPart, gX + gW - 10 * s, padY + (mob ? 16 : 17.5) * s); ctx.textAlign = 'left';
+  const bx = gX + 10 * s, by = padY + (mob ? 25.5 : 28.5) * s, bw = gW - 20 * s, bh = (mob ? 5.5 : 6.5) * s;
+  const gr = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+  gr.addColorStop(0, '#58cfff'); gr.addColorStop(0.32, '#8b2434'); gr.addColorStop(0.60, '#eb4c18'); gr.addColorStop(0.86, '#ffa424'); gr.addColorStop(1, '#ffe48a');
+  pillBox(ctx, bx, by, bw, bh, bh * 0.5, gr, null, 0);
+  ctx.beginPath(); ctx.arc(bx + clamp((avgTemp - 90) / 1060, 0, 1) * bw, by + bh * 0.5, (mob ? 4.1 : 4.7) * s, 0, PI * 2);
+  ctx.fillStyle = '#fff9ee'; ctx.fill(); ctx.lineWidth = 1.4 * s; ctx.strokeStyle = 'rgba(16,10,10,0.85)'; ctx.stroke();
+
+  const hFade = DEMO ? clamp(1 - (elapsed - 6.6) / 2.2, 0, 0.85) : clamp(1 - (hintTimer - 8.5) / 2.6, 0, 0.85);
+  if (hFade > 0.02) {
+    ctx.globalAlpha = alpha * hFade; ctx.font = `400 ${(mob ? 9 : 11) * s}px system-ui,sans-serif`;
+    const hint = mob ? 'Tap billet hammer · B bellows · Q quench · E etch · 2-finger orbit' : 'Click billet / Space strike · B bellows · Q oil quench · E acid-etch Damascus · 1–4 pattern · N new · Right-drag orbit';
+    const hw = ctx.measureText(hint).width + 22 * s, hh = 22 * s, hy = H - (mob ? 76 : 48) * s - hh - (mob ? 9 : 12) * s;
+    pillBox(ctx, (W - hw) * 0.5, hy, hw, hh, 11 * s, 'rgba(8,6,8,0.66)', null, 0);
+    ctx.fillStyle = 'rgba(238,224,208,0.88)'; ctx.textAlign = 'center'; ctx.fillText(hint, W * 0.5, hy + 14.5 * s);
+  }
+
+  ctx.globalAlpha = alpha; ctx.font = `600 ${(mob ? 9.5 : 10.6) * s}px ${FM}`; ctx.textAlign = 'center';
+  const pills = [
+    ['strike', 'STRIKE', hammerTimer > 0.02, '#ffad3b'],
+    ['bellows', 'BELLOWS', bellowsTimer > 0.05 || stateMode === 'reheat', '#ff6420'],
+    ['quench', 'QUENCH', quenchTimer > 0.05 || stateMode === 'quench', '#6cd8ff'],
+    ['etch', 'ETCH', etchActive || eA > 0.55, '#dce8ff'],
+    ['pattern', `PATTERN · ${pat.name}`, false, pat.accent],
+    ['fresh', 'NEW', false, '#ffad3b'],
+    ['mute', muted ? 'MUTED' : 'AUDIO', !muted && audioStarted, '#c8d6e8'],
+  ];
+  const rows = mob ? [pills.slice(0, 4), pills.slice(4)] : [pills], chH = (mob ? 28 : 30) * s, gap = (mob ? 6 : 8) * s, pC = (mob ? 10 : 14) * s;
+  rows.forEach((row, rI) => {
+    const ws = row.map(ch => ctx.measureText(ch[1]).width + pC * 2);
+    let cx = (W - (ws.reduce((a, b) => a + b, 0) + gap * (row.length - 1))) * 0.5;
+    const cy = H - (rows.length - rI) * (chH + 7 * s) - (mob ? 10 : 15) * s;
+    row.forEach(([id, lbl, act, glow], idx) => {
+      const cw = ws[idx];
+      pillBox(ctx, cx, cy, cw, chH, chH * 0.5, act ? 'rgba(42,22,16,0.88)' : 'rgba(8,6,8,0.74)', act ? glow : 'rgba(242,206,170,0.24)', (act ? 1.4 : 1) * s);
+      ctx.fillStyle = act ? '#fff7eb' : 'rgba(236,222,206,0.92)'; ctx.fillText(lbl, cx + cw * 0.5, cy + chH * 0.64);
+      hudButtons.push({ id, x: cx / s, y: cy / s, w: cw / s, h: chH / s }); cx += cw + gap;
+    });
+  });
+  ctx.restore(); hudMesh.material.map.needsUpdate = true;
+}
+
+// Camera, Orbit & Pointer Interaction
+let camAz = 0.26, camEl = 0.40, camDist = 4.65, targetAz = camAz, targetEl = camEl, targetDist = camDist;
+const camTarget = new V3(0.18, -0.05, -0.10), targetLook = new V3(0.18, -0.05, -0.10);
+const fitDist = d => (camera.aspect >= 1.15 ? d : d * clamp(1.06 / max(camera.aspect, 0.46), 1.0, 1.72));
+const raycaster = new T.Raycaster(), ndc = new V2(), pointers = new Map();
+let activeMode = 'none', pinchDist = 0;
+const hitHud = (mx, my) => hudButtons.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) || null;
+
+function handleAction(id) {
+  autoDemo = false; initAudio(); if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  if (id === 'strike') triggerStrike();
+  else if (id === 'bellows') triggerBellows();
+  else if (id === 'quench') triggerQuench();
+  else if (id === 'etch') triggerEtch();
+  else if (id === 'pattern') setPattern(patIdx + 1);
+  else if (id === 'fresh') { stateMode = 'anvil'; resetBillet(1090); }
+  else if (id === 'mute') { muted = !muted; if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.44, audioCtx.currentTime, 0.05); }
+  else if (id === 'reset') { setPattern(0); stateMode = 'anvil'; resetBillet(1090); targetAz = 0.26; targetEl = 0.40; targetDist = 4.65; }
+}
+
+const dom = renderer.domElement;
+dom.addEventListener('contextmenu', e => e.preventDefault());
+dom.addEventListener('pointerdown', e => {
+  initAudio(); if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  const rect = dom.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const btn = hitHud(mx, my); if (btn) { handleAction(btn.id); return; }
+  autoDemo = false; pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); dom.setPointerCapture(e.pointerId);
+  if (pointers.size === 2) { activeMode = 'orbit'; const p = [...pointers.values()]; pinchDist = M.hypot(p[0].x - p[1].x, p[0].y - p[1].y); return; }
+  if (e.button === 2) { activeMode = 'orbit'; dom.className = 'drag'; return; }
+  ndc.set((mx / rect.width) * 2 - 1, -(my / rect.height) * 2 + 1); raycaster.setFromCamera(ndc, camera);
+  const bh = raycaster.intersectObject(bladeMesh, false);
+  if (bh.length) { triggerStrike(clamp((bh[0].point.x - (bladeRig.position.x + BILLET_X0)) / max(billetLen, 0.4), 0.16, 0.94)); activeMode = 'strike'; return; }
+  if (raycaster.intersectObject(oilMesh, false).length) { triggerQuench(); activeMode = 'strike'; return; }
+  activeMode = 'orbit'; dom.className = 'drag';
+});
+dom.addEventListener('pointermove', e => {
+  const rect = dom.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  if (!pointers.has(e.pointerId)) {
+    if (hitHud(mx, my)) { dom.className = 'ui'; return; }
+    ndc.set((mx / rect.width) * 2 - 1, -(my / rect.height) * 2 + 1); raycaster.setFromCamera(ndc, camera);
+    dom.className = raycaster.intersectObject(bladeMesh, false).length ? 'forge' : ''; return;
+  }
+  const prev = pointers.get(e.pointerId), dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const p = [...pointers.values()], d = M.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+    if (pinchDist > 0) targetDist = clamp(targetDist * (pinchDist / max(d, 1)), 2.5, 9.5);
+    pinchDist = d; targetAz -= dx * 0.0044; targetEl = clamp(targetEl + dy * 0.0038, 0.06, 1.15); return;
+  }
+  if (activeMode === 'orbit') { targetAz -= dx * 0.0056; targetEl = clamp(targetEl + dy * 0.0044, 0.06, 1.15); }
+});
+const endPtr = e => { pointers.delete(e.pointerId); if (!pointers.size) { activeMode = 'none'; dom.className = ''; } };
+dom.addEventListener('pointerup', endPtr); dom.addEventListener('pointercancel', endPtr);
+dom.addEventListener('wheel', e => { e.preventDefault(); autoDemo = false; targetDist = clamp(targetDist * (1 + e.deltaY * 0.001), 2.5, 9.5); }, { passive: false });
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); handleAction('strike'); }
+  else if (k === 'b') handleAction('bellows'); else if (k === 'q') handleAction('quench');
+  else if (k === 'e') handleAction('etch'); else if (k === 'n') handleAction('fresh');
+  else if (k === 'r') handleAction('reset'); else if (k === 'm') handleAction('mute');
+  else if (k >= '1' && k <= '4') { autoDemo = false; initAudio(); setPattern(+k - 1); }
+});
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  camera.aspect = w / h; camera.fov = w < h ? 46 : 38; camera.updateProjectionMatrix();
+  renderer.setPixelRatio(PR); renderer.setSize(w, h); composer.setPixelRatio(PR); composer.setSize(w, h);
+  bloomPass.resolution.set(w, h); emberMat.uniforms.uPr.value = steamMat.uniforms.uPr.value = PR; resizeHud();
+}
+addEventListener('resize', onResize); resetBillet(1090); onResize();
+
+// 12s ?demo Attract Choreography (0–2.8s strikes -> 2.8–4.0s quench -> 4.0–12.0s hero Damascus reveal!)
+let demoCycle = -1, demoStep = -1;
+const DEMO_STRIKES = [[0.35, 0.36], [0.95, 0.58], [1.55, 0.78], [2.18, 0.64]];
+function updateDemo(elapsed) {
+  if (!autoDemo) return;
+  const cyc = M.floor(elapsed / 12), t = elapsed % 12;
+  if (cyc !== demoCycle) {
+    demoCycle = cyc; demoStep = -1; setPattern(cyc % PATTERNS.length); stateMode = 'anvil'; resetBillet(1085);
+    for (let i = 4; i < ST; i++) { bProg[i] = 0.20; bWidth[i] = lerp(bWidth[i], tWidth[i], 0.20); bThick[i] = lerp(bThick[i], tThick[i], 0.20); bBevel[i] = lerp(bBevel[i], tBevel[i], 0.24); bCurve[i] = lerp(bCurve[i], tCurve[i], 0.22); }
+    billetLen = 1.20;
+  }
+  for (let s = 0; s < DEMO_STRIKES.length; s++) if (t >= DEMO_STRIKES[s][0] && demoStep < s) { demoStep = s; triggerStrike(DEMO_STRIKES[s][1]); if (s === 3) bellowsTimer = 1.35; }
+  if (t >= 2.80 && demoStep < 10) {
+    demoStep = 10; for (let i = 3; i < ST; i++) { bProg[i] = 1; bWidth[i] = tWidth[i]; bThick[i] = tThick[i]; bBevel[i] = tBevel[i]; bCurve[i] = tCurve[i]; }
+    billetLen = PATTERNS[patIdx].len; triggerQuench(1.22);
+  }
+  if (t >= 4.02 && demoStep < 20) { demoStep = 20; for (let i = 0; i < ST; i++) bTemp[i] = min(bTemp[i], 148); avgTemp = 142; stateMode = 'showcase'; etchActive = true; etchWave = 0; }
+  if (t < 2.8) { const k = t / 2.8; targetAz = lerp(0.32, 0.14, k); targetEl = lerp(0.40, 0.34, k); targetDist = lerp(4.60, 4.12, k); targetLook.set(0.18, -0.02, -0.08); }
+  else if (t < 4.02) { const k = sstep(2.8, 4.02, t); targetAz = lerp(0.14, -0.16, k); targetEl = lerp(0.34, 0.36, k); targetDist = lerp(4.12, 4.70, k); targetLook.set(lerp(0.18, 1.10, k), -0.04, -0.14); }
+  else { const k = sstep(4.02, 11.8, t); targetAz = lerp(-0.08, 0.44, k); targetEl = lerp(0.36, 0.44, k); targetDist = lerp(4.05, 3.25, sstep(4.02, 7.2, t)); targetLook.set(0.24, 0.18, 0.02); }
+}
+
+const tMats = [smithyDomeMat, coalMat, hearthFlameMat, oilMat, bladeMat, steamMat];
+const fMats = [smithyDomeMat, floorMat, stumpMat, anvilBodyMat, stoneHearthMat, coalMat, oilMat, bladeMat];
+const sMats = [smithyDomeMat, floorMat, stumpMat, anvilBodyMat, stoneHearthMat, coalMat, hearthFlameMat, bladeMat];
+let lastT = performance.now(), startT = lastT, fpsFrames = 0, fpsAccum = 0, readySet = false;
+const _rigP = new V3(), _rigR = new V3(), _bW = new V3();
+
+function stepPhysics(elapsed, dt) {
+  updateDemo(elapsed);
+  if (stateTimer > 0) {
+    stateTimer = max(0, stateTimer - dt);
+    if (stateTimer <= 0) {
+      if (stateMode === 'reheat') stateMode = 'anvil';
+      else if (stateMode === 'quench') { if (autoEtchPending) { autoEtchPending = false; stateMode = 'showcase'; etchActive = true; etchWave = 0; playEtchSfx(); } else stateMode = 'anvil'; }
+    }
+  }
+  bellowsTimer = max(0, bellowsTimer - dt); quenchTimer = max(0, quenchTimer - dt);
+  const surge = bellowsTimer > 0 ? sin(clamp(1 - bellowsTimer / 1.65, 0, 1) * PI) : 0;
+  const bSy = lerp(1, 0.42, (bellowsTimer > 0 ? sin(elapsed * 9.5) * 0.5 + 0.5 : 0.12 * (sin(elapsed * 1.4) * 0.5 + 0.5)) * (bellowsTimer > 0 ? 1 : 0.25));
+  bellowsBag.scale.y = bSy; bellowsTopPivot.rotation.z = lerp(0, 0.26, 1 - bSy);
+
+  if (stateMode === 'reheat') { const p = sin(clamp(1 - stateTimer / 2.05, 0, 1) * PI); _rigP.set(lerp(0, -1.92, p), lerp(ANVIL_Y, 0.24, p), lerp(0, -1.24, p)); _rigR.set(0, lerp(0, 2.34, p), lerp(0, -0.14, p)); }
+  else if (stateMode === 'quench') {
+    const k = clamp(1 - stateTimer / max(quenchDur, 0.5), 0, 1), dip = sstep(0, 0.26, k) * (1 - sstep(0.76, 1, k));
+    _rigP.set(lerp(0, 1.86, dip), lerp(ANVIL_Y, 0.26, dip), lerp(0, VAT_POS.z + 0.04, dip)); _rigR.set(0, lerp(0, -0.12, dip), lerp(0, -1.18, dip));
+    if (dip > 0.42 && rnd() < dt * 78) spawnSteam(false);
+  } else if (stateMode === 'showcase') {
+    _rigP.set(0.06, 0.26 + sin(elapsed * 1.4) * 0.015, 0.05); _rigR.set(0.60 + sin(elapsed * 1.2) * 0.18, -0.12 + sin(elapsed * 0.7) * 0.08, 0.05);
+  } else { _rigP.set(0, ANVIL_Y, 0); _rigR.set(0, 0, 0); }
+  if (oilBoil > 0.14 && stateMode !== 'quench' && rnd() < dt * 24 * oilBoil) spawnSteam(false);
+  const rr = clamp(dt * 8.5, 0, 1);
+  bladeRig.position.lerp(_rigP, rr); bladeRig.rotation.x = lerp(bladeRig.rotation.x, _rigR.x, rr); bladeRig.rotation.y = lerp(bladeRig.rotation.y, _rigR.y, rr); bladeRig.rotation.z = lerp(bladeRig.rotation.z, _rigR.z, rr);
+
+  let tSum = 0, pSum = 0;
+  for (let i = 0; i < ST; i++) {
+    const u = i / (ST - 1);
+    if (stateMode === 'reheat') { bTemp[i] += (1135 - (1 - sstep(0.06, 0.22, u)) * 220 - bTemp[i]) * clamp(dt * (2.6 + 1.8 * surge), 0, 1); bEtch[i] = max(0, bEtch[i] - dt * 1.6); }
+    else if (stateMode === 'quench') bTemp[i] = max(125, bTemp[i] - (680 + 540 * u) * dt);
+    else bTemp[i] = max(110, bTemp[i] - (12 + 22 * pow(clamp((bTemp[i] - 80) / 1060, 0, 1), 1.65)) * (0.7 + 0.5 * u) * dt);
+    if (etchActive && bTemp[i] < 290) bEtch[i] = max(bEtch[i], sstep(etchWave + 0.06, etchWave - 0.14, u));
+    tSum += bTemp[i]; if (i >= 6 && i < ST - 2) pSum += bProg[i];
+  }
+  tmpArr[0] = bTemp[0]; tmpArr[ST - 1] = bTemp[ST - 1];
+  for (let i = 1; i < ST - 1; i++) tmpArr[i] = bTemp[i] + 0.14 * (bTemp[i - 1] + bTemp[i + 1] - 2 * bTemp[i]);
+  bTemp.set(tmpArr); avgTemp = tSum / ST; forgePct = clamp((pSum / (ST - 8)) * 100, 0, 100);
+  if (etchActive) etchWave = min(1.22, etchWave + dt * 0.72);
+
+  if (hammerTimer > 0) {
+    hammerTimer = max(0, hammerTimer - dt); hammerIdle = 0;
+    const k = 1 - hammerTimer / hammerDur, idx = clamp(M.round(hammerTargetU * (ST - 1)), 4, ST - 2);
+    hammerPivot.position.x = lerp(hammerPivot.position.x, BILLET_X0 + hammerTargetU * billetLen, clamp(dt * 28, 0, 1));
+    hammerPivot.position.y = lerp(hammerPivot.position.y, ANVIL_Y + bThick[idx] * 2 + 0.125, clamp(dt * 28, 0, 1));
+    hammerPivot.position.z = lerp(hammerPivot.position.z, bCurve[idx] + 0.92, clamp(dt * 28, 0, 1));
+    let pitch;
+    if (k < 0.30) pitch = lerp(0.28, 0.80, sstep(0, 0.30, k));
+    else if (k < 0.54) { const s = (k - 0.30) / 0.24; pitch = lerp(0.80, -0.02, s * s); }
+    else { if (!hammerStruck) { hammerStruck = true; applyImpact(hammerTargetU); } pitch = lerp(-0.02, 0.28, sstep(0.54, 1, k)); }
+    hammerArm.rotation.x = pitch;
+    hammerArm.rotation.y = lerp(hammerArm.rotation.y, 0, clamp(dt * 28, 0, 1));
+    hammerArm.rotation.z = lerp(hammerArm.rotation.z, 0, clamp(dt * 28, 0, 1));
+  } else {
+    hammerIdle = min(2, hammerIdle + dt);
+    const park = stateMode !== 'anvil' || hammerIdle > 0.68 ? 1 : 0;
+    hammerPivot.position.x = lerp(hammerPivot.position.x, lerp(0.32, 0.72, park), clamp(dt * 5.2, 0, 1));
+    hammerPivot.position.y = lerp(hammerPivot.position.y, lerp(0.24, -0.62, park), clamp(dt * 5.2, 0, 1));
+    hammerPivot.position.z = lerp(hammerPivot.position.z, lerp(0.96, -0.66, park), clamp(dt * 5.2, 0, 1));
+    hammerArm.rotation.x = lerp(hammerArm.rotation.x, lerp(0.26, -0.04, park), clamp(dt * 5.5, 0, 1));
+    hammerArm.rotation.y = lerp(hammerArm.rotation.y, lerp(0.0, 1.35, park), clamp(dt * 5.5, 0, 1));
+    hammerArm.rotation.z = lerp(hammerArm.rotation.z, lerp(0.0, 0.06, park), clamp(dt * 5.5, 0, 1));
+  }
+  rebuildBladeGeo();
+
+  const drag = pow(0.42, dt), sDrag = pow(0.45, dt), sYDrag = pow(0.75, dt);
+  for (let i = 0; i < SPARK_N; i++) {
+    const l2 = i * 2; if (spLife[l2] <= 0) continue;
+    spLife[l2] = max(0, spLife[l2] - dt / max(spLife[l2 + 1], 0.1));
+    const p3 = i * 3; spVel[p3 + 1] -= 9.8 * dt; spVel[p3] *= drag; spVel[p3 + 2] *= drag;
+    let nx = spPos[p3] + spVel[p3] * dt, ny = spPos[p3 + 1] + spVel[p3 + 1] * dt, nz = spPos[p3 + 2] + spVel[p3 + 2] * dt;
+    if (ny <= ANVIL_Y + 0.005 && spPos[p3 + 1] >= ANVIL_Y - 0.02 && nx >= -0.74 && nx <= 1.12 && nz >= -0.28 && nz <= 0.28 && spVel[p3 + 1] < 0) {
+      ny = ANVIL_Y + 0.008; spVel[p3 + 1] = abs(spVel[p3 + 1]) * (0.38 + (i % 7) * 0.03); spVel[p3] *= 0.8; spVel[p3 + 2] *= 0.8;
+    } else if (ny <= FLOOR_Y + 0.02 && spVel[p3 + 1] < 0) { ny = FLOOR_Y + 0.02; spVel[p3 + 1] = abs(spVel[p3 + 1]) * 0.34; spVel[p3] *= 0.65; spVel[p3 + 2] *= 0.65; }
+    spPos[p3] = nx; spPos[p3 + 1] = ny; spPos[p3 + 2] = nz;
+  }
+  spPosAttr.needsUpdate = spVelAttr.needsUpdate = spLifeAttr.needsUpdate = true;
+
+  for (let i = 0; i < EMBER_N; i++) {
+    emLife[i] -= dt;
+    if (emLife[i] <= 0) respawnEmber(i, surge);
+    else { const k = i * 3; emPos[k] += (emVel[k] + sin(elapsed * 2.4 + i) * 0.22) * dt; emPos[k + 1] += emVel[k + 1] * (1 + surge * 0.9) * dt; emPos[k + 2] += (emVel[k + 2] + cos(elapsed * 2.1 + i * 1.4) * 0.20) * dt; }
+  }
+  emPosAttr.needsUpdate = emLifeAttr.needsUpdate = true;
+
+  for (let i = 0; i < STEAM_N; i++) {
+    const k = i * 3; if (stLife[k] <= 0) continue;
+    stLife[k] = max(0, stLife[k] - dt / max(stLife[k + 1], 0.1));
+    stPos[k] += (stVel[k] + sin(elapsed * 2.8 + i * 0.9) * 0.26) * dt; stPos[k + 1] += stVel[k + 1] * dt; stPos[k + 2] += (stVel[k + 2] + cos(elapsed * 2.4 + i * 1.1) * 0.26) * dt;
+    stVel[k] *= sDrag; stVel[k + 2] *= sDrag; stVel[k + 1] *= sYDrag;
+  }
+  stPosAttr.needsUpdate = stLifeAttr.needsUpdate = true;
+
+  impactFlash = max(0, impactFlash - dt * 4.8); camShake = max(0, camShake - dt * 0.36); oilBoil = max(0, oilBoil - dt * 0.24); oilFlash = max(0, oilFlash - dt * 1.65);
+  const flk = 0.88 + 0.12 * sin(elapsed * 12.1) + 0.08 * sin(elapsed * 25.3 + 1.1) + 0.05 * cos(elapsed * 39.7);
+  hearthLight.intensity = (16.2 + surge * 13.5) * flk;
+  const hotA = sstep(460, 1080, avgTemp);
+  _bW.set(bladeRig.position.x + BILLET_X0 + billetLen * 0.54, bladeRig.position.y + 0.14, bladeRig.position.z);
+  billetLight.position.copy(_bW); billetLight.intensity = (hotA * 5.6 + impactFlash * 9.5) * (0.94 + 0.06 * flk);
+  billetLight.color.setRGB(1, lerp(0.24, 0.58, clamp(hotA + impactFlash * 0.4, 0, 1)), lerp(0.02, 0.14, impactFlash));
+  quenchLight.intensity = oilFlash * 16 * flk;
+  if (audioStarted && audioCtx && !muted && hearthGain) hearthGain.gain.setTargetAtTime(0.20 + surge * 0.30, audioCtx.currentTime, 0.08);
+
+  for (let i = 0; i < tMats.length; i++) tMats[i].uniforms.uT.value = elapsed;
+  for (let i = 0; i < fMats.length; i++) fMats[i].uniforms.uF.value = flk;
+  for (let i = 0; i < sMats.length; i++) sMats[i].uniforms.uS.value = surge;
+  floorMat.uniforms.uQ.value = oilFlash;
+  anvilBodyMat.uniforms.uBP.value.copy(_bW); anvilBodyMat.uniforms.uBH.value = hotA * (stateMode === 'anvil' ? 1 : 0.35);
+  anvilBodyMat.uniforms.uIF.value = impactFlash; anvilBodyMat.uniforms.uIX.value = impactX;
+  oilMat.uniforms.uB.value = oilBoil; oilMat.uniforms.uFl.value = oilFlash; steamMat.uniforms.uFl.value = oilFlash;
+  bladeMat.uniforms.uE.value = etchWave;
+}
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastT) / 1000, 0.001, 0.04); lastT = now;
+  const elapsed = (now - startT) / 1000; hintTimer += dt; fpsFrames++; fpsAccum += dt;
+  if (fpsAccum >= 0.9) {
+    const fps = fpsFrames / fpsAccum;
+    if (elapsed > 3) {
+      if (fps < 46 && PR > 0.75) { PR = max(0.75, +(PR * 0.84).toFixed(2)); onResize(); }
+      else if (fps > 57 && PR < PRMAX && ups < 2) { PR = min(PRMAX, +(PR * 1.14).toFixed(2)); ups++; onResize(); }
+    }
+    fpsFrames = fpsAccum = 0;
+  }
+  stepPhysics(elapsed, dt);
+  gradePass.uniforms.uT.value = elapsed; gradePass.uniforms.uFade.value = clamp(elapsed / (DEMO ? 0.35 : 0.65), 0, 1);
+  camAz = lerp(camAz, targetAz, clamp(dt * 4.2, 0, 1)); camEl = lerp(camEl, targetEl, clamp(dt * 4.2, 0, 1)); camDist = lerp(camDist, targetDist, clamp(dt * 4.2, 0, 1));
+  if (!autoDemo) targetLook.set(camera.aspect < 1 ? 0.06 : 0.18, stateMode === 'showcase' ? 0.18 : -0.05, -0.10);
+  camTarget.lerp(targetLook, clamp(dt * 4.2, 0, 1));
+  const d = fitDist(camDist), sx = camShake > 0.001 ? sin(elapsed * 95) * camShake : 0, sy = camShake > 0.001 ? cos(elapsed * 122) * camShake * 1.15 : 0;
+  camera.position.set(camTarget.x + cos(camEl) * sin(camAz) * d + sx, camTarget.y + sin(camEl) * d + sy, camTarget.z + cos(camEl) * cos(camAz) * d);
+  camera.lookAt(camTarget);
+  renderer.clear(); composer.render(); drawHud(elapsed); renderer.clearDepth(); renderer.render(hudScene, hudCam);
+  if (!readySet) { readySet = true; window.__ready = true; }
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
