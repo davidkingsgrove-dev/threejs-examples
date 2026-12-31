@@ -1,0 +1,1936 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Theo's Strandbeest — 11-Bar Kinetic Dune Walker</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#1a2430;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;width:100%;height:100%}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+const PI = Math.PI, TAU = PI * 2;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// ============================================================================
+// 1. THEO JANSEN'S AUTHENTIC "HOLY NUMBERS" (11-BAR PLANAR LINKAGE)
+// ============================================================================
+const HOLY = {
+  a: 38.0, b: 41.5, c: 39.3, d: 40.1, e: 55.8, f: 39.4,
+  g: 36.7, h: 65.7, i: 49.0, j: 50.0, k: 61.9, l: 7.8, m: 15.0
+};
+const S = 0.026;               // meters per Jansen unit (foot ground line y = -2.388 m)
+const FOOT_MIN_Y = -91.83 * S; // -2.3876 m below crank O
+const STRIDE_PER_RAD = 21.691 * S; // exact analytical horizontal ground travel per crank radian
+const NUM_BAYS = 8;            // 8 phase-offset leg pairs = 16 articulated legs
+const BAY_SPACING = 0.56;      // longitudinal spacing along Z spine
+
+// Pre-allocated 2D circle-circle intersection solver (zero per-frame allocations)
+let _cx = 0, _cy = 0;
+function solveCircleCircle(x0, y0, r0, x1, y1, r1, sign) {
+  const dx = x1 - x0, dy = y1 - y0;
+  const d2 = dx * dx + dy * dy;
+  const dist = Math.sqrt(d2) || 1e-6;
+  const u = (r0 * r0 - r1 * r1 + d2) / (2 * dist);
+  const hh = Math.sqrt(Math.max(0, r0 * r0 - u * u));
+  const inv = 1 / dist;
+  _cx = x0 + u * dx * inv - sign * hh * dy * inv;
+  _cy = y0 + u * dy * inv + sign * hh * dx * inv;
+}
+
+// Solves all 8 planar joints (O, A, B, C, D, E, G, H) into flat Float32Array[16] in meters
+function solveJansenLeg(theta, side, out) {
+  const Ax = HOLY.m * Math.cos(theta), Ay = HOLY.m * Math.sin(theta);
+  const Bx = side * HOLY.a, By = -HOLY.l;
+  const s = -side; // +1 for left (-X), -1 for right (+X); both share crank pin A!
+
+  solveCircleCircle(Ax, Ay, HOLY.j, Bx, By, HOLY.b, -s);
+  const Cx = _cx, Cy = _cy;
+
+  solveCircleCircle(Ax, Ay, HOLY.k, Bx, By, HOLY.c, s);
+  const Dx = _cx, Dy = _cy;
+
+  solveCircleCircle(Bx, By, HOLY.d, Cx, Cy, HOLY.e, s);
+  const Ex = _cx, Ey = _cy;
+
+  solveCircleCircle(Ex, Ey, HOLY.f, Dx, Dy, HOLY.g, -s);
+  const Gx = _cx, Gy = _cy;
+
+  solveCircleCircle(Dx, Dy, HOLY.i, Gx, Gy, HOLY.h, s);
+  const Hx = _cx, Hy = _cy;
+
+  out[0] = 0;       out[1] = 0;        // 0: O (crank center)
+  out[2] = Ax * S;  out[3] = Ay * S;   // 1: A (crank pin)
+  out[4] = Bx * S;  out[5] = By * S;   // 2: B (fixed chassis frame pin)
+  out[6] = Cx * S;  out[7] = Cy * S;   // 3: C (upper triangle inner joint)
+  out[8] = Dx * S;  out[9] = Dy * S;   // 4: D (lower rocker / hip joint)
+  out[10] = Ex * S; out[11] = Ey * S;  // 5: E (upper shoulder apex)
+  out[12] = Gx * S; out[13] = Gy * S;  // 6: G (outer knee joint)
+  out[14] = Hx * S; out[15] = Hy * S;  // 7: H (foot tip)
+}
+
+// Precompute exact 72-sample closed-loop foot locus curves for left & right legs
+const LOCUS_N = 72;
+const locusLeft = new Float32Array(LOCUS_N * 2);
+const locusRight = new Float32Array(LOCUS_N * 2);
+{
+  const tmp = new Float32Array(16);
+  for (let i = 0; i < LOCUS_N; i++) {
+    const th = (i / LOCUS_N) * TAU;
+    solveJansenLeg(th, -1, tmp);
+    locusLeft[i * 2] = tmp[14]; locusLeft[i * 2 + 1] = tmp[15];
+    solveJansenLeg(th, 1, tmp);
+    locusRight[i * 2] = tmp[14]; locusRight[i * 2 + 1] = tmp[15];
+  }
+}
+
+// ============================================================================
+// 2. MOOD CONFIGURATIONS & SIMULATION STATE
+// ============================================================================
+const MOODS = [
+  {
+    name: 'GOLDEN DUNES', subtitle: '8-Bay Classic · Scheveningen Daylight',
+    twinRotor: false, biolum: 0.0,
+    skyZenith: 0x245e9e, skyHorizon: 0xc8e0ee, fogCol: 0xd2e0e8, fogDens: 0.0095,
+    sunCol: 0xffeed0, sunInt: 3.25, sunPos: [22, 8.2, 12],
+    hemiSky: 0xd4e9ff, hemiGnd: 0xa68254, hemiInt: 0.48,
+    rimCol: 0xffdfa3, rimInt: 0.90,
+    sandDry: 0xd6ae74, sandWet: 0x866849, sandShadow: 0x825e38,
+    seaDeep: 0x134263, seaShallow: 0x267182, foamCol: 0xeef4f7,
+    sailCol: 0xf7efe0, sailGlow: 0xffe2b0, bambooCol: 0xd69c4a, grassCol: 0x678042,
+    exposure: 0.94
+  },
+  {
+    name: 'SUNSET COLOSSUS', subtitle: 'Twin-Rotor · Blazing North Sea Dusk',
+    twinRotor: true, biolum: 0.0,
+    skyZenith: 0x221b42, skyHorizon: 0xe88343, fogCol: 0xd18050, fogDens: 0.0115,
+    sunCol: 0xff9b45, sunInt: 3.20, sunPos: [-22, 6.4, -12],
+    hemiSky: 0xf09e6c, hemiGnd: 0x5c3826, hemiInt: 0.50,
+    rimCol: 0xffc275, rimInt: 1.25,
+    sandDry: 0xc6854f, sandWet: 0x663f2e, sandShadow: 0x5e342b,
+    seaDeep: 0x181c38, seaShallow: 0x663d42, foamCol: 0xffcba3,
+    sailCol: 0xf9dec0, sailGlow: 0xff9640, bambooCol: 0xc47f35, grassCol: 0x635d30,
+    exposure: 0.93
+  },
+  {
+    name: 'MOONLIT STRIDER', subtitle: 'Bioluminescent Noctiluca Shoreline',
+    twinRotor: false, biolum: 1.0,
+    skyZenith: 0x060d1c, skyHorizon: 0x173050, fogCol: 0x0f2238, fogDens: 0.013,
+    sunCol: 0xa4c8ff, sunInt: 2.05, sunPos: [-16, 13.5, -15],
+    hemiSky: 0x396090, hemiGnd: 0x121e2e, hemiInt: 0.50,
+    rimCol: 0x42e8ff, rimInt: 1.05,
+    sandDry: 0x384a62, sandWet: 0x19273a, sandShadow: 0x121b2b,
+    seaDeep: 0x051020, seaShallow: 0x0c3350, foamCol: 0x52ecfc,
+    sailCol: 0xc6dbf0, sailGlow: 0x5ceeff, bambooCol: 0x91764e, grassCol: 0x25423e,
+    exposure: 1.00
+  }
+];
+
+const state = {
+  moodIdx: 0,
+  targetWind: 22.0,    // knots (-36 .. +42)
+  windKnots: 22.0,
+  gustBoost: 0.0,      // storm surge envelope
+  gustTimer: 0.0,
+  crankAngle: 0.4,
+  omega: 2.2,          // rad/s
+  worldScrollX: 0.0,   // endless dune coordinate along X
+  chassisY: 2.42,
+  chassisPitch: 0.0,
+  chassisRoll: 0.0,
+  plantedCount: 7,
+  xray: false,
+  paused: false,
+  muted: false,
+  yaw: 0.56, pitch: 0.18, dist: 12.4,
+  tYaw: 0.56, tPitch: 0.18, tDist: 12.4,
+  camTargetY: 2.45,
+  hintTimer: 11.0,
+  toastText: '', toastTimer: 0.0,
+  hoverId: null,
+  time: 0.0
+};
+
+// ============================================================================
+// 3. DETERMINISTIC COASTAL SAND-DUNE HEIGHTFIELD (SHARED JS + GLSL)
+// ============================================================================
+function duneHeight(wx, wz) {
+  const corr = smooth(2.6, 8.5, Math.abs(wz));
+  const gentle = Math.sin(wx * 0.19 + wz * 0.12) * 0.14 + Math.cos(wx * 0.09 - wz * 0.15) * 0.10;
+  const ridge1 = Math.sin(wx * 0.13 + wz * 0.24) * 0.62 + Math.cos(wx * 0.27 - wz * 0.18) * 0.30;
+  const landRise = smooth(2.5, 22.0, wz) * (2.45 + 0.75 * Math.sin(wx * 0.11 + 0.7));
+  const seaSlope = -smooth(-3.0, -13.5, wz) * 1.32 - smooth(-10.5, -24.0, wz) * 2.50;
+  return (gentle * (1.0 - 0.35 * corr) + corr * ridge1 * 0.72) * (1.0 - smooth(-8.0, -14.0, wz)) + landRise + seaSlope;
+}
+
+// ============================================================================
+// 4. RENDERER, POST-PROCESSING (CALIBRATED BLOOM) & LIGHTING RIG
+// ============================================================================
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = Math.min(devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = MOODS[0].exposure;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(MOODS[0].fogCol, MOODS[0].fogDens);
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.15, 180);
+
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(PR);
+composer.addPass(new RenderPass(scene, camera));
+// Strictly calibrated bloom: threshold >= 1.10, strength <= 0.28 so sand & bamboo never blow out!
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.35, 1.16);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// Procedural coastal environment reflection map for warm brass & wet tidal sand
+{
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envS = new THREE.Scene();
+  envS.background = new THREE.Color(0x6d8aa8);
+  const sk = new THREE.Mesh(new THREE.SphereGeometry(20, 16, 12), new THREE.MeshBasicMaterial({ color: 0xdbeeff, side: THREE.BackSide }));
+  const gd = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial({ color: 0xc29b68, side: THREE.DoubleSide }));
+  gd.rotation.x = PI * 0.5; gd.position.y = -3;
+  const sn = new THREE.Mesh(new THREE.SphereGeometry(2.2, 12, 10), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.0, 1.4) }));
+  sn.position.set(12, 8, 9);
+  envS.add(sk, gd, sn);
+  scene.environment = pmrem.fromScene(envS, 0.04).texture;
+  scene.environmentIntensity = 0.52;
+  sk.geometry.dispose(); sk.material.dispose();
+  gd.geometry.dispose(); gd.material.dispose();
+  sn.geometry.dispose(); sn.material.dispose();
+  pmrem.dispose();
+}
+
+const hemiLight = new THREE.HemisphereLight(MOODS[0].hemiSky, MOODS[0].hemiGnd, MOODS[0].hemiInt);
+scene.add(hemiLight);
+
+const sunLight = new THREE.DirectionalLight(MOODS[0].sunCol, MOODS[0].sunInt);
+sunLight.position.set(...MOODS[0].sunPos);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 4;
+sunLight.shadow.camera.far = 48;
+sunLight.shadow.camera.left = -7.5;
+sunLight.shadow.camera.right = 7.5;
+sunLight.shadow.camera.top = 7.5;
+sunLight.shadow.camera.bottom = -5.5;
+sunLight.shadow.bias = -0.0004;
+sunLight.shadow.normalBias = 0.022;
+sunLight.shadow.radius = 2.0;
+scene.add(sunLight);
+
+const rimLight = new THREE.DirectionalLight(MOODS[0].rimCol, MOODS[0].rimInt);
+rimLight.position.set(-14, 7, -11);
+scene.add(rimLight);
+
+// ============================================================================
+// 5. ATMOSPHERIC COASTAL SKY DOME & NORTH SEA SURF HORIZON
+// ============================================================================
+const skyUniforms = {
+  uZenith: { value: new THREE.Color(MOODS[0].skyZenith) },
+  uHorizon: { value: new THREE.Color(MOODS[0].skyHorizon) },
+  uSunDir: { value: new THREE.Vector3(...MOODS[0].sunPos).normalize() },
+  uSunCol: { value: new THREE.Color(MOODS[0].sunCol) },
+  uTime: { value: 0 },
+  uBiolum: { value: 0 }
+};
+const skyMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(140, 32, 20),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: skyUniforms,
+    vertexShader: `
+      varying vec3 vWorld;
+      void main() {
+        vWorld = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      precision highp float;
+      varying vec3 vWorld;
+      uniform vec3 uZenith, uHorizon, uSunDir, uSunCol;
+      uniform float uTime, uBiolum;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float noise(vec2 p){
+        vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+        return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y);
+      }
+      void main() {
+        vec3 d = normalize(vWorld);
+        float h = clamp(d.y, 0.0, 1.0);
+        vec3 col = mix(uHorizon, uZenith, pow(h, 0.58));
+        float sd = max(dot(d, normalize(uSunDir)), 0.0);
+        col += uSunCol * (pow(sd, 14.0) * 0.24 + pow(sd, 220.0) * 0.72);
+        // Wind-streaked coastal cirrus wisps
+        if (d.y > 0.02) {
+          vec2 uv = d.xz / (d.y + 0.14) * 1.4 + vec2(uTime * 0.035, 0.0);
+          float c = noise(uv * vec2(1.2, 3.2)) * 0.6 + noise(uv * vec2(2.7, 6.0) + 3.1) * 0.4;
+          float wisp = smoothstep(0.56, 0.84, c) * smoothstep(0.02, 0.24, d.y) * (1.0 - uBiolum * 0.65);
+          col = mix(col, mix(uHorizon, uSunCol, 0.35), wisp * 0.28);
+        }
+        // Subtle stars in moonlit mode
+        if (uBiolum > 0.5 && d.y > 0.08) {
+          float st = pow(hash(floor(d.xz / (d.y + 0.2) * 160.0)), 26.0);
+          col += vec3(0.65, 0.82, 1.0) * st * smoothstep(0.08, 0.35, d.y) * 0.85;
+        }
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  })
+);
+scene.add(skyMesh);
+
+// Distant North Sea surf & sparkling wave horizon (z from -12.5 out to -115)
+const seaUniforms = {
+  uTime: { value: 0 },
+  uScrollX: { value: 0 },
+  uWind: { value: 1.0 },
+  uDeep: { value: new THREE.Color(MOODS[0].seaDeep) },
+  uShallow: { value: new THREE.Color(MOODS[0].seaShallow) },
+  uFoam: { value: new THREE.Color(MOODS[0].foamCol) },
+  uFogCol: { value: new THREE.Color(MOODS[0].fogCol) },
+  uFogDens: { value: MOODS[0].fogDens },
+  uSunDir: skyUniforms.uSunDir,
+  uSunCol: skyUniforms.uSunCol,
+  uBiolum: { value: 0 }
+};
+const seaGeo = new THREE.PlaneGeometry(240, 105, 112, 72);
+seaGeo.rotateX(-PI * 0.5);
+seaGeo.translate(0, -1.02, -64.0);
+const seaMesh = new THREE.Mesh(
+  seaGeo,
+  new THREE.ShaderMaterial({
+    transparent: true, fog: false,
+    uniforms: seaUniforms,
+    vertexShader: `
+      uniform float uTime, uScrollX, uWind;
+      varying vec3 vWPos;
+      varying float vShore;
+      varying float vMvDepth;
+      void main() {
+        vec3 p = position;
+        float wx = p.x + uScrollX;
+        vShore = clamp((p.z - (-116.0)) / (-12.0 - (-116.0)), 0.0, 1.0);
+        float shoreDamp = smoothstep(0.0, 4.0, -12.0 - p.z);
+        float swell = sin(wx * 0.22 + uTime * 1.6) * cos(p.z * 0.35 + uTime * 1.3) * 0.14;
+        swell += sin(p.z * 0.85 + uTime * 2.3 + sin(wx * 0.15)) * 0.08 * (0.4 + abs(uWind) * 0.3);
+        p.y += swell * shoreDamp;
+        vWPos = p;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vMvDepth = -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      precision highp float;
+      varying vec3 vWPos;
+      varying float vShore;
+      varying float vMvDepth;
+      uniform float uTime, uScrollX, uBiolum, uFogDens;
+      uniform vec3 uDeep, uShallow, uFoam, uFogCol, uSunDir, uSunCol;
+      void main() {
+        float wx = vWPos.x + uScrollX;
+        float zDist = -12.2 - vWPos.z;
+        float wave1 = sin(zDist * 1.45 - uTime * 2.35 + sin(wx * 0.18) * 1.2);
+        float wave2 = sin(zDist * 2.9 + wx * 0.35 - uTime * 3.1);
+        vec3 n = normalize(vec3(
+          cos(wx * 0.9 + uTime * 2.1) * 0.11,
+          1.0,
+          cos(zDist * 1.45 - uTime * 2.35) * 0.22 + wave2 * 0.08
+        ));
+        vec3 V = normalize(cameraPosition - vWPos);
+        float fres = pow(1.0 - max(dot(n, V), 0.0), 4.0);
+        vec3 col = mix(uDeep, uShallow, smoothstep(45.0, 0.0, zDist));
+        vec3 H = normalize(normalize(uSunDir) + V);
+        float spec = min(pow(max(dot(n, H), 0.0), 140.0) * 0.55, 0.36);
+        col += uSunCol * (spec + fres * 0.14);
+        float breaker = smoothstep(0.68, 0.96, wave1) * smoothstep(26.0, 1.5, zDist);
+        float swash = smoothstep(2.4, 0.15, zDist) * (0.55 + 0.45 * sin(zDist * 3.2 - uTime * 2.4));
+        float foam = clamp(breaker * 0.75 + swash * 0.85, 0.0, 1.0);
+        vec3 foamTint = mix(uFoam, vec3(0.28, 1.18, 1.35), uBiolum * 0.78);
+        col = mix(col, foamTint, foam * 0.78);
+        float fogF = 1.0 - exp(-uFogDens * uFogDens * vMvDepth * vMvDepth);
+        col = mix(col, uFogCol, clamp(fogF, 0.0, 1.0));
+        float alpha = smoothstep(0.15, 2.8, zDist);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
+  })
+);
+scene.add(seaMesh);
+
+// ============================================================================
+// 6. ENDLESS SCROLLING SAND-DUNE MESH + 32 PERSISTENT 3D FOOTPRINT CRATERS
+// ============================================================================
+const MAX_PRINTS = 32;
+// Each entry: vec4(worldX, worldZ, strength, age)
+const printArray = Array.from({ length: MAX_PRINTS }, () => new THREE.Vector4(-9999, -9999, 0, 99));
+let printHead = 0;
+
+function stampFootprint(worldX, worldZ, pressure = 1.0) {
+  const p = printArray[printHead];
+  p.set(worldX, worldZ, pressure, 0.001);
+  printHead = (printHead + 1) % MAX_PRINTS;
+}
+
+const duneUniforms = {
+  uScrollX: { value: 0 },
+  uTime: { value: 0 },
+  uSandDry: { value: new THREE.Color(MOODS[0].sandDry) },
+  uSandWet: { value: new THREE.Color(MOODS[0].sandWet) },
+  uSandShadow: { value: new THREE.Color(MOODS[0].sandShadow) },
+  uBiolum: { value: 0 },
+  uPrints: { value: printArray }
+};
+
+// High-density dune mesh concentrated around the walking stage + wide horizon skirt
+const duneGeo = new THREE.PlaneGeometry(88, 62, 176, 120);
+duneGeo.rotateX(-PI * 0.5);
+duneGeo.translate(0, 0, 6.0);
+
+const duneMat = new THREE.MeshStandardMaterial({
+  color: 0xffffff,
+  roughness: 0.86,
+  metalness: 0.03
+});
+
+const DUNE_GLSL_FN = `
+  uniform float uScrollX;
+  uniform float uTime;
+  uniform float uBiolum;
+  uniform vec3 uSandDry;
+  uniform vec3 uSandWet;
+  uniform vec3 uSandShadow;
+  uniform vec4 uPrints[${MAX_PRINTS}];
+
+  float sSmooth(float a, float b, float x) {
+    float t = clamp((x - a) / (b - a), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+  }
+  float evalDune(float wx, float wz) {
+    float corr = sSmooth(2.6, 8.5, abs(wz));
+    float gentle = sin(wx * 0.19 + wz * 0.12) * 0.14 + cos(wx * 0.09 - wz * 0.15) * 0.10;
+    float ridge1 = sin(wx * 0.13 + wz * 0.24) * 0.62 + cos(wx * 0.27 - wz * 0.18) * 0.30;
+    float landRise = sSmooth(2.5, 22.0, wz) * (2.45 + 0.75 * sin(wx * 0.11 + 0.7));
+    float seaSlope = -sSmooth(-3.0, -13.5, wz) * 1.32 - sSmooth(-10.5, -24.0, wz) * 2.50;
+    return (gentle * (1.0 - 0.35 * corr) + corr * ridge1 * 0.72) * (1.0 - sSmooth(-8.0, -14.0, wz)) + landRise + seaSlope;
+  }
+`;
+
+duneMat.onBeforeCompile = shader => {
+  Object.assign(shader.uniforms, duneUniforms);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>\n${DUNE_GLSL_FN}\nvarying vec3 vDuneW;\nvarying float vCrater;\nvarying float vGlow;`)
+    .replace('#include <beginnormal_vertex>', `
+      #include <beginnormal_vertex>
+      float wxN = position.x + uScrollX;
+      float wzN = position.z;
+      float eps = 0.18;
+      float hC = evalDune(wxN, wzN);
+      float hX = evalDune(wxN + eps, wzN);
+      float hZ = evalDune(wxN, wzN + eps);
+      objectNormal = normalize(vec3(hC - hX, eps, hC - hZ));
+    `)
+    .replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      float wx = position.x + uScrollX;
+      float wz = position.z;
+      float h = evalDune(wx, wz);
+      float craterSum = 0.0;
+      float glowSum = 0.0;
+      for (int i = 0; i < ${MAX_PRINTS}; i++) {
+        vec4 pr = uPrints[i];
+        if (pr.z > 0.01) {
+          vec2 d = vec2(wx - pr.x, wz - pr.y);
+          float r2 = dot(d, d);
+          if (r2 < 0.42) {
+            float fade = pr.z * exp(-pr.w * 0.055);
+            // Physical 3D bowl depression + raised sand rim!
+            float bowl = -0.075 * exp(-r2 / 0.026) + 0.024 * (r2 / 0.032) * exp(-r2 / 0.048);
+            craterSum += bowl * fade;
+            glowSum += exp(-r2 / 0.055) * pr.z * exp(-pr.w * 0.22);
+          }
+        }
+      }
+      transformed.y += h + craterSum;
+      vDuneW = vec3(wx, transformed.y, wz);
+      vCrater = craterSum;
+      vGlow = clamp(glowSum, 0.0, 1.4);
+    `);
+
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\n${DUNE_GLSL_FN}\nvarying vec3 vDuneW;\nvarying float vCrater;\nvarying float vGlow;`)
+    .replace('#include <normal_fragment_maps>', `
+      #include <normal_fragment_maps>
+      // Asymmetric wind-blown coastal sand ripples + analytical 3D footprint rim normals!
+      float rPhase = vDuneW.x * 15.5 + sin(vDuneW.z * 2.4 + vDuneW.x * 0.6) * 2.1;
+      float ripSlope = cos(rPhase) * (1.0 + 0.45 * sin(rPhase)) * 0.21;
+      vec2 pGrad = vec2(0.0);
+      for (int i = 0; i < ${MAX_PRINTS}; i++) {
+        vec4 pr = uPrints[i];
+        if (pr.z > 0.01) {
+          vec2 d = vDuneW.xz - pr.xy;
+          float r2 = dot(d, d);
+          if (r2 < 0.42) {
+            float fade = pr.z * exp(-pr.w * 0.05);
+            float gBowl = (0.092 * 2.0 / 0.028) * exp(-r2 / 0.028);
+            float gRim = 0.032 * (2.0 / 0.034 - 2.0 * r2 / (0.034 * 0.052)) * exp(-r2 / 0.052);
+            pGrad += d * (gBowl + gRim) * fade;
+          }
+        }
+      }
+      float wetMaskN = sSmooth(-5.5, -12.5, vDuneW.z);
+      vec3 pert = vec3(-(ripSlope * (1.0 - wetMaskN * 0.75) + pGrad.x * 2.6), 0.0, -pGrad.y * 2.6);
+      normal = normalize(normal + pert);
+    `)
+    .replace('#include <color_fragment>', `
+      #include <color_fragment>
+      float wetMask = sSmooth(-5.2, -12.2, vDuneW.z);
+      float crest = sSmooth(0.2, 2.8, vDuneW.y);
+      float ripShade = 0.965 + 0.035 * sin(vDuneW.x * 15.5 + sin(vDuneW.z * 2.4 + vDuneW.x * 0.6) * 2.1);
+      vec3 sCol = mix(uSandDry, uSandDry * 1.08, crest * 0.55) * ripShade;
+      sCol = mix(sCol, uSandWet, wetMask);
+      // Crisp cavity darkening inside compressed 3D sand footprints + warm displaced sand rim
+      float aoFoot = clamp(-vCrater * 13.5, 0.0, 0.58);
+      float rimLift = clamp(vCrater * 16.0, 0.0, 0.22);
+      sCol = mix(sCol * (1.0 + rimLift * 0.35), uSandShadow * 0.62, aoFoot);
+      float spk = fract(sin(dot(floor(vDuneW.xz * 85.0), vec2(12.9898, 78.233))) * 43758.5453);
+      if (spk > 0.986) sCol *= 1.15;
+      diffuseColor.rgb *= sCol;
+    `)
+    .replace('#include <roughnessmap_fragment>', `
+      #include <roughnessmap_fragment>
+      float wetR = sSmooth(-5.5, -12.2, vDuneW.z);
+      roughnessFactor = mix(roughnessFactor, 0.54, wetR * 0.85);
+    `)
+    .replace('#include <emissivemap_fragment>', `
+      #include <emissivemap_fragment>
+      // Noctiluca scintillans bioluminescent footsteps & shoreline sparkle in Mood 3!
+      if (uBiolum > 0.01) {
+        float rimGlow = vGlow * uBiolum;
+        float tideSpark = sSmooth(-8.5, -12.8, vDuneW.z) * (0.35 + 0.65 * sin(vDuneW.x * 2.2 + uTime * 2.0)) * 0.22 * uBiolum;
+        totalEmissiveRadiance += vec3(0.08, 0.82, 1.08) * (rimGlow * 1.05 + tideSpark);
+      }
+    `);
+};
+const duneMesh = new THREE.Mesh(duneGeo, duneMat);
+duneMesh.receiveShadow = true;
+scene.add(duneMesh);
+
+// ============================================================================
+// 7. SWAYING MARRAM DUNE GRASS TUFTS (1,350 GPU-WRAPPED BLADES)
+// ============================================================================
+const GRASS_COUNT = 1350;
+const grassBladeGeo = new THREE.ConeGeometry(0.032, 0.78, 4, 4, true);
+grassBladeGeo.translate(0, 0.39, 0);
+const grassBaseXZ = new Float32Array(GRASS_COUNT * 4); // baseX, baseZ, phase, scale
+{
+  let s = 1337;
+  const rnd = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+  let idx = 0;
+  // Cluster marram tufts naturally on foredune slopes (z > 4.3) and seaward berm clumps (z in [-7.5, -4.3])
+  while (idx < GRASS_COUNT) {
+    const seaSide = rnd() < 0.16;
+    const cx = (rnd() - 0.5) * 68.0;
+    const cz = seaSide ? (-4.5 - rnd() * 2.8) : (4.4 + Math.pow(rnd(), 0.75) * 19.5);
+    const clumpN = 7 + ((rnd() * 10) | 0);
+    for (let k = 0; k < clumpN && idx < GRASS_COUNT; k++) {
+      const ang = rnd() * TAU, rad = rnd() * 0.42;
+      grassBaseXZ[idx * 4] = cx + Math.cos(ang) * rad;
+      grassBaseXZ[idx * 4 + 1] = cz + Math.sin(ang) * rad;
+      grassBaseXZ[idx * 4 + 2] = rnd() * TAU;
+      grassBaseXZ[idx * 4 + 3] = 0.65 + rnd() * 0.85;
+      idx++;
+    }
+  }
+}
+grassBladeGeo.setAttribute('aTuft', new THREE.InstancedBufferAttribute(grassBaseXZ, 4));
+
+const grassUniforms = {
+  uScrollX: duneUniforms.uScrollX,
+  uTime: { value: 0 },
+  uWind: { value: 0.6 },
+  uGrassCol: { value: new THREE.Color(MOODS[0].grassCol) }
+};
+const grassMat = new THREE.MeshStandardMaterial({
+  color: 0xffffff, roughness: 0.68, metalness: 0.02, side: THREE.DoubleSide
+});
+grassMat.onBeforeCompile = shader => {
+  Object.assign(shader.uniforms, grassUniforms);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>
+      attribute vec4 aTuft;
+      uniform float uScrollX, uTime, uWind;
+      uniform vec3 uGrassCol;
+      varying float vTip;
+      float gSmooth(float a, float b, float x){ float t = clamp((x - a)/(b - a), 0.0, 1.0); return t*t*(3.0-2.0*t); }
+      float gDune(float wx, float wz){
+        float corr = gSmooth(2.6, 8.5, abs(wz));
+        float gentle = sin(wx * 0.19 + wz * 0.12) * 0.14 + cos(wx * 0.09 - wz * 0.15) * 0.10;
+        float ridge1 = sin(wx * 0.13 + wz * 0.24) * 0.62 + cos(wx * 0.27 - wz * 0.18) * 0.30;
+        float landRise = gSmooth(2.5, 22.0, wz) * (2.45 + 0.75 * sin(wx * 0.11 + 0.7));
+        float seaSlope = -gSmooth(-3.0, -13.5, wz) * 1.32 - gSmooth(-10.5, -24.0, wz) * 2.50;
+        return (gentle * (1.0 - 0.35 * corr) + corr * ridge1 * 0.72) * (1.0 - gSmooth(-8.0, -14.0, wz)) + landRise + seaSlope;
+      }
+    `)
+    .replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      float span = 68.0;
+      float relX = mod(aTuft.x - uScrollX + span * 0.5, span) - span * 0.5;
+      float wx = relX + uScrollX;
+      float wz = aTuft.y;
+      float gy = gDune(wx, wz) - 0.03;
+      float hFrac = clamp(position.y / 0.78, 0.0, 1.0);
+      vTip = hFrac;
+      float lean = aTuft.z;
+      // Rotate blade azimuth slightly + bend strongly in wind gust!
+      vec3 lp = transformed;
+      lp.y *= aTuft.w;
+      float ca = cos(lean), sa = sin(lean);
+      lp.xz = mat2(ca, -sa, sa, ca) * lp.xz + vec2(ca, sa) * (hFrac * hFrac * 0.16);
+      float gust = uWind * (0.36 + 0.16 * sin(uTime * 3.4 + wx * 0.38 + aTuft.z));
+      lp.x += gust * hFrac * hFrac * 0.58 * aTuft.w;
+      lp.y -= abs(gust) * hFrac * hFrac * 0.14 * aTuft.w;
+      transformed = lp + vec3(relX, gy, wz);
+    `);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\nuniform vec3 uGrassCol;\nvarying float vTip;`)
+    .replace('#include <color_fragment>', `
+      #include <color_fragment>
+      vec3 tipTint = mix(uGrassCol * 0.72, uGrassCol * 1.38 + vec3(0.14, 0.11, 0.03), vTip);
+      diffuseColor.rgb *= tipTint;
+    `);
+};
+const grassMesh = new THREE.InstancedMesh(grassBladeGeo, grassMat, GRASS_COUNT);
+grassMesh.frustumCulled = false;
+grassMesh.castShadow = false;
+grassMesh.receiveShadow = true;
+{
+  const idM = new THREE.Matrix4();
+  for (let i = 0; i < GRASS_COUNT; i++) grassMesh.setMatrixAt(i, idM);
+}
+scene.add(grassMesh);
+
+// ============================================================================
+// 8. THEO'S STRANDBEEST: 16 ARTICULATED LEGS, BAMBOO CHASSIS & BILLOWING SAILS
+// ============================================================================
+const beastRoot = new THREE.Group();
+scene.add(beastRoot);
+
+// Custom node-ringed & hemp-lashed Golden Bamboo material
+const bambooUniforms = { uBambooCol: { value: new THREE.Color(MOODS[0].bambooCol) } };
+const bambooMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.44, metalness: 0.06 });
+bambooMat.onBeforeCompile = shader => {
+  Object.assign(shader.uniforms, bambooUniforms);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>\nvarying vec2 vBambUv;`)
+    .replace('#include <uv_vertex>', `#include <uv_vertex>\nvBambUv = uv;`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\nuniform vec3 uBambooCol;\nvarying vec2 vBambUv;`)
+    .replace('#include <color_fragment>', `
+      #include <color_fragment>
+      // Culm node rings + dark rattan end lashings
+      float v = vBambUv.y;
+      float lash = smoothstep(0.085, 0.065, v) + smoothstep(0.915, 0.935, v);
+      float nodeBand = exp(-pow(fract(v * 3.0 + 0.5) - 0.5, 2.0) * 420.0);
+      float fiber = 0.94 + 0.06 * sin(vBambUv.x * 44.0);
+      vec3 bCol = uBambooCol * fiber;
+      bCol = mix(bCol, uBambooCol * 0.56, nodeBand * 0.75);
+      bCol = mix(bCol, vec3(0.22, 0.16, 0.10), clamp(lash, 0.0, 1.0) * 0.88);
+      diffuseColor.rgb *= bCol;
+    `);
+};
+
+const ivoryMat = new THREE.MeshStandardMaterial({ color: 0xf4ead7, roughness: 0.34, metalness: 0.08 });
+const brassMat = new THREE.MeshStandardMaterial({ color: 0xdca542, roughness: 0.24, metalness: 0.84 });
+const darkLashMat = new THREE.MeshStandardMaterial({ color: 0x2c2117, roughness: 0.65, metalness: 0.15 });
+
+// Unit cylinder aligned along +Y from 0..1 for fast two-point placement
+const unitTubeGeo = new THREE.CylinderGeometry(1, 1, 1, 10, 1);
+unitTubeGeo.translate(0, 0.5, 0);
+
+// 16 legs:
+// - 8 bamboo bars per leg (BC, BE, CE, BD, EG, DG, DH, GH) = 128 bamboo leg struts
+// - Plus chassis frame struts: 8 bays * 7 A-frame struts + 6 longitudinal rails = 62 bamboo chassis struts -> 190 total!
+const BAMBOO_STRUTS = 16 * 8 + NUM_BAYS * 7 + 6;
+const bambooIM = new THREE.InstancedMesh(unitTubeGeo, bambooMat, BAMBOO_STRUTS);
+bambooIM.castShadow = true;
+bambooIM.receiveShadow = true;
+bambooIM.frustumCulled = false;
+beastRoot.add(bambooIM);
+
+// Ivory tie-rods: 2 driving rods per leg (AC, AD) * 16 = 32 + 8 dorsal sail pushrods = 40
+const IVORY_RODS = 16 * 2 + NUM_BAYS;
+const ivoryIM = new THREE.InstancedMesh(unitTubeGeo, ivoryMat, IVORY_RODS);
+ivoryIM.castShadow = true;
+ivoryIM.receiveShadow = true;
+ivoryIM.frustumCulled = false;
+beastRoot.add(ivoryIM);
+
+// Brass crank arms + crankshaft segments: 8 crank throws (OA) + 8 crank webs + 1 central shaft + 2 turbine shafts = 19
+const BRASS_RODS = NUM_BAYS * 2 + 3;
+const brassRodIM = new THREE.InstancedMesh(unitTubeGeo, brassMat, BRASS_RODS);
+brassRodIM.castShadow = true;
+brassRodIM.frustumCulled = false;
+beastRoot.add(brassRodIM);
+
+// Brass pin joint hubs: 7 hubs per leg (A, B, C, D, E, G + crank bearing O) -> 8 bays * (2 + 2*5) = 96 hubs
+const hubGeo = new THREE.CylinderGeometry(0.052, 0.052, 0.075, 12);
+hubGeo.rotateX(PI * 0.5); // axis along Z
+const HUB_COUNT = NUM_BAYS * 12;
+const hubIM = new THREE.InstancedMesh(hubGeo, brassMat, HUB_COUNT);
+hubIM.castShadow = true;
+hubIM.frustumCulled = false;
+beastRoot.add(hubIM);
+
+// 16 Articulated Domed Sand-Pad Feet (at joint H)
+const footPadGeo = new THREE.SphereGeometry(0.115, 14, 10);
+footPadGeo.scale(1.15, 0.42, 1.05);
+const footIM = new THREE.InstancedMesh(footPadGeo, darkLashMat, 16);
+footIM.castShadow = true;
+footIM.receiveShadow = true;
+footIM.frustumCulled = false;
+beastRoot.add(footIM);
+
+// Reusable matrix assembly helpers (ZERO per-frame allocations!)
+const _m4 = new THREE.Matrix4();
+const _pA = new THREE.Vector3(), _pB = new THREE.Vector3(), _dir = new THREE.Vector3();
+const _q = new THREE.Quaternion(), _sc = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+
+function setStrutAt(im, idx, ax, ay, az, bx, by, bz, radius) {
+  _pA.set(ax, ay, az);
+  _pB.set(bx, by, bz);
+  _dir.subVectors(_pB, _pA);
+  const len = _dir.length();
+  if (len < 1e-5) {
+    _sc.set(0.001, 0.001, 0.001);
+    _m4.compose(_pA, _q.identity(), _sc);
+  } else {
+    _dir.multiplyScalar(1 / len);
+    _q.setFromUnitVectors(_up, _dir);
+    _sc.set(radius, len, radius);
+    _m4.compose(_pA, _q, _sc);
+  }
+  im.setMatrixAt(idx, _m4);
+}
+
+function setHubAt(idx, x, y, z, scaleXY = 1.0, scaleZ = 1.0) {
+  _pA.set(x, y, z);
+  _q.identity();
+  _sc.set(scaleXY, scaleXY, scaleZ);
+  _m4.compose(_pA, _q, _sc);
+  hubIM.setMatrixAt(idx, _m4);
+}
+
+// Build static bamboo chassis frame indices (`staticBambooCount` starting at 128)
+const CHASSIS_START = 16 * 8;
+const zFirst = -3.5 * BAY_SPACING, zLast = 3.5 * BAY_SPACING;
+const bxPos = HOLY.a * S, byPos = -HOLY.l * S;
+const dorsalY = 1.08, mastTopY = 2.52;
+{
+  let ci = CHASSIS_START;
+  // 6 Longitudinal spine & outrigger rails running along Z
+  setStrutAt(bambooIM, ci++, -bxPos, byPos, zFirst - 0.18, -bxPos, byPos, zLast + 0.18, 0.044);
+  setStrutAt(bambooIM, ci++,  bxPos, byPos, zFirst - 0.18,  bxPos, byPos, zLast + 0.18, 0.044);
+  setStrutAt(bambooIM, ci++, -0.46, 0.44, zFirst - 0.12, -0.46, 0.44, zLast + 0.12, 0.034);
+  setStrutAt(bambooIM, ci++,  0.46, 0.44, zFirst - 0.12,  0.46, 0.44, zLast + 0.12, 0.034);
+  setStrutAt(bambooIM, ci++,  0.0, dorsalY, zFirst - 0.35, 0.0, dorsalY, zLast + 0.35, 0.048);
+  setStrutAt(bambooIM, ci++,  0.0, mastTopY, zFirst - 0.25, 0.0, mastTopY, zLast + 0.25, 0.036);
+
+  // Per-bay structural A-frame ribs + dorsal mast uprights
+  for (let b = 0; b < NUM_BAYS; b++) {
+    const zb = (b - 3.5) * BAY_SPACING + 0.11; // offset slightly from moving leg plane so zero bar intersection!
+    setStrutAt(bambooIM, ci++, -bxPos, byPos, zb, 0.0, 0.0, zb, 0.035);
+    setStrutAt(bambooIM, ci++,  bxPos, byPos, zb, 0.0, 0.0, zb, 0.035);
+    setStrutAt(bambooIM, ci++, -bxPos, byPos, zb, -0.46, 0.44, zb, 0.033);
+    setStrutAt(bambooIM, ci++,  bxPos, byPos, zb,  0.46, 0.44, zb, 0.033);
+    setStrutAt(bambooIM, ci++, -0.46, 0.44, zb, 0.0, dorsalY, zb, 0.033);
+    setStrutAt(bambooIM, ci++,  0.46, 0.44, zb, 0.0, dorsalY, zb, 0.033);
+    setStrutAt(bambooIM, ci++,  0.0, dorsalY, zb, 0.0, mastTopY, zb, 0.032);
+  }
+}
+
+// ============================================================================
+// 9. BILLOWING CLOTH WIND-WING SAILS & ROTATING WIND-TURBINE ROTORS
+// ============================================================================
+const sailUniforms = {
+  uSailCol: { value: new THREE.Color(MOODS[0].sailCol) },
+  uSailGlow: { value: new THREE.Color(MOODS[0].sailGlow) },
+  uSunDir: skyUniforms.uSunDir,
+  uBiolum: { value: 0 }
+};
+const sailMat = new THREE.MeshStandardMaterial({
+  color: 0xffffff, roughness: 0.58, metalness: 0.02, side: THREE.DoubleSide
+});
+sailMat.onBeforeCompile = shader => {
+  Object.assign(shader.uniforms, sailUniforms);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>\nvarying vec2 vSUv;`)
+    .replace('#include <uv_vertex>', `#include <uv_vertex>\nvSUv = uv;`);
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\nuniform vec3 uSailCol, uSailGlow, uSunDir;\nuniform float uBiolum;\nvarying vec2 vSUv;`)
+    .replace('#include <color_fragment>', `
+      #include <color_fragment>
+      // Woven linen canvas cross-hatch + dark bamboo batten pockets + golden ochre leech hem
+      float weave = 0.96 + 0.04 * sin(vSUv.x * 95.0) * sin(vSUv.y * 95.0);
+      float batten = exp(-pow(fract(vSUv.y * 3.0 + 0.15) - 0.5, 2.0) * 420.0);
+      float leechHem = smoothstep(0.91, 0.98, vSUv.x);
+      vec3 c = uSailCol * weave;
+      c = mix(c, uSailCol * 0.62, batten * 0.72);
+      c = mix(c, vec3(0.84, 0.60, 0.26), leechHem * 0.55);
+      diffuseColor.rgb *= c;
+    `)
+    .replace('#include <emissivemap_fragment>', `
+      #include <emissivemap_fragment>
+      // Warm subsurface backlit canvas glow (never exceeds bloom threshold)
+      float backLit = pow(clamp(0.5 + 0.5 * dot(-normal, normalize(uSunDir)), 0.0, 1.0), 2.2);
+      float edgeRib = smoothstep(0.92, 1.0, vSUv.x) * uBiolum;
+      totalEmissiveRadiance += uSailGlow * (backLit * 0.22 + edgeRib * 0.55);
+    `);
+};
+
+// 8 Primary Dorsal Wind-Wing Sails (each 9x7 vertices in a single dynamic BufferGeometry!)
+const SAIL_U = 9, SAIL_V = 7;
+const VERTS_PER_SAIL = SAIL_U * SAIL_V;
+const TOTAL_SAIL_WINGS = NUM_BAYS;
+const sailPosArr = new Float32Array(TOTAL_SAIL_WINGS * VERTS_PER_SAIL * 3);
+const sailUvArr = new Float32Array(TOTAL_SAIL_WINGS * VERTS_PER_SAIL * 2);
+const sailIndices = [];
+for (let s = 0; s < TOTAL_SAIL_WINGS; s++) {
+  const base = s * VERTS_PER_SAIL;
+  for (let iv = 0; iv < SAIL_V; iv++) {
+    for (let iu = 0; iu < SAIL_U; iu++) {
+      const k = base + iv * SAIL_U + iu;
+      sailUvArr[k * 2] = iu / (SAIL_U - 1);
+      sailUvArr[k * 2 + 1] = iv / (SAIL_V - 1);
+      if (iu < SAIL_U - 1 && iv < SAIL_V - 1) {
+        const a = k, b = k + 1, c = k + SAIL_U, d = c + 1;
+        sailIndices.push(a, b, c, b, d, c);
+      }
+    }
+  }
+}
+const dorsalSailGeo = new THREE.BufferGeometry();
+dorsalSailGeo.setAttribute('position', new THREE.BufferAttribute(sailPosArr, 3));
+dorsalSailGeo.setAttribute('uv', new THREE.BufferAttribute(sailUvArr, 2));
+dorsalSailGeo.setIndex(sailIndices);
+const dorsalSailMesh = new THREE.Mesh(dorsalSailGeo, sailMat);
+dorsalSailMesh.castShadow = true;
+dorsalSailMesh.receiveShadow = true;
+dorsalSailMesh.frustumCulled = false;
+beastRoot.add(dorsalSailMesh);
+
+// Rotating Wind-Turbine Pinwheel Rotors (Bow Rotor always active; Stern Counter-Rotor + Upper Royal Gaff Wings active in Mood 2 Twin-Rotor!)
+function buildTurbineRotor(bladeCount, radius, twistSign) {
+  const grp = new THREE.Group();
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.16, 14), brassMat);
+  hub.rotation.x = PI * 0.5;
+  grp.add(hub);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(radius * 0.62, 0.022, 8, 28), bambooMat);
+  grp.add(rim);
+
+  for (let i = 0; i < bladeCount; i++) {
+    const pivot = new THREE.Group();
+    pivot.rotation.z = (i / bladeCount) * TAU;
+    const spar = new THREE.Mesh(unitTubeGeo, bambooMat);
+    spar.scale.set(0.022, radius, 0.022);
+    spar.castShadow = true;
+    pivot.add(spar);
+
+    // Sculpted cambered cloth turbine vane
+    const vaneGeo = new THREE.PlaneGeometry(0.34, radius * 0.76, 5, 6);
+    const vp = vaneGeo.attributes.position;
+    for (let k = 0; k < vp.count; k++) {
+      const vx = vp.getX(k), vy = vp.getY(k);
+      const u = (vx / 0.34) + 0.5; // 0 at spar, 1 at trailing leech
+      const v = (vy / (radius * 0.76)) + 0.5;
+      const taper = lerp(1.12, 0.55, v);
+      vp.setX(k, u * 0.36 * taper * twistSign);
+      vp.setY(k, radius * 0.20 + v * radius * 0.76);
+      vp.setZ(k, Math.sin(u * PI) * 0.065 + u * 0.12 * (1.2 - v * 0.4));
+    }
+    vaneGeo.computeVertexNormals();
+    const vane = new THREE.Mesh(vaneGeo, sailMat);
+    vane.castShadow = true;
+    pivot.add(vane);
+    grp.add(pivot);
+  }
+  return grp;
+}
+
+const bowRotor = buildTurbineRotor(6, 1.06, 1);
+bowRotor.position.set(0, dorsalY + 0.42, zFirst - 0.38);
+beastRoot.add(bowRotor);
+
+// Twin-Rotor Colossus attachment (Stern counter-rotating turbine + Flanking Broadside Wind-Rotors!)
+const twinRotorGroup = new THREE.Group();
+const sternRotor = buildTurbineRotor(6, 1.18, -1);
+sternRotor.position.set(0, dorsalY + 0.44, zLast + 0.40);
+const flankRotorL = buildTurbineRotor(6, 0.88, 1);
+flankRotorL.position.set(-1.12, 0.72, 0.0);
+flankRotorL.rotation.y = PI * 0.5;
+const flankRotorR = buildTurbineRotor(6, 0.88, -1);
+flankRotorR.position.set(1.12, 0.72, 0.0);
+flankRotorR.rotation.y = PI * 0.5;
+twinRotorGroup.add(sternRotor, flankRotorL, flankRotorR);
+twinRotorGroup.visible = false;
+beastRoot.add(twinRotorGroup);
+
+// ============================================================================
+// 10. X-RAY LINKAGE OVERLAY (3D TUBE FOOT D-LOCUS CURVES & JOINT VECTORS)
+// ============================================================================
+const xrayGroup = new THREE.Group();
+xrayGroup.visible = false;
+beastRoot.add(xrayGroup);
+
+// Highlight 3 spaced showcase bays (front, center, aft: bays 0, 3, 7 = 6 legs) with thick 3D TubeGeometry D-locus ribbons!
+const XRAY_BAYS = [0, 3, 7];
+const locusTubeMat = new THREE.MeshBasicMaterial({ color: 0xffaa22, transparent: true, opacity: 0.94, depthTest: false });
+const locusCoreMat = new THREE.MeshBasicMaterial({ color: 0x3ef4ff, transparent: true, opacity: 0.96, depthTest: false });
+for (let bi = 0; bi < XRAY_BAYS.length; bi++) {
+  const b = XRAY_BAYS[bi];
+  const zb = (b - 3.5) * BAY_SPACING;
+  const isFront = b === 7;
+  for (const side of [-1, 1]) {
+    const src = side < 0 ? locusLeft : locusRight;
+    const curvePts = [];
+    for (let i = 0; i < LOCUS_N; i++) {
+      curvePts.push(new THREE.Vector3(src[i * 2], src[i * 2 + 1], zb + side * 0.032));
+    }
+    const curve = new THREE.CatmullRomCurve3(curvePts, true);
+    const tubeGeo = new THREE.TubeGeometry(curve, 72, isFront ? 0.026 : 0.017, 7, true);
+    const tubeMesh = new THREE.Mesh(tubeGeo, isFront ? locusCoreMat : locusTubeMat);
+    tubeMesh.renderOrder = 10;
+    xrayGroup.add(tubeMesh);
+  }
+}
+// Glowing torus foot-tracer rings sliding along the flat D-locus bottom for the 6 X-Ray legs!
+const xrayFootRingIM = new THREE.InstancedMesh(
+  new THREE.TorusGeometry(0.105, 0.020, 8, 22),
+  new THREE.MeshBasicMaterial({ color: 0xffc83d, depthTest: false }),
+  XRAY_BAYS.length * 2
+);
+xrayFootRingIM.renderOrder = 13;
+xrayFootRingIM.frustumCulled = false;
+xrayGroup.add(xrayFootRingIM);
+
+// Live 11-bar cyan linkage vector skeleton for the XRAY_BAYS (6 legs * 11 segments * 2 endpoints = 132 vertices)
+const LINK_PAIRS = [
+  [0, 1], [1, 3], [1, 4], // crank OA & tie-rods AC, AD
+  [2, 3], [2, 5], [3, 5], // upper triangle BCE
+  [2, 4], [5, 6],         // inner rocker BD & outer coupling EG
+  [4, 6], [4, 7], [6, 7]  // lower foot triangle DGH
+];
+const xraySegPos = new Float32Array(XRAY_BAYS.length * 2 * LINK_PAIRS.length * 6);
+const xraySegGeo = new THREE.BufferGeometry();
+xraySegGeo.setAttribute('position', new THREE.BufferAttribute(xraySegPos, 3));
+const xraySegLines = new THREE.LineSegments(
+  xraySegGeo,
+  new THREE.LineBasicMaterial({ color: 0x3ef2ff, transparent: true, opacity: 0.92, depthTest: false })
+);
+xraySegLines.renderOrder = 11;
+xrayGroup.add(xraySegLines);
+
+// Glowing joint pin dots on XRAY_BAYS (6 legs * 8 joints = 48 dots)
+const xrayPinIM = new THREE.InstancedMesh(
+  new THREE.SphereGeometry(0.048, 10, 8),
+  new THREE.MeshBasicMaterial({ color: 0xfff0a8, depthTest: false }),
+  XRAY_BAYS.length * 2 * 8
+);
+xrayPinIM.renderOrder = 12;
+xrayPinIM.frustumCulled = false;
+xrayGroup.add(xrayPinIM);
+
+// ============================================================================
+// 11. WIND-BLOWN SAND STREAKS & FOOT-STRIKE SAND PUFF PARTICLES
+// ============================================================================
+const STREAK_N = 140;
+const streakPos = new Float32Array(STREAK_N * 3);
+const streakSeed = new Float32Array(STREAK_N * 2);
+for (let i = 0; i < STREAK_N; i++) {
+  streakPos[i * 3] = (Math.random() - 0.5) * 34;
+  streakPos[i * 3 + 1] = 0.15 + Math.random() * 2.6;
+  streakPos[i * 3 + 2] = (Math.random() - 0.5) * 24;
+  streakSeed[i * 2] = 0.6 + Math.random() * 0.9;
+  streakSeed[i * 2 + 1] = Math.random() * TAU;
+}
+const streakGeo = new THREE.BufferGeometry();
+streakGeo.setAttribute('position', new THREE.BufferAttribute(streakPos, 3));
+const streakMat = new THREE.PointsMaterial({
+  color: 0xf4dcb4, size: 0.085, transparent: true, opacity: 0.42, depthWrite: false
+});
+const streakPoints = new THREE.Points(streakGeo, streakMat);
+streakPoints.frustumCulled = false;
+scene.add(streakPoints);
+
+const PUFF_N = 96;
+const puffData = Array.from({ length: PUFF_N }, () => ({ x: 0, y: -50, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxL: 0.5 }));
+const puffPos = new Float32Array(PUFF_N * 3);
+const puffGeo = new THREE.BufferGeometry();
+puffGeo.setAttribute('position', new THREE.BufferAttribute(puffPos, 3));
+const puffMat = new THREE.PointsMaterial({
+  color: 0xe8c996, size: 0.105, transparent: true, opacity: 0.68, depthWrite: false
+});
+const puffPoints = new THREE.Points(puffGeo, puffMat);
+puffPoints.frustumCulled = false;
+scene.add(puffPoints);
+let puffHead = 0;
+
+function spawnFootSand(x, y, z, windDir) {
+  for (let i = 0; i < 5; i++) {
+    const p = puffData[puffHead];
+    puffHead = (puffHead + 1) % PUFF_N;
+    const a = Math.random() * TAU, sp = 0.35 + Math.random() * 0.85;
+    p.x = x + Math.cos(a) * 0.08;
+    p.y = y + 0.04;
+    p.z = z + Math.sin(a) * 0.08;
+    p.vx = Math.cos(a) * sp + windDir * (0.4 + Math.random() * 0.7);
+    p.vy = 0.45 + Math.random() * 0.75;
+    p.vz = Math.sin(a) * sp;
+    p.life = p.maxL = 0.38 + Math.random() * 0.28;
+  }
+}
+
+// ============================================================================
+// 12. FULL 16-LEG KINEMATIC STEP, SAIL DEFORMATION & TERRAIN GROUNDING
+// ============================================================================
+// Helical crankshaft phase offset across 8 bays so 7-8 feet are always planted in a liquid traveling wave
+const BAY_PHASES = [0, 1, 2, 3, 4, 5, 6, 7].map(b => (b / NUM_BAYS) * TAU);
+const legJoints = Array.from({ length: 16 }, () => new Float32Array(16));
+const legPlanted = new Uint8Array(16);
+let initializedFootprints = false;
+
+function updateStrandbeest(dt) {
+  const effWind = state.windKnots + state.gustBoost;
+  // Smooth aerodynamic rotor torque -> crankshaft angular velocity omega
+  const targetOmega = state.paused ? 0 : (effWind / 22.0) * 2.25;
+  state.omega = lerp(state.omega, targetOmega, 1 - Math.exp(-dt * 4.2));
+
+  // Negative crank advance makes stance feet push toward -X so the Strandbeest walks toward +X with zero slip!
+  state.crankAngle -= state.omega * dt;
+  const dxWalk = STRIDE_PER_RAD * state.omega * dt;
+  state.worldScrollX += dxWalk;
+
+  // Age active sand footprints
+  for (let i = 0; i < MAX_PRINTS; i++) {
+    if (printArray[i].z > 0.01) {
+      printArray[i].w += dt;
+      if (printArray[i].w > 42.0) printArray[i].z = 0;
+    }
+  }
+
+  // Solve all 16 legs analytically & evaluate ground contact
+  let planted = 0, sumGroundY = 0, sumPitch = 0, sumRoll = 0;
+  let bIdx = 0, ivIdx = 0, brIdx = 0, hIdx = 0;
+
+  // Central continuous brass crankshaft + vertical turbine bevel drive shaft
+  setStrutAt(brassRodIM, brIdx++, 0, 0, zFirst - 0.42, 0, 0, zLast + 0.42, 0.036);
+  setStrutAt(brassRodIM, brIdx++, 0, 0, zFirst - 0.28, 0, dorsalY + 0.42, zFirst - 0.28, 0.024);
+  setStrutAt(brassRodIM, brIdx++, 0, 0, zLast + 0.28, 0, mastTopY + 0.30, zLast + 0.28, 0.022);
+
+  for (let bay = 0; bay < NUM_BAYS; bay++) {
+    const zb = (bay - 3.5) * BAY_SPACING;
+    const th = state.crankAngle + BAY_PHASES[bay];
+
+    // Solve Left (side = -1) & Right (side = +1) sharing crank pin A!
+    const jL = legJoints[bay * 2];
+    const jR = legJoints[bay * 2 + 1];
+    solveJansenLeg(th, -1, jL);
+    solveJansenLeg(th, 1, jR);
+
+    const Ax = jL[2], Ay = jL[3];
+    // Brass crank arm O -> A + counterweight web
+    setStrutAt(brassRodIM, brIdx++, 0, 0, zb, Ax, Ay, zb, 0.032);
+    setStrutAt(brassRodIM, brIdx++, 0, 0, zb, -Ax * 0.45, -Ay * 0.45, zb, 0.028);
+    setHubAt(hIdx++, 0, 0, zb, 1.15, 1.35);
+    setHubAt(hIdx++, Ax, Ay, zb, 1.08, 1.55);
+
+    for (let sIdx = 0; sIdx < 2; sIdx++) {
+      const legId = bay * 2 + sIdx;
+      const J = sIdx === 0 ? jL : jR;
+      const zOff = sIdx === 0 ? -0.026 : 0.026;
+      const zl = zb + zOff;
+
+      const Bx = J[4], By = J[5], Cx = J[6], Cy = J[7], Dx = J[8], Dy = J[9];
+      const Ex = J[10], Ey = J[11], Gx = J[12], Gy = J[13], Hx = J[14], Hy = J[15];
+
+      // 2 Ivory driving tie-rods: A -> C, A -> D
+      setStrutAt(ivoryIM, ivIdx++, Ax, Ay, zl, Cx, Cy, zl, 0.022);
+      setStrutAt(ivoryIM, ivIdx++, Ax, Ay, zl * 1.15, Dx, Dy, zl, 0.022);
+
+      // 8 Golden Bamboo linkage tubes: BC, BE, CE, BD, EG, DG, DH, GH
+      setStrutAt(bambooIM, bIdx++, Bx, By, zl, Cx, Cy, zl, 0.029);
+      setStrutAt(bambooIM, bIdx++, Bx, By, zl, Ex, Ey, zl, 0.030);
+      setStrutAt(bambooIM, bIdx++, Cx, Cy, zl, Ex, Ey, zl, 0.028);
+      setStrutAt(bambooIM, bIdx++, Bx, By, zl, Dx, Dy, zl, 0.029);
+      setStrutAt(bambooIM, bIdx++, Ex, Ey, zl, Gx, Gy, zl, 0.027);
+      setStrutAt(bambooIM, bIdx++, Dx, Dy, zl, Gx, Gy, zl, 0.027);
+      setStrutAt(bambooIM, bIdx++, Dx, Dy, zl, Hx, Hy, zl, 0.026);
+      setStrutAt(bambooIM, bIdx++, Gx, Gy, zl, Hx, Hy, zl, 0.030);
+
+      // 5 Brass joint collars at B, C, D, E, G
+      setHubAt(hIdx++, Bx, By, zl, 0.96, 1.0);
+      setHubAt(hIdx++, Cx, Cy, zl, 0.84, 0.9);
+      setHubAt(hIdx++, Dx, Dy, zl, 0.88, 0.95);
+      setHubAt(hIdx++, Ex, Ey, zl, 0.86, 0.9);
+      setHubAt(hIdx++, Gx, Gy, zl, 0.84, 0.9);
+
+      // Articulated sand-pad foot at H
+      _pA.set(Hx, Hy + 0.015, zl);
+      const shinAng = Math.atan2(Hx - Gx, Gy - Hy) * 0.25;
+      _q.setFromAxisAngle(_dir.set(0, 0, 1), shinAng);
+      _sc.set(1, 1, 1);
+      _m4.compose(_pA, _q, _sc);
+      footIM.setMatrixAt(legId, _m4);
+
+      // Foot contact detection (stance bottom is within 0.065m of FOOT_MIN_Y)
+      const isDown = Hy < FOOT_MIN_Y + 0.068;
+      const gH = duneHeight(Hx + state.worldScrollX, zl);
+      if (isDown) {
+        planted++;
+        sumGroundY += (gH - Hy);
+        sumRoll += (Hx > 0 ? 1 : -1) * gH;
+        sumPitch += (zb / 2.0) * gH;
+      }
+
+      if (isDown && !legPlanted[legId]) {
+        legPlanted[legId] = 1;
+        if (initializedFootprints && Math.abs(state.omega) > 0.08) {
+          stampFootprint(Hx + state.worldScrollX, zl, clamp(0.75 + Math.abs(state.omega) * 0.16, 0.65, 1.25));
+          spawnFootSand(Hx, gH, zl, Math.sign(effWind || 1));
+          playBambooClack(bay, sIdx === 0 ? -1 : 1, Math.abs(state.omega));
+        } else if (!initializedFootprints) {
+          stampFootprint(Hx + state.worldScrollX, zl, 0.9);
+        }
+      } else if (!isDown && Hy > FOOT_MIN_Y + 0.095) {
+        legPlanted[legId] = 0;
+      }
+    }
+
+    // Deform bay's billowing dorsal Animaris elliptical wing-sail + ivory pushrod!
+    const wingSway = Math.sin(th) * 0.34 + clamp(effWind / 30.0, -1.15, 1.3) * 0.46;
+    const billow = clamp(effWind / 24.0, -1.35, 1.55);
+    const baseY = dorsalY + 0.05, topY = mastTopY - 0.04;
+    const wingChord = 0.96;
+    const tipX = Math.sin(wingSway) * wingChord * 0.76;
+    setStrutAt(ivoryIM, ivIdx++, Ax * 0.7, Ay * 0.7, zb, tipX * 0.55, baseY + 0.22, zb, 0.017);
+
+    const vBase = bay * VERTS_PER_SAIL;
+    for (let iv = 0; iv < SAIL_V; iv++) {
+      const vv = iv / (SAIL_V - 1);
+      const yRow = lerp(baseY, topY, vv);
+      // Graceful curved Animaris dragonfly/schooner elliptical wing taper lashed directly at uu=0 to the bamboo mast!
+      const ellip = Math.sin((0.14 + vv * 0.82) * PI);
+      const chord = wingChord * (0.34 + 0.84 * ellip);
+      const leechRake = vv * vv * 0.24 * Math.sign(effWind || 1);
+      const twist = wingSway * (0.68 + 0.52 * vv);
+      const ca = Math.cos(twist), sa = Math.sin(twist);
+      for (let iu = 0; iu < SAIL_U; iu++) {
+        const uu = iu / (SAIL_U - 1); // 0 lashed directly onto bamboo mast spar, 1 trailing leech
+        const camber = Math.sin(uu * PI) * 0.26 * billow;
+        const flutter = Math.sin(state.time * (5.8 + Math.abs(effWind) * 0.24) - uu * 4.6 + bay * 0.85)
+          * uu * uu * 0.052 * (0.28 + Math.abs(billow));
+        const lx = uu * leechRake + (uu * chord * 0.44) + (camber + flutter) * 0.92 + sa * uu * chord * 0.68;
+        const lz = zb + uu * (ca * chord * 0.38 - chord * 0.18) + (camber + flutter) * 0.30;
+        const k = (vBase + iv * SAIL_U + iu) * 3;
+        sailPosArr[k] = lx;
+        sailPosArr[k + 1] = yRow - Math.abs(camber) * 0.09 * uu + Math.sin(uu * PI * 0.5) * 0.06 * (1 - vv);
+        sailPosArr[k + 2] = lz;
+      }
+    }
+  }
+  initializedFootprints = true;
+
+  // Settle chassis smoothly onto the dune surface underneath active planted feet
+  state.plantedCount = planted || 6;
+  const targetY = planted > 0 ? (sumGroundY / planted) : (duneHeight(state.worldScrollX, 0) - FOOT_MIN_Y);
+  const kSettle = 1 - Math.exp(-dt * 12.0);
+  state.chassisY = lerp(state.chassisY, targetY, kSettle);
+  const targetRoll = planted > 0 ? clamp((sumRoll / planted) * 0.10, -0.08, 0.08) : 0;
+  const targetPitch = planted > 0 ? clamp((sumPitch / planted) * 0.09, -0.07, 0.07) : 0;
+  state.chassisRoll = lerp(state.chassisRoll, -targetRoll, 1 - Math.exp(-dt * 6.0));
+  state.chassisPitch = lerp(state.chassisPitch, targetPitch, 1 - Math.exp(-dt * 6.0));
+
+  beastRoot.position.set(0, state.chassisY, 0);
+  beastRoot.rotation.set(state.chassisPitch, 0, state.chassisRoll);
+
+  // Spin wind-turbine rotors
+  bowRotor.rotation.z = -state.crankAngle * 2.2;
+  if (twinRotorGroup.visible) {
+    sternRotor.rotation.z = state.crankAngle * 2.4;
+    flankRotorL.rotation.z = -state.crankAngle * 2.7;
+    flankRotorR.rotation.z = state.crankAngle * 2.7;
+  }
+
+  // Update X-Ray linkage overlay buffers when visible
+  xrayGroup.visible = state.xray;
+  if (state.xray) {
+    let segP = 0, pinIdx = 0, ringIdx = 0;
+    for (let bi = 0; bi < XRAY_BAYS.length; bi++) {
+      const bay = XRAY_BAYS[bi];
+      const zb = (bay - 3.5) * BAY_SPACING;
+      for (let sIdx = 0; sIdx < 2; sIdx++) {
+        const J = legJoints[bay * 2 + sIdx];
+        const zl = zb + (sIdx === 0 ? -0.032 : 0.032);
+        for (let lp = 0; lp < LINK_PAIRS.length; lp++) {
+          const i0 = LINK_PAIRS[lp][0] * 2, i1 = LINK_PAIRS[lp][1] * 2;
+          xraySegPos[segP++] = J[i0];     xraySegPos[segP++] = J[i0 + 1]; xraySegPos[segP++] = zl;
+          xraySegPos[segP++] = J[i1];     xraySegPos[segP++] = J[i1 + 1]; xraySegPos[segP++] = zl;
+        }
+        for (let jp = 0; jp < 8; jp++) {
+          _pA.set(J[jp * 2], J[jp * 2 + 1], zl);
+          _q.identity();
+          _sc.setScalar(jp === 7 ? 1.45 : 1.0);
+          _m4.compose(_pA, _q, _sc);
+          xrayPinIM.setMatrixAt(pinIdx++, _m4);
+        }
+        _pA.set(J[14], J[15], zl);
+        _q.identity();
+        _sc.setScalar(bay === 7 ? 1.15 : 0.85);
+        _m4.compose(_pA, _q, _sc);
+        xrayFootRingIM.setMatrixAt(ringIdx++, _m4);
+      }
+    }
+    xraySegGeo.attributes.position.needsUpdate = true;
+    xrayPinIM.instanceMatrix.needsUpdate = true;
+    xrayFootRingIM.instanceMatrix.needsUpdate = true;
+  }
+
+  bambooIM.instanceMatrix.needsUpdate = true;
+  ivoryIM.instanceMatrix.needsUpdate = true;
+  brassRodIM.instanceMatrix.needsUpdate = true;
+  hubIM.instanceMatrix.needsUpdate = true;
+  footIM.instanceMatrix.needsUpdate = true;
+  dorsalSailGeo.attributes.position.needsUpdate = true;
+  dorsalSailGeo.computeVertexNormals();
+}
+
+// ============================================================================
+// 13. POST-BLOOM CANVASTEXTURE HUD (AUTO-WRAPPING MOBILE-SAFE PILL DOCK)
+// ============================================================================
+const hudC = document.createElement('canvas');
+hudC.width = 1280; hudC.height = 720;
+const hctx = hudC.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudC);
+hudTex.minFilter = THREE.LinearFilter;
+hudTex.magFilter = THREE.LinearFilter;
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })
+));
+
+const hudWidgets = [];
+let sliderRect = null;
+
+function rRect(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function drawHUD() {
+  const W = innerWidth, H = innerHeight;
+  const hScale = hudC.width / Math.max(1, W);
+  const mob = W < 620;
+  const pad = mob ? 12 : 20;
+
+  hctx.save();
+  hctx.setTransform(hScale, 0, 0, hScale, 0, 0);
+  hctx.clearRect(0, 0, W, H);
+  hudWidgets.length = 0;
+
+  const effWind = state.windKnots + state.gustBoost;
+  const rpm = Math.round(Math.abs(state.omega) * 60 / TAU);
+  const windDirTxt = effWind >= 0 ? 'WNW' : 'ESE REV';
+
+  // --- 1. TOP-LEFT EDITORIAL TELEMETRY CARD ---
+  const cardW = mob ? Math.min(W - pad * 2, 366) : 412;
+  const cardH = mob ? 76 : 86;
+  rRect(hctx, pad, pad, cardW, cardH, 14);
+  hctx.fillStyle = 'rgba(12, 18, 28, 0.74)';
+  hctx.fill();
+  hctx.strokeStyle = 'rgba(235, 188, 102, 0.44)';
+  hctx.lineWidth = 1.2;
+  hctx.stroke();
+
+  const titlePx = mob ? 16 : 20;
+  hctx.font = `700 ${titlePx}px system-ui, -apple-system, Segoe UI, sans-serif`;
+  hctx.fillStyle = '#fdf6e7';
+  hctx.textBaseline = 'top';
+  hctx.textAlign = 'left';
+  hctx.fillText("THEO'S STRANDBEEST", pad + 14, pad + 10);
+
+  // Mood badge top-right inside card
+  const moodTag = MOODS[state.moodIdx].name;
+  hctx.font = `700 ${mob ? 10 : 11}px system-ui, sans-serif`;
+  hctx.fillStyle = '#f2c46d';
+  hctx.textAlign = 'right';
+  hctx.fillText(moodTag, pad + cardW - 14, pad + 14);
+
+  // Subtitle
+  hctx.textAlign = 'left';
+  hctx.font = `500 ${mob ? 10.5 : 12}px system-ui, sans-serif`;
+  hctx.fillStyle = 'rgba(226, 234, 244, 0.82)';
+  hctx.fillText('11-BAR HOLY NUMBERS · 16 ARTICULATED LEGS', pad + 14, pad + (mob ? 31 : 35));
+
+  // Live telemetry metrics row (crisp system-ui tabular numerals)
+  const mY = pad + (mob ? 51 : 57);
+  hctx.font = `700 ${mob ? 11 : 12.5}px system-ui, -apple-system, Segoe UI, sans-serif`;
+  hctx.fillStyle = state.gustTimer > 0.05 ? '#5ef2ff' : '#ffd57e';
+  hctx.fillText(`WIND ${Math.abs(Math.round(effWind))} KT ${windDirTxt}`, pad + 14, mY);
+  hctx.fillStyle = '#e8f1fa';
+  hctx.fillText(`CRANK ${rpm} RPM`, pad + (mob ? 146 : 162), mY);
+  hctx.fillStyle = '#9be8c8';
+  hctx.fillText(`${state.plantedCount}/16 PLANTED`, pad + (mob ? 252 : 278), mY);
+
+  // --- 2. TOAST NOTIFICATION PILL (Top-Right on Desktop so ZERO card overlap; Below Card on Mobile) ---
+  if (state.toastTimer > 0) {
+    const a = clamp(state.toastTimer / 0.35, 0, 1);
+    hctx.save();
+    hctx.globalAlpha = a;
+    hctx.font = `600 ${mob ? 11 : 12.5}px system-ui, sans-serif`;
+    const maxToastW = mob ? (W - pad * 2) : Math.max(240, W - cardW - pad * 3 - 12);
+    const tw = Math.min(maxToastW, hctx.measureText(state.toastText).width + 30);
+    const tx = mob ? (W - tw) * 0.5 : (W - pad - tw);
+    const ty = mob ? (pad + cardH + 8) : (pad + 8);
+    rRect(hctx, tx, ty, tw, 30, 15);
+    hctx.fillStyle = 'rgba(12, 18, 28, 0.84)';
+    hctx.fill();
+    hctx.strokeStyle = 'rgba(94, 242, 255, 0.55)';
+    hctx.stroke();
+    hctx.fillStyle = '#f8f3e6';
+    hctx.textAlign = 'center';
+    hctx.textBaseline = 'middle';
+    hctx.fillText(state.toastText, tx + tw * 0.5, ty + 15.5);
+    hctx.restore();
+  }
+
+  // --- 3. AUTO-WRAPPING RESPONSIVE BOTTOM CONTROL DOCK ---
+  const btns = [
+    { id: 'm0', label: mob ? '1·DUNES' : '1 · GOLDEN DUNES', active: state.moodIdx === 0 },
+    { id: 'm1', label: mob ? '2·COLOSSUS' : '2 · SUNSET COLOSSUS', active: state.moodIdx === 1 },
+    { id: 'm2', label: mob ? '3·MOONLIT' : '3 · MOONLIT STRIDER', active: state.moodIdx === 2 },
+    { id: 'gust', label: state.gustTimer > 0.1 ? 'GALE ACTIVE!' : 'GALE GUST', accent: true, active: state.gustTimer > 0.1 },
+    { id: 'xray', label: mob ? 'X-RAY [L]' : 'X-RAY LINKAGE', active: state.xray },
+    { id: 'pause', label: state.paused ? 'PLAY' : 'PAUSE', active: state.paused },
+    { id: 'reset', label: 'RESET', active: false },
+    { id: 'mute', label: state.muted ? 'MUTED' : 'SOUND', active: !state.muted && audioReady }
+  ];
+
+  const btnFontPx = mob ? 11 : 12;
+  hctx.font = `600 ${btnFontPx}px system-ui, -apple-system, sans-serif`;
+  const pillH = mob ? 28 : 30;
+  const gapX = mob ? 6 : 8;
+  const gapY = mob ? 6 : 7;
+  const maxInnerW = Math.min(W - pad * 2 - 20, 920);
+
+  // Greedy multi-row auto-wrap so 390px mobile portrait NEVER clips a single chip!
+  const rows = [];
+  let curRow = [], curW = 0;
+  for (const b of btns) {
+    const bw = Math.ceil(hctx.measureText(b.label).width) + (mob ? 18 : 24);
+    b.bw = bw;
+    if (curRow.length > 0 && curW + gapX + bw > maxInnerW) {
+      rows.push({ items: curRow, width: curW });
+      curRow = [b];
+      curW = bw;
+    } else {
+      if (curRow.length > 0) curW += gapX;
+      curRow.push(b);
+      curW += bw;
+    }
+  }
+  if (curRow.length > 0) rows.push({ items: curRow, width: curW });
+
+  const sliderRowH = mob ? 26 : 28;
+  const dockInnerH = sliderRowH + 8 + rows.length * pillH + (rows.length - 1) * gapY;
+  const dockPadY = mob ? 10 : 12;
+  const dockH = dockInnerH + dockPadY * 2;
+  const widestRow = Math.max(mob ? (W - pad * 2 - 20) : 540, ...rows.map(r => r.width));
+  const dockW = Math.min(W - pad * 2, widestRow + 24);
+  const dockX = (W - dockW) * 0.5;
+  const dockY = H - dockH - (mob ? 10 : 14);
+
+  // Fading 1-line controls hint right above dock
+  const hintAlpha = DEMO ? 0.85 : clamp(state.hintTimer / 2.2, 0, 0.92);
+  if (hintAlpha > 0.01) {
+    hctx.save();
+    hctx.globalAlpha = hintAlpha;
+    hctx.font = `500 ${mob ? 10.5 : 12.5}px system-ui, sans-serif`;
+    const hintStr = mob
+      ? 'Drag orbit · Pinch zoom · Scrub wind bar · Tap Gale Gust or X-Ray'
+      : 'Drag to orbit · Scroll zoom · Scrub wind or [W/S] · [G] Gale Gust · [L] X-Ray Linkage · [1-3] Moods';
+    const hw = Math.min(W - 20, hctx.measureText(hintStr).width + 26);
+    const hy = dockY - (mob ? 26 : 30);
+    rRect(hctx, (W - hw) * 0.5, hy, hw, mob ? 21 : 24, 12);
+    hctx.fillStyle = 'rgba(12, 18, 28, 0.62)';
+    hctx.fill();
+    hctx.fillStyle = 'rgba(246, 240, 228, 0.92)';
+    hctx.textAlign = 'center';
+    hctx.textBaseline = 'middle';
+    hctx.fillText(hintStr, W * 0.5, hy + (mob ? 11 : 12.5));
+    hctx.restore();
+  }
+
+  // Dock frosted slate background
+  rRect(hctx, dockX, dockY, dockW, dockH, 16);
+  hctx.fillStyle = 'rgba(12, 18, 28, 0.76)';
+  hctx.fill();
+  hctx.strokeStyle = 'rgba(235, 188, 102, 0.36)';
+  hctx.lineWidth = 1.1;
+  hctx.stroke();
+
+  // Wind Gust Speed & Direction Scrubber Row (-36 .. +42 KT)
+  const sY = dockY + dockPadY;
+  const labelL = mob ? 'REV' : 'ASTERN -36';
+  const labelR = mob ? 'GALE +42' : 'GALE +42 KT';
+  hctx.font = `600 ${mob ? 10 : 11}px system-ui, sans-serif`;
+  hctx.fillStyle = 'rgba(228, 236, 245, 0.80)';
+  hctx.textBaseline = 'middle';
+  hctx.textAlign = 'left';
+  hctx.fillText(labelL, dockX + 14, sY + sliderRowH * 0.5);
+  hctx.textAlign = 'right';
+  hctx.fillText(labelR, dockX + dockW - 14, sY + sliderRowH * 0.5);
+
+  const lPad = mob ? 44 : 88, rPad = mob ? 66 : 96;
+  const trackX = dockX + lPad, trackW = Math.max(80, dockW - lPad - rPad);
+  const trackY = sY + sliderRowH * 0.5 - 4, trackH = 8;
+  sliderRect = { x: trackX - 10, y: sY, w: trackW + 20, h: sliderRowH, trackX, trackW };
+
+  rRect(hctx, trackX, trackY, trackW, trackH, 4);
+  hctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  hctx.fill();
+
+  const WIND_MIN = -36, WIND_MAX = 42;
+  const zeroFrac = (0 - WIND_MIN) / (WIND_MAX - WIND_MIN);
+  const curFrac = clamp((effWind - WIND_MIN) / (WIND_MAX - WIND_MIN), 0, 1);
+  const zeroX = trackX + zeroFrac * trackW;
+  const knobX = trackX + curFrac * trackW;
+
+  // Active wind fill from 0 knot notch to current wind
+  const fillX = Math.min(zeroX, knobX), fillW = Math.max(2, Math.abs(knobX - zeroX));
+  rRect(hctx, fillX, trackY, fillW, trackH, 4);
+  hctx.fillStyle = state.gustTimer > 0.1 ? '#4ef0ff' : (effWind >= 0 ? '#f0b857' : '#78b8ff');
+  hctx.fill();
+
+  // Zero-wind notch
+  hctx.fillStyle = 'rgba(255,255,255,0.55)';
+  hctx.fillRect(zeroX - 1, trackY - 3, 2, trackH + 6);
+
+  // Scrubber thumb
+  hctx.beginPath();
+  hctx.arc(knobX, trackY + trackH * 0.5, 7.5, 0, TAU);
+  hctx.fillStyle = '#fff7e6';
+  hctx.fill();
+  hctx.strokeStyle = '#d99a38';
+  hctx.lineWidth = 2;
+  hctx.stroke();
+
+  // Render auto-wrapped pill rows
+  hctx.font = `600 ${btnFontPx}px system-ui, -apple-system, sans-serif`;
+  hctx.textAlign = 'center';
+  hctx.textBaseline = 'middle';
+  let rowY = sY + sliderRowH + 8;
+  for (const row of rows) {
+    let cx = dockX + (dockW - row.width) * 0.5;
+    for (const b of row.items) {
+      rRect(hctx, cx, rowY, b.bw, pillH, pillH * 0.5);
+      if (b.active) {
+        hctx.fillStyle = b.accent ? '#26b9d4' : '#e0a444';
+        hctx.fill();
+        hctx.fillStyle = '#0e1520';
+      } else {
+        const hov = state.hoverId === b.id;
+        hctx.fillStyle = b.accent
+          ? (hov ? 'rgba(62, 224, 255, 0.28)' : 'rgba(62, 224, 255, 0.16)')
+          : (hov ? 'rgba(255, 255, 255, 0.20)' : 'rgba(255, 255, 255, 0.09)');
+        hctx.fill();
+        hctx.strokeStyle = b.accent ? 'rgba(94, 242, 255, 0.55)' : 'rgba(255, 255, 255, 0.20)';
+        hctx.lineWidth = 1;
+        hctx.stroke();
+        hctx.fillStyle = b.accent ? '#7ef4ff' : '#f2ede2';
+      }
+      hctx.fillText(b.label, cx + b.bw * 0.5, rowY + pillH * 0.5 + 0.5);
+      hudWidgets.push({ id: b.id, x: cx, y: rowY, w: b.bw, h: pillH });
+      cx += b.bw + gapX;
+    }
+    rowY += pillH + gapY;
+  }
+
+  hctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+// ============================================================================
+// 14. SYNTHESIZED WEBAUDIO (HOLLOW BAMBOO JOINT CLACKS + COASTAL WIND/SURF)
+// ============================================================================
+let actx = null, masterG = null, windG = null, windFilt = null, surfG = null, audioReady = false;
+let lastClackMs = 0;
+
+function initAudio() {
+  if (audioReady || DEMO) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    actx = new AC();
+    if (actx.state === 'suspended') actx.resume();
+    masterG = actx.createGain();
+    masterG.gain.value = state.muted ? 0 : 0.45;
+    masterG.connect(actx.destination);
+
+    // 2.5-second pink-ish coastal wind & North Sea surf noise buffer
+    const len = Math.floor(actx.sampleRate * 2.5);
+    const buf = actx.createBuffer(1, len, actx.sampleRate);
+    const d = buf.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + w * 0.029;
+      b1 = 0.985 * b1 + w * 0.032;
+      b2 = 0.950 * b2 + w * 0.048;
+      d[i] = (b0 + b1 + b2 + w * 0.12) * 0.35;
+    }
+
+    const windSrc = actx.createBufferSource();
+    windSrc.buffer = buf; windSrc.loop = true;
+    windFilt = actx.createBiquadFilter();
+    windFilt.type = 'bandpass'; windFilt.frequency.value = 420; windFilt.Q.value = 0.85;
+    windG = actx.createGain(); windG.gain.value = 0.08;
+    windSrc.connect(windFilt); windFilt.connect(windG); windG.connect(masterG);
+    windSrc.start();
+
+    const surfSrc = actx.createBufferSource();
+    surfSrc.buffer = buf; surfSrc.loop = true;
+    const surfFilt = actx.createBiquadFilter();
+    surfFilt.type = 'lowpass'; surfFilt.frequency.value = 240;
+    surfG = actx.createGain(); surfG.gain.value = 0.06;
+    surfSrc.connect(surfFilt); surfFilt.connect(surfG); surfG.connect(masterG);
+    surfSrc.start(0, 0.7);
+
+    audioReady = true;
+  } catch (_) {}
+}
+
+function playBambooClack(bay, side, speedMag) {
+  if (!audioReady || state.muted || !actx) return;
+  const nowMs = performance.now();
+  if (nowMs - lastClackMs < 40) return;
+  lastClackMs = nowMs;
+
+  const t = actx.currentTime;
+  const baseF = 390 + bay * 26 + (side > 0 ? 18 : 0);
+  const vol = clamp(0.045 + speedMag * 0.022, 0.04, 0.15);
+
+  // Dual-mode hollow bamboo tube resonance
+  const o1 = actx.createOscillator(), o2 = actx.createOscillator();
+  const bp = actx.createBiquadFilter(), g = actx.createGain();
+  o1.type = 'triangle';
+  o2.type = 'sine';
+  o1.frequency.setValueAtTime(baseF * 1.45, t);
+  o1.frequency.exponentialRampToValueAtTime(baseF, t + 0.028);
+  o2.frequency.setValueAtTime(baseF * 2.38, t);
+  o2.frequency.exponentialRampToValueAtTime(baseF * 1.92, t + 0.022);
+
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(baseF * 1.7, t);
+  bp.Q.value = 2.4;
+
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vol, t + 0.003);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.075);
+
+  o1.connect(bp); o2.connect(bp); bp.connect(g);
+  if (actx.createStereoPanner) {
+    const pan = actx.createStereoPanner();
+    pan.pan.value = clamp(((bay - 3.5) / 4.0) * 0.55 + side * 0.15, -0.8, 0.8);
+    g.connect(pan); pan.connect(masterG);
+  } else {
+    g.connect(masterG);
+  }
+  o1.start(t); o2.start(t);
+  o1.stop(t + 0.085); o2.stop(t + 0.085);
+}
+
+// ============================================================================
+// 15. MOOD SWITCHING, INTERACTIVE CONTROLS & POINTER / TOUCH / KEYBOARD
+// ============================================================================
+function showToast(txt) {
+  state.toastText = txt;
+  state.toastTimer = 2.3;
+}
+
+function applyMood(idx, quiet = false) {
+  state.moodIdx = ((idx % MOODS.length) + MOODS.length) % MOODS.length;
+  const m = MOODS[state.moodIdx];
+  twinRotorGroup.visible = m.twinRotor;
+
+  renderer.toneMappingExposure = m.exposure;
+  scene.fog.color.setHex(m.fogCol);
+  scene.fog.density = m.fogDens;
+
+  skyUniforms.uZenith.value.setHex(m.skyZenith);
+  skyUniforms.uHorizon.value.setHex(m.skyHorizon);
+  skyUniforms.uSunCol.value.setHex(m.sunCol);
+  skyUniforms.uSunDir.value.set(...m.sunPos).normalize();
+  skyUniforms.uBiolum.value = m.biolum;
+
+  sunLight.color.setHex(m.sunCol);
+  sunLight.intensity = m.sunInt;
+  sunLight.position.set(...m.sunPos);
+  hemiLight.color.setHex(m.hemiSky);
+  hemiLight.groundColor.setHex(m.hemiGnd);
+  hemiLight.intensity = m.hemiInt;
+  rimLight.color.setHex(m.rimCol);
+  rimLight.intensity = m.rimInt;
+
+  duneUniforms.uSandDry.value.setHex(m.sandDry);
+  duneUniforms.uSandWet.value.setHex(m.sandWet);
+  duneUniforms.uSandShadow.value.setHex(m.sandShadow);
+  duneUniforms.uBiolum.value = m.biolum;
+
+  seaUniforms.uDeep.value.setHex(m.seaDeep);
+  seaUniforms.uShallow.value.setHex(m.seaShallow);
+  seaUniforms.uFoam.value.setHex(m.foamCol);
+  seaUniforms.uFogCol.value.setHex(m.fogCol);
+  seaUniforms.uFogDens.value = m.fogDens;
+  seaUniforms.uBiolum.value = m.biolum;
+
+  sailUniforms.uSailCol.value.setHex(m.sailCol);
+  sailUniforms.uSailGlow.value.setHex(m.sailGlow);
+  sailUniforms.uBiolum.value = m.biolum;
+  bambooUniforms.uBambooCol.value.setHex(m.bambooCol);
+  grassUniforms.uGrassCol.value.setHex(m.grassCol);
+
+  streakMat.color.setHex(m.biolum > 0.5 ? 0x62efff : 0xf4dcb4);
+  puffMat.color.setHex(m.biolum > 0.5 ? 0x52f2ff : 0xe8c996);
+
+  if (!quiet) showToast(`${m.name} · ${m.subtitle.toUpperCase()}`);
+}
+
+function triggerGaleGust(quiet = false) {
+  state.paused = false;
+  if (Math.abs(state.targetWind) < 12) state.targetWind = 24;
+  state.gustTimer = 3.4;
+  if (!quiet) showToast('GALE GUST! · 42 KT NORTH SEA SURGE');
+}
+
+function toggleXray(quiet = false) {
+  state.xray = !state.xray;
+  if (!quiet) showToast(state.xray ? 'X-RAY LINKAGE · HOLY NUMBERS D-LOCUS ON' : 'X-RAY LINKAGE OFF');
+}
+
+function togglePause() {
+  state.paused = !state.paused;
+  showToast(state.paused ? 'LINKAGE PAUSED' : 'STRANDBEEST WALKING');
+}
+
+function resetExperience() {
+  state.paused = false;
+  state.targetWind = 22.0;
+  state.gustTimer = 0;
+  state.gustBoost = 0;
+  state.tYaw = 0.56;
+  state.tPitch = 0.18;
+  state.tDist = innerWidth < innerHeight ? 14.5 : 12.4;
+  showToast('COASTAL VIEW & 22 KT BREEZE RESET');
+}
+
+function toggleMute() {
+  initAudio();
+  state.muted = !state.muted;
+  if (masterG && actx) masterG.gain.setTargetAtTime(state.muted ? 0 : 0.45, actx.currentTime, 0.05);
+  showToast(state.muted ? 'AUDIO MUTED' : 'COASTAL AUDIO ON');
+}
+
+function triggerWidget(id) {
+  initAudio();
+  if (id === 'm0') applyMood(0);
+  else if (id === 'm1') applyMood(1);
+  else if (id === 'm2') applyMood(2);
+  else if (id === 'gust') triggerGaleGust();
+  else if (id === 'xray') toggleXray();
+  else if (id === 'pause') togglePause();
+  else if (id === 'reset') resetExperience();
+  else if (id === 'mute') toggleMute();
+}
+
+const clientToHud = (cx, cy) => [cx, cy];
+const hitWidget = (hx, hy) => {
+  for (const w of hudWidgets) if (hx >= w.x && hx <= w.x + w.w && hy >= w.y && hy <= w.y + w.h) return w.id;
+  return null;
+};
+const hitSlider = (hx, hy) => sliderRect && hx >= sliderRect.x && hx <= sliderRect.x + sliderRect.w && hy >= sliderRect.y && hy <= sliderRect.y + sliderRect.h;
+
+function scrubWindAt(hx) {
+  if (!sliderRect) return;
+  state.paused = false;
+  const f = clamp((hx - sliderRect.trackX) / sliderRect.trackW, 0, 1);
+  let w = lerp(-36, 42, f);
+  if (Math.abs(w) < 2.2) w = 0; // clean zero detent
+  state.targetWind = w;
+}
+
+const dom = renderer.domElement;
+let dragMode = null, lastX = 0, lastY = 0, pinchDist = 0;
+const touches = new Map();
+
+dom.addEventListener('contextmenu', e => e.preventDefault());
+dom.addEventListener('pointerdown', e => {
+  initAudio();
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 2) {
+    const p = [...touches.values()];
+    pinchDist = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+    dragMode = 'pinch';
+    return;
+  }
+  const [hx, hy] = clientToHud(e.clientX, e.clientY);
+  if (hitSlider(hx, hy)) { dragMode = 'slider'; scrubWindAt(hx); return; }
+  const wid = hitWidget(hx, hy);
+  if (wid) { triggerWidget(wid); dragMode = 'btn'; return; }
+  lastX = e.clientX; lastY = e.clientY;
+  dragMode = e.shiftKey ? 'wind' : 'orbit';
+});
+
+dom.addEventListener('pointermove', e => {
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 2) {
+    const p = [...touches.values()];
+    const d = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+    if (pinchDist > 0) state.tDist = clamp(state.tDist * (pinchDist / d), 6.0, 21.0);
+    pinchDist = d;
+    return;
+  }
+  const [hx, hy] = clientToHud(e.clientX, e.clientY);
+  if (dragMode === 'slider') { scrubWindAt(hx); return; }
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  if (dragMode === 'orbit') {
+    state.tYaw -= dx * 0.0065;
+    state.tPitch = clamp(state.tPitch + dy * 0.005, 0.05, 1.18);
+  } else if (dragMode === 'wind') {
+    state.targetWind = clamp(state.targetWind + dx * 0.14, -36, 42);
+  } else if (!dragMode) {
+    const over = hitSlider(hx, hy) ? 'slider' : hitWidget(hx, hy);
+    state.hoverId = over;
+    dom.style.cursor = over ? 'pointer' : 'grab';
+  }
+});
+
+dom.addEventListener('pointerup', e => { touches.delete(e.pointerId); if (touches.size < 2) { pinchDist = 0; dragMode = null; } });
+dom.addEventListener('pointercancel', e => { touches.delete(e.pointerId); dragMode = null; });
+dom.addEventListener('wheel', e => {
+  e.preventDefault();
+  state.tDist = clamp(state.tDist * (1 + e.deltaY * 0.0009), 6.0, 21.0);
+}, { passive: false });
+
+const keys = {};
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if (k === '1') { initAudio(); applyMood(0); }
+  else if (k === '2') { initAudio(); applyMood(1); }
+  else if (k === '3') { initAudio(); applyMood(2); }
+  else if (k === 'g') { initAudio(); triggerGaleGust(); }
+  else if (k === 'l' || k === 'x') { initAudio(); toggleXray(); }
+  else if (k === ' ') { e.preventDefault(); initAudio(); togglePause(); }
+  else if (k === 'r') { initAudio(); resetExperience(); }
+  else if (k === 'm') { toggleMute(); }
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+function onResize() {
+  const w = innerWidth, h = innerHeight, mob = w < h;
+  camera.aspect = w / h;
+  camera.fov = mob ? 50 : 38;
+  camera.updateProjectionMatrix();
+  PR = Math.min(devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(PR);
+  renderer.setSize(w, h);
+  composer.setPixelRatio(PR);
+  composer.setSize(w, h);
+  bloomPass.setSize(w, h);
+
+  const hw = Math.min(2400, Math.max(600, Math.round(w * PR)));
+  const hh = Math.max(400, Math.round(hw * h / w));
+  if (hudC.width !== hw || hudC.height !== hh) { hudC.width = hw; hudC.height = hh; }
+  if (!DEMO && state.time < 0.05) state.dist = state.tDist = mob ? 14.5 : 12.4;
+}
+window.addEventListener('resize', onResize);
+
+// ============================================================================
+// 16. DEMO ATTRACT CHOREOGRAPHY & MAIN ANIMATION LOOP
+// ============================================================================
+let demoPhase = -1;
+function stepDemo(t) {
+  const cyc = t % 14.0;
+  if (cyc < 4.5) {
+    // Shot 1: Heroic low 3/4 Scheveningen daylight — full 16 legs + billowing Animaris wing-sails in frame!
+    if (demoPhase !== 0) { demoPhase = 0; applyMood(0, true); state.xray = false; state.targetWind = 24; }
+    const u = cyc / 4.5;
+    state.tYaw = 0.48 + u * 0.34;
+    state.tPitch = 0.17 + Math.sin(u * PI) * 0.03;
+    state.tDist = 12.45 - u * 0.30;
+  } else if (cyc < 8.4) {
+    // Shot 2: X-Ray Holy Numbers 3D Tube D-Locus ON + Gale Gust storm sprint!
+    if (demoPhase !== 1) { demoPhase = 1; applyMood(0, true); state.xray = true; triggerGaleGust(true); }
+    const u = (cyc - 4.5) / 3.9;
+    state.tYaw = 0.24 + u * 0.30;
+    state.tPitch = 0.16 + u * 0.04;
+    state.tDist = 12.25;
+  } else if (cyc < 11.3) {
+    // Shot 3: Sunset Colossus Twin-Rotor blazing amber silhouette
+    if (demoPhase !== 2) { demoPhase = 2; state.xray = false; applyMood(1, true); state.targetWind = 29; }
+    const u = (cyc - 8.4) / 2.9;
+    state.tYaw = 0.60 + u * 0.34;
+    state.tPitch = 0.16;
+    state.tDist = 12.60;
+  } else {
+    // Shot 4: Moonlit Strider igniting glowing cyan Noctiluca bioluminescent footprints in the sand!
+    if (demoPhase !== 3) { demoPhase = 3; state.xray = false; applyMood(2, true); state.targetWind = 25; }
+    const u = (cyc - 11.3) / 2.7;
+    state.tYaw = 0.46 + u * 0.30;
+    state.tPitch = 0.21;
+    state.tDist = 12.35;
+  }
+}
+
+applyMood(0, true);
+onResize();
+updateStrandbeest(0.016);
+renderer.compile(scene, camera);
+
+let lastNow = performance.now(), frameCount = 0;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, (now - lastNow) / 1000);
+  lastNow = now;
+  state.time += dt;
+
+  if (DEMO) {
+    stepDemo(state.time);
+  } else {
+    if (state.hintTimer > 0) state.hintTimer = Math.max(0, state.hintTimer - dt);
+    if (keys['w'] || keys['arrowup']) { state.paused = false; state.targetWind = clamp(state.targetWind + dt * 26, -36, 42); }
+    if (keys['s'] || keys['arrowdown']) { state.paused = false; state.targetWind = clamp(state.targetWind - dt * 26, -36, 42); }
+  }
+  if (state.toastTimer > 0) state.toastTimer = Math.max(0, state.toastTimer - dt);
+
+  // Smooth wind & Gale Gust surge envelope
+  if (state.gustTimer > 0) {
+    state.gustTimer = Math.max(0, state.gustTimer - dt);
+    const env = Math.sin(clamp(state.gustTimer / 3.4, 0, 1) * PI);
+    state.gustBoost = (state.targetWind >= 0 ? 1 : -1) * 18.0 * Math.pow(env, 0.55);
+  } else {
+    state.gustBoost = lerp(state.gustBoost, 0, 1 - Math.exp(-dt * 5.0));
+  }
+  state.windKnots = lerp(state.windKnots, state.targetWind, 1 - Math.exp(-dt * 5.0));
+  const effWind = state.windKnots + state.gustBoost;
+
+  // Step 16-leg Jansen mechanism & cloth wind-sails
+  updateStrandbeest(dt);
+
+  // Update world shader uniforms
+  skyUniforms.uTime.value = state.time;
+  duneUniforms.uScrollX.value = state.worldScrollX;
+  duneUniforms.uTime.value = state.time;
+  seaUniforms.uScrollX.value = state.worldScrollX;
+  seaUniforms.uTime.value = state.time;
+  seaUniforms.uWind.value = effWind / 22.0;
+  grassUniforms.uScrollX.value = state.worldScrollX;
+  grassUniforms.uTime.value = state.time;
+  grassUniforms.uWind.value = effWind / 22.0;
+
+  // Update wind-blown saltating sand streaks
+  const windVel = (effWind / 22.0) * 7.5;
+  streakMat.opacity = clamp(0.14 + Math.abs(effWind) * 0.011, 0.12, 0.62);
+  for (let i = 0; i < STREAK_N; i++) {
+    let sx = streakPos[i * 3] + windVel * streakSeed[i * 2] * dt;
+    if (sx > 17) sx -= 34; else if (sx < -17) sx += 34;
+    streakPos[i * 3] = sx;
+    const sz = streakPos[i * 3 + 2];
+    const gh = duneHeight(sx + state.worldScrollX, sz);
+    streakPos[i * 3 + 1] = gh + 0.12 + (0.5 + 0.5 * Math.sin(state.time * 2.4 + streakSeed[i * 2 + 1])) * (0.4 + Math.abs(effWind) * 0.035);
+  }
+  streakGeo.attributes.position.needsUpdate = true;
+
+  // Update foot-strike sand puffs
+  for (let i = 0; i < PUFF_N; i++) {
+    const p = puffData[i];
+    if (p.life > 0) {
+      p.life -= dt;
+      p.x += (p.vx - STRIDE_PER_RAD * state.omega) * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.vy -= 3.2 * dt;
+      puffPos[i * 3] = p.x; puffPos[i * 3 + 1] = p.y; puffPos[i * 3 + 2] = p.z;
+    } else {
+      puffPos[i * 3 + 1] = -50;
+    }
+  }
+  puffGeo.attributes.position.needsUpdate = true;
+
+  // Update WebAudio wind & surf bed
+  if (audioReady && !DEMO && actx && windG && windFilt && surfG) {
+    const wNorm = clamp(Math.abs(effWind) / 38.0, 0.04, 1.2);
+    windG.gain.setTargetAtTime(state.muted ? 0.0001 : 0.03 + wNorm * 0.13, actx.currentTime, 0.08);
+    windFilt.frequency.setTargetAtTime(260 + wNorm * 680, actx.currentTime, 0.1);
+    const surfLfo = 0.045 + 0.03 * Math.sin(state.time * 0.65);
+    surfG.gain.setTargetAtTime(state.muted ? 0.0001 : surfLfo, actx.currentTime, 0.12);
+  }
+
+  // Smooth orbital camera tracking
+  const kCam = 1 - Math.exp(-dt * 6.5);
+  state.yaw = lerp(state.yaw, state.tYaw, kCam);
+  state.pitch = lerp(state.pitch, state.tPitch, kCam);
+  state.dist = lerp(state.dist, state.tDist, kCam);
+  const lookY = state.chassisY - 0.36;
+  const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+  camera.position.set(
+    Math.sin(state.yaw) * cp * state.dist,
+    lookY + sp * state.dist,
+    Math.cos(state.yaw) * cp * state.dist
+  );
+  camera.lookAt(0, lookY, 0);
+  skyMesh.position.copy(camera.position);
+
+  renderer.clear();
+  composer.render();
+  drawHUD();
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (++frameCount === 2) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

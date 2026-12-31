@@ -1,0 +1,2355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Aurelia's Reliquary — 3D Mechanical Puzzle Box</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#090605;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+const PI = Math.PI, TAU = PI * 2;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const angleDiff = (a, b) => { let d = (b - a) % TAU; if (d > PI) d -= TAU; if (d < -PI) d += TAU; return d; };
+
+// 1. PRNG
+function hashSeed(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function mulberry32(a) {
+  return function() {
+    let t = (a += 0x6D2B79F5);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let currentSeedStr = (qs.get('seed') || (DEMO ? 'AURELIA' : 'A7F3')).toUpperCase().slice(0, 8);
+let solvedCount = 0;
+try {
+  if (!DEMO) solvedCount = Math.max(0, parseInt(localStorage.getItem('aurelia_solved') || '0', 10) || 0);
+} catch (_) {}
+
+// 2. WebAudio
+let audioCtx = null;
+let muted = false;
+
+function ensureAudio() {
+  if (DEMO || muted) return null;
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) audioCtx = new AC();
+  }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+
+function sfxClick(pitchMul = 1.0, gainMul = 1.0) {
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  // Oiled-brass mechanical detent thud + metallic ping
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(270 * pitchMul, t);
+  osc.frequency.exponentialRampToValueAtTime(115 * pitchMul, t + 0.055);
+  g.gain.setValueAtTime(0.18 * gainMul, t);
+  g.gain.exponentialRampToValueAtTime(0.0008, t + 0.06);
+  osc.connect(g).connect(ctx.destination);
+  osc.start(t); osc.stop(t + 0.065);
+
+  const ping = ctx.createOscillator();
+  const gp = ctx.createGain();
+  ping.type = 'sine';
+  ping.frequency.setValueAtTime(1680 * pitchMul, t);
+  ping.frequency.exponentialRampToValueAtTime(1240 * pitchMul, t + 0.045);
+  gp.gain.setValueAtTime(0.06 * gainMul, t);
+  gp.gain.exponentialRampToValueAtTime(0.0005, t + 0.05);
+  ping.connect(gp).connect(ctx.destination);
+  ping.start(t); ping.stop(t + 0.055);
+}
+
+function sfxWoodSlide() {
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  const len = Math.floor(ctx.sampleRate * 0.34);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * PI);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(310, t);
+  bp.frequency.linearRampToValueAtTime(540, t + 0.18);
+  bp.frequency.linearRampToValueAtTime(260, t + 0.34);
+  bp.Q.value = 3.2;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.16, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+  src.connect(bp).connect(g).connect(ctx.destination);
+  src.start(t);
+}
+
+function sfxGearSnap(idx) {
+  sfxClick(1.12 + idx * 0.14, 1.15);
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  for (let i = 0; i < 5; i++) {
+    const ti = t + 0.04 + i * 0.028;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime((520 + idx * 90 + i * 35), ti);
+    g.gain.setValueAtTime(0.035, ti);
+    g.gain.exponentialRampToValueAtTime(0.0005, ti + 0.022);
+    o.connect(g).connect(ctx.destination);
+    o.start(ti); o.stop(ti + 0.025);
+  }
+}
+
+function sfxCrystalChime(freqs = [587.33, 880, 1174.66, 1479.98]) {
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  freqs.forEach((f, i) => {
+    const ti = t + i * 0.045;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(f, ti);
+    g.gain.setValueAtTime(0.001, ti);
+    g.gain.linearRampToValueAtTime(0.085 / (1 + i * 0.22), ti + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0006, ti + 0.95);
+    o.connect(g).connect(ctx.destination);
+    o.start(ti); o.stop(ti + 1.0);
+  });
+}
+
+function sfxIrisBloom() {
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  // Clockwork ratchet cascade
+  for (let i = 0; i < 12; i++) {
+    const ti = t + i * 0.085;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(320 + i * 28, ti);
+    o.frequency.exponentialRampToValueAtTime(160, ti + 0.04);
+    g.gain.setValueAtTime(0.055, ti);
+    g.gain.exponentialRampToValueAtTime(0.0006, ti + 0.045);
+    o.connect(g).connect(ctx.destination);
+    o.start(ti); o.stop(ti + 0.05);
+  }
+  // Triumphant D-major-9 harmonic cathedral chord bloom
+  const chord = [293.66, 369.99, 440.0, 554.37, 659.25, 880.0];
+  chord.forEach((f, i) => {
+    const ti = t + 0.22 + i * 0.065;
+    const o1 = ctx.createOscillator();
+    const o2 = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    o1.type = 'triangle';
+    o2.type = 'sine';
+    o1.frequency.setValueAtTime(f, ti);
+    o2.frequency.setValueAtTime(f * 1.003, ti);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2400, ti);
+    g.gain.setValueAtTime(0.0008, ti);
+    g.gain.linearRampToValueAtTime(0.075 / (1 + i * 0.16), ti + 0.28);
+    g.gain.exponentialRampToValueAtTime(0.0006, ti + 2.35);
+    o1.connect(lp); o2.connect(lp);
+    lp.connect(g).connect(ctx.destination);
+    o1.start(ti); o2.start(ti);
+    o1.stop(ti + 2.4); o2.stop(ti + 2.4);
+  });
+}
+
+// 3. RENDERER, SCENE, CANDLELIT STUDIO LIGHTING & SELECTIVE BLOOM
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const PR = Math.min(window.devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.autoClear = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x090504);
+scene.fog = new THREE.FogExp2(0x090504, 0.052);
+
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 40);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envTex = pmrem.fromScene(new RoomEnvironment(), 0.045).texture;
+scene.environment = envTex;
+scene.environmentIntensity = 0.45;
+pmrem.dispose();
+
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.23, 0.22, 1.20);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+const hemiLight = new THREE.HemisphereLight(0xffd49e, 0x161d30, 0.42);
+scene.add(hemiLight);
+
+const keyCandle = new THREE.SpotLight(0xffc170, 21.0, 18, PI * 0.34, 0.62, 1.35);
+keyCandle.position.set(2.9, 3.4, 3.5);
+keyCandle.castShadow = true;
+keyCandle.shadow.mapSize.set(1024, 1024);
+keyCandle.shadow.bias = -0.0005;
+scene.add(keyCandle);
+scene.add(keyCandle.target);
+
+const rimCandle = new THREE.PointLight(0xff9238, 9.5, 14, 1.4);
+rimCandle.position.set(-3.2, 2.0, -2.4);
+scene.add(rimCandle);
+
+const coolFill = new THREE.DirectionalLight(0x688ed8, 0.72);
+coolFill.position.set(-2.8, 3.0, 1.6);
+scene.add(coolFill);
+
+const frontFill = new THREE.PointLight(0xffca92, 3.4, 9, 1.4);
+frontFill.position.set(0.0, 0.7, 3.7);
+scene.add(frontFill);
+
+const vaultLight = new THREE.PointLight(0xffb84d, 0.4, 4.5, 1.5);
+vaultLight.position.set(0, 0.28, 0);
+scene.add(vaultLight);
+
+// 4. Procedural Textures & Materials
+function makeProceduralTextures() {
+  const wc = document.createElement('canvas');
+  wc.width = wc.height = 512;
+  const wx = wc.getContext('2d');
+  wx.fillStyle = '#471f0e';
+  wx.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y++) {
+    const burl = Math.sin(y * 0.035) * 22 + Math.cos(y * 0.09) * 9;
+    const v = 0.5 + 0.5 * Math.sin((y + burl) * 0.19);
+    const v2 = 0.5 + 0.5 * Math.cos((y - burl * 0.6) * 0.07);
+    const r = Math.floor(58 + v * 58 + v2 * 22);
+    const g = Math.floor(24 + v * 25 + v2 * 10);
+    const b = Math.floor(11 + v * 11 + v2 * 4);
+    wx.fillStyle = `rgb(${r},${g},${b})`;
+    wx.fillRect(0, y, 512, 1);
+  }
+  for (let i = 0; i < 1800; i++) {
+    const x = (i * 173) % 512, y = (i * 311) % 512;
+    wx.fillStyle = i % 3 === 0 ? 'rgba(20,7,2,0.42)' : 'rgba(148,78,38,0.22)';
+    wx.fillRect(x, y, 26 + (i % 54), 1.6);
+  }
+  wx.strokeStyle = 'rgba(214,166,84,0.34)';
+  wx.lineWidth = 3;
+  wx.strokeRect(18, 18, 476, 476);
+  wx.lineWidth = 1.5;
+  wx.strokeRect(28, 28, 456, 456);
+  const wg = wx.createRadialGradient(256, 256, 80, 256, 256, 350);
+  wg.addColorStop(0, 'rgba(120,62,28,0.14)');
+  wg.addColorStop(1, 'rgba(14,5,2,0.42)');
+  wx.fillStyle = wg;
+  wx.fillRect(0, 0, 512, 512);
+  const walnutTex = new THREE.CanvasTexture(wc);
+  walnutTex.colorSpace = THREE.SRGBColorSpace;
+  walnutTex.wrapS = walnutTex.wrapT = THREE.RepeatWrapping;
+
+  // 2) Engraved Gilded Brass Filigree + Bump
+  const bc = document.createElement('canvas');
+  bc.width = bc.height = 512;
+  const bx = bc.getContext('2d');
+  bx.fillStyle = '#c89b4b';
+  bx.fillRect(0, 0, 512, 512);
+  // Brushed satin grain
+  for (let i = 0; i < 900; i++) {
+    const y = (i * 79) % 512;
+    bx.fillStyle = i % 2 ? 'rgba(255,232,175,0.08)' : 'rgba(72,48,14,0.09)';
+    bx.fillRect(0, y, 512, 1);
+  }
+  // Engraved Renaissance astrolabe rings & degree ticks
+  bx.strokeStyle = 'rgba(62,40,10,0.55)';
+  bx.lineWidth = 2;
+  for (const rad of [70, 128, 178, 224, 242]) {
+    bx.beginPath(); bx.arc(256, 256, rad, 0, TAU); bx.stroke();
+  }
+  for (let a = 0; a < 72; a++) {
+    const ang = (a / 72) * TAU;
+    const r0 = a % 6 === 0 ? 182 : 204;
+    bx.beginPath();
+    bx.moveTo(256 + Math.cos(ang) * r0, 256 + Math.sin(ang) * r0);
+    bx.lineTo(256 + Math.cos(ang) * 222, 256 + Math.sin(ang) * 222);
+    bx.stroke();
+  }
+  // Corner scrollwork arcs
+  bx.strokeStyle = 'rgba(255,235,180,0.32)';
+  bx.lineWidth = 1.5;
+  for (let k = 0; k < 12; k++) {
+    const ang = (k / 12) * TAU;
+    bx.beginPath();
+    bx.arc(256 + Math.cos(ang) * 152, 256 + Math.sin(ang) * 152, 24, 0, TAU);
+    bx.stroke();
+  }
+  const brassTex = new THREE.CanvasTexture(bc);
+  brassTex.colorSpace = THREE.SRGBColorSpace;
+  brassTex.wrapS = brassTex.wrapT = THREE.RepeatWrapping;
+
+  // 3) Scrimshaw Aged Ivory Dovetail & Vernier Scale
+  const ic = document.createElement('canvas');
+  ic.width = ic.height = 256;
+  const ix = ic.getContext('2d');
+  ix.fillStyle = '#e8dcc4';
+  ix.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 300; i++) {
+    ix.fillStyle = 'rgba(140,115,80,0.07)';
+    ix.fillRect(0, (i * 37) % 256, 256, 1);
+  }
+  ix.strokeStyle = 'rgba(58,40,22,0.55)';
+  ix.lineWidth = 2;
+  ix.strokeRect(8, 8, 240, 240);
+  for (let x = 16; x < 240; x += 16) {
+    ix.beginPath();
+    ix.moveTo(x, 8);
+    ix.lineTo(x, x % 32 === 0 ? 28 : 18);
+    ix.stroke();
+  }
+  const ivoryTex = new THREE.CanvasTexture(ic);
+  ivoryTex.colorSpace = THREE.SRGBColorSpace;
+
+  // 4) Study Table Gilded Astrolabe Mat Texture
+  const tc = document.createElement('canvas');
+  tc.width = tc.height = 1024;
+  const tx = tc.getContext('2d');
+  tx.fillStyle = '#190c07';
+  tx.fillRect(0, 0, 1024, 1024);
+  for (let y = 0; y < 1024; y += 2) {
+    const v = 0.5 + 0.5 * Math.sin(y * 0.08 + Math.sin(y * 0.015) * 6);
+    tx.fillStyle = `rgba(${26 + (v * 18) | 0},${12 + (v * 9) | 0},${7 + (v * 5) | 0},0.85)`;
+    tx.fillRect(0, y, 1024, 2);
+  }
+  // Inlaid brass compass circles on the study table
+  tx.strokeStyle = 'rgba(196,148,68,0.34)';
+  tx.lineWidth = 3;
+  for (const r of [240, 310, 326, 430, 446]) {
+    tx.beginPath(); tx.arc(512, 512, r, 0, TAU); tx.stroke();
+  }
+  tx.lineWidth = 1.6;
+  for (let i = 0; i < 72; i++) {
+    const a = (i / 72) * TAU;
+    const r0 = i % 6 === 0 ? 285 : 310;
+    tx.beginPath();
+    tx.moveTo(512 + Math.cos(a) * r0, 512 + Math.sin(a) * r0);
+    tx.lineTo(512 + Math.cos(a) * 326, 512 + Math.sin(a) * 326);
+    tx.stroke();
+  }
+  const tableTex = new THREE.CanvasTexture(tc);
+  tableTex.colorSpace = THREE.SRGBColorSpace;
+
+  return { walnutTex, brassTex, ivoryTex, tableTex };
+}
+
+const tex = makeProceduralTextures();
+
+const matWalnut = new THREE.MeshPhysicalMaterial({
+  color: 0xf2d2BE, map: tex.walnutTex, bumpMap: tex.walnutTex, bumpScale: 0.022,
+  roughness: 0.38, metalness: 0.04, clearcoat: 0.38, clearcoatRoughness: 0.26
+});
+const matDarkWalnut = new THREE.MeshPhysicalMaterial({
+  color: 0xc48b6c, map: tex.walnutTex, bumpMap: tex.walnutTex, bumpScale: 0.018,
+  roughness: 0.44, metalness: 0.04, clearcoat: 0.24, clearcoatRoughness: 0.32
+});
+const matBrass = new THREE.MeshStandardMaterial({
+  color: 0xdcae5e, map: tex.brassTex, bumpMap: tex.brassTex, bumpScale: 0.014,
+  metalness: 0.84, roughness: 0.28
+});
+const matAgedBrass = new THREE.MeshStandardMaterial({
+  color: 0xa67b35, map: tex.brassTex, bumpMap: tex.brassTex, bumpScale: 0.015,
+  metalness: 0.82, roughness: 0.36
+});
+const matDarkBronze = new THREE.MeshStandardMaterial({
+  color: 0x3b2a14, metalness: 0.78, roughness: 0.42
+});
+const matIvory = new THREE.MeshStandardMaterial({
+  map: tex.ivoryTex, bumpMap: tex.ivoryTex, bumpScale: 0.006,
+  roughness: 0.32, metalness: 0.02
+});
+const matVelvet = new THREE.MeshStandardMaterial({
+  color: 0x140812, roughness: 0.94, metalness: 0.0
+});
+const matLapis = new THREE.MeshPhysicalMaterial({
+  color: 0x163d8f, emissive: 0x061338, roughness: 0.12, metalness: 0.08, clearcoat: 1.0, clearcoatRoughness: 0.06
+});
+const matEmerald = new THREE.MeshPhysicalMaterial({
+  color: 0x0c8f56, emissive: 0x053b22, emissiveIntensity: 0.8,
+  roughness: 0.06, metalness: 0.05, clearcoat: 1.0, clearcoatRoughness: 0.04
+});
+// HDR Emissive materials (> 1.18 triggers selective UnrealBloomPass!)
+const matGoldGlow = new THREE.MeshStandardMaterial({
+  color: 0xffdf88, emissive: new THREE.Color(1.65, 1.10, 0.28), emissiveIntensity: 1.0,
+  roughness: 0.2, metalness: 0.2
+});
+
+// 5. Pedestal & Candlesticks
+const tableMesh = new THREE.Mesh(
+  new THREE.CylinderGeometry(5.2, 5.4, 0.24, 64),
+  new THREE.MeshStandardMaterial({ map: tex.tableTex, bumpMap: tex.tableTex, bumpScale: 0.008, roughness: 0.44, metalness: 0.12 })
+);
+tableMesh.position.y = -1.24;
+tableMesh.receiveShadow = true;
+scene.add(tableMesh);
+
+// Subtle antique brass candlesticks in the study background framing the reliquary
+const candleFlames = [];
+function addStudyCandle(x, z, hScale = 1) {
+  const g = new THREE.Group();
+  g.position.set(x, -1.12, z);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.26, 0.14, 20), matAgedBrass);
+  base.position.y = 0.07;
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.07, 0.36 * hScale, 16), matAgedBrass);
+  stem.position.y = 0.14 + 0.18 * hScale;
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.06, 0.08, 18), matBrass);
+  cup.position.y = 0.14 + 0.36 * hScale;
+  const wax = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.075, 0.08, 0.42 * hScale, 16),
+    new THREE.MeshStandardMaterial({ color: 0xf0dfc0, emissive: 0x3b1f06, roughness: 0.52 })
+  );
+  wax.position.y = 0.18 + 0.57 * hScale;
+  const flameMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.35, 0.42) });
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.13, 12), flameMat);
+  flame.position.y = 0.22 + 0.78 * hScale;
+  g.add(base, stem, cup, wax, flame);
+  scene.add(g);
+  candleFlames.push({ mesh: flame, baseY: flame.position.y, phase: x * 3.1 + z });
+}
+addStudyCandle(-2.75, -1.85, 1.05);
+addStudyCandle(2.85, -1.65, 0.92);
+
+// 6. Geometry Helpers
+function createSpurGearGeo(teeth, pitchRadius, thickness = 0.045, holeRadius = 0.032) {
+  const outerR = pitchRadius + 0.013;
+  const rootR = Math.max(holeRadius + 0.015, pitchRadius - 0.014);
+  const shape = new THREE.Shape();
+  const steps = teeth * 4;
+  for (let i = 0; i < steps; i++) {
+    const a0 = (i / steps) * TAU;
+    const phase = i % 4;
+    const r = (phase === 1 || phase === 2) ? outerR : rootR;
+    const tweak = phase === 1 ? -0.008 : phase === 2 ? 0.008 : 0;
+    const x = Math.cos(a0 + tweak) * r;
+    const y = Math.sin(a0 + tweak) * r;
+    if (i === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
+  }
+  shape.closePath();
+
+  // Spoked cutouts for larger gears so they look like precision clockwork
+  if (pitchRadius > 0.095) {
+    const spokeCount = 4;
+    const rIn = holeRadius + 0.022;
+    const rOut = rootR - 0.022;
+    if (rOut > rIn + 0.016) {
+      for (let s = 0; s < spokeCount; s++) {
+        const sa0 = (s / spokeCount) * TAU + 0.14;
+        const sa1 = ((s + 1) / spokeCount) * TAU - 0.14;
+        const hole = new THREE.Path();
+        hole.absarc(0, 0, rOut, sa0, sa1, false);
+        hole.absarc(0, 0, rIn, sa1, sa0, true);
+        hole.closePath();
+        shape.holes.push(hole);
+      }
+    }
+  }
+  const centerHole = new THREE.Path();
+  centerHole.absarc(0, 0, holeRadius, 0, TAU, true);
+  shape.holes.push(centerHole);
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thickness, bevelEnabled: true, bevelSegments: 2, steps: 1, bevelSize: 0.004, bevelThickness: 0.004
+  });
+  geo.translate(0, 0, -thickness * 0.5);
+  return geo;
+}
+
+function createOctagonRingGeo(outerVertR, innerHoleR, height, bevel = 0.02) {
+  const shape = new THREE.Shape();
+  for (let i = 0; i < 8; i++) {
+    const a = (i + 0.5) * (TAU / 8);
+    const x = Math.cos(a) * outerVertR;
+    const y = Math.sin(a) * outerVertR;
+    if (i === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
+  }
+  shape.closePath();
+  if (innerHoleR > 0) {
+    const hole = new THREE.Path();
+    hole.absarc(0, 0, innerHoleR, 0, TAU, true);
+    shape.holes.push(hole);
+  }
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: height, bevelEnabled: bevel > 0, bevelSegments: 2, steps: 1, bevelSize: bevel, bevelThickness: bevel
+  });
+  geo.rotateX(-PI / 2);
+  return geo;
+}
+
+function createFlatRingGeo(rIn, rOut, depth = 0.04) {
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0, rOut, 0, TAU, false);
+  if (rIn > 0.001) {
+    const hole = new THREE.Path();
+    hole.absarc(0, 0, rIn, 0, TAU, true);
+    shape.holes.push(hole);
+  }
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth, bevelEnabled: true, bevelSegments: 2, steps: 1, bevelSize: 0.005, bevelThickness: 0.005
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  return geo;
+}
+
+// 7. Octagonal Reliquary Chest
+const chestRoot = new THREE.Group();
+scene.add(chestRoot);
+
+const APOTHEM = 1.26;
+const VERT_R = APOTHEM / Math.cos(PI / 8); // ~1.3638
+const FACE_W = 2 * APOTHEM * Math.tan(PI / 8); // ~1.0438
+const BODY_Y0 = -0.74, BODY_Y1 = 0.68, BODY_H = BODY_Y1 - BODY_Y0;
+
+// Stepped octagonal mahogany & brass base plinth + 8 corner scroll feet
+const basePlinth1 = new THREE.Mesh(createOctagonRingGeo(VERT_R + 0.14, 0, 0.12, 0.02), matDarkWalnut);
+basePlinth1.position.y = -1.02;
+basePlinth1.castShadow = true; basePlinth1.receiveShadow = true;
+const baseTrim = new THREE.Mesh(createOctagonRingGeo(VERT_R + 0.09, 0, 0.055, 0.012), matAgedBrass);
+baseTrim.position.y = -0.89;
+const basePlinth2 = new THREE.Mesh(createOctagonRingGeo(VERT_R + 0.04, 0.80, 0.12, 0.015), matWalnut);
+basePlinth2.position.y = -0.84;
+chestRoot.add(basePlinth1, baseTrim, basePlinth2);
+
+// 8 Brass Corner Lion-Scroll Feet + 8 Fluted Gilded Brass Corner Pilasters
+const pilasterColGeo = new THREE.CylinderGeometry(0.075, 0.085, BODY_H + 0.04, 12);
+const footGeo = new THREE.SphereGeometry(0.095, 14, 10);
+const studGeo = new THREE.SphereGeometry(0.036, 12, 10);
+for (let i = 0; i < 8; i++) {
+  const a = (i + 0.5) * (TAU / 8);
+  const cx = Math.cos(a), sz = Math.sin(a);
+  // Foot
+  const foot = new THREE.Mesh(footGeo, matBrass);
+  foot.scale.set(1.15, 0.72, 1.15);
+  foot.position.set(cx * (VERT_R + 0.10), -1.05, sz * (VERT_R + 0.10));
+  foot.castShadow = true;
+  // Corner pilaster column
+  const pil = new THREE.Mesh(pilasterColGeo, matAgedBrass);
+  pil.position.set(cx * (VERT_R - 0.02), (BODY_Y0 + BODY_Y1) * 0.5, sz * (VERT_R - 0.02));
+  pil.castShadow = true;
+  // Top & bottom brass capitals + lapis cabochon rivets
+  const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.082, 0.09, 12), matBrass);
+  capTop.position.set(pil.position.x, BODY_Y1 - 0.03, pil.position.z);
+  const capBot = capTop.clone();
+  capBot.position.y = BODY_Y0 + 0.03;
+  const gem = new THREE.Mesh(studGeo, i % 2 === 0 ? matLapis : matEmerald);
+  gem.position.set(cx * (VERT_R + 0.045), (BODY_Y0 + BODY_Y1) * 0.5, sz * (VERT_R + 0.045));
+  chestRoot.add(foot, pil, capTop, capBot, gem);
+}
+
+// Hollow Velvet-Lined Inner Reliquary Vault (visible when the 12-petal iris opens!)
+const vaultWall = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.84, 0.84, BODY_H + 0.1, 36, 1, true),
+  new THREE.MeshStandardMaterial({ color: 0x160912, roughness: 0.9, side: THREE.BackSide })
+);
+vaultWall.position.y = (BODY_Y0 + BODY_Y1) * 0.5;
+const vaultFloor = new THREE.Mesh(new THREE.CircleGeometry(0.85, 32), matVelvet);
+vaultFloor.rotation.x = -PI / 2;
+vaultFloor.position.y = -0.58;
+chestRoot.add(vaultWall, vaultFloor);
+
+const topCorniceWalnut = new THREE.Mesh(createOctagonRingGeo(VERT_R + 0.05, 0.80, 0.08, 0.016), matWalnut);
+topCorniceWalnut.position.y = BODY_Y1;
+topCorniceWalnut.castShadow = true; topCorniceWalnut.receiveShadow = true;
+const topCorniceBrass = new THREE.Mesh(createOctagonRingGeo(VERT_R + 0.045, VERT_R - 0.09, 0.032, 0.008), matBrass);
+topCorniceBrass.position.y = BODY_Y1 + 0.075;
+chestRoot.add(topCorniceWalnut, topCorniceBrass);
+
+// Helper to create a coordinate frame centered on any of the 8 flat octagon faces
+// faceIdx: 0 = +Z (Front), 1 = +X/+Z (+45°), 2 = +X (Right Flank), ..., 7 = -X/+Z (-45° Front-Left)
+function makeFaceGroup(faceIdx, yCenter = (BODY_Y0 + BODY_Y1) * 0.5) {
+  const az = faceIdx * (PI / 4);
+  const g = new THREE.Group();
+  g.position.set(Math.sin(az) * APOTHEM, yCenter, Math.cos(az) * APOTHEM);
+  g.rotation.y = az;
+  chestRoot.add(g);
+  return g;
+}
+
+// Build solid carved mahogany wall panels + gilded filigree frames for all faces EXCEPT face 2 (recessed gearbox!)
+const wallBoxGeo = new THREE.BoxGeometry(FACE_W - 0.06, BODY_H - 0.04, 0.14);
+const frameOuterGeo = new THREE.BoxGeometry(FACE_W - 0.14, BODY_H - 0.14, 0.03);
+const frameInnerGeo = new THREE.BoxGeometry(FACE_W - 0.22, BODY_H - 0.22, 0.04);
+
+let balanceWheel = null;
+for (let f = 0; f < 8; f++) {
+  if (f === 2) continue; // Right flank gets a true recessed brass gearbox bay!
+  const fg = makeFaceGroup(f);
+  const wall = new THREE.Mesh(wallBoxGeo, matWalnut);
+  wall.position.z = -0.07;
+  wall.castShadow = true; wall.receiveShadow = true;
+  fg.add(wall);
+
+  // Brass recessed trim moulding
+  const trimRim = new THREE.Mesh(frameOuterGeo, matAgedBrass);
+  trimRim.position.z = 0.004;
+  const insetPanel = new THREE.Mesh(frameInnerGeo, matDarkWalnut);
+  insetPanel.position.z = 0.005;
+  fg.add(trimRim, insetPanel);
+
+  // Decorative Wunderkammer inlays on non-puzzle flanks so 360° orbit is museum-rich
+  if (f === 1) {
+    // Front-Right (+45°): Ticking Brass Escapement Balance Wheel & Lapis Window
+    const bezel = new THREE.Mesh(createFlatRingGeo(0.20, 0.28, 0.035, 36), matBrass);
+    bezel.position.z = 0.035;
+    const backPlate = new THREE.Mesh(new THREE.CircleGeometry(0.21, 32), matDarkBronze);
+    backPlate.position.z = 0.026;
+    balanceWheel = new THREE.Mesh(createSpurGearGeo(14, 0.155, 0.022, 0.03), matBrass);
+    balanceWheel.position.z = 0.042;
+    const hub = new THREE.Mesh(new THREE.SphereGeometry(0.042, 14, 10), matLapis);
+    hub.position.z = 0.052;
+    fg.add(bezel, backPlate, balanceWheel, hub);
+  } else if (f >= 3 && f <= 6) {
+    // Back & Left faces: Gilded Astrolabe Rosette Medallion + Ivory & Lapis Cartouche
+    const ros = new THREE.Mesh(createFlatRingGeo(0.16, 0.29, 0.028, 32), matAgedBrass);
+    ros.position.z = 0.03;
+    const cab = new THREE.Mesh(new THREE.SphereGeometry(0.09, 18, 12), f % 2 === 0 ? matLapis : matEmerald);
+    cab.scale.set(1, 1, 0.45);
+    cab.position.z = 0.034;
+    const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.11, 0.022), matIvory);
+    plaque.position.set(0, -0.42, 0.03);
+    fg.add(ros, cab, plaque);
+  }
+}
+
+// 8. Stage 1: Astrolabe Cipher Rings
+const interactables = [];
+const stage1Group = makeFaceGroup(0);
+
+// Outer astrolabe brass bezel + dark bronze dial backplate
+const s1Back = new THREE.Mesh(new THREE.CircleGeometry(0.46, 48), matDarkBronze);
+s1Back.position.set(0, -0.04, 0.028);
+const s1Bezel = new THREE.Mesh(createFlatRingGeo(0.445, 0.495, 0.045, 48), matAgedBrass);
+s1Bezel.position.set(0, -0.04, 0.042);
+stage1Group.add(s1Back, s1Bezel);
+
+// 12 perimeter degree studs around bezel
+for (let i = 0; i < 12; i++) {
+  if (i === 3) continue; // 12 o'clock is the Top Keystone!
+  const a = (i / 12) * TAU;
+  const tick = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.036, 0.02), matBrass);
+  tick.position.set(Math.cos(a) * 0.47, -0.04 + Math.sin(a) * 0.47, 0.062);
+  tick.rotation.z = a - PI / 2;
+  stage1Group.add(tick);
+}
+
+// Top Keystone at 12 o'clock (y = +0.465) with 3 alignment jewel pips
+const keystoneGroup = new THREE.Group();
+keystoneGroup.position.set(0, 0.455, 0.058);
+const ksBody = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.055), matBrass);
+const ksArrow = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.07, 4), matGoldGlow);
+ksArrow.rotation.z = PI;
+ksArrow.rotation.y = PI / 4;
+ksArrow.position.set(0, -0.085, 0.015);
+keystoneGroup.add(ksBody, ksArrow);
+
+const keystonePips = [];
+for (let r = 0; r < 3; r++) {
+  const pipMat = new THREE.MeshStandardMaterial({
+    color: 0xffd678, emissive: new THREE.Color(1.6, 1.0, 0.2), emissiveIntensity: 0.15, roughness: 0.2
+  });
+  const pip = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), pipMat);
+  pip.position.set((r - 1) * 0.056, 0.012, 0.03);
+  keystoneGroup.add(pip);
+  keystonePips.push(pipMat);
+}
+stage1Group.add(keystoneGroup);
+
+// Vertical alignment beam + twin sliding front latch bolts
+const s1BeamMat = new THREE.MeshBasicMaterial({
+  color: new THREE.Color(2.2, 1.5, 0.45), transparent: true, opacity: 0.0
+});
+const s1Beam = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.48, 0.025), s1BeamMat);
+s1Beam.position.set(0, 0.20, 0.082);
+stage1Group.add(s1Beam);
+
+const s1BoltL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.055, 0.04), matBrass);
+const s1BoltR = s1BoltL.clone();
+s1BoltL.position.set(-0.34, -0.56, 0.045);
+s1BoltR.position.set(0.34, -0.56, 0.045);
+stage1Group.add(s1BoltL, s1BoltR);
+
+// Center emerald-and-gold astrolabe hub medallion
+const s1CenterRing = new THREE.Mesh(createFlatRingGeo(0.0, 0.115, 0.05, 32), matBrass);
+s1CenterRing.position.set(0, -0.04, 0.055);
+const s1CenterGem = new THREE.Mesh(new THREE.SphereGeometry(0.075, 20, 14), matLapis);
+s1CenterGem.scale.set(1, 1, 0.48);
+s1CenterGem.position.set(0, -0.04, 0.075);
+stage1Group.add(s1CenterRing, s1CenterGem);
+
+// 3 Concentric Rotatable Astrolabe Cipher Rings (30° detents, slot 0 = 12 o'clock alignment!)
+const RING_SPECS = [
+  { rIn: 0.345, rOut: 0.432, z: 0.048, label: 'Outer Ring' },
+  { rIn: 0.238, rOut: 0.328, z: 0.054, label: 'Middle Ring' },
+  { rIn: 0.130, rOut: 0.222, z: 0.060, label: 'Inner Ring' }
+];
+const cipherRings = [];
+
+RING_SPECS.forEach((sp, idx) => {
+  const rg = new THREE.Group();
+  rg.position.set(0, -0.04, sp.z);
+  stage1Group.add(rg);
+
+  const ringMesh = new THREE.Mesh(createFlatRingGeo(sp.rIn, sp.rOut, 0.038, 48), idx % 2 === 0 ? matBrass : matAgedBrass);
+  ringMesh.castShadow = true;
+  ringMesh.userData = { kind: 'ring', index: idx };
+  rg.add(ringMesh);
+  interactables.push(ringMesh);
+
+  // 12 tactile brass grip lugs / detent notches around each ring
+  const rMid = (sp.rIn + sp.rOut) * 0.5;
+  const rSpan = sp.rOut - sp.rIn;
+  for (let k = 0; k < 12; k++) {
+    const a = (k / 12) * TAU + PI / 2; // k=0 is 12 o'clock (+Y)!
+    if (k === 0) continue; // k=0 holds the glowing Golden Light Conduit!
+    const lug = new THREE.Mesh(
+      new THREE.BoxGeometry(k % 3 === 0 ? 0.024 : 0.012, rSpan * (k % 3 === 0 ? 0.62 : 0.34), 0.016),
+      k % 3 === 0 ? matIvory : matDarkBronze
+    );
+    lug.position.set(Math.cos(a) * rMid, Math.sin(a) * rMid, 0.020);
+    lug.rotation.z = a - PI / 2;
+    lug.userData = { kind: 'ring', index: idx };
+    rg.add(lug);
+    if (k % 3 === 0) interactables.push(lug);
+  }
+
+  // The Glowing Celestial Light-Conduit Channel at local 12 o'clock (k = 0, +Y)
+  const conduitMat = new THREE.MeshStandardMaterial({
+    color: 0xffe294,
+    emissive: new THREE.Color(1.45, 0.92, 0.20),
+    emissiveIntensity: 0.72,
+    roughness: 0.16,
+    metalness: 0.15
+  });
+  const conduitBar = new THREE.Mesh(new THREE.BoxGeometry(0.044, rSpan * 0.94, 0.024), conduitMat);
+  conduitBar.position.set(0, rMid, 0.022);
+  conduitBar.userData = { kind: 'ring', index: idx };
+  const conduitFrame = new THREE.Mesh(new THREE.BoxGeometry(0.068, rSpan * 0.98, 0.016), matDarkBronze);
+  conduitFrame.position.set(0, rMid, 0.017);
+  conduitFrame.userData = { kind: 'ring', index: idx };
+  rg.add(conduitFrame, conduitBar);
+  interactables.push(conduitBar, conduitFrame);
+
+  cipherRings.push({
+    group: rg,
+    conduitMat,
+    slot: 0,       // integer 0..11 (0 = aligned with 12 o'clock keystone!)
+    targetAngle: 0,
+    angle: 0,
+    vel: 0
+  });
+});
+
+// 9. Stage 2: Planetary Gearbox
+const stage2Group = makeFaceGroup(2);
+
+// Recessed mahogany wall surround with a central 0.80 x 0.96 x 0.15 brass gear bay cutout!
+const s2SurroundTop = new THREE.Mesh(new THREE.BoxGeometry(FACE_W - 0.06, 0.22, 0.15), matWalnut);
+s2SurroundTop.position.set(0, 0.58, -0.075);
+const s2SurroundBot = new THREE.Mesh(new THREE.BoxGeometry(FACE_W - 0.06, 0.22, 0.15), matWalnut);
+s2SurroundBot.position.set(0, -0.58, -0.075);
+const s2SurroundL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.96, 0.15), matWalnut);
+s2SurroundL.position.set(-0.435, 0, -0.075);
+const s2SurroundR = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.96, 0.15), matWalnut);
+s2SurroundR.position.set(0.435, 0, -0.075);
+const s2BayBack = new THREE.Mesh(new THREE.BoxGeometry(0.80, 0.98, 0.03), matDarkBronze);
+s2BayBack.position.set(0, 0, -0.135);
+const s2BayFrame = new THREE.Mesh(new THREE.BoxGeometry(0.84, 1.02, 0.025), matAgedBrass);
+s2BayFrame.position.set(0, 0, 0.0);
+// Cut hole visually by placing s2BayBack in front of solid interior; s2BayFrame is a 4-bar brass bezel:
+s2BayFrame.visible = false;
+for (const [bx, by, bw, bh] of [[0, 0.49, 0.84, 0.035], [0, -0.49, 0.84, 0.035], [-0.40, 0, 0.035, 0.98], [0.40, 0, 0.035, 0.98]]) {
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, 0.035), matAgedBrass);
+  bar.position.set(bx, by, 0.005);
+  stage2Group.add(bar);
+}
+stage2Group.add(s2SurroundTop, s2SurroundBot, s2SurroundL, s2SurroundR, s2BayBack);
+
+// Vertical Crown Latch Bolt + Ivory Vernier Gauge driven by the top-right output gear
+const crownBoltGroup = new THREE.Group();
+crownBoltGroup.position.set(0.285, 0.27, -0.09);
+const boltBar = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.34, 0.036), matBrass);
+const boltTip = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.06, 0.045), matGoldGlow);
+boltTip.position.y = 0.17;
+crownBoltGroup.add(boltBar, boltTip);
+for (let t = 0; t < 6; t++) {
+  const rackTooth = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.022, 0.032), matAgedBrass);
+  rackTooth.position.set(-0.036, -0.10 + t * 0.042, 0);
+  crownBoltGroup.add(rackTooth);
+}
+stage2Group.add(crownBoltGroup);
+
+const vernierPlaque = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.30, 0.015), matIvory);
+vernierPlaque.position.set(0.35, 0.27, -0.11);
+stage2Group.add(vernierPlaque);
+
+// 5-Gear Planetary Spur Train: Drive(0) -> Idler1(1) -> Idler2(2) -> Idler3(3) -> CrownOutput(4)
+// Exact pitch-circle tangency: dist(k, k+1) === R_k + R_{k+1}
+const GEAR_MOD = 0.0112;
+const GEAR_TEETH = [10, 9, 10, 9, 10];
+const GEAR_RADII = GEAR_TEETH.map(n => n * GEAR_MOD);
+// 4 seeded gear-train S-curve layouts (angles in degrees between consecutive gear centers)
+const GEAR_LAYOUTS = [
+  { p0: [-0.23, -0.27], angs: [22, 118, 18, 68], parkDirs: [-55, 155, -35] },
+  { p0: [-0.22, -0.28], angs: [28, 124, 14, 65], parkDirs: [-48, 162, -28] },
+  { p0: [-0.24, -0.26], angs: [18, 112, 24, 66], parkDirs: [-60, 148, -40] },
+  { p0: [-0.21, -0.27], angs: [25, 120, 16, 70], parkDirs: [-52, 158, -32] }
+];
+
+const gearMeshes = [];
+const idlerPins = [];
+const idlerState = []; // for k = 0, 1, 2 (corresponding to gears 1, 2, 3)
+
+for (let g = 0; g < 5; g++) {
+  const geo = createSpurGearGeo(GEAR_TEETH[g], GEAR_RADII[g], 0.036, 0.024);
+  const mat = (g === 0 || g === 4) ? matAgedBrass : matBrass;
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+
+  // Center hub collar
+  const hubMat = g === 0 ? matGoldGlow.clone() : (g === 4 ? matEmerald : matIvory);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.048, 16), hubMat);
+  hub.rotation.x = PI / 2;
+  mesh.add(hub);
+
+  stage2Group.add(mesh);
+  gearMeshes.push({ mesh, teeth: GEAR_TEETH[g], r: GEAR_RADII[g], angle: 0, cx: 0, cy: 0 });
+
+  if (g >= 1 && g <= 3) {
+    const idx = g - 1;
+    mesh.userData = { kind: 'gear', index: idx };
+    hub.userData = { kind: 'gear', index: idx };
+    interactables.push(mesh, hub);
+
+    // Target Glowing Brass Arbor Pin on the gearbox backplate
+    const pinGroup = new THREE.Group();
+    const pinPost = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.085, 14), matBrass);
+    pinPost.rotation.x = PI / 2;
+    const pinRingMat = new THREE.MeshStandardMaterial({
+      color: 0xffdf88, emissive: new THREE.Color(1.6, 1.0, 0.22), emissiveIntensity: 0.9, roughness: 0.2
+    });
+    const pinRing = new THREE.Mesh(createFlatRingGeo(0.030, 0.052, 0.014, 24), pinRingMat);
+    pinRing.position.z = 0.022;
+    // Invisible generous click target cylinder over pin
+    const pinHit = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.095, 0.095, 0.09, 16),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    pinHit.rotation.x = PI / 2;
+    pinGroup.add(pinPost, pinRing, pinHit);
+    pinPost.userData = pinRing.userData = pinHit.userData = { kind: 'gear', index: idx };
+    interactables.push(pinHit, pinRing);
+    stage2Group.add(pinGroup);
+
+    // Curved brass swing-arm carrier linking parked gear to pin
+    const trackLine = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.014, 0.008), matAgedBrass);
+    stage2Group.add(trackLine);
+
+    idlerPins.push({ group: pinGroup, ringMat: pinRingMat, trackLine });
+    idlerState.push({
+      engaged: false,
+      anim: 0, // 0 = parked out on swing arm, 1 = seated & meshed on arbor pin
+      parkX: 0, parkY: 0,
+      pinX: 0, pinY: 0
+    });
+  }
+}
+
+// Two Sliding Carved Mahogany & Ivory Dovetail Shutters covering the gearbox until Stage 1 unlocks!
+const shutterL = new THREE.Group();
+const shutterR = new THREE.Group();
+function populateShutter(g, side) {
+  // side = -1 (left), +1 (right)
+  const panel = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.96, 0.048), matWalnut);
+  panel.position.set(side * 0.205, 0, 0.024);
+  panel.castShadow = true;
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(0.37, 0.90, 0.016), matAgedBrass);
+  trim.position.set(side * 0.205, 0, 0.048);
+  const inlay = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.84, 0.018), matDarkWalnut);
+  inlay.position.set(side * 0.205, 0, 0.050);
+  // Interlocking Ivory Dovetail Teeth along center seam (x = 0) + top/bottom ivory dovetail rails
+  const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.048, 0.054), matIvory);
+  railTop.position.set(side * 0.205, 0.465, 0.025);
+  const railBot = railTop.clone();
+  railBot.position.y = -0.465;
+  g.add(panel, trim, inlay, railTop, railBot);
+
+  for (let d = 0; d < 5; d++) {
+    if ((d % 2 === 0) === (side < 0)) {
+      const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.095, 0.052), matIvory);
+      tooth.position.set(side * 0.012, -0.30 + d * 0.15, 0.026);
+      g.add(tooth);
+    }
+  }
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.16, 12), matBrass);
+  handle.position.set(side * 0.11, 0, 0.068);
+  g.add(handle);
+}
+populateShutter(shutterL, -1);
+populateShutter(shutterR, +1);
+stage2Group.add(shutterL, shutterR);
+
+// 10. Stage 3: Emerald Perspective Lock
+const stage3Group = makeFaceGroup(7);
+
+// Sculpted Gilded Sun-Loupe Bezel & Deep Emerald Cabochon Lens
+const s3OuterRing = new THREE.Mesh(createFlatRingGeo(0.22, 0.32, 0.042, 40), matBrass);
+s3OuterRing.position.set(0, 0.06, 0.036);
+const s3EmeraldMat = matEmerald.clone();
+const s3Lens = new THREE.Mesh(new THREE.SphereGeometry(0.225, 28, 20), s3EmeraldMat);
+s3Lens.scale.set(1, 1, 0.38);
+s3Lens.position.set(0, 0.06, 0.042);
+stage3Group.add(s3OuterRing, s3Lens);
+
+const s3HaloMat = new THREE.MeshStandardMaterial({
+  color: 0x28b87a, emissive: new THREE.Color(0.12, 1.35, 0.72), emissiveIntensity: 0.06, roughness: 0.25
+});
+const s3HaloRing = new THREE.Mesh(createFlatRingGeo(0.325, 0.352, 0.02), s3HaloMat);
+s3HaloRing.position.set(0, 0.06, 0.042);
+stage3Group.add(s3HaloRing);
+
+const s3ArmA = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.016, 0.32, 10), matAgedBrass);
+s3ArmA.rotation.x = PI / 2; s3ArmA.position.set(-0.27, 0.06, -0.10);
+const s3ArmB = s3ArmA.clone();
+s3ArmB.position.set(0.27, 0.06, -0.10);
+stage3Group.add(s3ArmA, s3ArmB);
+
+const runeWorldGroup = new THREE.Group();
+scene.add(runeWorldGroup);
+const runeMatA = new THREE.MeshStandardMaterial({
+  color: 0xffe08a, emissive: new THREE.Color(1.55, 1.02, 0.24), emissiveIntensity: 0.7, roughness: 0.18
+});
+const runeMatB = new THREE.MeshStandardMaterial({
+  color: 0x7affc8, emissive: new THREE.Color(0.25, 1.45, 0.88), emissiveIntensity: 0.7, roughness: 0.18
+});
+const RUNE_SEG_COUNT = 10;
+const runeBars = [];
+const runeNodes = [];
+const barUnitGeo = new THREE.CylinderGeometry(0.0145, 0.0145, 1, 8);
+barUnitGeo.rotateX(PI / 2);
+const nodeUnitGeo = new THREE.OctahedronGeometry(0.030, 0);
+
+for (let i = 0; i < RUNE_SEG_COUNT; i++) {
+  const mat = i < 5 ? runeMatA : runeMatB;
+  const bar = new THREE.Mesh(barUnitGeo, mat);
+  const n1 = new THREE.Mesh(nodeUnitGeo, mat);
+  const n2 = new THREE.Mesh(nodeUnitGeo, mat);
+  runeWorldGroup.add(bar, n1, n2);
+  runeBars.push(bar);
+  runeNodes.push(n1, n2);
+}
+
+// Pre-allocated vectors for inverse-perspective rune placement
+const STAGE3_REF_DIST = 4.25;
+const STAGE3_LOOK_Y = 0.08;
+const s3AnchorWorld = new THREE.Vector3();
+const tmpV1 = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpV3 = new THREE.Vector3();
+const s3CStar = new THREE.Vector3(), s3PlaneOrigin = new THREE.Vector3(), s3P1 = new THREE.Vector3(), s3P2 = new THREE.Vector3();
+
+// 11. Stage 4: Crown Key, 12-Petal Iris & Relic
+const crownGroup = new THREE.Group();
+crownGroup.position.y = BODY_Y1 + 0.08; // y = 0.76
+chestRoot.add(crownGroup);
+
+// Circular Brass Iris Bezel Collar + 12 Interlocking Perimeter Pinion Gears
+const irisCollar = new THREE.Mesh(createFlatRingGeo(0.76, 0.94, 0.055, 64), matAgedBrass);
+irisCollar.rotation.x = -PI / 2;
+irisCollar.position.y = 0.02;
+crownGroup.add(irisCollar);
+
+const crownPinions = [];
+const crownPinionGeo = createSpurGearGeo(8, 0.058, 0.026, 0.016);
+crownPinionGeo.rotateX(-PI / 2);
+for (let i = 0; i < 12; i++) {
+  const a = (i / 12) * TAU + PI / 12;
+  const p = new THREE.Mesh(crownPinionGeo, matBrass);
+  p.position.set(Math.cos(a) * 0.86, 0.055, Math.sin(a) * 0.86);
+  p.castShadow = true;
+  crownGroup.add(p);
+  crownPinions.push(p);
+}
+
+// 12 Overlapping Curved Brass Iris Blades (shingled 3.1° tilt, zero z-fighting!)
+function createIrisBladeGeo() {
+  // Hinge at (0, 0); when closed (rotY = 0), blade tip reaches (-0.785, 0) = dome center!
+  const sh = new THREE.Shape();
+  sh.moveTo(0.03, 0.04);
+  sh.quadraticCurveTo(-0.36, -0.02, -0.785, 0.0);
+  sh.quadraticCurveTo(-0.38, -0.25, 0.03, -0.05);
+  sh.closePath();
+  const geo = new THREE.ExtrudeGeometry(sh, {
+    depth: 0.016, bevelEnabled: true, bevelSegments: 2, steps: 1, bevelSize: 0.004, bevelThickness: 0.004
+  });
+  geo.rotateX(-PI / 2); // now lies in XZ plane: hinge at (0,0,0), tip at (-0.785, 0, 0), convex curve in -Z!
+  return geo;
+}
+const irisBladeGeo = createIrisBladeGeo();
+const irisPivots = [];
+for (let i = 0; i < 12; i++) {
+  const holder = new THREE.Group();
+  holder.rotation.y = (i / 12) * TAU;
+  crownGroup.add(holder);
+
+  const pivot = new THREE.Group();
+  pivot.position.set(0.78, 0.045, 0);
+  holder.add(pivot);
+
+  const blade = new THREE.Mesh(irisBladeGeo, i % 2 === 0 ? matBrass : matAgedBrass);
+  blade.rotation.x = 0.058; // Crisp shingled overlap like machined camera aperture leaves!
+  blade.castShadow = true; blade.receiveShadow = true;
+  pivot.add(blade);
+
+  const rivet = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.035, 10), matBrass);
+  rivet.position.y = 0.02;
+  pivot.add(rivet);
+
+  irisPivots.push(pivot);
+}
+
+// Popped Gilded Crown Winding Key on the front-crown deck (z = +1.03)
+const crownKeyHolder = new THREE.Group();
+crownKeyHolder.position.set(0, 0.03, 1.03);
+crownGroup.add(crownKeyHolder);
+
+const keyEscutcheon = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.125, 0.045, 24), matAgedBrass);
+crownKeyHolder.add(keyEscutcheon);
+
+const crownKeyTurnGroup = new THREE.Group();
+crownKeyHolder.add(crownKeyTurnGroup);
+
+const keyShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.24, 14), matBrass);
+keyShaft.position.y = 0.08;
+const keyBowRing = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.022, 12, 28), matBrass);
+keyBowRing.position.y = 0.23;
+const keyWingL = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.045, 0.022), matBrass);
+keyWingL.position.set(-0.11, 0.23, 0);
+const keyWingR = keyWingL.clone();
+keyWingR.position.x = 0.11;
+const keyGemMat = matGoldGlow.clone();
+keyGemMat.emissiveIntensity = 0.25;
+const keyGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.045, 0), keyGemMat);
+keyGem.position.y = 0.23;
+// Invisible generous touch hitbox around the popped crown key
+const keyHit = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.19, 0.19, 0.36, 16),
+  new THREE.MeshBasicMaterial({ visible: false })
+);
+keyHit.position.y = 0.18;
+crownKeyTurnGroup.add(keyShaft, keyBowRing, keyWingL, keyWingR, keyGem, keyHit);
+[keyShaft, keyBowRing, keyGem, keyHit].forEach(m => {
+  m.userData = { kind: 'crownKey' };
+  interactables.push(m);
+});
+
+// Elevating Celestial Armillary Crystal Relic (rises out of the hollow inner vault!)
+const relicRoot = new THREE.Group();
+relicRoot.position.y = 0.05; // hidden inside vault when iris is closed (crown is at y=0.76)
+chestRoot.add(relicRoot);
+
+const relicPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.085, 0.95, 16), matBrass);
+relicPedestal.position.y = -0.56;
+relicRoot.add(relicPedestal);
+
+const gimbal1 = new THREE.Mesh(createFlatRingGeo(0.42, 0.465, 0.026, 48), matBrass);
+const gimbal2 = new THREE.Mesh(createFlatRingGeo(0.34, 0.382, 0.024, 44), matAgedBrass);
+const gimbal3 = new THREE.Mesh(createFlatRingGeo(0.26, 0.298, 0.022, 40), matBrass);
+relicRoot.add(gimbal1, gimbal2, gimbal3);
+
+const relicOuterMat = new THREE.MeshPhysicalMaterial({
+  color: 0xffd98a, emissive: new THREE.Color(0.42, 0.22, 0.04), emissiveIntensity: 0.45,
+  roughness: 0.06, metalness: 0.10, transmission: 0.76, ior: 1.66, thickness: 0.55,
+  attenuationColor: new THREE.Color(0xd46212), attenuationDistance: 0.42,
+  clearcoat: 1.0, clearcoatRoughness: 0.03, flatShading: true
+});
+const crystalGeo = new THREE.OctahedronGeometry(0.22, 1);
+crystalGeo.computeVertexNormals();
+const relicCrystal = new THREE.Mesh(crystalGeo, relicOuterMat);
+relicCrystal.scale.set(0.86, 1.32, 0.86);
+const relicStarCore = new THREE.Mesh(
+  new THREE.OctahedronGeometry(0.088, 0),
+  new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.75, 0.55) })
+);
+relicRoot.add(relicCrystal, relicStarCore);
+
+// 12. Particles
+function makeSoftDotTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g.addColorStop(0, 'rgba(255,250,220,1)');
+  g.addColorStop(0.35, 'rgba(255,205,105,0.85)');
+  g.addColorStop(1, 'rgba(255,160,40,0)');
+  x.fillStyle = g;
+  x.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const dotTex = makeSoftDotTexture();
+
+// Ambient candlelit dust motes + rising relic motes
+const MOTE_COUNT = 140;
+const motePos = new Float32Array(MOTE_COUNT * 3);
+const motePhase = new Float32Array(MOTE_COUNT);
+for (let i = 0; i < MOTE_COUNT; i++) {
+  const r = 0.4 + Math.random() * 2.8;
+  const a = Math.random() * TAU;
+  motePos[i * 3] = Math.cos(a) * r;
+  motePos[i * 3 + 1] = -0.8 + Math.random() * 2.8;
+  motePos[i * 3 + 2] = Math.sin(a) * r;
+  motePhase[i] = Math.random() * TAU;
+}
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+const moteMat = new THREE.PointsMaterial({
+  map: dotTex, color: new THREE.Color(1.7, 1.25, 0.55),
+  size: DEMO ? 0.085 : 0.068, transparent: true, opacity: 0.72,
+  blending: THREE.AdditiveBlending, depthWrite: false
+});
+scene.add(new THREE.Points(moteGeo, moteMat));
+
+// Mechanical Detent / Unlock Spark Pool
+const SPARK_COUNT = 90;
+const sparkPos = new Float32Array(SPARK_COUNT * 3);
+const sparkVel = new Float32Array(SPARK_COUNT * 3);
+const sparkLife = new Float32Array(SPARK_COUNT);
+for (let i = 0; i < SPARK_COUNT; i++) sparkPos[i * 3 + 1] = -99;
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+const sparkMat = new THREE.PointsMaterial({
+  map: dotTex, color: new THREE.Color(2.4, 1.65, 0.52),
+  size: DEMO ? 0.115 : 0.09, transparent: true, opacity: 0.95,
+  blending: THREE.AdditiveBlending, depthWrite: false
+});
+scene.add(new THREE.Points(sparkGeo, sparkMat));
+let sparkCursor = 0;
+
+function emitSparks(worldPos, count = 18, speed = 1.6) {
+  for (let i = 0; i < count; i++) {
+    const id = sparkCursor;
+    sparkCursor = (sparkCursor + 1) % SPARK_COUNT;
+    sparkPos[id * 3] = worldPos.x + (Math.random() - 0.5) * 0.06;
+    sparkPos[id * 3 + 1] = worldPos.y + (Math.random() - 0.5) * 0.06;
+    sparkPos[id * 3 + 2] = worldPos.z + (Math.random() - 0.5) * 0.06;
+    const a = Math.random() * TAU;
+    const el = (Math.random() - 0.25) * 2.0;
+    const sp = speed * (0.45 + Math.random() * 0.85);
+    sparkVel[id * 3] = Math.cos(a) * sp;
+    sparkVel[id * 3 + 1] = el * sp * 0.8 + 0.4;
+    sparkVel[id * 3 + 2] = Math.sin(a) * sp;
+    sparkLife[id] = 0.42 + Math.random() * 0.35;
+  }
+  sparkGeo.attributes.position.needsUpdate = true;
+}
+
+// 13. GAMEPLAY STATE, SEEDED CIPHER GENERATOR & STAGE LOGIC
+const STAGE_CAM = [
+  { yaw: 0.0,         pitch: 0.16, dist: 4.15, lookY: -0.02 }, // Stage 1: Front Astrolabe
+  { yaw: PI * 0.5,    pitch: 0.15, dist: 4.15, lookY: 0.00 },  // Stage 2: Right Flank Gearbox
+  { yaw: -PI * 0.25,  pitch: 0.20, dist: 4.25, lookY: 0.08 },  // Stage 3: Front-Left Emerald Lens
+  { yaw: 0.22,        pitch: 0.56, dist: 4.45, lookY: 0.42 }   // Stage 4: Top Crown Iris & Relic
+];
+
+const state = {
+  stage: 1,            // 1..4
+  unlocked: [false, false, false, false], // per-stage completion
+  yaw: 0.22,
+  pitch: 0.22,
+  dist: 4.25,
+  targetYaw: 0.0,
+  targetPitch: 0.16,
+  targetDist: 4.15,
+  lookY: 0.0,
+  targetLookY: -0.02,
+  camAutoGlide: 1.0,   // > 0 smoothly eases camera toward target framing
+  shake: 0,
+
+  // Stage 1
+  s1BeamAlpha: 0,
+  s1BoltOpen: 0,
+
+  // Stage 2
+  shutterOpen: 0,
+  crownBoltLift: 0,
+  gearLayoutIdx: 0,
+
+  // Stage 3
+  s3TargetYaw: -PI * 0.25,
+  s3TargetPitch: 0.18,
+  s3Proximity: 0,
+  s3FuseAnim: 0, // 0 = split in depth, 1 = fused on anchor plane
+  runeSegments2D: [],
+
+  // Stage 4
+  keyPop: 0,
+  keyTurn: 0,
+  keyTurnTarget: 0,
+  irisOpen: 0,
+  irisTarget: 0,
+
+  // UI
+  hintTimer: 8.5,
+  toastText: '',
+  toastTimer: 0,
+  stageAdvanceTimer: 0,
+  pendingStage: 0
+};
+
+let hudDirty = true;
+function showToast(msg, dur = 2.4) {
+  state.toastText = msg;
+  state.toastTimer = dur;
+  hudDirty = true;
+}
+
+function buildSeededPuzzle(seedStr) {
+  currentSeedStr = seedStr;
+  const rng = mulberry32(hashSeed(seedStr));
+
+  state.stage = 1;
+  state.unlocked = [false, false, false, false];
+  state.s1BeamAlpha = 0;
+  state.s1BoltOpen = 0;
+  state.shutterOpen = 0;
+  state.crownBoltLift = 0;
+  state.s3Proximity = 0;
+  state.s3FuseAnim = 0;
+  state.keyPop = 0;
+  state.keyTurn = 0;
+  state.keyTurnTarget = 0;
+  state.irisOpen = 0;
+  state.irisTarget = 0;
+  state.stageAdvanceTimer = 0;
+  state.pendingStage = 0;
+
+  // 1) Stage 1 Seeded Astrolabe Ring Detent Offsets (snappy 1..5 clicks away, never pre-solved 0)
+  const demoSlots = [10, 9, 11]; // 2, 3, 1 clicks away for brisk 14s demo choreography
+  cipherRings.forEach((r, i) => {
+    const clicksNeeded = 1 + Math.floor(rng() * 5); // 1..5 clicks
+    const offset = DEMO ? demoSlots[i] : (12 - clicksNeeded);
+    r.slot = offset % 12;
+    r.targetAngle = ((12 - r.slot) % 12) * (TAU / 12);
+    r.angle = r.targetAngle;
+    r.vel = 0;
+    r.group.rotation.z = r.angle;
+  });
+
+  // 2) Stage 2 Seeded Planetary Gear Train Layout
+  state.gearLayoutIdx = Math.floor(rng() * GEAR_LAYOUTS.length);
+  const lay = GEAR_LAYOUTS[state.gearLayoutIdx];
+  let gx = lay.p0[0], gy = lay.p0[1];
+  gearMeshes[0].cx = gx; gearMeshes[0].cy = gy;
+  gearMeshes[0].mesh.position.set(gx, gy, -0.092);
+
+  for (let i = 0; i < 4; i++) {
+    const d = GEAR_RADII[i] + GEAR_RADII[i + 1];
+    const rad = (lay.angs[i] * PI) / 180;
+    gx += Math.cos(rad) * d;
+    gy += Math.sin(rad) * d;
+    gearMeshes[i + 1].cx = gx;
+    gearMeshes[i + 1].cy = gy;
+    if (i < 3) {
+      const pAngle = (lay.parkDirs[i] * PI) / 180;
+      const st = idlerState[i];
+      st.engaged = false;
+      st.anim = 0;
+      st.pinX = gx; st.pinY = gy;
+      st.parkX = clamp(gx + Math.cos(pAngle) * 0.125, -0.28, 0.27);
+      st.parkY = clamp(gy + Math.sin(pAngle) * 0.125, -0.34, 0.34);
+
+      const pin = idlerPins[i];
+      pin.group.position.set(gx, gy, -0.105);
+      const mx = (st.pinX + st.parkX) * 0.5, my = (st.pinY + st.parkY) * 0.5;
+      const dist = Math.hypot(st.parkX - st.pinX, st.parkY - st.pinY);
+      pin.trackLine.scale.x = Math.max(0.2, dist / 0.12);
+      pin.trackLine.position.set(mx, my, -0.118);
+      pin.trackLine.rotation.z = Math.atan2(st.parkY - st.pinY, st.parkX - st.pinX);
+
+      gearMeshes[i + 1].mesh.position.set(st.parkX, st.parkY, -0.052);
+    } else {
+      // Output Crown Latch Gear
+      gearMeshes[4].mesh.position.set(gx, gy, -0.092);
+      crownBoltGroup.position.x = gx + GEAR_RADII[4] + 0.025;
+      vernierPlaque.position.x = crownBoltGroup.position.x + 0.062;
+    }
+  }
+
+  // 3) Stage 3 Seeded Target Perspective Sightline & Symmetrical Alchemical Star Glyph
+  state.s3TargetYaw = -PI * 0.25 + (DEMO ? 0.04 : (rng() - 0.5) * 0.22);
+  state.s3TargetPitch = 0.16 + (DEMO ? 0.03 : (rng() - 0.5) * 0.16);
+
+  // Build a crisp 10-segment sacred-geometry astrolabe star glyph seeded by rng
+  const rOuter = 0.22 + rng() * 0.04;
+  const rInner = 0.10 + rng() * 0.035;
+  const twist = (rng() - 0.5) * 0.5;
+  const pts = [];
+  for (let k = 0; k < 5; k++) {
+    const aOut = (k / 5) * TAU - PI / 2 + twist;
+    const aIn = aOut + PI / 5;
+    pts.push([Math.cos(aOut) * rOuter, Math.sin(aOut) * rOuter]);
+    pts.push([Math.cos(aIn) * rInner, Math.sin(aIn) * rInner]);
+  }
+  const segs = [];
+  for (let k = 0; k < 10; k++) {
+    const pA = pts[k];
+    const pB = pts[(k + 1) % 10];
+    segs.push({ u1: pA[0], v1: pA[1], u2: pB[0], v2: pB[1] });
+  }
+  // Deterministically shuffle segments between Fragment A and Fragment B
+  for (let i = segs.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = segs[i]; segs[i] = segs[j]; segs[j] = tmp;
+  }
+  state.runeSegments2D = segs;
+  layoutStage3Runes(0);
+
+  focusStage(1, true);
+  hudDirty = true;
+}
+
+function layoutStage3Runes(fuseT) {
+  stage3Group.updateWorldMatrix(true, false);
+  s3Lens.getWorldPosition(s3AnchorWorld);
+
+  const portraitMul = innerWidth < 600 ? 1.20 : 1.0;
+  const refD = STAGE3_REF_DIST * portraitMul;
+  s3CStar.set(
+    Math.sin(state.s3TargetYaw) * Math.cos(state.s3TargetPitch) * refD,
+    STAGE3_LOOK_Y + Math.sin(state.s3TargetPitch) * refD,
+    Math.cos(state.s3TargetYaw) * Math.cos(state.s3TargetPitch) * refD
+  );
+
+  const fwd = tmpV1.copy(s3AnchorWorld).sub(s3CStar).normalize();
+  const right = tmpV2.set(0, 1, 0).cross(fwd).normalize();
+  const up = tmpV3.copy(fwd).cross(right).normalize();
+
+  s3PlaneOrigin.copy(s3AnchorWorld).addScaledVector(fwd, -0.10);
+
+  for (let i = 0; i < RUNE_SEG_COUNT; i++) {
+    const sg = state.runeSegments2D[i];
+    if (!sg) continue;
+    const baseLam = i < 5 ? 0.80 : 1.12;
+    const lam = lerp(baseLam, 1.0, fuseT);
+
+    s3P1.copy(s3PlaneOrigin).addScaledVector(right, sg.u1).addScaledVector(up, sg.v1);
+    s3P2.copy(s3PlaneOrigin).addScaledVector(right, sg.u2).addScaledVector(up, sg.v2);
+    s3P1.sub(s3CStar).multiplyScalar(lam).add(s3CStar);
+    s3P2.sub(s3CStar).multiplyScalar(lam).add(s3CStar);
+
+    const bar = runeBars[i];
+    const len = s3P1.distanceTo(s3P2);
+    bar.position.copy(s3P1).add(s3P2).multiplyScalar(0.5);
+    bar.lookAt(s3P2);
+    bar.scale.set(lam, lam, Math.max(0.001, len));
+
+    runeNodes[i * 2].position.copy(s3P1);
+    runeNodes[i * 2].scale.setScalar(lam);
+    runeNodes[i * 2 + 1].position.copy(s3P2);
+    runeNodes[i * 2 + 1].scale.setScalar(lam);
+  }
+}
+
+function focusStage(stNum, instant = false) {
+  state.stage = clamp(stNum, 1, 4);
+  const portraitMul = innerWidth < 600 ? 1.20 : 1.0;
+  const preset = STAGE_CAM[state.stage - 1];
+  if (state.stage === 3 && !state.unlocked[2]) {
+    state.targetYaw = state.s3TargetYaw - 0.32;
+    state.targetPitch = clamp(state.s3TargetPitch + 0.18, -0.05, 0.68);
+  } else if (state.stage === 3 && state.unlocked[2]) {
+    state.targetYaw = state.s3TargetYaw;
+    state.targetPitch = state.s3TargetPitch;
+  } else {
+    state.targetYaw = preset.yaw;
+    state.targetPitch = preset.pitch;
+  }
+  state.targetDist = preset.dist * portraitMul;
+  state.targetLookY = preset.lookY;
+  state.camAutoGlide = 1.25;
+
+  // If jumping directly to Stage 2/3/4 for inspection, ensure prerequisite doors/keys are visible
+  if (state.stage >= 2) state.s1BoltOpen = 1;
+  if (state.stage === 4 && !state.unlocked[2]) state.keyPop = 1;
+
+  if (instant) {
+    state.yaw = state.targetYaw;
+    state.pitch = state.targetPitch;
+    state.dist = state.targetDist;
+    state.lookY = state.targetLookY;
+    state.camAutoGlide = 0;
+  }
+  hudDirty = true;
+}
+
+// --- Stage Interaction Actions ---
+function rotateCipherRing(idx, deltaSlots = 1) {
+  if (state.unlocked[0]) return;
+  const r = cipherRings[idx];
+  if (!r) return;
+  r.slot = (r.slot + deltaSlots + 12) % 12;
+  r.targetAngle -= deltaSlots * (TAU / 12);
+  sfxClick(0.92 + idx * 0.15);
+
+  // Spark at ring top
+  stage1Group.updateWorldMatrix(true, false);
+  const wp = new THREE.Vector3(0, 0.34 - idx * 0.11, 0.08).applyMatrix4(stage1Group.matrixWorld);
+  emitSparks(wp, r.slot === 0 ? 22 : 9, r.slot === 0 ? 1.7 : 1.0);
+
+  if (r.slot === 0) sfxCrystalChime([783.99, 1174.66]);
+
+  if (cipherRings.every(cr => cr.slot === 0)) {
+    state.unlocked[0] = true;
+    state.shake = 0.045;
+    sfxCrystalChime([587.33, 739.99, 880.0, 1174.66]);
+    sfxWoodSlide();
+    showToast('STAGE 1 UNLOCKED — FLANK GEARBOX OPENED');
+    state.pendingStage = 2;
+    state.stageAdvanceTimer = 0.95;
+    hudDirty = true;
+  }
+}
+
+function toggleIdlerGear(idx) {
+  if (state.unlocked[1]) return;
+  // Ensure gearbox shutter is open if user interacts with Stage 2 directly
+  state.s1BoltOpen = 1;
+  const st = idlerState[idx];
+  if (!st || st.engaged) return;
+  st.engaged = true;
+  sfxGearSnap(idx);
+
+  stage2Group.updateWorldMatrix(true, false);
+  const wp = new THREE.Vector3(st.pinX, st.pinY, 0.02).applyMatrix4(stage2Group.matrixWorld);
+  emitSparks(wp, 20, 1.5);
+
+  if (idlerState.every(s => s.engaged)) {
+    state.unlocked[1] = true;
+    state.shake = 0.05;
+    sfxCrystalChime([659.25, 830.61, 987.77, 1318.51]);
+    showToast('STAGE 2 UNLOCKED — EMERALD OPTICS ARMED');
+    state.pendingStage = 3;
+    state.stageAdvanceTimer = 1.15;
+    hudDirty = true;
+  }
+}
+
+function snapStage3Perspective() {
+  if (state.unlocked[2]) return;
+  state.unlocked[2] = true;
+  state.targetYaw = state.s3TargetYaw;
+  state.targetPitch = state.s3TargetPitch;
+  state.camAutoGlide = 0.65;
+  state.shake = 0.05;
+  sfxCrystalChime([739.99, 987.77, 1174.66, 1479.98]);
+
+  stage3Group.updateWorldMatrix(true, false);
+  s3Lens.getWorldPosition(tmpV1);
+  emitSparks(tmpV1, 32, 2.0);
+
+  showToast('PERSPECTIVE LOCKED — CROWN KEY RELEASED');
+  state.pendingStage = 4;
+  state.stageAdvanceTimer = 1.10;
+  hudDirty = true;
+}
+
+function turnCrownKey() {
+  if (state.unlocked[3]) return;
+  state.keyPop = 1;
+  state.unlocked[3] = true;
+  state.keyTurnTarget = PI;
+  state.irisTarget = 1;
+  state.shake = 0.065;
+  sfxIrisBloom();
+
+  crownKeyHolder.updateWorldMatrix(true, false);
+  const wp = new THREE.Vector3(0, 0.22, 0).applyMatrix4(crownKeyHolder.matrixWorld);
+  emitSparks(wp, 36, 2.2);
+
+  if (!DEMO) {
+    solvedCount++;
+    try { localStorage.setItem('aurelia_solved', String(solvedCount)); } catch (_) {}
+  }
+  showToast('RELIQUARY UNLOCKED — CELESTIAL RELIC REVEALED', 3.6);
+  hudDirty = true;
+}
+
+function triggerHintStep() {
+  // Never let anyone get stuck: performs one tactile step in the active stage!
+  if (state.stage === 1) {
+    if (state.unlocked[0]) { focusStage(2); return; }
+    const idx = cipherRings.findIndex(r => r.slot !== 0);
+    if (idx >= 0) {
+      // Step directly to 0 alignment for that ring with crisp click!
+      const delta = (12 - cipherRings[idx].slot) % 12;
+      rotateCipherRing(idx, delta);
+    }
+  } else if (state.stage === 2) {
+    if (state.unlocked[1]) { focusStage(3); return; }
+    const idx = idlerState.findIndex(s => !s.engaged);
+    if (idx >= 0) toggleIdlerGear(idx);
+  } else if (state.stage === 3) {
+    if (state.unlocked[2]) { focusStage(4); return; }
+    snapStage3Perspective();
+  } else if (state.stage === 4) {
+    if (!state.unlocked[3]) turnCrownKey();
+    else generateNewSeededBox();
+  }
+}
+
+function generateNewSeededBox() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const rng = mulberry32(hashSeed(currentSeedStr + ':' + Date.now()));
+  let next = '';
+  for (let i = 0; i < 4; i++) next += chars[Math.floor(rng() * chars.length)];
+  if (next === currentSeedStr) next = 'K9V4';
+  sfxWoodSlide();
+  sfxClick(0.85);
+  buildSeededPuzzle(next);
+  showToast(`NEW CIPHER BOX · SEED #${next}`);
+  try {
+    if (!DEMO && history.replaceState) {
+      const u = new URL(location.href);
+      u.searchParams.set('seed', next);
+      history.replaceState(null, '', u);
+    }
+  } catch (_) {}
+}
+
+// 14. Post-Bloom CanvasTexture HUD
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+hudTex.magFilter = THREE.LinearFilter;
+
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const hudQuad = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })
+);
+hudScene.add(hudQuad);
+
+let hudButtons = []; // CSS-pixel hitboxes: { id, x, y, w, h }
+let hoverBtnId = null;
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+const STAGE_PROMPTS = [
+  'STAGE 1/4 · CLICK OR DRAG RINGS TO ALIGN 3 GOLDEN CONDUITS TO KEYSTONE',
+  'STAGE 2/4 · CLICK THE 3 BRASS IDLER GEARS ONTO THEIR GLOWING PINS',
+  'STAGE 3/4 · DRAG-ORBIT CAMERA AROUND EMERALD LENS TO FUSE SPLIT RUNES',
+  'STAGE 4/4 · CLICK THE POPPED CROWN KEY TO BLOOM THE 12-PETAL IRIS'
+];
+const STAGE_PROMPTS_MOB = [
+  'STAGE 1/4 · TAP RINGS TO ALIGN 3 CONDUITS',
+  'STAGE 2/4 · TAP 3 GEARS ONTO GLOWING PINS',
+  'STAGE 3/4 · DRAG CAMERA TO ALIGN RUNES',
+  'STAGE 4/4 · TAP CROWN KEY TO OPEN IRIS'
+];
+
+function drawHud(hintAlpha, toastAlpha) {
+  const W = innerWidth, H = innerHeight;
+  const cw = Math.max(1, Math.floor(W * PR));
+  const ch = Math.max(1, Math.floor(H * PR));
+  if (hudCanvas.width !== cw || hudCanvas.height !== ch) {
+    hudCanvas.width = cw;
+    hudCanvas.height = ch;
+  }
+  const ctx = hudCtx;
+  ctx.save();
+  ctx.scale(PR, PR);
+  ctx.clearRect(0, 0, W, H);
+
+  const mob = W < 600;
+  const padL = mob ? 14 : 24;
+  const topY = mob ? 14 : 20;
+
+  // --- Top-Left Museum Title Card ---
+  ctx.textBaseline = 'top';
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 10;
+
+  ctx.font = `600 ${mob ? 9.5 : 11}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  ctx.fillStyle = 'rgba(232, 188, 108, 0.92)';
+  const metaText = `WUNDERKAMMER № 123  ·  SEED #${currentSeedStr}  ·  SOLVED ${solvedCount}`;
+  ctx.fillText(metaText, padL, topY);
+
+  ctx.font = `600 ${mob ? 22 : 30}px Georgia, "Times New Roman", serif`;
+  ctx.fillStyle = '#fbf2e1';
+  ctx.fillText("AURELIA'S RELIQUARY", padL, topY + (mob ? 14 : 17));
+
+  // Objective prompt pill + 4 stage completion pips
+  const allSolved = state.unlocked[3];
+  const promptStr = allSolved
+    ? (mob ? 'UNLOCKED · CELESTIAL RELIC REVEALED' : 'RELIQUARY UNLOCKED · CELESTIAL ARMILLARY RELIC REVEALED')
+    : (mob ? STAGE_PROMPTS_MOB[state.stage - 1] : STAGE_PROMPTS[state.stage - 1]);
+
+  const objY = topY + (mob ? 43 : 55);
+  ctx.font = `700 ${mob ? 9.8 : 11}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  const objTw = ctx.measureText(promptStr).width;
+  const pipAreaW = 54;
+  const badgeW = Math.min(W - padL * 2, objTw + pipAreaW + 24);
+
+  ctx.shadowBlur = 8;
+  roundRectPath(ctx, padL, objY, badgeW, mob ? 25 : 27, 13);
+  ctx.fillStyle = 'rgba(18, 11, 8, 0.76)';
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = allSolved ? 'rgba(248, 206, 114, 0.75)' : 'rgba(218, 172, 94, 0.36)';
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+  // 4 golden progress pips inside objective badge
+  for (let s = 0; s < 4; s++) {
+    const px = padL + 13 + s * 11;
+    const py = objY + (mob ? 12.5 : 13.5);
+    ctx.beginPath();
+    ctx.arc(px, py, 3.6, 0, TAU);
+    if (state.unlocked[s]) {
+      ctx.fillStyle = '#ffd670';
+      ctx.fill();
+    } else if (state.stage === s + 1) {
+      ctx.fillStyle = 'rgba(255, 214, 112, 0.35)';
+      ctx.fill();
+      ctx.strokeStyle = '#ffd670';
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fill();
+    }
+  }
+  ctx.fillStyle = allSolved ? '#ffe294' : '#f3e5cc';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(promptStr, padL + 12 + pipAreaW, objY + (mob ? 12.5 : 13.5));
+
+  // Stage 3 live optical alignment meter when in Stage 3 & unsolved
+  if (state.stage === 3 && !state.unlocked[2]) {
+    const mw = mob ? 170 : 220, mh = 5;
+    const my = objY + (mob ? 31 : 34);
+    roundRectPath(ctx, padL, my, mw, mh, 3);
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fill();
+    roundRectPath(ctx, padL, my, Math.max(8, mw * state.s3Proximity), mh, 3);
+    ctx.fillStyle = state.s3Proximity > 0.78 ? '#7effc4' : '#e5bc6e';
+    ctx.fill();
+  }
+
+  // --- Toast Banner ---
+  if (toastAlpha > 0.01 && state.toastText) {
+    ctx.save();
+    ctx.globalAlpha = toastAlpha;
+    ctx.font = `700 ${mob ? 10 : 11.5}px system-ui, -apple-system, sans-serif`;
+    const tw = ctx.measureText(state.toastText).width + 28;
+    const tx = (W - tw) * 0.5;
+    const ty = mob ? 104 : 22;
+    roundRectPath(ctx, tx, ty, tw, 28, 14);
+    ctx.fillStyle = 'rgba(24, 15, 9, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(250, 206, 114, 0.72)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#ffe39a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(state.toastText, W * 0.5, ty + 14);
+    ctx.restore();
+  }
+
+  // --- Auto-Wrapping Responsive Bottom Pill Chips (1 Row Desktop -> 2 Rows 390x844 Mobile) ---
+  const chips = [
+    { id: 's1', label: (state.unlocked[0] ? '1·RINGS ✓' : '1·RINGS'), active: state.stage === 1 },
+    { id: 's2', label: (state.unlocked[1] ? '2·GEARS ✓' : '2·GEARS'), active: state.stage === 2 },
+    { id: 's3', label: (state.unlocked[2] ? '3·OPTICS ✓' : '3·OPTICS'), active: state.stage === 3 },
+    { id: 's4', label: (state.unlocked[3] ? '4·IRIS ✓' : '4·IRIS'), active: state.stage === 4 },
+    { id: 'hint', label: mob ? 'HINT' : 'HINT (H)', gold: !allSolved },
+    { id: 'new',  label: mob ? 'NEW BOX' : 'NEW BOX (N)', gold: allSolved },
+    { id: 'reset', label: mob ? 'RESET' : 'RESET (R)' },
+    { id: 'mute',  label: muted ? 'MUTED' : (mob ? 'SOUND' : 'SOUND (M)'), active: !muted && !!audioCtx }
+  ];
+
+  const fontPx = mob ? 10 : 11;
+  const chipH = mob ? 30 : 32;
+  const padX = mob ? 9.5 : 12.5;
+  const gapX = mob ? 5 : 6;
+  const gapY = mob ? 5 : 6;
+  const maxRowW = W - (mob ? 20 : 36);
+
+  ctx.font = `700 ${fontPx}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  const rows = [[]];
+  let curRowW = 0;
+  for (const chObj of chips) {
+    chObj.w = Math.ceil(ctx.measureText(chObj.label).width + padX * 2);
+    const needed = curRowW === 0 ? chObj.w : curRowW + gapX + chObj.w;
+    if (curRowW > 0 && needed > maxRowW) {
+      rows.push([chObj]);
+      curRowW = chObj.w;
+    } else {
+      rows[rows.length - 1].push(chObj);
+      curRowW = needed;
+    }
+  }
+
+  const totalDockH = rows.length * chipH + (rows.length - 1) * gapY;
+  const dockBottom = mob ? 12 : 16;
+  const dockTopY = H - dockBottom - totalDockH;
+
+  // Fading One-Line Controls Hint right above the bottom dock
+  if (hintAlpha > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = hintAlpha;
+    ctx.font = `500 ${mob ? 10.5 : 12}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.shadowColor = 'rgba(0,0,0,0.92)';
+    ctx.shadowBlur = 8;
+    ctx.fillStyle = 'rgba(245, 229, 200, 0.90)';
+    const hintStr = mob
+      ? 'Tap Rings, Gears & Key · Drag Outside to Orbit · Tap HINT to Auto-Step'
+      : 'Click/Drag Rings, Gears & Key · Drag Outside to Orbit · [1-3] Rings · [H] Auto-Step · [N] New Box · [R] Reset · [M] Mute';
+    ctx.fillText(hintStr, W * 0.5, dockTopY - (mob ? 8 : 11));
+    ctx.restore();
+  }
+
+  // Draw Dock Background Backing & Individual Responsive Pill Chips
+  hudButtons = [];
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${fontPx}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    const rowW = row.reduce((s, c) => s + c.w, 0) + (row.length - 1) * gapX;
+    let x = (W - rowW) * 0.5;
+    const y = dockTopY + r * (chipH + gapY);
+
+    // Subtle smoked glass container around each row
+    roundRectPath(ctx, x - 5, y - 4, rowW + 10, chipH + 8, (chipH + 8) * 0.5);
+    ctx.fillStyle = 'rgba(15, 9, 6, 0.74)';
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(218, 174, 98, 0.28)';
+    ctx.stroke();
+
+    for (const c of row) {
+      const isHov = hoverBtnId === c.id;
+      roundRectPath(ctx, x, y, c.w, chipH, chipH * 0.5);
+      if (c.gold) {
+        const grd = ctx.createLinearGradient(x, y, x, y + chipH);
+        grd.addColorStop(0, isHov ? '#e6b865' : '#d2a14c');
+        grd.addColorStop(1, isHov ? '#b88330' : '#9e6d22');
+        ctx.fillStyle = grd;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 240, 198, 0.72)';
+        ctx.stroke();
+        ctx.fillStyle = '#1b1006';
+      } else if (c.active) {
+        ctx.fillStyle = isHov ? 'rgba(235, 188, 104, 0.34)' : 'rgba(225, 176, 92, 0.24)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(248, 206, 122, 0.80)';
+        ctx.stroke();
+        ctx.fillStyle = '#fff3da';
+      } else {
+        ctx.fillStyle = isHov ? 'rgba(255, 236, 200, 0.14)' : 'rgba(34, 22, 15, 0.68)';
+        ctx.fill();
+        ctx.strokeStyle = isHov ? 'rgba(235, 190, 112, 0.55)' : 'rgba(210, 168, 98, 0.20)';
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(242, 226, 198, 0.88)';
+      }
+
+      ctx.fillText(c.label, x + c.w * 0.5, y + chipH * 0.5 + 0.5);
+      hudButtons.push({ id: c.id, x, y, w: c.w, h: chipH });
+      x += c.w + gapX;
+    }
+  }
+
+  ctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+function hitHudButton(clientX, clientY) {
+  for (const b of hudButtons) {
+    if (clientX >= b.x && clientX <= b.x + b.w && clientY >= b.y && clientY <= b.y + b.h) return b.id;
+  }
+  return null;
+}
+
+function activateHudButton(id) {
+  state.hintTimer = Math.min(state.hintTimer, 3.0);
+  if (id === 's1') { sfxClick(1.0, 0.6); focusStage(1); }
+  else if (id === 's2') { sfxClick(1.05, 0.6); focusStage(2); }
+  else if (id === 's3') { sfxClick(1.1, 0.6); focusStage(3); }
+  else if (id === 's4') { sfxClick(1.15, 0.6); focusStage(4); }
+  else if (id === 'hint') { triggerHintStep(); }
+  else if (id === 'new') { generateNewSeededBox(); }
+  else if (id === 'reset') {
+    sfxWoodSlide();
+    buildSeededPuzzle(currentSeedStr);
+    showToast(`RESET · SEED #${currentSeedStr}`);
+  } else if (id === 'mute') {
+    muted = !muted;
+    if (!muted) ensureAudio();
+    showToast(muted ? 'AUDIO MUTED' : 'AUDIO ENABLED', 1.4);
+    hudDirty = true;
+  }
+}
+
+// 15. Input & Raycast
+const raycaster = new THREE.Raycaster();
+const pointerNDC = new THREE.Vector2();
+const dialScreenCenter = new THREE.Vector3();
+
+let dragMode = null; // 'orbit' | 'ring' | 'hud'
+let dragRingIdx = -1;
+let dragStartAngle = 0;
+let dragAccumSteps = 0;
+let pointerDownPos = { x: 0, y: 0 };
+let lastPointerPos = { x: 0, y: 0 };
+let pointerMovedDist = 0;
+let hitMechanismOnDown = null;
+
+function updateNDC(e) {
+  pointerNDC.x = (e.clientX / innerWidth) * 2 - 1;
+  pointerNDC.y = -(e.clientY / innerHeight) * 2 + 1;
+}
+
+function getDialScreenAngle(clientX, clientY) {
+  stage1Group.updateWorldMatrix(true, false);
+  dialScreenCenter.set(0, -0.04, 0.055).applyMatrix4(stage1Group.matrixWorld).project(camera);
+  const cx = (dialScreenCenter.x * 0.5 + 0.5) * innerWidth;
+  const cy = (-dialScreenCenter.y * 0.5 + 0.5) * innerHeight;
+  return Math.atan2(-(clientY - cy), clientX - cx);
+}
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (DEMO) return;
+  ensureAudio();
+  renderer.domElement.setPointerCapture(e.pointerId);
+  pointerDownPos = { x: e.clientX, y: e.clientY };
+  lastPointerPos = { x: e.clientX, y: e.clientY };
+  pointerMovedDist = 0;
+  hitMechanismOnDown = null;
+
+  // 1) Check post-bloom HUD pill chips first
+  const btnId = hitHudButton(e.clientX, e.clientY);
+  if (btnId) {
+    dragMode = 'hud';
+    hitMechanismOnDown = { kind: 'hud', id: btnId };
+    return;
+  }
+
+  // 2) Raycast 3D puzzle mechanisms
+  updateNDC(e);
+  raycaster.setFromCamera(pointerNDC, camera);
+  const hits = raycaster.intersectObjects(interactables, false);
+  if (hits.length > 0) {
+    const ud = hits[0].object.userData;
+    hitMechanismOnDown = ud;
+    if (ud.kind === 'ring' && !state.unlocked[0]) {
+      dragMode = 'ring';
+      dragRingIdx = ud.index;
+      dragStartAngle = getDialScreenAngle(e.clientX, e.clientY);
+      dragAccumSteps = 0;
+      renderer.domElement.style.cursor = 'grabbing';
+      return;
+    }
+    if ((ud.kind === 'gear' && !state.unlocked[1] && state.shutterOpen > 0.4) ||
+        (ud.kind === 'crownKey' && !state.unlocked[3] && state.keyPop > 0.4)) {
+      dragMode = 'mechClick';
+      return;
+    }
+  }
+
+  // 3) Otherwise start tactile 3D camera orbit
+  dragMode = 'orbit';
+  state.camAutoGlide = 0;
+  renderer.domElement.style.cursor = 'grabbing';
+});
+
+renderer.domElement.addEventListener('pointermove', e => {
+  if (DEMO) return;
+  const dx = e.clientX - lastPointerPos.x;
+  const dy = e.clientY - lastPointerPos.y;
+  lastPointerPos = { x: e.clientX, y: e.clientY };
+  pointerMovedDist += Math.hypot(dx, dy);
+
+  if (!dragMode) {
+    // Hover cursor feedback for HUD pills & 3D mechanisms
+    const hb = hitHudButton(e.clientX, e.clientY);
+    if (hb !== hoverBtnId) {
+      hoverBtnId = hb;
+      hudDirty = true;
+    }
+    if (hb) {
+      renderer.domElement.style.cursor = 'pointer';
+      return;
+    }
+    updateNDC(e);
+    raycaster.setFromCamera(pointerNDC, camera);
+    const hits = raycaster.intersectObjects(interactables, false);
+    renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+    return;
+  }
+
+  if (dragMode === 'orbit') {
+    state.yaw -= dx * 0.0068;
+    state.pitch = clamp(state.pitch + dy * 0.0056, -0.22, 1.05);
+    state.targetYaw = state.yaw;
+    state.targetPitch = state.pitch;
+  } else if (dragMode === 'ring' && dragRingIdx >= 0) {
+    const curAng = getDialScreenAngle(e.clientX, e.clientY);
+    const diff = angleDiff(dragStartAngle, curAng);
+    const stepRad = TAU / 12; // 30° mechanical detent!
+    const totalSteps = Math.round(diff / stepRad);
+    if (totalSteps !== dragAccumSteps) {
+      const delta = totalSteps - dragAccumSteps;
+      dragAccumSteps = totalSteps;
+      // Positive CCW screen angle corresponds to -deltaSlots in our targetAngle convention
+      rotateCipherRing(dragRingIdx, -delta);
+    }
+  }
+});
+
+function endPointer(e) {
+  if (DEMO || !dragMode) return;
+  if (dragMode === 'hud' && hitMechanismOnDown) {
+    const upBtn = hitHudButton(e.clientX, e.clientY);
+    if (upBtn === hitMechanismOnDown.id) activateHudButton(upBtn);
+  } else if (dragMode === 'ring' && pointerMovedDist < 10 && dragAccumSteps === 0) {
+    rotateCipherRing(dragRingIdx, 1);
+  } else if (dragMode === 'mechClick' && pointerMovedDist < 16 && hitMechanismOnDown) {
+    if (hitMechanismOnDown.kind === 'gear') toggleIdlerGear(hitMechanismOnDown.index);
+    else if (hitMechanismOnDown.kind === 'crownKey') turnCrownKey();
+  }
+  dragMode = null;
+  dragRingIdx = -1;
+  renderer.domElement.style.cursor = 'grab';
+}
+renderer.domElement.addEventListener('pointerup', endPointer);
+renderer.domElement.addEventListener('pointercancel', endPointer);
+
+renderer.domElement.addEventListener('wheel', e => {
+  if (DEMO) return;
+  e.preventDefault();
+  state.dist = clamp(state.dist + e.deltaY * 0.0025, 2.8, 6.4);
+  state.targetDist = state.dist;
+}, { passive: false });
+
+window.addEventListener('keydown', e => {
+  if (DEMO || e.metaKey || e.ctrlKey || e.altKey) return;
+  ensureAudio();
+  const k = e.key.toLowerCase();
+  if (k === 'h' || k === ' ') { e.preventDefault(); triggerHintStep(); }
+  else if (k === 'n') { generateNewSeededBox(); }
+  else if (k === 'r') { activateHudButton('reset'); }
+  else if (k === 'm') { activateHudButton('mute'); }
+  else if (k === '1' || k === '2' || k === '3') {
+    const idx = parseInt(k, 10) - 1;
+    if (state.stage === 1 && !state.unlocked[0] && !e.shiftKey) {
+      rotateCipherRing(idx, 1);
+    } else {
+      focusStage(idx + 1);
+    }
+  } else if (k === '4') {
+    focusStage(4);
+  }
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+  bloomPass.resolution.set(innerWidth, innerHeight);
+  hudDirty = true;
+});
+
+// 16. Demo Choreography & Main Loop
+buildSeededPuzzle(currentSeedStr);
+
+const demoEventsFired = new Set();
+function fireOnce(tag, fn) {
+  if (!demoEventsFired.has(tag)) {
+    demoEventsFired.add(tag);
+    fn();
+  }
+}
+
+function updateDemoChoreography(t) {
+  state.camAutoGlide = 0;
+
+  if (t > 0.40) fireOnce('r0a', () => rotateCipherRing(0, 1));
+  if (t > 0.78) fireOnce('r0b', () => rotateCipherRing(0, 1));
+  if (t > 1.12) fireOnce('r1a', () => rotateCipherRing(1, 2));
+  if (t > 1.46) fireOnce('r1b', () => rotateCipherRing(1, 1));
+  if (t > 1.80) fireOnce('r2a', () => rotateCipherRing(2, 1));
+
+  if (t > 2.45) fireOnce('g0', () => { state.stage = 2; hudDirty = true; toggleIdlerGear(0); });
+  if (t > 2.85) fireOnce('g1', () => toggleIdlerGear(1));
+  if (t > 3.25) fireOnce('g2', () => toggleIdlerGear(2));
+
+  if (t > 3.70) fireOnce('s3enter', () => { state.stage = 3; hudDirty = true; });
+  if (t > 4.35) fireOnce('s3snap', () => snapStage3Perspective());
+
+  if (t > 4.62) fireOnce('s4bloom', () => { state.stage = 4; hudDirty = true; turnCrownKey(); });
+
+  state.pendingStage = 0;
+  state.stageAdvanceTimer = 0;
+
+  let yaw = 0, pitch = 0.17, dist = 4.05, ly = -0.02;
+  if (t < 2.05) {
+    const u = smooth(0, 2.05, t);
+    yaw = lerp(-0.16, 0.08, u);
+    pitch = lerp(0.18, 0.14, u);
+    dist = lerp(4.12, 3.88, u);
+    ly = -0.02;
+  } else if (t < 3.60) {
+    const u = smooth(2.05, 2.75, t);
+    yaw = lerp(0.08, PI * 0.5 + 0.05, u);
+    pitch = lerp(0.14, 0.16, u);
+    dist = lerp(3.88, 3.92, u);
+    ly = 0.0;
+  } else if (t < 4.55) {
+    const u = smooth(3.60, 4.35, t);
+    yaw = lerp(PI * 0.5 + 0.05, state.s3TargetYaw, u);
+    pitch = lerp(0.16, state.s3TargetPitch, u);
+    dist = lerp(3.92, 4.20, u);
+    ly = lerp(0.0, 0.08, u);
+  } else {
+    const u = smooth(4.55, 5.45, t);
+    const orbitSpin = Math.max(0, t - 5.75) * 0.52;
+    yaw = lerp(state.s3TargetYaw, 0.36, u) + orbitSpin;
+    pitch = lerp(state.s3TargetPitch, 0.48, u) - Math.sin(Math.max(0, t - 5.75) * 0.65) * 0.07;
+    dist = lerp(4.20, 4.38, u);
+    ly = lerp(0.08, 0.42, u);
+  }
+  state.yaw = yaw;
+  state.pitch = pitch;
+  state.dist = dist;
+  state.lookY = ly;
+}
+
+let lastTime = performance.now();
+let elapsed = 0;
+let firstFrame = true;
+let lastHintAlpha = -1;
+let lastToastAlpha = -1;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, (now - lastTime) * 0.001);
+  lastTime = now;
+  elapsed += dt;
+
+  // 1) Candlelight organic flicker
+  const flick1 = 1 + Math.sin(elapsed * 7.3) * 0.045 + Math.sin(elapsed * 17.1) * 0.025;
+  const flick2 = 1 + Math.cos(elapsed * 6.1) * 0.055 + Math.sin(elapsed * 13.7) * 0.03;
+  keyCandle.intensity = 21.0 * flick1;
+  rimCandle.intensity = 9.5 * flick2;
+  for (const cf of candleFlames) {
+    const s = 1 + Math.sin(elapsed * 11 + cf.phase) * 0.12;
+    cf.mesh.scale.set(1, s, 1);
+    cf.mesh.position.y = cf.baseY + (s - 1) * 0.03;
+  }
+  if (balanceWheel) balanceWheel.rotation.z = Math.sin(elapsed * 5.2) * 0.55;
+
+  // 2) Auto-advance stage timer (interactive mode)
+  if (DEMO) {
+    updateDemoChoreography(elapsed);
+  } else {
+    if (state.stageAdvanceTimer > 0) {
+      state.stageAdvanceTimer -= dt;
+      if (state.stageAdvanceTimer <= 0 && state.pendingStage > 0) {
+        const nextSt = state.pendingStage;
+        state.pendingStage = 0;
+        focusStage(nextSt);
+      }
+    }
+    if (state.camAutoGlide > 0) {
+      state.camAutoGlide = Math.max(0, state.camAutoGlide - dt);
+      const k = 1 - Math.exp(-dt * 5.5);
+      state.yaw += angleDiff(state.yaw, state.targetYaw) * k;
+      state.pitch = lerp(state.pitch, state.targetPitch, k);
+      state.dist = lerp(state.dist, state.targetDist, k);
+      state.lookY = lerp(state.lookY, state.targetLookY, k);
+    }
+  }
+
+  // 3) Stage 1: Spring-damped 30° Astrolabe Rings, Keystone Pips & Alignment Beam
+  for (let i = 0; i < 3; i++) {
+    const r = cipherRings[i];
+    const force = (r.targetAngle - r.angle) * 190 - r.vel * 21;
+    r.vel += force * dt;
+    r.angle += r.vel * dt;
+    r.group.rotation.z = r.angle;
+
+    const aligned = r.slot === 0;
+    const targetEm = aligned ? 2.15 : 0.65;
+    r.conduitMat.emissiveIntensity = lerp(r.conduitMat.emissiveIntensity, targetEm, 1 - Math.exp(-dt * 12));
+    keystonePips[i].emissiveIntensity = lerp(keystonePips[i].emissiveIntensity, aligned ? 2.3 : 0.12, 1 - Math.exp(-dt * 12));
+  }
+  const targetBeam = state.unlocked[0] ? (0.55 + 0.25 * Math.sin(elapsed * 4.5)) : 0;
+  state.s1BeamAlpha = lerp(state.s1BeamAlpha, targetBeam, 1 - Math.exp(-dt * 8));
+  s1BeamMat.opacity = state.s1BeamAlpha;
+
+  if (state.unlocked[0]) state.s1BoltOpen = 1;
+  const boltSlide = smooth(0, 1, state.s1BoltOpen) * 0.11;
+  s1BoltL.position.x = -0.34 - boltSlide;
+  s1BoltR.position.x = 0.34 + boltSlide;
+
+  // 4) Stage 2: Sliding Mahogany Dovetail Shutters & Tooth-Meshed Planetary Spur Gears
+  const targetShutter = (state.unlocked[0] || state.s1BoltOpen > 0.5) ? 1 : 0;
+  state.shutterOpen = lerp(state.shutterOpen, targetShutter, 1 - Math.exp(-dt * 5.2));
+  const shOff = smooth(0, 1, state.shutterOpen) * 0.40;
+  shutterL.position.x = -shOff;
+  shutterR.position.x = shOff;
+
+  // Drive gear always turns; power propagates through engaged idler chain!
+  const w0 = 2.0;
+  gearMeshes[0].angle += w0 * dt;
+  gearMeshes[0].mesh.rotation.z = gearMeshes[0].angle;
+
+  let chainPowered = true;
+  for (let i = 0; i < 3; i++) {
+    const st = idlerState[i];
+    st.anim = lerp(st.anim, st.engaged ? 1 : 0, 1 - Math.exp(-dt * 14));
+    const gm = gearMeshes[i + 1];
+    gm.mesh.position.x = lerp(st.parkX, st.pinX, st.anim);
+    gm.mesh.position.y = lerp(st.parkY, st.pinY, st.anim);
+    gm.mesh.position.z = lerp(-0.052, -0.092, st.anim);
+
+    // Glow empty pin ring brightly when waiting for gear; dim once seated
+    const pinPulse = st.engaged ? 0.25 : (1.15 + 0.55 * Math.sin(elapsed * 4.5 + i));
+    idlerPins[i].ringMat.emissiveIntensity = pinPulse;
+
+    chainPowered = chainPowered && (st.anim > 0.85);
+    if (chainPowered) {
+      const prev = gearMeshes[i];
+      const ratio = prev.teeth / gm.teeth;
+      const dirSign = (i % 2 === 0) ? -1 : 1;
+      gm.angle = -prev.angle * (prev.teeth / gm.teeth) + (PI / gm.teeth);
+      // Use incremental exact angular ratio so engaging never causes a visual jump, while preserving counter-rotation!
+      gm.mesh.rotation.z += dirSign * w0 * (gearMeshes[0].teeth / gm.teeth) * dt;
+    }
+  }
+  if (chainPowered) {
+    gearMeshes[4].mesh.rotation.z += w0 * (gearMeshes[0].teeth / gearMeshes[4].teeth) * dt;
+    state.crownBoltLift = lerp(state.crownBoltLift, 1, 1 - Math.exp(-dt * 4.5));
+  } else {
+    state.crownBoltLift = lerp(state.crownBoltLift, 0, 1 - Math.exp(-dt * 6));
+  }
+  crownBoltGroup.position.y = 0.27 + smooth(0, 1, state.crownBoltLift) * 0.19;
+
+  // 5) Stage 3: Emerald Optical Perspective Lock & Floating Split Constellation Runes
+  const showRunes = state.unlocked[1] || state.stage === 3 || state.unlocked[2];
+  runeWorldGroup.visible = showRunes;
+  const armExt = showRunes ? 1 : 0;
+  s3ArmA.position.z = lerp(s3ArmA.position.z, armExt ? 0.14 : -0.10, 1 - Math.exp(-dt * 6));
+  s3ArmB.position.z = lerp(s3ArmB.position.z, armExt ? 0.22 : -0.10, 1 - Math.exp(-dt * 6));
+  if (!showRunes) {
+    s3HaloMat.emissiveIntensity = 0.06;
+    s3EmeraldMat.emissiveIntensity = 0.45;
+  } else {
+    if (!state.unlocked[2]) {
+      const errYaw = angleDiff(state.yaw, state.s3TargetYaw);
+      const errPitch = state.pitch - state.s3TargetPitch;
+      const angErr = Math.hypot(errYaw, errPitch);
+      const prevProx = state.s3Proximity;
+      state.s3Proximity = clamp(1 - angErr / 0.62, 0, 1);
+      if (Math.abs(state.s3Proximity - prevProx) > 0.02 && state.stage === 3) hudDirty = true;
+
+      const glow = 0.65 + Math.pow(state.s3Proximity, 2) * 1.85;
+      runeMatA.emissiveIntensity = glow;
+      runeMatB.emissiveIntensity = glow;
+      s3HaloMat.emissiveIntensity = 0.10 + Math.pow(state.s3Proximity, 2) * 1.65;
+      s3EmeraldMat.emissiveIntensity = 0.55 + state.s3Proximity * 1.15;
+
+      if (!DEMO && state.stage === 3 && angErr < 0.115) {
+        snapStage3Perspective();
+      }
+    } else {
+      state.s3Proximity = 1;
+      state.s3FuseAnim = lerp(state.s3FuseAnim, 1, 1 - Math.exp(-dt * 8));
+      const inS3 = state.stage === 3 ? 1.0 : 0.62;
+      const pulse = (1.28 + 0.18 * Math.sin(elapsed * 3.6)) * inS3;
+      runeMatA.emissiveIntensity = pulse;
+      runeMatB.emissiveIntensity = pulse;
+      s3HaloMat.emissiveIntensity = 0.58 * inS3;
+      s3EmeraldMat.emissiveIntensity = 0.72 * inS3;
+    }
+    layoutStage3Runes(smooth(0, 1, state.s3FuseAnim));
+  }
+
+  // 6) Stage 4: Popped Crown Key, 12-Petal Brass Iris Dome & Elevating Celestial Armillary Relic
+  const targetKeyPop = (state.unlocked[2] || state.stage === 4) ? 1 : 0;
+  state.keyPop = lerp(state.keyPop, targetKeyPop, 1 - Math.exp(-dt * 7));
+  crownKeyTurnGroup.position.y = lerp(-0.17, 0.06, smooth(0, 1, state.keyPop));
+  keyGemMat.emissiveIntensity = state.unlocked[3]
+    ? 1.5
+    : (state.keyPop > 0.5 ? 1.25 + 0.55 * Math.sin(elapsed * 5.0) : 0.05);
+
+  state.keyTurn = lerp(state.keyTurn, state.keyTurnTarget, 1 - Math.exp(-dt * 5.0));
+  crownKeyTurnGroup.rotation.y = state.keyTurn;
+
+  state.irisOpen = lerp(state.irisOpen, state.irisTarget, 1 - Math.exp(-dt * 3.4));
+  const irisEased = smooth(0, 1, state.irisOpen);
+  for (let i = 0; i < 12; i++) {
+    // Rotating by -1.12 rad swings every curved crescent blade cleanly into the outer crown collar!
+    irisPivots[i].rotation.y = -irisEased * 1.12;
+    crownPinions[i].rotation.y = (i % 2 === 0 ? 1 : -1) * irisEased * PI * 2.5;
+  }
+
+  // Elevate Celestial Armillary Crystal Relic from hollow inner vault (y=0.05) to crown hero height (y=1.42)
+  const hoverBob = irisEased * Math.sin(elapsed * 2.2) * 0.045;
+  relicRoot.position.y = lerp(0.05, 1.42, irisEased) + hoverBob;
+  relicRoot.scale.setScalar(lerp(0.68, 1.0, irisEased));
+  relicRoot.visible = state.irisOpen > 0.02;
+
+  gimbal1.rotation.y = elapsed * 0.85;
+  gimbal1.rotation.x = Math.sin(elapsed * 0.6) * 0.35;
+  gimbal2.rotation.x = elapsed * 1.15;
+  gimbal2.rotation.z = Math.cos(elapsed * 0.7) * 0.45;
+  gimbal3.rotation.z = -elapsed * 1.45;
+  gimbal3.rotation.y = elapsed * 0.95;
+  relicCrystal.rotation.y = -elapsed * 0.7;
+  relicStarCore.rotation.y = elapsed * 1.8;
+  relicStarCore.rotation.x = elapsed * 1.2;
+
+  vaultLight.intensity = 0.35 + irisEased * 4.8;
+  vaultLight.position.y = lerp(0.15, 0.54, irisEased);
+
+  // 7) Update Sparks & Floating Golden Dust Motes (zero allocations)
+  let sparksAlive = false;
+  for (let i = 0; i < SPARK_COUNT; i++) {
+    if (sparkLife[i] > 0) {
+      sparksAlive = true;
+      sparkLife[i] -= dt;
+      if (sparkLife[i] <= 0) {
+        sparkPos[i * 3 + 1] = -99;
+      } else {
+        sparkVel[i * 3 + 1] -= 3.6 * dt;
+        sparkPos[i * 3] += sparkVel[i * 3] * dt;
+        sparkPos[i * 3 + 1] += sparkVel[i * 3 + 1] * dt;
+        sparkPos[i * 3 + 2] += sparkVel[i * 3 + 2] * dt;
+      }
+    }
+  }
+  if (sparksAlive) sparkGeo.attributes.position.needsUpdate = true;
+
+  for (let i = 0; i < MOTE_COUNT; i++) {
+    const ph = motePhase[i];
+    motePos[i * 3 + 1] += (0.06 + irisEased * 0.14) * dt;
+    motePos[i * 3] += Math.sin(elapsed * 0.9 + ph) * 0.04 * dt;
+    motePos[i * 3 + 2] += Math.cos(elapsed * 0.8 + ph) * 0.04 * dt;
+    if (motePos[i * 3 + 1] > 2.3) {
+      motePos[i * 3 + 1] = -0.85;
+      const rad = i < 45 && irisEased > 0.3 ? (0.15 + Math.random() * 0.65) : (0.6 + Math.random() * 2.4);
+      const ang = ph + elapsed;
+      motePos[i * 3] = Math.cos(ang) * rad;
+      motePos[i * 3 + 2] = Math.sin(ang) * rad;
+    }
+  }
+  moteGeo.attributes.position.needsUpdate = true;
+
+  // 8) Camera Transform + Impact Screenshake
+  state.shake *= Math.exp(-dt * 14);
+  const sx = (Math.random() - 0.5) * state.shake;
+  const sy = (Math.random() - 0.5) * state.shake;
+  const cx = Math.sin(state.yaw) * Math.cos(state.pitch) * state.dist + sx;
+  const cy = state.lookY + Math.sin(state.pitch) * state.dist + sy;
+  const cz = Math.cos(state.yaw) * Math.cos(state.pitch) * state.dist;
+  camera.position.set(cx, cy, cz);
+  camera.lookAt(0, state.lookY, 0);
+
+  // 9) Render 3D Scene with Selective HDR Bloom, then Sharp Post-Bloom CanvasTexture HUD
+  renderer.clear();
+  composer.render();
+
+  if (state.hintTimer > 0) state.hintTimer = Math.max(0, state.hintTimer - dt);
+  if (state.toastTimer > 0) state.toastTimer = Math.max(0, state.toastTimer - dt);
+  const hintAlpha = DEMO ? 0.82 : smooth(0, 1.6, state.hintTimer);
+  const toastAlpha = smooth(0, 0.4, state.toastTimer);
+  if (hudDirty || Math.abs(hintAlpha - lastHintAlpha) > 0.015 || Math.abs(toastAlpha - lastToastAlpha) > 0.015) {
+    drawHud(hintAlpha, toastAlpha);
+    hudDirty = false;
+    lastHintAlpha = hintAlpha;
+    lastToastAlpha = toastAlpha;
+  }
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (firstFrame) {
+    firstFrame = false;
+    window.__ready = true;
+    window.__state = () => ({
+      seed: currentSeedStr,
+      stage: state.stage,
+      unlocked: [...state.unlocked],
+      solvedCount,
+      muted,
+      irisOpen: +state.irisOpen.toFixed(2),
+      hudButtonCount: hudButtons.length,
+      hudButtons: hudButtons.map(b => ({ ...b }))
+    });
+  }
+}
+
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

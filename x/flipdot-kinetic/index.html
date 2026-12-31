@@ -1,0 +1,1384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Kinetic Flip-Disc Wall</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#07080c;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ---------- Seeded PRNG & Math ----------
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 1968;
+let rngS = seedVal | 0;
+const rand = () => {
+  rngS = (rngS + 0x6D2B79F5) | 0;
+  let t = Math.imul(rngS ^ (rngS >>> 15), 1 | rngS);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const PI = Math.PI, HALF_PI = PI * 0.5, TAU = PI * 2;
+const min = Math.min, max = Math.max, sin = Math.sin, cos = Math.cos, abs = Math.abs, sqrt = Math.sqrt;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// ---------- Matrix Layout: 48 x 28 = 1,344 Flip-Discs ----------
+const COLS = 48, ROWS = 28, COUNT = COLS * ROWS;
+const PITCH = 0.24, R_DISC = 0.106, H_DISC = 0.014;
+const BOARD_W = COLS * PITCH, BOARD_H = ROWS * PITCH;
+const HALF_W = (COLS - 1) * PITCH * 0.5, HALF_H = (ROWS - 1) * PITCH * 0.5;
+const MODES = ['FLUID WAKE', 'FLIP-CLOCK', 'FLIP-LIFE', 'CHLADNI MANDALA'];
+let modeIdx = 0, inverted = 0;
+
+// ---------- Renderer, PMREM Gallery Environment & Post-Processing ----------
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+let PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.98;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#07080d');
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envRT = pmrem.fromScene(new RoomEnvironment(), 0.045);
+scene.environment = envRT.texture;
+scene.environmentIntensity = 0.58;
+pmrem.dispose();
+
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.2, 90);
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+// Guardrail: threshold >= 1.15, strength <= 0.26 so satin 24k gold shimmers without white blowout
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.16, 0.20, 1.30);
+composer.addPass(bloomPass);
+const gradePass = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 } },
+  vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `
+    precision highp float; varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uTime;
+    void main(){
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      vec2 p = vUv * 2.0 - 1.0;
+      float vig = 1.0 - dot(p * vec2(0.36, 0.44), p * vec2(0.36, 0.44));
+      c *= clamp(vig + 0.16, 0.44, 1.02);
+      float n = fract(sin(dot(gl_FragCoord.xy + uTime * 13.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      c += n * 0.005;
+      gl_FragColor = vec4(max(c, 0.0), 1.0);
+    }
+  `
+});
+composer.addPass(gradePass);
+composer.addPass(new OutputPass());
+
+// ---------- Calibrated Raking Museum Gallery Spotlights ----------
+// 1. Warm halogen raking key light from upper-left front (carves dramatic piston relief + rich 24k gold shimmer without blowout)
+const keySpot = new THREE.SpotLight('#ffe3b3', 102, 44, 0.76, 0.72, 1.30);
+keySpot.position.set(-9.2, 6.6, 7.2);
+keySpot.target.position.set(0.6, -0.2, 0);
+scene.add(keySpot, keySpot.target);
+
+// 2. Low-Z raking copper cross-graze light (kisses raised pistons & mid-flip copper bevels without washing flat obsidian!)
+const rimLight = new THREE.DirectionalLight('#f0a858', 0.88);
+rimLight.position.set(8.6, -3.4, 1.65);
+scene.add(rimLight);
+
+// 3. Cool museum skylight fill from upper-right (separates matte velvet-obsidian & dark-steel pistons cleanly)
+const coolFill = new THREE.DirectionalLight('#7ea8eb', 0.92);
+coolFill.position.set(5.6, 7.2, 7.6);
+scene.add(coolFill);
+
+scene.add(new THREE.AmbientLight('#141926', 0.46));
+
+// ---------- Museum Gallery Wall, Floor Reflection & Architectural Walnut/Bronze Frame ----------
+const galleryWall = new THREE.Mesh(
+  new THREE.PlaneGeometry(120, 80),
+  new THREE.ShaderMaterial({
+    vertexShader: `varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`,
+    fragmentShader: `
+      precision highp float; varying vec3 vW;
+      void main(){
+        // Seamless dark Venetian plaster gallery wall with warm museum track-light halo & deep contact shadow
+        float ell = length(vW.xy * vec2(0.075, 0.12));
+        float halo = exp(-ell * ell * 0.95);
+        vec2 boxD = max(abs(vW.xy) - vec2(6.32, 3.92), 0.0);
+        float frameDist = length(boxD);
+        float shadow = smoothstep(0.0, 0.92, frameDist + max(0.0, vW.y * 0.08 - vW.x * 0.05));
+        float grain = (fract(sin(dot(floor(vW.xy * 42.0), vec2(12.98, 78.23))) * 43758.5) - 0.5) * 0.0035;
+        vec3 outerBg = vec3(0.006, 0.007, 0.013);
+        vec3 centerGlow = vec3(0.026, 0.024, 0.025);
+        vec3 base = mix(outerBg, centerGlow, halo) + grain;
+        base *= mix(0.18, 1.0, shadow);
+        gl_FragColor = vec4(max(base, 0.0), 1.0);
+      }
+    `
+  })
+);
+galleryWall.position.z = -0.56;
+scene.add(galleryWall);
+
+// Recessed Perforated Electromagnetic Stator Backplate (48 x 28 dark solenoid sockets + copper coil glints)
+const statorBackplate = new THREE.Mesh(
+  new THREE.PlaneGeometry(BOARD_W + 0.24, BOARD_H + 0.24),
+  new THREE.ShaderMaterial({
+    vertexShader: `varying vec2 vLocal;void main(){vLocal=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `
+      precision highp float; varying vec2 vLocal;
+      void main(){
+        vec2 cell = (vLocal + vec2(${(BOARD_W * 0.5).toFixed(3)}, ${(BOARD_H * 0.5).toFixed(3)})) / ${PITCH.toFixed(3)};
+        vec2 f = fract(cell) - 0.5;
+        float r = length(f);
+        vec3 plate = vec3(0.013, 0.015, 0.022);
+        // Recessed circular stator well + subtle copper coil winding ring deep inside socket
+        float well = smoothstep(0.45, 0.34, r);
+        float coil = exp(-pow((r - 0.23) * 22.0, 2.0));
+        vec3 col = mix(plate, vec3(0.006, 0.007, 0.011), well);
+        col += vec3(0.14, 0.075, 0.035) * coil * 0.65;
+        // Edge rabbet shadow near bronze bezel
+        vec2 edge = vec2(${(BOARD_W * 0.5 + 0.12).toFixed(3)}, ${(BOARD_H * 0.5 + 0.12).toFixed(3)}) - abs(vLocal);
+        col *= smoothstep(0.0, 0.22, min(edge.x, edge.y)) * 0.65 + 0.35;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  })
+);
+statorBackplate.position.z = -0.13;
+scene.add(statorBackplate);
+
+// Procedural Brushed Dark American Walnut Texture (zero external assets)
+function makeWalnutTexture() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#26170f'; g.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y++) {
+    const wave = sin(y * 0.11) * 8 + sin(y * 0.037) * 14;
+    const v = 0.5 + 0.5 * sin((y + wave) * 0.42);
+    const dark = 0.5 + 0.5 * cos((y * 0.7 + wave * 0.5) * 0.19);
+    const r = Math.round(30 + v * 22 + dark * 12);
+    const gr = Math.round(18 + v * 13 + dark * 7);
+    const b = Math.round(11 + v * 7 + dark * 4);
+    g.fillStyle = `rgb(${r},${gr},${b})`;
+    g.fillRect(0, y, 256, 1);
+  }
+  for (let i = 0; i < 900; i++) {
+    const x = (i * 73) % 256, y = (i * 137) % 256;
+    g.fillStyle = i % 2 ? 'rgba(12,6,3,0.18)' : 'rgba(92,58,34,0.10)';
+    g.fillRect(x, y, 26, 1);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(4, 1);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+const frameGroup = new THREE.Group();
+scene.add(frameGroup);
+const walnutTex = makeWalnutTexture();
+const walnutMat = new THREE.MeshStandardMaterial({ map: walnutTex, roughness: 0.46, metalness: 0.08 });
+const bronzeMat = new THREE.MeshStandardMaterial({ color: '#9e753d', roughness: 0.36, metalness: 0.88 });
+const darkBronzeMat = new THREE.MeshStandardMaterial({ color: '#3b2c1a', roughness: 0.44, metalness: 0.82 });
+
+// Inner Anodized Antique-Bronze Bezel Rails
+const IN_W = BOARD_W + 0.20, IN_H = BOARD_H + 0.20, BZ_T = 0.11, BZ_D = 0.62;
+const bzTop = new THREE.Mesh(new THREE.BoxGeometry(IN_W + BZ_T * 2, BZ_T, BZ_D), bronzeMat);
+bzTop.position.set(0, IN_H * 0.5 + BZ_T * 0.5, 0.04);
+const bzBot = bzTop.clone(); bzBot.position.y = -bzTop.position.y;
+const bzLeft = new THREE.Mesh(new THREE.BoxGeometry(BZ_T, IN_H, BZ_D), bronzeMat);
+bzLeft.position.set(-IN_W * 0.5 - BZ_T * 0.5, 0, 0.04);
+const bzRight = bzLeft.clone(); bzRight.position.x = -bzLeft.position.x;
+frameGroup.add(bzTop, bzBot, bzLeft, bzRight);
+
+// Subtle Shadow-Reveal Liner + Outer Brushed Dark Walnut Gallery Cabinet Frame
+const WL_T = 0.42, WL_D = 0.82, OUT_IN_W = IN_W + BZ_T * 2 + 0.04, OUT_IN_H = IN_H + BZ_T * 2 + 0.04;
+const wlTop = new THREE.Mesh(new THREE.BoxGeometry(OUT_IN_W + WL_T * 2, WL_T, WL_D), walnutMat);
+wlTop.position.set(0, OUT_IN_H * 0.5 + WL_T * 0.5, -0.02);
+const wlBot = wlTop.clone(); wlBot.position.y = -wlTop.position.y;
+const wlMatVert = walnutMat.clone();
+wlMatVert.map = walnutTex.clone(); wlMatVert.map.needsUpdate = true;
+wlMatVert.map.rotation = HALF_PI; wlMatVert.map.repeat.set(3, 1);
+const wlLeft = new THREE.Mesh(new THREE.BoxGeometry(WL_T, OUT_IN_H, WL_D), wlMatVert);
+wlLeft.position.set(-OUT_IN_W * 0.5 - WL_T * 0.5, 0, -0.02);
+const wlRight = wlLeft.clone(); wlRight.position.x = -wlLeft.position.x;
+frameGroup.add(wlTop, wlBot, wlLeft, wlRight);
+
+// 4 Brass Cabinet Corner Spline Inlays + Engraved Brass Museum Plaque on Bottom Walnut Rail
+for (const sx of [-1, 1]) {
+  for (const sy of [-1, 1]) {
+    const sp = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.028, WL_D + 0.01), bronzeMat);
+    sp.position.set(sx * (OUT_IN_W * 0.5 + WL_T * 0.5), sy * (OUT_IN_H * 0.5 + WL_T * 0.5), -0.02);
+    sp.rotation.z = sx * sy * (PI * 0.25);
+    frameGroup.add(sp);
+  }
+}
+function makePlaqueTexture() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 64;
+  const g = c.getContext('2d');
+  g.fillStyle = '#241a10'; g.fillRect(0, 0, 512, 64);
+  g.strokeStyle = 'rgba(208,164,92,0.55)'; g.lineWidth = 3; g.strokeRect(5, 5, 502, 54);
+  g.fillStyle = '#dfb46c'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '600 18px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
+  g.fillText('Nº 126  ·  KINETIC FLIP-DISC RELIEF  ·  48 × 28', 256, 33);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const plaqueMat = new THREE.MeshStandardMaterial({ map: makePlaqueTexture(), roughness: 0.38, metalness: 0.84 });
+const plaque = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.16, 0.03), plaqueMat);
+plaque.position.set(0, -OUT_IN_H * 0.5 - WL_T * 0.5, WL_D * 0.5 - 0.012);
+frameGroup.add(plaque);
+
+// ---------- Custom Dual-Sided Flip-Disc BufferGeometry (Single Draw Call InstancedMesh!) ----------
+// theta = 0   -> +Z face visible = Matte Velvet-Obsidian (#0d0f16, aPart = 0)
+// theta = PI  -> -Z face rotated 180 deg around 45-deg axle to +Z = Burnished Satin 24k Champagne-Gold (aPart = 1)
+// Bevel/Edge  -> Chamfered Rose-Copper Rim (aPart = 2) + 45-deg corner pivot notches
+function buildFlipDiscGeometry() {
+  const SEGS = 24;
+  // Closed surface-of-revolution profile from Front Center (+Z, Obsidian) -> Copper Rim -> Back Center (-Z, 24k Gold)
+  // Using split crease rings so normals on faces & chamfers are razor-sharp
+  const rings = [
+    // Obsidian face (+Z)
+    { r: 0.00, z:  1.00, nr: 0.0, nz:  1.0, part: 0.0 },
+    { r: 0.90, z:  1.00, nr: 0.0, nz:  1.0, part: 0.0 },
+    // Front rose-copper 45-deg chamfer
+    { r: 0.90, z:  1.00, nr: 0.65, nz: 0.76, part: 2.0 },
+    { r: 1.00, z:  0.34, nr: 0.65, nz: 0.76, part: 2.0 },
+    // Outer rose-copper cylinder edge
+    { r: 1.00, z:  0.34, nr: 1.0, nz:  0.0, part: 2.0 },
+    { r: 1.00, z: -0.34, nr: 1.0, nz:  0.0, part: 2.0 },
+    // Back rose-copper 45-deg chamfer (frames 24k gold face!)
+    { r: 1.00, z: -0.34, nr: 0.65, nz: -0.76, part: 2.0 },
+    { r: 0.90, z: -1.00, nr: 0.65, nz: -0.76, part: 2.0 },
+    // Burnished 24k Champagne-Gold face (-Z, becomes +Z at theta = PI!) with subtle central magnet boss bevel
+    { r: 0.90, z: -1.00, nr: 0.0, nz: -1.0, part: 1.0 },
+    { r: 0.30, z: -0.96, nr: -0.08, nz: -0.997, part: 1.0 },
+    { r: 0.24, z: -1.16, nr: 0.42, nz: -0.91, part: 1.0 },
+    { r: 0.24, z: -1.16, nr: 0.0, nz: -1.0, part: 1.0 },
+    { r: 0.00, z: -1.16, nr: 0.0, nz: -1.0, part: 1.0 }
+  ];
+  const segPairs = [0, 2, 4, 6, 8, 9, 11]; // start indices of connected quad bands
+  const pos = [], norm = [], uvs = [], parts = [], idx = [];
+
+  const notchScale = a => {
+    // Authentic AlfaZeta / BREAKFAST pivot fork cutouts at 45 deg and 225 deg
+    const d1 = Math.atan2(sin(a - PI * 0.25), cos(a - PI * 0.25));
+    const d2 = Math.atan2(sin(a + PI * 0.75), cos(a + PI * 0.75));
+    const d = min(abs(d1), abs(d2));
+    return 1.0 - 0.14 * Math.exp(-(d * d) / 0.020);
+  };
+
+  for (let k = 0; k < rings.length; k++) {
+    const rg = rings[k];
+    for (let j = 0; j <= SEGS; j++) {
+      const a = (j / SEGS) * TAU;
+      const ca = cos(a), sa = sin(a);
+      const ns = rg.r > 0.45 ? lerp(1.0, notchScale(a), (rg.r - 0.45) / 0.55) : 1.0;
+      const rr = rg.r * R_DISC * ns;
+      pos.push(ca * rr, sa * rr, rg.z * H_DISC);
+      const nl = Math.hypot(rg.nr, rg.nz) || 1;
+      norm.push((ca * rg.nr) / nl, (sa * rg.nr) / nl, rg.nz / nl);
+      uvs.push(ca * rg.r * ns, sa * rg.r * ns);
+      parts.push(rg.part);
+    }
+  }
+  const stride = SEGS + 1;
+  for (const k of segPairs) {
+    for (let j = 0; j < SEGS; j++) {
+      const i00 = k * stride + j, i01 = i00 + 1;
+      const i10 = (k + 1) * stride + j, i11 = i10 + 1;
+      idx.push(i00, i10, i11, i00, i11, i01);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setAttribute('aPart', new THREE.Float32BufferAttribute(parts, 1));
+  g.setIndex(idx);
+  return g;
+}
+
+// Custom PBR Material: Satin 24k Champagne-Gold (roughness >= 0.35), Matte Velvet-Obsidian (#0d0f16), Rose-Copper Rim
+const discMat = new THREE.MeshStandardMaterial({
+  color: '#ffffff',
+  roughness: 0.38,
+  metalness: 0.92
+});
+discMat.onBeforeCompile = shader => {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>
+      attribute float aPart;
+      varying float vPart;
+      varying vec2 vDiscUv;
+      varying float vSeed;
+    `)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      vPart = aPart;
+      vDiscUv = uv;
+      vSeed = fract(sin(float(gl_InstanceID) * 19.19 + 7.13) * 43758.5453);
+    `);
+
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying float vPart;
+      varying vec2 vDiscUv;
+      varying float vSeed;
+    `)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      float rUv = length(vDiscUv);
+      float angUv = atan(vDiscUv.y, vDiscUv.x);
+      if (vPart > 1.5) {
+        // Anodized Rose-Copper Perimeter Chamfer Rim
+        vec3 copper = vec3(0.76, 0.37, 0.19) * (0.94 + 0.12 * vSeed);
+        diffuseColor.rgb = copper;
+      } else if (vPart > 0.5) {
+        // Burnished Satin 24k Champagne-Gold with anisotropic radial/linear brush grain
+        float lathe = sin(rUv * 95.0 + vSeed * 6.28) * 0.5 + 0.5;
+        float brush = sin((vDiscUv.x * 0.707 + vDiscUv.y * 0.707) * 130.0 + vSeed * 12.0) * 0.5 + 0.5;
+        float aniso = sin(angUv * 2.0 + 0.8) * 0.5 + 0.5;
+        vec3 goldA = vec3(0.75, 0.53, 0.19);
+        vec3 goldB = vec3(0.92, 0.70, 0.30);
+        vec3 gold = mix(goldA, goldB, 0.35 * lathe + 0.35 * brush + 0.30 * aniso);
+        gold *= (0.93 + 0.13 * vSeed);
+        // Distinct antique-brass ring around central magnet boss
+        float bossRing = exp(-pow((rUv - 0.26) * 24.0, 2.0));
+        gold *= (1.0 - 0.26 * bossRing);
+        diffuseColor.rgb = gold;
+      } else {
+        // Deep Matte Velvet-Obsidian (#0d0f16) with fine micro-anodized grain & crisp cool edge definition
+        float micro = fract(sin(dot(floor(vDiscUv * 80.0), vec2(12.9898, 78.233)) + vSeed) * 43758.5);
+        vec3 obs = vec3(0.0065, 0.0080, 0.0140) * (0.88 + 0.24 * micro);
+        obs += vec3(0.0045, 0.0065, 0.0115) * smoothstep(0.70, 0.90, rUv);
+        diffuseColor.rgb = obs;
+      }
+    `)
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      if (vPart > 1.5) {
+        roughnessFactor = 0.33;
+      } else if (vPart > 0.5) {
+        float brushR = sin((vDiscUv.x - vDiscUv.y) * 110.0 + vSeed * 9.0) * 0.5 + 0.5;
+        // Strictly >= 0.38 satin gold roughness so waves shimmer richly without pale blowout
+        roughnessFactor = 0.38 + 0.11 * brushR;
+      } else {
+        roughnessFactor = 0.84;
+      }
+    `)
+    .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+      if (vPart > 1.5) {
+        metalnessFactor = 0.90;
+      } else if (vPart > 0.5) {
+        metalnessFactor = 0.92;
+      } else {
+        metalnessFactor = 0.12;
+      }
+    `);
+};
+
+const discMesh = new THREE.InstancedMesh(buildFlipDiscGeometry(), discMat, COUNT);
+discMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+scene.add(discMesh);
+
+// ---------- Telescoping Dark-Steel Piston Pins, Bronze Guide Collars & 45-Deg Fork Yokes ----------
+function buildPistonPinGeometry() {
+  const parts = [];
+  const pushCyl = (rT, rB, len, zCenter, segs, col, ox = 0, oy = 0) => {
+    const g = new THREE.CylinderGeometry(rT, rB, len, segs, 1, false);
+    g.rotateX(HALF_PI);
+    g.translate(ox, oy, zCenter);
+    const vc = new Float32Array(g.attributes.position.count * 3);
+    for (let i = 0; i < g.attributes.position.count; i++) {
+      vc[i * 3] = col[0]; vc[i * 3 + 1] = col[1]; vc[i * 3 + 2] = col[2];
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(vc, 3));
+    parts.push(g);
+  };
+  // Main telescoping dark-gunmetal steel piston rod
+  pushCyl(0.022, 0.022, 0.90, -0.47, 8, [0.14, 0.17, 0.23]);
+  // Machined satin-bronze bushing collar behind fork yoke (glints warmly at raking angles!)
+  pushCyl(0.042, 0.037, 0.085, -0.062, 10, [0.68, 0.47, 0.22]);
+  // Twin 45-deg corner pivot fork prongs holding the disc's corner notches
+  const forkR = R_DISC * 0.88, c45 = Math.SQRT1_2;
+  pushCyl(0.011, 0.014, 0.068, -0.015, 6, [0.22, 0.25, 0.32],  c45 * forkR,  c45 * forkR);
+  pushCyl(0.011, 0.014, 0.068, -0.015, 6, [0.22, 0.25, 0.32], -c45 * forkR, -c45 * forkR);
+
+  let totV = 0, totI = 0;
+  for (const p of parts) { totV += p.attributes.position.count; totI += p.index.count; }
+  const pos = new Float32Array(totV * 3), norm = new Float32Array(totV * 3), col = new Float32Array(totV * 3), idx = new Uint16Array(totI);
+  let vOff = 0, iOff = 0;
+  for (const p of parts) {
+    pos.set(p.attributes.position.array, vOff * 3);
+    norm.set(p.attributes.normal.array, vOff * 3);
+    col.set(p.attributes.color.array, vOff * 3);
+    const pi = p.index.array;
+    for (let k = 0; k < pi.length; k++) idx[iOff + k] = pi[k] + vOff;
+    vOff += p.attributes.position.count;
+    iOff += pi.length;
+    p.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  merged.setIndex(new THREE.BufferAttribute(idx, 1));
+  return merged;
+}
+
+const pistonMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.33, metalness: 0.88 });
+const pistonMesh = new THREE.InstancedMesh(buildPistonPinGeometry(), pistonMat, COUNT);
+pistonMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+scene.add(pistonMesh);
+
+// ---------- Pre-Allocated Physics & Mode State Buffers (Zero Per-Frame Allocations!) ----------
+const discX = new Float32Array(COUNT);
+const discY = new Float32Array(COUNT);
+const zPos = new Float32Array(COUNT);
+const zVel = new Float32Array(COUNT);
+const zTarget = new Float32Array(COUNT);
+const waveCurr = new Float32Array(COUNT);
+const waveVel = new Float32Array(COUNT);
+const theta = new Float32Array(COUNT);
+const omega = new Float32Array(COUNT);
+const stiff = new Float32Array(COUNT);
+const targetBit = new Uint8Array(COUNT);
+const paintTimer = new Float32Array(COUNT);
+const paintBit = new Uint8Array(COUNT);
+const flipDelay = new Float32Array(COUNT);
+
+// Conway's Flip-Life buffers
+const lifeCurr = new Uint8Array(COUNT);
+const lifeNext = new Uint8Array(COUNT);
+const lifeAge = new Uint16Array(COUNT);
+
+for (let row = 0; row < ROWS; row++) {
+  for (let col = 0; col < COLS; col++) {
+    const i = row * COLS + col;
+    discX[i] = col * PITCH - HALF_W;
+    discY[i] = (ROWS - 1 - row) * PITCH - HALF_H; // row 0 = top, row 27 = bottom
+    stiff[i] = 175 + rand() * 48;
+  }
+}
+
+// Active Expanding Electromagnetic Shockwave Rings (pre-allocated pool of 6)
+const MAX_SHOCKS = 6;
+const shocks = Array.from({ length: MAX_SHOCKS }, () => ({ active: false, x: 0, y: 0, r: 0, amp: 0 }));
+let shockCursor = 0, camShake = 0;
+
+function fireShockwave(wx = 0, wy = 0, amp = 1.0) {
+  const s = shocks[shockCursor];
+  shockCursor = (shockCursor + 1) % MAX_SHOCKS;
+  s.active = true; s.x = wx; s.y = wy; s.r = 0.05; s.amp = amp;
+  camShake = min(0.08, camShake + 0.032 * amp);
+}
+
+// ---------- Mode 2: Bespoke 5x12 Bold Horological Split-Flap Font & Perimeter Seconds Loop ----------
+const DIGITS_5X12 = [
+  [14,31,27,27,27,27,27,27,27,27,31,14], // 0
+  [ 6,14,30, 6, 6, 6, 6, 6, 6, 6,31,31], // 1
+  [14,31,27, 3, 3, 6,12,24,24,24,31,31], // 2
+  [14,31,27, 3, 6,14, 3, 3, 3,27,31,14], // 3
+  [ 3, 7,15,27,27,27,31,31, 3, 3, 3, 3], // 4
+  [31,31,24,24,30,31, 3, 3, 3,27,31,14], // 5
+  [14,31,24,24,30,31,27,27,27,27,31,14], // 6
+  [31,31,27, 3, 6, 6,12,12,12,12,12,12], // 7
+  [14,31,27,27,31,14,31,27,27,27,31,14], // 8
+  [14,31,27,27,27,31,15, 3, 3,27,31,14]  // 9
+];
+
+// Clockwise 148-disc perimeter bezel track starting from top-center (12 o'clock)
+const perimIndices = [];
+{
+  const midC = COLS >> 1;
+  for (let c = midC; c < COLS; c++) perimIndices.push(0 * COLS + c);
+  for (let r = 1; r < ROWS - 1; r++) perimIndices.push(r * COLS + (COLS - 1));
+  for (let c = COLS - 1; c >= 0; c--) perimIndices.push((ROWS - 1) * COLS + c);
+  for (let r = ROWS - 2; r >= 1; r--) perimIndices.push(r * COLS + 0);
+  for (let c = 0; c < midC; c++) perimIndices.push(0 * COLS + c);
+}
+const PERIM_LEN = perimIndices.length;
+const hourPipSet = new Set(Array.from({ length: 12 }, (_, k) => Math.round((k * PERIM_LEN) / 12) % PERIM_LEN));
+
+const clockMask = new Uint8Array(COUNT);
+const prevDigits = new Int8Array(6).fill(-1);
+let prevClockSec = -1;
+const DIGIT_COLS = [2, 8, 18, 24, 34, 40]; // H1, H2, M1, M2, S1, S2 (43 cols centered inside 0..47)
+
+function updateHorologicalClock() {
+  const d = new Date();
+  const hh = d.getHours(), mm = d.getMinutes(), ss = d.getSeconds(), ms = d.getMilliseconds();
+  const digs = [(hh / 10) | 0, hh % 10, (mm / 10) | 0, mm % 10, (ss / 10) | 0, ss % 10];
+  const secTick = ss !== prevClockSec;
+  clockMask.fill(0);
+
+  // Stamp 6 bold 5x12 numerals centered at rows 8..19
+  for (let k = 0; k < 6; k++) {
+    const glyph = DIGITS_5X12[digs[k]];
+    const c0 = DIGIT_COLS[k];
+    const changed = prevDigits[k] !== -1 && prevDigits[k] !== digs[k];
+    for (let gr = 0; gr < 12; gr++) {
+      const rowBits = glyph[gr];
+      const r = 8 + gr;
+      for (let gc = 0; gc < 5; gc++) {
+        const i = r * COLS + (c0 + gc);
+        if ((rowBits >> (4 - gc)) & 1) clockMask[i] = 1;
+        // Authentic top-to-bottom mechanical split-flap cascade across changed digit columns!
+        if (changed) {
+          flipDelay[i] = gr * 0.018;
+          zVel[i] += 0.85 - gr * 0.04;
+        }
+      }
+    }
+    if (changed && k === 5) {
+      // Gentle physical tick ripple emanating from seconds unit digit
+      const cx = (c0 + 2) * PITCH - HALF_W;
+      for (let i = 0; i < COUNT; i++) {
+        const dist = Math.hypot(discX[i] - cx, discY[i]);
+        if (dist < 2.2) waveVel[i] += (1 - dist / 2.2) * 0.9;
+      }
+    }
+    prevDigits[k] = digs[k];
+  }
+  prevClockSec = ss;
+
+  // Dual horological colons at cols 15 & 31: ALWAYS golden for crisp still/video legibility, pulsing physically in Z-relief!
+  const colonLift = 0.16 + 0.22 * (0.5 + 0.5 * cos((ms * 0.001) * TAU));
+  for (const cc of [15, 31]) {
+    for (const cr of [10, 11, 16, 17]) {
+      const idx = cr * COLS + cc;
+      clockMask[idx] = 1;
+      zTarget[idx] = colonLift;
+      if (secTick) zVel[idx] += 0.95;
+    }
+  }
+
+  // Sweeping 60-second Golden Chronometer Perimeter Ring + 12 Exact-Symmetry Hour Pips
+  const headPos = ((ss + ms * 0.001) / 60) * PERIM_LEN;
+  for (let p = 0; p < PERIM_LEN; p++) {
+    const idx = perimIndices[p];
+    let diff = headPos - p;
+    if (diff < 0) diff += PERIM_LEN;
+    if (diff < 14.0) {
+      clockMask[idx] = 1;
+      const crest = 1.0 - diff / 14.0;
+      zTarget[idx] = 0.16 + crest * 0.38;
+    } else if (hourPipSet.has(p)) {
+      clockMask[idx] = 1;
+      zTarget[idx] = 0.13;
+    } else {
+      zTarget[idx] = 0.0;
+    }
+  }
+
+  for (let i = 0; i < COUNT; i++) {
+    targetBit[i] = clockMask[i];
+    if (zTarget[i] === 0 && clockMask[i]) zTarget[i] = 0.32;
+  }
+}
+
+// ---------- Mode 3: Conway's Flip-Life (Gosper Glider Gun + Pulsar + Cell-Age Relief) ----------
+const GOSPER_GUN = [
+  [24,0],[22,1],[24,1],[12,2],[13,2],[20,2],[21,2],[34,2],[35,2],
+  [11,3],[15,3],[20,3],[21,3],[34,3],[35,3],[0,4],[1,4],[10,4],[16,4],[20,4],[21,4],
+  [0,5],[1,5],[10,5],[14,5],[16,5],[17,5],[22,5],[24,5],[10,6],[16,6],[24,6],
+  [11,7],[15,7],[12,8],[13,8]
+];
+const PULSAR_OFF = [
+  [2,0],[3,0],[4,0],[8,0],[9,0],[10,0],
+  [0,2],[5,2],[7,2],[12,2],[0,3],[5,3],[7,3],[12,3],[0,4],[5,4],[7,4],[12,4],
+  [2,5],[3,5],[4,5],[8,5],[9,5],[10,5],
+  [2,7],[3,7],[4,7],[8,7],[9,7],[10,7],
+  [0,8],[5,8],[7,8],[12,8],[0,9],[5,9],[7,9],[12,9],[0,10],[5,10],[7,10],[12,10],
+  [2,12],[3,12],[4,12],[8,12],[9,12],[10,12]
+];
+
+function seedFlipLife() {
+  lifeCurr.fill(0); lifeAge.fill(0);
+  // Gosper Glider Gun in upper-left launching brass gliders diagonally across the 48x28 board
+  for (const [gx, gy] of GOSPER_GUN) {
+    const i = (2 + gy) * COLS + (2 + gx);
+    lifeCurr[i] = 1; lifeAge[i] = 3;
+  }
+  // Classic 13x13 Pulsar oscillator in lower-right
+  for (const [px, py] of PULSAR_OFF) {
+    const i = (13 + py) * COLS + (33 + px);
+    lifeCurr[i] = 1; lifeAge[i] = 2;
+  }
+  // Classic 8x8 Kok's Galaxy oscillator in lower-left quadrant for balanced 4-quadrant kinetic life!
+  const GALAXY = [
+    [0,0],[1,0],[2,0],[3,0],[4,0],[5,0],[7,0],[8,0],
+    [0,1],[1,1],[2,1],[3,1],[4,1],[5,1],[7,1],[8,1],
+    [7,2],[8,2],[0,3],[1,3],[7,3],[8,3],[0,4],[1,4],[7,4],[8,4],[0,5],[1,5],[7,5],[8,5],
+    [0,6],[1,6],
+    [0,7],[1,7],[3,7],[4,7],[5,7],[6,7],[7,7],[8,7],
+    [0,8],[1,8],[3,8],[4,8],[5,8],[6,8],[7,8],[8,8]
+  ];
+  for (const [kx, ky] of GALAXY) {
+    const i = (16 + ky) * COLS + (5 + kx);
+    lifeCurr[i] = 1; lifeAge[i] = 4;
+  }
+  // Two diagonal gliders already mid-flight in center for instant frame-1 motion
+  for (const [ox, oy] of [[21,15],[22,16],[20,17],[21,17],[22,17], [26,20],[27,21],[25,22],[26,22],[27,22]]) {
+    const i = oy * COLS + ox;
+    lifeCurr[i] = 1; lifeAge[i] = 2;
+  }
+}
+
+let lifeAccum = 0, prevPop = 0, stagnantTicks = 0;
+function stepFlipLife() {
+  let pop = 0;
+  for (let r = 0; r < ROWS; r++) {
+    const rU = (r + ROWS - 1) % ROWS, rD = (r + 1) % ROWS;
+    for (let c = 0; c < COLS; c++) {
+      const cL = (c + COLS - 1) % COLS, cR = (c + 1) % COLS;
+      const n = lifeCurr[rU * COLS + cL] + lifeCurr[rU * COLS + c] + lifeCurr[rU * COLS + cR]
+              + lifeCurr[r  * COLS + cL]                           + lifeCurr[r  * COLS + cR]
+              + lifeCurr[rD * COLS + cL] + lifeCurr[rD * COLS + c] + lifeCurr[rD * COLS + cR];
+      const i = r * COLS + c;
+      const alive = lifeCurr[i];
+      const next = (n === 3 || (alive && n === 2)) ? 1 : 0;
+      lifeNext[i] = next;
+      if (next) pop++;
+    }
+  }
+  for (let i = 0; i < COUNT; i++) {
+    const was = lifeCurr[i], nowA = lifeNext[i];
+    lifeCurr[i] = nowA;
+    if (nowA) {
+      lifeAge[i] = min(20, lifeAge[i] + 1);
+      if (!was) zVel[i] += 1.35; // Newly born brass cell pops upward on its piston!
+    } else {
+      lifeAge[i] = 0;
+    }
+  }
+  if (abs(pop - prevPop) <= 2) stagnantTicks++; else stagnantTicks = 0;
+  prevPop = pop;
+  // Auto-inject fresh R-pentomino / glider burst if colony ever thins out or locks into tiny oscillator
+  if (pop < 42 || stagnantTicks > 26) {
+    stagnantTicks = 0;
+    const cx = 10 + ((rand() * 28) | 0), cy = 6 + ((rand() * 16) | 0);
+    for (const [dx, dy] of [[1,0],[2,0],[0,1],[1,1],[1,2]]) {
+      const idx = ((cy + dy) % ROWS) * COLS + ((cx + dx) % COLS);
+      lifeCurr[idx] = 1; lifeAge[idx] = 1; zVel[idx] += 2.2;
+    }
+  }
+}
+
+// ---------- Synthesized Electromagnetic Split-Flap / Flip-Dot WebAudio + Optional MIC FFT ----------
+let actx = null, masterGain = null, compNode = null, clickBuf = null, muted = false;
+let micActive = false, micAnalyser = null, micData = null, micStream = null;
+let micBass = 0, micMid = 0, micHigh = 0;
+
+function initAudio() {
+  if (actx || DEMO) return;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    compNode = actx.createDynamicsCompressor();
+    compNode.threshold.value = -16; compNode.knee.value = 12; compNode.ratio.value = 6;
+    compNode.attack.value = 0.002; compNode.release.value = 0.09;
+    masterGain = actx.createGain();
+    masterGain.gain.value = muted ? 0 : 0.52;
+    compNode.connect(masterGain);
+    masterGain.connect(actx.destination);
+
+    // Pre-synthesize crisp 40ms mechanical plastic/brass impulse noise buffer (zero runtime allocations)
+    const len = Math.floor(actx.sampleRate * 0.036);
+    clickBuf = actx.createBuffer(1, len, actx.sampleRate);
+    const ch = clickBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      // Sharp solenoid pin snap + fast exponential mechanical decay
+      const env = Math.exp(-t * 18.0) + 0.45 * Math.exp(-Math.pow((t - 0.16) * 28.0, 2.0));
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+  } catch (_) {}
+}
+
+function triggerFlipClatter(flipCount) {
+  if (!actx || muted || !clickBuf || flipCount <= 0) return;
+  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  if (actx.state !== 'running') return;
+  const now = actx.currentTime;
+  // Density-capped micro-staggered grains so 300 simultaneous flips sound like a Grand Central cascade without clipping
+  const grains = min(flipCount, 6);
+  const densityBoost = 1.0 + 0.22 * Math.log2(max(1, flipCount));
+  for (let g = 0; g < grains; g++) {
+    const tStart = now + g * 0.0042 + Math.random() * 0.0035;
+    const src = actx.createBufferSource();
+    src.buffer = clickBuf;
+    src.playbackRate.value = 0.86 + Math.random() * 0.42;
+
+    const bp = actx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1850 + Math.random() * 2350, tStart);
+    bp.Q.value = 2.8 + Math.random() * 1.6;
+
+    const gn = actx.createGain();
+    gn.gain.setValueAtTime((0.085 * densityBoost) / sqrt(grains), tStart);
+
+    src.connect(bp); bp.connect(gn); gn.connect(compNode);
+    src.start(tStart);
+  }
+  // Subtle warm walnut-cabinet low thud resonance when a shockwave or major clock cascade fires
+  if (flipCount >= 18) {
+    const osc = actx.createOscillator(), og = actx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(148, now);
+    osc.frequency.exponentialRampToValueAtTime(54, now + 0.085);
+    og.gain.setValueAtTime(min(0.16, 0.035 + flipCount * 0.0007), now);
+    og.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    osc.connect(og); og.connect(compNode);
+    osc.start(now); osc.stop(now + 0.095);
+  }
+}
+
+async function toggleMic() {
+  initAudio();
+  if (micActive) {
+    micActive = false;
+    if (micStream) { for (const tr of micStream.getTracks()) tr.stop(); micStream = null; }
+    micAnalyser = null; micBass = micMid = micHigh = 0;
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !actx) return;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    const src = actx.createMediaStreamSource(micStream);
+    micAnalyser = actx.createAnalyser();
+    micAnalyser.fftSize = 128;
+    micAnalyser.smoothingTimeConstant = 0.78;
+    micData = new Uint8Array(micAnalyser.frequencyBinCount);
+    src.connect(micAnalyser);
+    micActive = true;
+    modeIdx = 3; // Jump straight to Chladni Mandala so live voice/music drives sacred brass cymatics
+  } catch (_) {
+    micActive = false;
+  }
+}
+
+function toggleMute() {
+  initAudio();
+  muted = !muted;
+  if (masterGain && actx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.52, actx.currentTime, 0.04);
+}
+
+// ---------- Crisp Post-Bloom CanvasTexture HUD (Responsive Desktop + 2-Row 390x844 Mobile) ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudScene = new THREE.Scene(), orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })
+));
+
+let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [];
+function resizeHUD() {
+  hudDpr = min(devicePixelRatio || 1, 2); hudW = innerWidth; hudH = innerHeight;
+  hudCanvas.width = max(1, Math.round(hudW * hudDpr));
+  hudCanvas.height = max(1, Math.round(hudH * hudDpr));
+  hudTex.needsUpdate = true;
+}
+function rrect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+let hintAlpha = 1.0, elapsedReal = 0, smoothFlipsPerSec = 0, activeGoldPct = 0;
+function drawHUD() {
+  const ctx = hudCtx;
+  ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+  ctx.clearRect(0, 0, hudW, hudH);
+  const mobile = hudW < 680, pad = mobile ? 14 : 24;
+
+  // Top-left museum title & live electromechanical telemetry with subtle dark glass backing for 100% contrast
+  ctx.save();
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  const fpsFlips = Math.round(smoothFlipsPerSec);
+  const micTag = micActive ? '  ·  MIC LIVE' : '';
+  const subText = `${MODES[modeIdx]}  ·  ${fpsFlips} FLIPS/S  ·  ${activeGoldPct}% GOLD${ inverted ? ' (INV)' : '' }${micTag}`;
+  ctx.font = `600 ${mobile ? 15.5 : 21}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const titleW = ctx.measureText('K I N E T I C   F L I P - D I S C   W A L L').width;
+  ctx.font = `500 ${mobile ? 9.8 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const subW = ctx.measureText(subText).width;
+  const cardW = max(titleW, subW) + (mobile ? 22 : 28), cardH = mobile ? 44 : 54;
+  rrect(ctx, pad - 10, pad - 7, cardW, cardH, 12);
+  ctx.fillStyle = 'rgba(7,8,13,0.62)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(178,146,96,0.22)'; ctx.lineWidth = 1; ctx.stroke();
+
+  ctx.font = `600 ${mobile ? 15.5 : 21}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(250,240,218,0.97)';
+  ctx.fillText('K I N E T I C   F L I P - D I S C   W A L L', pad + 3, pad);
+  ctx.font = `500 ${mobile ? 9.8 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(224,192,134,0.92)';
+  ctx.fillText(subText, pad + 3, pad + (mobile ? 21 : 27));
+  ctx.restore();
+
+  // Auto-wrapping 1-row (desktop) or 2-row (mobile 390px) pill chips
+  const chips = [
+    { id: 'm0', label: mobile ? 'WAKE' : '1 WAKE', active: modeIdx === 0 },
+    { id: 'm1', label: mobile ? 'CLOCK' : '2 CLOCK', active: modeIdx === 1 },
+    { id: 'm2', label: mobile ? 'LIFE' : '3 LIFE', active: modeIdx === 2 },
+    { id: 'm3', label: mobile ? 'MANDALA' : '4 MANDALA', active: modeIdx === 3 },
+    { id: 'pulse', label: mobile ? 'PULSE' : 'SPACE PULSE', active: false },
+    { id: 'inv', label: mobile ? 'INVERT' : 'I INVERT', active: inverted === 1 },
+    { id: 'mic', label: micActive ? 'MIC ON' : 'MIC', active: micActive },
+    { id: 'mute', label: muted ? 'MUTED' : 'SOUND', active: !muted && !!actx },
+    { id: 'reset', label: 'RESET', active: false }
+  ];
+  ctx.save();
+  ctx.font = `600 ${mobile ? 9.2 : 10.8}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const chH = mobile ? 26 : 30, gap = mobile ? 4.5 : 7, pxPad = mobile ? 7.5 : 11.5;
+  uiButtons = [];
+  const drawRow = (row, cy) => {
+    const rW = row.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
+    let cx = (hudW - (rW.reduce((s, w) => s + w, 0) + gap * (row.length - 1))) * 0.5;
+    row.forEach((c, i) => {
+      const w = rW[i];
+      rrect(ctx, cx, cy, w, chH, chH * 0.5);
+      ctx.fillStyle = c.active ? 'rgba(176,124,44,0.88)' : 'rgba(12,13,20,0.82)'; ctx.fill();
+      ctx.strokeStyle = c.active ? 'rgba(255,218,142,0.95)' : 'rgba(178,146,96,0.38)';
+      ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = c.active ? '#fff9eb' : 'rgba(232,222,204,0.90)';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(c.label, cx + w * 0.5, cy + chH * 0.5 + 0.5);
+      uiButtons.push({ id: c.id, x: cx, y: cy, w, h: chH });
+      cx += w + gap;
+    });
+  };
+  const totalW = chips.reduce((s, c) => s + Math.ceil(ctx.measureText(c.label).width) + pxPad * 2, 0) + gap * (chips.length - 1);
+  if (totalW <= hudW - 20) drawRow(chips, hudH - pad - chH);
+  else {
+    drawRow(chips.slice(0, 4), hudH - pad - chH * 2 - 6);
+    drawRow(chips.slice(4), hudH - pad - chH);
+  }
+
+  if (hintAlpha > 0.02) {
+    const hintY = (uiButtons[0] ? uiButtons[0].y : hudH - 54) - 16;
+    ctx.font = `400 ${mobile ? 9.8 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const msg = mobile
+      ? 'Sweep wall to flip gold wakes · Tap for shockwave · Drag outside frame to orbit'
+      : 'Sweep discs to carve 24k gold wakes · Click or Space for shockwave · Drag outside frame / right-drag to orbit';
+    const tw = min(hudW - 16, ctx.measureText(msg).width + 22);
+    rrect(ctx, (hudW - tw) * 0.5, hintY - 10, tw, 20, 10);
+    ctx.fillStyle = `rgba(10,11,16,${0.70 * hintAlpha})`; ctx.fill();
+    ctx.fillStyle = `rgba(238,224,196,${0.90 * hintAlpha})`;
+    ctx.fillText(msg, hudW * 0.5, hintY);
+  }
+  ctx.restore();
+  hudTex.needsUpdate = true;
+}
+
+// ---------- Camera Framing (Automatic Portrait Zoom-Out so Full Walnut Frame Fits 390px!) ----------
+let camAz = -0.28, camEl = 0.14, camDist = 13.0, tgtAz = -0.28, tgtEl = 0.14, tgtDist = 13.0;
+function fitDist() {
+  const aspect = innerWidth / max(1, innerHeight);
+  camera.fov = aspect < 0.85 ? 44 : 38;
+  camera.aspect = aspect;
+  camera.updateProjectionMatrix();
+  const tanHalf = Math.tan((camera.fov * 0.5) * PI / 180);
+  // Outer walnut frame spans 13.12 x 8.32 units; add clean museum breathing margin top/bottom & left/right
+  const needH = 5.45 / tanHalf;
+  const needW = 7.35 / (tanHalf * aspect);
+  return max(needH, needW);
+}
+tgtDist = camDist = fitDist();
+
+function setMode(idx) {
+  modeIdx = idx % 4;
+  if (modeIdx === 1) {
+    prevClockSec = -1; prevDigits.fill(-1);
+  } else if (modeIdx === 2) {
+    seedFlipLife(); lifeAccum = 0;
+  }
+  fireShockwave(0, 0, 0.72);
+}
+
+function toggleInvert() {
+  inverted ^= 1;
+  // Diagonal stadium-wave cascade across all 48x28 discs!
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const i = r * COLS + c;
+      flipDelay[i] = (c + r) * 0.0065;
+      zVel[i] += 0.55;
+    }
+  }
+}
+
+function resetSculpture() {
+  inverted = 0;
+  for (let i = 0; i < COUNT; i++) {
+    waveCurr[i] = 0; waveVel[i] = 0; zPos[i] = 0; zVel[i] = 0;
+    paintTimer[i] = 0; flipDelay[i] = 0; targetBit[i] = 0;
+  }
+  tgtAz = -0.26; tgtEl = 0.13; tgtDist = fitDist();
+  setMode(0);
+  fireShockwave(0, 0, 1.15);
+}
+
+function handleChip(id) {
+  initAudio();
+  if (id === 'm0') setMode(0);
+  else if (id === 'm1') setMode(1);
+  else if (id === 'm2') setMode(2);
+  else if (id === 'm3') setMode(3);
+  else if (id === 'pulse') fireShockwave(0, 0, 1.15);
+  else if (id === 'inv') toggleInvert();
+  else if (id === 'mic') toggleMic();
+  else if (id === 'mute') toggleMute();
+  else if (id === 'reset') resetSculpture();
+}
+
+// ---------- Raycasting, Direct Disc Wake Painting & Orbit Controls ----------
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const wallPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -0.05), hitPt = new THREE.Vector3();
+let lastBrushX = null, lastBrushY = null;
+
+function raycastBoard(clientX, clientY, outPt) {
+  ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  if (!raycaster.ray.intersectPlane(wallPlane, outPt)) return false;
+  return abs(outPt.x) <= BOARD_W * 0.5 + 0.18 && abs(outPt.y) <= BOARD_H * 0.5 + 0.18;
+}
+
+function paintWakeAt(wx, wy, vx = 0, vy = 0) {
+  const speed = clamp(Math.hypot(vx, vy), 0.25, 4.0);
+  const rad = 0.48 + min(0.28, speed * 0.08);
+  const r2 = rad * rad;
+  for (let i = 0; i < COUNT; i++) {
+    const dx = discX[i] - wx, dy = discY[i] - wy;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < r2) {
+      const fall = 1.0 - sqrt(d2) / rad;
+      waveVel[i] += fall * (1.25 + speed * 0.85);
+      zVel[i] += fall * 0.85;
+      paintTimer[i] = 1.15;
+      paintBit[i] = 1;
+      if (modeIdx === 2 && fall > 0.46) {
+        lifeCurr[i] = 1;
+        lifeAge[i] = max(1, lifeAge[i]);
+      }
+    }
+  }
+}
+
+let ptrMode = 'none'; // 'paint' | 'orbit'
+let ptrDown = false, ptrMoved = false, downX = 0, downY = 0, lastX = 0, lastY = 0;
+const activePointers = new Map(); let pinchDist0 = 0;
+
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+renderer.domElement.addEventListener('pointerdown', e => {
+  initAudio();
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()];
+    pinchDist0 = Math.hypot(a.x - b.x, a.y - b.y);
+    ptrMoved = true; ptrMode = 'orbit';
+    return;
+  }
+  ptrDown = true; ptrMoved = false; downX = lastX = e.clientX; downY = lastY = e.clientY;
+  // Hit-test HUD buttons first so dragging on HUD doesn't spin camera
+  for (const b of uiButtons) {
+    if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) {
+      ptrMode = 'ui'; return;
+    }
+  }
+  const forceOrbit = e.button === 2 || e.button === 1 || e.shiftKey;
+  if (!forceOrbit && raycastBoard(e.clientX, e.clientY, hitPt)) {
+    ptrMode = 'paint';
+    lastBrushX = hitPt.x; lastBrushY = hitPt.y;
+    paintWakeAt(hitPt.x, hitPt.y, 0.8, 0.8);
+  } else {
+    ptrMode = 'orbit';
+  }
+});
+
+window.addEventListener('pointermove', e => {
+  // Desktop hover wake painting across the 3D flip-disc wall even without holding mouse button!
+  if (!ptrDown && e.pointerType === 'mouse' && !DEMO) {
+    if (raycastBoard(e.clientX, e.clientY, hitPt)) {
+      const vx = lastBrushX === null ? 0.5 : (hitPt.x - lastBrushX) * 8;
+      const vy = lastBrushY === null ? 0.5 : (hitPt.y - lastBrushY) * 8;
+      if (Math.hypot(vx, vy) > 0.04) paintWakeAt(hitPt.x, hitPt.y, vx, vy);
+      lastBrushX = hitPt.x; lastBrushY = hitPt.y;
+    } else {
+      lastBrushX = lastBrushY = null;
+    }
+    return;
+  }
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDist0 > 0) tgtDist = clamp(tgtDist * (pinchDist0 / max(12, d)), 6.5, 42.0);
+    pinchDist0 = d;
+    return;
+  }
+  if (!ptrDown) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) ptrMoved = true;
+
+  if (ptrMode === 'paint') {
+    if (raycastBoard(e.clientX, e.clientY, hitPt)) {
+      const vx = lastBrushX === null ? 1.0 : (hitPt.x - lastBrushX) * 10;
+      const vy = lastBrushY === null ? 1.0 : (hitPt.y - lastBrushY) * 10;
+      paintWakeAt(hitPt.x, hitPt.y, vx, vy);
+      lastBrushX = hitPt.x; lastBrushY = hitPt.y;
+    }
+  } else if (ptrMode === 'orbit') {
+    tgtAz = clamp(tgtAz - dx * 0.0062, -1.08, 1.08);
+    tgtEl = clamp(tgtEl + dy * 0.0052, -0.68, 0.78);
+  }
+});
+
+window.addEventListener('pointerup', e => {
+  activePointers.delete(e.pointerId);
+  if (ptrDown && !ptrMoved) {
+    let hitBtn = false;
+    for (const b of uiButtons) {
+      if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) {
+        handleChip(b.id); hitBtn = true; break;
+      }
+    }
+    if (!hitBtn && e.button === 0 && raycastBoard(e.clientX, e.clientY, hitPt)) {
+      fireShockwave(hitPt.x, hitPt.y, 1.25);
+    }
+  }
+  if (activePointers.size === 0) { ptrDown = false; ptrMode = 'none'; }
+});
+window.addEventListener('pointercancel', e => { activePointers.delete(e.pointerId); ptrDown = false; ptrMode = 'none'; });
+
+renderer.domElement.addEventListener('wheel', e => {
+  e.preventDefault();
+  tgtDist = clamp(tgtDist * (1 + e.deltaY * 0.0009), 6.2, 42.0);
+}, { passive: false });
+
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === '1') handleChip('m0');
+  else if (k === '2') handleChip('m1');
+  else if (k === '3') handleChip('m2');
+  else if (k === '4') handleChip('m3');
+  else if (k === ' ') { e.preventDefault(); handleChip('pulse'); }
+  else if (k === 'i') handleChip('inv');
+  else if (k === 'v') handleChip('mic');
+  else if (k === 'm') handleChip('mute');
+  else if (k === 'r') handleChip('reset');
+});
+
+window.addEventListener('resize', () => {
+  PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+  renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight); bloomPass.setSize(innerWidth, innerHeight);
+  tgtDist = fitDist(); resizeHUD();
+});
+
+// ---------- Reusable Transform Objects for Zero-Allocation InstancedMesh Updates ----------
+const FLIP_AXIS = new THREE.Vector3(Math.SQRT1_2, Math.SQRT1_2, 0); // Authentic 45-deg corner pivot axle
+const tmpPos = new THREE.Vector3();
+const tmpQuat = new THREE.Quaternion();
+const idQuat = new THREE.Quaternion();
+const unitScale = new THREE.Vector3(1, 1, 1);
+const tmpMat = new THREE.Matrix4();
+
+// ---------- Startup State & ?demo Opening Shot ----------
+resizeHUD();
+seedFlipLife();
+if (DEMO) {
+  // Dramatic three-quarter raking spotlight angle at t = 0 with concentric golden shockwave rings already cresting!
+  camAz = tgtAz = -0.52;
+  camEl = tgtEl = 0.21;
+  camDist = tgtDist = fitDist() * 0.93;
+  fireShockwave(-1.6, 0.25, 1.35);
+  // Pre-seed two crisp concentric golden shockwave rings so frame 1 already shimmers with sculpted waves
+  for (let i = 0; i < COUNT; i++) {
+    const d = Math.hypot(discX[i] + 1.6, discY[i] - 0.25);
+    const ring1 = Math.exp(-Math.pow((d - 1.45) * 2.1, 2.0));
+    const ring2 = Math.exp(-Math.pow((d - 2.95) * 2.1, 2.0)) * 0.72;
+    const ring = max(ring1, ring2);
+    if (ring > 0.30) {
+      theta[i] = PI * clamp(ring * 1.35, 0, 1);
+      zPos[i] = ring * 0.56;
+      waveCurr[i] = ring * 0.36;
+      targetBit[i] = 1;
+    }
+  }
+} else {
+  fireShockwave(0, 0, 1.15);
+}
+
+let demoStage = 0, demoPulse2 = false, demoPulse3 = false;
+let lastNow = performance.now(), frameCount = 0;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - lastNow) * 0.001, 0.001, 0.04);
+  lastNow = now;
+  elapsedReal += dt;
+  if (elapsedReal > (DEMO ? 4.4 : 7.5)) hintAlpha = max(0, hintAlpha - dt * 0.65);
+
+  // ---------- ?demo 14-Second Museum Choreography ----------
+  if (DEMO) {
+    const baseFit = fitDist();
+    if (elapsedReal < 4.2) {
+      // Phase 1 (0 - 4.2s): Dramatic raking angle across Mode 1 Fluid Wake & Concentric Golden Shockwaves
+      modeIdx = 0;
+      tgtAz = -0.50 + elapsedReal * 0.14;
+      tgtEl = 0.21 - elapsedReal * 0.015;
+      tgtDist = baseFit * 0.94;
+      // Sleek calligraphic golden figure-8 wake + concentric shockwave rings across the obsidian matrix
+      const bx = cos(elapsedReal * 1.55) * 3.9, by = sin(elapsedReal * 3.1) * 1.95;
+      paintWakeAt(bx, by, -sin(elapsedReal * 1.55) * 1.6, cos(elapsedReal * 3.1) * 1.4);
+      if (elapsedReal > 1.05 && !demoPulse2) { demoPulse2 = true; fireShockwave(1.4, -0.2, 1.35); }
+      if (elapsedReal > 2.55 && !demoPulse3) { demoPulse3 = true; fireShockwave(-1.5, 0.3, 1.25); }
+    } else if (elapsedReal < 9.2) {
+      // Phase 2 (4.2 - 9.2s): Transition into Mode 2 Horological HH:MM:SS Flip-Clock ticking live!
+      if (demoStage < 1) {
+        demoStage = 1;
+        for (let i = 0; i < COUNT; i++) paintTimer[i] = 0;
+        setMode(1);
+      }
+      const u = (elapsedReal - 4.2) / 5.0;
+      tgtAz = lerp(-0.10, 0.24, u);
+      tgtEl = 0.11 + 0.05 * sin(u * PI);
+      tgtDist = baseFit * 0.98;
+    } else {
+      // Phase 3 (9.2 - 14s+): Burst into Mode 3 Conway's Flip-Life gliders & multi-tier relief!
+      if (demoStage < 2) {
+        demoStage = 2;
+        for (let i = 0; i < COUNT; i++) paintTimer[i] = 0;
+        setMode(2);
+        fireShockwave(0, 0, 1.25);
+      }
+      const u = (elapsedReal - 9.2) / 4.8;
+      tgtAz = lerp(0.24, -0.44, clamp(u, 0, 1));
+      tgtEl = lerp(0.13, 0.24, clamp(u, 0, 1));
+      tgtDist = baseFit * 0.95;
+    }
+  }
+
+  // Optional live microphone FFT bands
+  if (micActive && micAnalyser && micData) {
+    micAnalyser.getByteFrequencyData(micData);
+    let b = 0, m = 0, h = 0;
+    for (let i = 1; i < 8; i++) b += micData[i];
+    for (let i = 8; i < 24; i++) m += micData[i];
+    for (let i = 24; i < 48; i++) h += micData[i];
+    const nb = b / (7 * 255), nm = m / (16 * 255), nh = h / (24 * 255);
+    if (nb - micBass > 0.22) fireShockwave((rand() - 0.5) * 4, (rand() - 0.5) * 2, 0.8 + nb);
+    micBass = lerp(micBass, nb, 0.35);
+    micMid = lerp(micMid, nm, 0.35);
+    micHigh = lerp(micHigh, nh, 0.35);
+  }
+
+  // ---------- Step 2D Wave-Equation Field & Expanding Shockwaves ----------
+  for (let s = 0; s < MAX_SHOCKS; s++) {
+    const sh = shocks[s];
+    if (!sh.active) continue;
+    sh.r += dt * 10.4;
+    sh.amp *= Math.exp(-dt * 0.62);
+    if (sh.r > 15.5 || sh.amp < 0.04) { sh.active = false; continue; }
+  }
+
+  // Discrete 8-neighbor Laplacian wave propagation across 48x28 lattice
+  const waveSpeed = 78.0, waveDamp = Math.exp(-dt * 2.65);
+  for (let r = 0; r < ROWS; r++) {
+    const rU = max(0, r - 1), rD = min(ROWS - 1, r + 1);
+    for (let c = 0; c < COLS; c++) {
+      const cL = max(0, c - 1), cR = min(COLS - 1, c + 1);
+      const i = r * COLS + c;
+      const avg = (
+        waveCurr[rU * COLS + c] + waveCurr[rD * COLS + c] +
+        waveCurr[r * COLS + cL] + waveCurr[r * COLS + cR]
+      ) * 0.18 + (
+        waveCurr[rU * COLS + cL] + waveCurr[rU * COLS + cR] +
+        waveCurr[rD * COLS + cL] + waveCurr[rD * COLS + cR]
+      ) * 0.07;
+      waveVel[i] = (waveVel[i] + (avg - waveCurr[i]) * waveSpeed * dt) * waveDamp;
+    }
+  }
+  for (let i = 0; i < COUNT; i++) {
+    waveCurr[i] = clamp(waveCurr[i] + waveVel[i] * dt - waveCurr[i] * dt * 1.15, -0.85, 0.85);
+  }
+
+  // ---------- Evaluate Active Mode Pattern & Relief Targets ----------
+  zTarget.fill(0);
+  if (modeIdx === 0) {
+    // Mode 1: Fluid Wake & Concentric Electromagnetic Shockwave Rings
+    for (let i = 0; i < COUNT; i++) {
+      const x = discX[i], y = discY[i];
+      // Subtle ambient diagonal ribbon wave (~18-32% gold coverage so rings & wakes read razor-sharp!)
+      const swell = 0.115 * sin(x * 0.72 + y * 0.45 - elapsedReal * 2.1) * cos(y * 0.65 - elapsedReal * 1.15);
+      let shBoost = 0;
+      for (let s = 0; s < MAX_SHOCKS; s++) {
+        const sh = shocks[s];
+        if (!sh.active) continue;
+        const d = Math.hypot(x - sh.x, y - sh.y);
+        const band = (d - sh.r) * 1.45;
+        // Multi-ring packet so shockwaves sculpt 2-3 concentric alternating Gold & Obsidian wave crests!
+        shBoost += sh.amp * Math.exp(-band * band * 0.55) * cos(band * 2.45);
+      }
+      const h = waveCurr[i] * 0.52 + swell + shBoost * 0.60;
+      zTarget[i] = clamp(h, -0.05, 0.72);
+      // Tight crisp hysteresis -> distinct golden wave crests & mid-flip copper transitions over velvet obsidian
+      if (h > 0.145) targetBit[i] = 1;
+      else if (h < 0.095 && paintTimer[i] <= 0.15) targetBit[i] = 0;
+    }
+  } else if (modeIdx === 1) {
+    // Mode 2: Horological HH:MM:SS Flip-Clock + Sweeping Seconds Ring
+    updateHorologicalClock();
+  } else if (modeIdx === 2) {
+    // Mode 3: Conway's Flip-Life + Cell-Age Piston Elevation
+    lifeAccum += dt;
+    if (lifeAccum >= 0.135) { lifeAccum -= 0.135; stepFlipLife(); }
+    for (let i = 0; i < COUNT; i++) {
+      targetBit[i] = lifeCurr[i];
+      zTarget[i] = lifeCurr[i] ? (0.18 + min(lifeAge[i], 12) * 0.042) : 0.0;
+    }
+  } else {
+    // Mode 4: Chladni Cymatic Standing-Wave Mandala (+ Live MIC FFT Drive)
+    const cyc = elapsedReal * 0.26 + micMid * 1.8;
+    const n1 = 2.0 + 2.0 * (0.5 + 0.5 * sin(cyc * 0.83)) + micBass * 2.5;
+    const m1 = 4.0 + 3.0 * (0.5 + 0.5 * cos(cyc * 0.61)) + micHigh * 3.0;
+    const radK = 2.4 + 1.4 * sin(cyc * 0.5) + micBass * 2.0;
+    for (let i = 0; i < COUNT; i++) {
+      const ux = discX[i] / 3.6, uy = discY[i] / 3.6;
+      const r = Math.hypot(ux, uy);
+      const chladni = 0.52 * (cos(n1 * PI * ux * 0.52) * cos(m1 * PI * uy * 0.52) + cos(m1 * PI * ux * 0.52) * cos(n1 * PI * uy * 0.52))
+                    + 0.48 * cos(radK * r * PI * 0.55 - elapsedReal * 1.9);
+      const nodal = abs(chladni) < (0.27 + micBass * 0.14) ? 1 : 0;
+      targetBit[i] = nodal;
+      zTarget[i] = nodal ? (0.16 + (0.30 - abs(chladni)) * 0.95 + micBass * 0.28) : max(0, chladni * 0.08);
+    }
+  }
+
+  // Overlay active Shockwave Rings & User Brush Wake across ALL modes!
+  for (let i = 0; i < COUNT; i++) {
+    let shAdd = 0, shFlip = 0;
+    if (modeIdx !== 0) {
+      for (let s = 0; s < MAX_SHOCKS; s++) {
+        const sh = shocks[s];
+        if (!sh.active) continue;
+        const d = Math.hypot(discX[i] - sh.x, discY[i] - sh.y);
+        const band = (d - sh.r) * 1.85;
+        const env = sh.amp * Math.exp(-band * band);
+        shAdd += env * 0.48;
+        if (env > 0.34) shFlip = 1;
+      }
+    }
+    if (paintTimer[i] > 0) {
+      paintTimer[i] = max(0, paintTimer[i] - dt);
+      if (modeIdx !== 0 && paintTimer[i] > 0.65) targetBit[i] = paintBit[i];
+    }
+    const desiredZ = clamp(zTarget[i] + waveCurr[i] * (modeIdx === 0 ? 0.35 : 0.48) + shAdd, -0.04, 0.76);
+
+    // Piston spring-damper Z-relief integration
+    const zForce = (desiredZ - zPos[i]) * 145.0 - zVel[i] * 16.5;
+    zVel[i] += zForce * dt;
+    zPos[i] = clamp(zPos[i] + zVel[i] * dt, -0.05, 0.82);
+
+    if (flipDelay[i] > 0) flipDelay[i] = max(0, flipDelay[i] - dt);
+    if (shFlip) targetBit[i] ^= 1;
+  }
+
+  // ---------- Step Rotational Flip-Disc Inertia, Fork-Stop Bounce & Update InstancedMeshes ----------
+  let flipsThisFrame = 0, goldCount = 0;
+  for (let i = 0; i < COUNT; i++) {
+    const prevT = theta[i];
+    const bit = (targetBit[i] ^ inverted) & 1;
+    const goalT = flipDelay[i] > 0 ? (prevT > HALF_PI ? PI : 0) : (bit ? PI : 0);
+
+    // Electromagnetic coil drive torque + permanent-magnet bi-stable detent torque (-sin(2*theta))
+    const drive = (goalT - prevT) * stiff[i];
+    const detent = -sin(prevT * 2.0) * 26.0;
+    omega[i] = (omega[i] + (drive + detent) * dt) * Math.exp(-dt * 14.2);
+    let nextT = prevT + omega[i] * dt;
+
+    // Physical fork-stop pin rebound at 0 (Obsidian stop) and PI (24k Gold stop)
+    if (goalT === 0 && nextT < 0) {
+      nextT = 0;
+      if (omega[i] < -1.6) { omega[i] = -omega[i] * 0.28; zVel[i] += min(0.28, abs(omega[i]) * 0.025); }
+      else omega[i] = 0;
+    } else if (goalT > 0 && nextT > PI) {
+      nextT = PI;
+      if (omega[i] > 1.6) { omega[i] = -omega[i] * 0.28; zVel[i] += min(0.28, abs(omega[i]) * 0.025); }
+      else omega[i] = 0;
+    }
+    theta[i] = nextT;
+
+    // Detect mechanical mid-flip crossing (theta = PI/2) for WebAudio solenoid clatter & HUD telemetry!
+    if ((prevT < HALF_PI && nextT >= HALF_PI) || (prevT >= HALF_PI && nextT < HALF_PI)) {
+      flipsThisFrame++;
+    }
+    if (nextT >= HALF_PI) goldCount++;
+
+    // Write disc matrix (translates by zPos[i] AND pivots around 45-deg fork axle by theta[i])
+    const zp = zPos[i];
+    tmpPos.set(discX[i], discY[i], zp);
+    tmpQuat.setFromAxisAngle(FLIP_AXIS, nextT);
+    tmpMat.compose(tmpPos, tmpQuat, unitScale);
+    discMesh.setMatrixAt(i, tmpMat);
+
+    // Write telescoping piston shaft & fork yoke matrix (translates by zPos[i], non-rotating)
+    tmpMat.compose(tmpPos, idQuat, unitScale);
+    pistonMesh.setMatrixAt(i, tmpMat);
+  }
+  discMesh.instanceMatrix.needsUpdate = true;
+  pistonMesh.instanceMatrix.needsUpdate = true;
+
+  if (flipsThisFrame > 0) triggerFlipClatter(flipsThisFrame);
+  smoothFlipsPerSec = lerp(smoothFlipsPerSec, flipsThisFrame / max(0.004, dt), min(1, dt * 7.0));
+  activeGoldPct = Math.round((goldCount / COUNT) * 100);
+
+  // ---------- Smooth Raking Camera Orbit + Micro Shockwave Impulse ----------
+  camAz = lerp(camAz, tgtAz, min(1, dt * 5.8));
+  camEl = lerp(camEl, tgtEl, min(1, dt * 5.8));
+  camDist = lerp(camDist, tgtDist, min(1, dt * 5.8));
+  camShake = max(0, camShake - dt * 0.18);
+  const shX = camShake > 0 ? sin(elapsedReal * 58) * camShake : 0;
+  const shY = camShake > 0 ? cos(elapsedReal * 67) * camShake : 0;
+  camera.position.set(
+    sin(camAz) * cos(camEl) * camDist + shX,
+    sin(camEl) * camDist + shY,
+    cos(camAz) * cos(camEl) * camDist
+  );
+  camera.lookAt(shX * 0.4, shY * 0.4, 0.08);
+
+  gradePass.uniforms.uTime.value = elapsedReal;
+  composer.render();
+
+  drawHUD();
+  const prevAuto = renderer.autoClear;
+  renderer.autoClear = false;
+  renderer.clearDepth();
+  renderer.render(hudScene, orthoCam);
+  renderer.autoClear = prevAuto;
+
+  frameCount++;
+  if (frameCount === 2) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

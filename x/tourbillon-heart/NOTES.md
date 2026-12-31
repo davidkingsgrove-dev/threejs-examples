@@ -1,0 +1,46 @@
+# Calibre ∞ Tourbillon (`tourbillon-heart`)
+
+## Brief — Change / Preserve / Proof
+- **Change (Owned Scope)**: Create single-file procedural haute-horlogerie experience `x/tourbillon-heart/index.html` and engineering/review log `x/tourbillon-heart/NOTES.md` (#122 of The Wunderkammer Collection).
+  - **Sculpted Macro Watch Case & Guilloché Dial**: Brushed Grade-5 titanium / 18k rose-gold / 950 platinum / DLC case with beveled lugs, 120-flute bezel, knurled 3-o'clock winding crown, smoked exhibition sapphire caseback, Clous-de-Paris engine-turned chapter ring, 12 faceted Roman (`XII, III, IX`) & baton Super-LumiNova indices, and faceted Dauphine hour, minute, and flyback chronograph hands.
+  - **Real 3-Axis Nested Gimbal Tourbillon & Swiss Lever Escapement**: Outer titanium carriage (`60s` around `Z`), middle 18k gimbal (`24s` around `X`), inner escapement carriage (`12s` around `Y`), housing a `28,800 VPH` (`4 Hz`) screwed balance wheel (`±220°–289°`), a physically breathing 5.5-turn Archimedean Breguet hairspring, a bistable ruby-pallet Swiss lever anchor, and a 15-tooth club-foot escape wheel stepping in discrete `12°` mechanical locks.
+  - **38-Layer Z-Axis Exploded View (`E` + `LAYERS` Scrub Slider)**: Smoothly levitates all 38 horological layers apart along the world Z-axis with technical datum & projected leader callouts while every gear, cage, and escapement tooth keeps tumbling and ticking in mid-air.
+  - **Interactive Horological Complications**: `W` / Crown drag winding (`0–72H` live coiling blued-steel mainspring spiral + retrograde reserve fan), `G` dual-hammer Cathedral Minute-Repeater striking peripheral gong wires with standing-wave shimmer, `S` Slow-Mo Escapement Study (`0.15×`), `1–3` Calibre Finishes (`Rose Gold & Obsidian`, `Platinum & Glacier Blue`, `Skeleton Lumen Night`), damped orbit/zoom, `R` reset, `M` mute.
+  - **Synthesized WebAudio**: 3-micro-transient (`unlock → impulse → drop-lock`) Swiss escapement tick-tock synced to exact balance zero-crossings, crown ratchet pawl clicks, pneumatic explode glide, and dual-hammer multi-partial FM cathedral repeater chimes.
+- **Preserve**: Strict parallel isolation — only `x/tourbillon-heart/index.html` and `x/tourbillon-heart/NOTES.md` edited in repo; pinned `three@0.188.0`; calibrated `RoomEnvironment` (`environmentIntensity = 0.30 <= 0.38`), `UnrealBloomPass` (`threshold = 2.4 >= 1.15`, `strength = 0.20 <= 0.28`), and brushed-metal `roughness >= 0.33` to prevent white specular blowout.
+- **Proof**:
+  - `node tools/capture.mjs tourbillon-heart --seconds 14` exited `0` (`errors: []`, `warnings: []`, `59.2 fps`, `htmlGzip: 23,742 bytes = 23.2 KB <= 26 KB`).
+  - Interactive non-`?demo` Playwright playtest at `1280×720` desktop and `390×844` mobile verified all controls, finishes, 2-row responsive pill wrapping, and 0 errors/warnings.
+
+## Inspiration
+- Jaeger-LeCoultre *Gyrotourbillon* & Greubel Forsey multi-axis openworked tourbillon gimbals.
+- Breguet *Tradition* & A. Lange & Söhne openworked mainspring barrel, wishbone *anglage* finger-bridges, and peripheral cathedral minute-repeater gongs.
+
+## Review & Polish Log (Candid r/threejs Critique)
+
+### v1 → Polish Pass 1 Critique
+1. **`EffectComposer` Backdrop Clear & `PCFSoftShadowMap` Deprecation**: Setting `composer.passes[0].clear = false` over a separate `bgScene` caused the HDR write buffer to accumulate to white, and `THREE.PCFSoftShadowMap` logged a deprecation warning in `three@0.188.0`. *Fix*: Moved `bgMesh` inside `scene` (`renderOrder = -1000`, `depthTest/depthWrite = false`), left `RenderPass.clear = true`, and used default `PCFShadowMap` (`0` warnings).
+2. **Exploded View Self-Occlusion**: At a shallow `-28°` yaw, the front bezel ring occluded half the exploded Z-stack behind it. *Fix*: Framed Exploded View (`E` and `?demo` `4.0–9.4s`) at a true `-60°` (`yaw ≈ -1.02`) side-axonometric angle centered on the Z-stack (`camTarget.z = ex * 1.38`) so all 38 layers march cleanly left-to-right in diagonal profile without self-occlusion.
+3. **Heavy Gear-Train Slab Bridge (`L22`) & Solid Mainplate (`L07`)**: The v1 plate bridge hid 80% of the coiled blued-steel mainspring and going train. *Fix*: Built a parametric slotted capsule-arm `makeFingerBridgeMesh()` builder and replaced both `L07` and `L22` with slender Côtes-de-Genève wishbone skeleton finger-bridges, exposing the coiling 72H mainspring, crown wheel, going train, and twin 9-o'clock repeater hammers.
+4. **Dial Craft**: Upgraded the chapter ring to a `512²` Clous-de-Paris texture (`map` + `bumpMap`) and sculpted true 3D applied faceted Roman numerals (`XII`, `III`, `IX`) with Super-LumiNova inlays. Compacted code to `23.2 KB` gzipped.
+
+### Polish Pass 1 → Polish Pass 2 Critique
+1. **Transient Gimbal Jewel Bloom Spike in Frame 2 (`t ≈ 5.2s`)**: Inspecting `tmp/review/tourbillon-heart_2.jpg` caught a momentary white bloom flare near the tumbling balance/pallet fork when flat faces of `mats.ruby` (`roughness: 0.16`, `transmission: 0.60`) and `mats.sapphireAR` (`clearcoat: 0.8, roughness: 0.10`) aligned with `RoomEnvironment`'s `intensity ~ 80` ceiling panel. *Fix*: Replaced both with calibrated non-transmissive `MeshStandardMaterial`s (`roughness >= 0.33` on rubies with warm internal crimson emissive, `roughness = 0.42` on AR sapphire + dark smoked exhibition caseback sapphire) and set `bloomPass.threshold = 2.4` (`lumenInt = 3.8` in Finish 3). Re-capture confirmed 100% glare-free macro contrast across every frame while Super-LumiNova indices and hands glow crisply in Finish 3.
+2. **Side-Profile Bezel Faceting & `390×844` Mobile Margin**: Refined bezel knurling from 60 coarse notches to 120 precision coin-edge micro-flutes (`144` base segments) and computed exact horizontal-FOV portrait framing in `fitCameraDist()` so both assembled and 38-layer exploded views sit completely inside `390×844` mobile viewports with generous dark studio margin.
+
+## Final Rubric Scores
+- **Hook in 5 s**: **5 / 5** — Immediate macro close-up of the tumbling 3-axis rose-gold & titanium tourbillon, breathing blued hairspring, cathedral gong hammer chime shimmer at `1.25s`, and full 38-layer side-axonometric levitation at `4.0s`.
+- **Feel / Juice**: **5 / 5** — Eased 38-layer pneumatic Z-levitation + interactive `LAYERS` scrub slider, physically coiling 72H mainspring & crown drag winding, vibrating cathedral gong shader + strike sparks, `0.15×` Slow-Mo loupe study, and 3-micro-transient Swiss escapement WebAudio + FM cathedral chimes.
+- **Clarity**: **5 / 5** — Live VPH / Reserve / Amplitude telemetry, projected 3D technical callout labels during Exploded View, responsive 2-row mobile / 1-row desktop pill dock, and intuitive direct 3D raycast hits on crown, repeater hammers, and tourbillon cage.
+- **Performance / Robustness**: **5 / 5** — `59.2 fps` at `1280×720`, `0` console errors, `0` warnings, zero per-frame allocations, `23.2 KB` gzipped single HTML file.
+- **Craft**: **5 / 5** — Glare-free macro watch studio lighting, Côtes-de-Genève wishbone finger-bridges, Clous-de-Paris guilloché, applied Roman numerals, pigeon-blood ruby chatons, and glowing Super-LumiNova night finish.
+- **Average**: **5.0 / 5** — Verdict: **`shipped`** (exceeds all musts and `>= 3.8` bar).
+
+## Interesting Techniques Discovered / Created
+- **Decoupled Quaternion + World-Z Gimbal Explosion**: Rather than scene-graph parenting `innerCage` inside `midCage` inside `outerCage` (where offsetting along local Z during Exploded View would fling internal escapement parts sideways as the gimbals tumble), all 8 tourbillon/escapement layers compute `qMid = qOuter * qRotX` and `qInner = qMid * qRotY` explicitly each frame and apply `worldPos = tourbillonCenter + localOffset.applyQuaternion(parentQ) + (0, 0, explode * deltaZ)`. At `explode = 0`, all 8 layers maintain exact rigid-body 3-axis escapement mesh clearance; as `explode → 1`, they fan out along world `+Z` while continuing to tumble on 3 axes and step discrete `12°` escapement locks in mid-air.
+- **Zero-Allocation Concentric Hairspring & Variable-Exponent Mainspring Ribbons**: Both spiral springs update pre-allocated `Float32Array` ribbon buffers in place — the Breguet hairspring conserves visual coil length via `-0.036 * sin(πu) * (θ/4.8)` concentric breathing pinned between the oscillating collet and stationary cock stud, while the 72H barrel mainspring shifts radial power exponent `u^p` (`p: 0.72 → 1.88`) to hug the central arbor as reserve winds toward `72H`.
+- **Preventing `RoomEnvironment` Specular Bloom Spikes on Tumbling Micro-Facets**: `RoomEnvironment` contains `intensity ~ 80` ceiling softbox panels; any tumbling flat facet with `roughness < 0.25` will briefly reflect `HDR > 20` when its normal sweeps across the ceiling vector. Enforcing `roughness >= 0.33` even on synthetic ruby pallet stones (paired with rich subsurface-like crimson emissive tint and `bloomPass.threshold = 2.4`) guarantees zero accidental white glare across arbitrary 3-axis rotations.
+
+## What to Try Next
+- Add an optional Chronograph Start/Stop/Flyback pusher complication (`C`) with heart-cam reset hammer kinematics.
+- Add an exhibition loupe Picture-in-Picture corner inset tracking the pallet fork impulse jewel at `10×` magnification.
