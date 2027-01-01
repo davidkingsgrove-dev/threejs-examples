@@ -1,0 +1,1199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Automaton Jacquard Loom — Interactive 3D Binary Silk Weaving</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#130c07;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas.ptr{cursor:pointer}
+canvas.grabbing{cursor:grabbing}
+#saT,#saB{position:fixed;left:0;width:1px;pointer-events:none;visibility:hidden}
+#saT{top:0;height:env(safe-area-inset-top,0px)}
+#saB{bottom:0;height:env(safe-area-inset-bottom,0px)}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="saT"></div><div id="saB"></div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo'), SEED_STR = qs.get('seed') || 'LYON1804';
+let seedVal = 2166136261 >>> 0;
+for (let i = 0; i < SEED_STR.length; i++) { seedVal ^= SEED_STR.charCodeAt(i); seedVal = Math.imul(seedVal, 16777619) >>> 0; }
+const rand = () => { seedVal = (seedVal + 0x6D2B79F5) >>> 0; let t = Math.imul(seedVal ^ (seedVal >>> 15), 1 | seedVal); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+const PI = Math.PI, TAU = PI * 2, { sin, cos, abs, min, max, exp, pow, sqrt, hypot, floor, round } = Math;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const fract = x => x - floor(x);
+const COARSE = matchMedia('(pointer: coarse)').matches;
+
+// ---------- Patterns, Palettes & 64x128 RGBA Tapestry DataTexture (32 KB) ----------
+const COLS = 64, TEX_ROWS = 128, CARD_W = 16, CARD_H = 12, SPEEDS = [1, 2, 4];
+const PALETTES = [
+  { id: 'ROYAL BROCADE', short: 'ROYAL', swatch: '#f0bc4c', hudCol: '#f5ca64', warp: 0x0f1b44, weft: 0xdca02a, accent: 0x9c1224, selvedge: 0xf0c254 },
+  { id: 'KYOTO OBI', short: 'KYOTO', swatch: '#f04c38', hudCol: '#ff7d6b', warp: 0x13101b, weft: 0xd42a18, accent: 0xe6c678, selvedge: 0xebc264 },
+  { id: 'EMERALD DAMASK', short: 'EMERALD', swatch: '#3cd096', hudCol: '#5ce3ae', warp: 0x082a1e, weft: 0xdab960, accent: 0x1f996a, selvedge: 0xebd07e },
+  { id: 'IMPERIAL PLUM', short: 'PLUM', swatch: '#eea690', hudCol: '#f4b5a2', warp: 0x270f32, weft: 0xd68b74, accent: 0xe8d7c4, selvedge: 0xeba892 }
+];
+const PATTERNS = [
+  { id: 'HOUNDSTOOTH', short: 'HOUNDSTOOTH', rows: Array.from({ length: CARD_H }, (_, r) => ['1110', '1101', '1000', '0100'][r & 3].repeat(4)) },
+  { id: 'DAMASK ROSE', short: 'DAMASK', rows: ['0000001111000000','0000111001110000','0011100110011100','0110011001100110','1100110110110011','1101101001011011','1101101001011011','1100110110110011','0110011001100110','0011100110011100','0000111001110000','1000001111000001'] },
+  { id: 'RULE-30 CA', short: 'RULE-30', rows: null },
+  { id: 'PERSIAN DIAMOND', short: 'DIAMOND', rows: ['1000000110000001','1100001111000011','0110011001100110','0011110110111100','0001101111011000','1011011001101101','1011011001101101','0001101111011000','0011110110111100','0110011001100110','1100001111000011','1000000110000001'] }
+];
+
+const cardGrid = Array.from({ length: CARD_H }, () => new Uint8Array(CARD_W));
+const caRow = new Uint8Array(COLS), caNext = new Uint8Array(COLS);
+const activeBits = new Uint8Array(COLS), hookBits = new Uint8Array(CARD_W);
+const weaveData = new Uint8Array(COLS * TEX_ROWS * 4);
+const weaveTex = new THREE.DataTexture(weaveData, COLS, TEX_ROWS, THREE.RGBAFormat);
+weaveTex.minFilter = weaveTex.magFilter = THREE.NearestFilter;
+weaveTex.wrapS = THREE.ClampToEdgeWrapping; weaveTex.wrapT = THREE.RepeatWrapping;
+weaveTex.generateMipmaps = false; weaveTex.flipY = false;
+
+const state = {
+  patternIdx: 1, paletteIdx: 0, speedIdx: DEMO ? 1 : 0, weaving: true,
+  rowsWoven: 0, cardRow: 0, cyclePhase: 0, rowCommitted: false, shuttleDir: 1,
+  cardEdits: 0, muted: DEMO, cardDrawerOpen: !COARSE && innerWidth >= 680,
+  scrollRow: 0, scrollTarget: 0, beatPulse: 0, camShake: 0,
+  hintTimer: 8.5, toastText: '', toastTimer: 0, hoverCell: null,
+  yaw: -0.46, pitch: 0.34, dist: 8.55, tYaw: -0.46, tPitch: 0.34, tDist: 8.55,
+  lookX: -0.22, lookY: 2.34, lookZ: 0.02, tLookX: -0.22, tLookY: 2.34, tLookZ: 0.02,
+  userDragged: false, prismAngle: 0, prismTarget: 0, rollerAngle: 0,
+  soundFired: { clack: false, zip: false, beat: false }
+};
+const popToast = txt => { state.toastText = txt; state.toastTimer = 2.4; hudDirty = true; };
+
+function seedRule30() {
+  caRow.fill(0); caRow[32] = 1;
+  if (SEED_STR !== 'LYON1804') { caRow[16] = 1; caRow[48] = rand() > 0.5 ? 1 : 0; }
+}
+function computeNextRowBits(advanceCA) {
+  const r = state.cardRow % CARD_H;
+  if (state.patternIdx === 2) {
+    if (advanceCA) {
+      for (let i = 0; i < COLS; i++) caNext[i] = caRow[(i - 1 + COLS) & 63] ^ (caRow[i] | caRow[(i + 1) & 63]);
+      caRow.set(caNext);
+    }
+    for (let c = 0; c < CARD_W; c++) cardGrid[r][c] = hookBits[c] = caRow[24 + c];
+    activeBits.set(caRow); updateCardBeltTexture();
+  } else {
+    for (let c = 0; c < CARD_W; c++) hookBits[c] = cardGrid[r][c];
+    for (let i = 0; i < COLS; i++) activeBits[i] = cardGrid[r][i & 15];
+  }
+}
+function writeTapestryRow(rowNum, bits, palIdx) {
+  const ty = ((rowNum % TEX_ROWS) + TEX_ROWS) % TEX_ROWS;
+  const isAcc = ((rowNum % 6 === 0) || (state.patternIdx === 1 && (rowNum % 12 === 5 || rowNum % 12 === 6)) || (state.patternIdx === 3 && (rowNum % 12 === 0 || rowNum % 12 === 11))) ? 255 : 0;
+  const palEnc = palIdx * 85;
+  for (let x = 0; x < COLS; x++) {
+    const o = (ty * COLS + x) * 4;
+    weaveData[o] = bits[x] ? 255 : 0; weaveData[o + 1] = palEnc; weaveData[o + 2] = isAcc; weaveData[o + 3] = 255;
+  }
+  weaveTex.needsUpdate = true;
+}
+function loadPattern(idx, silent = false) {
+  state.patternIdx = ((idx % PATTERNS.length) + PATTERNS.length) % PATTERNS.length;
+  state.cardRow = 0;
+  if (state.patternIdx === 2) {
+    seedRule30();
+    for (let r = 0; r < CARD_H; r++) cardGrid[r].fill(0);
+    for (let c = 0; c < CARD_W; c++) cardGrid[0][c] = caRow[24 + c];
+  } else {
+    const rows = PATTERNS[state.patternIdx].rows;
+    for (let r = 0; r < CARD_H; r++) for (let c = 0; c < CARD_W; c++) cardGrid[r][c] = rows[r][c] === '1' ? 1 : 0;
+  }
+  computeNextRowBits(false); updateCardBeltTexture(); hudDirty = true;
+  if (!silent) popToast(`PATTERN · ${PATTERNS[state.patternIdx].id}`);
+}
+function preweaveRows(n) {
+  weaveData.fill(0); state.rowsWoven = 0; state.cardRow = 0;
+  for (let i = 0; i < n; i++) {
+    computeNextRowBits(i > 0 && state.patternIdx === 2);
+    writeTapestryRow(state.rowsWoven, activeBits, state.paletteIdx);
+    state.rowsWoven++; state.cardRow = (state.cardRow + 1) % CARD_H;
+  }
+  computeNextRowBits(false);
+  state.scrollRow = state.scrollTarget = state.rowsWoven;
+  state.cyclePhase = 0.34; state.rowCommitted = false; state.shuttleDir = 1;
+  state.prismAngle = state.prismTarget = state.rowsWoven * (PI * 0.5);
+  state.rollerAngle = state.rowsWoven * (TAU / 22);
+  weaveTex.needsUpdate = true;
+}
+
+// ---------- Procedural WebAudio Loom Cadence (User-Gesture Gated) ----------
+let AC = null, masterGain = null, noiseBuf = null;
+function ensureAudio() {
+  if (state.muted || DEMO) return null;
+  if (!AC) {
+    const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return null;
+    AC = new Ctx(); masterGain = AC.createGain(); masterGain.gain.value = 0.68;
+    const body = AC.createBiquadFilter(); body.type = 'peaking'; body.frequency.value = 260; body.Q.value = 1.1; body.gain.value = 3.4;
+    masterGain.connect(body); body.connect(AC.destination);
+    noiseBuf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
+    const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  if (AC.state === 'suspended') AC.resume().catch(() => {});
+  return AC;
+}
+function toggleMute() {
+  state.muted = !state.muted;
+  if (state.muted) { if (AC && masterGain) masterGain.gain.setTargetAtTime(0, AC.currentTime, 0.03); popToast('LOOM AUDIO MUTED'); }
+  else { ensureAudio(); if (AC && masterGain) masterGain.gain.setTargetAtTime(0.68, AC.currentTime, 0.04); popToast('LOOM AUDIO ENABLED'); }
+  hudDirty = true;
+}
+function tone(type, f0, f1, dur, amp, dst = masterGain) {
+  const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(amp, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(dst); o.start(t); o.stop(t + dur + 0.02);
+}
+function playCardClack() {
+  if (state.muted || DEMO || !AC || AC.state !== 'running') return;
+  const t = AC.currentTime, s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+  s.buffer = noiseBuf; f.type = 'bandpass'; f.frequency.setValueAtTime(1950, t); f.Q.value = 4.2;
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.13, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+  s.connect(f); f.connect(g); g.connect(masterGain); s.start(t); s.stop(t + 0.065);
+  tone('triangle', 920, 420, 0.045, 0.06);
+}
+function playShuttleZip() {
+  if (state.muted || DEMO || !AC || AC.state !== 'running') return;
+  const t = AC.currentTime, dur = 0.24 / SPEEDS[state.speedIdx];
+  tone('sine', 340, 115, 0.055, 0.15);
+  const s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+  s.buffer = noiseBuf; f.type = 'bandpass'; f.frequency.setValueAtTime(920, t);
+  f.frequency.exponentialRampToValueAtTime(2450, t + dur * 0.55); f.frequency.exponentialRampToValueAtTime(740, t + dur); f.Q.value = 3.0;
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.11, t + dur * 0.28); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f); f.connect(g); g.connect(masterGain); s.start(t); s.stop(t + dur + 0.02);
+}
+function playBeaterThump() {
+  if (state.muted || DEMO || !AC || AC.state !== 'running') return;
+  const t = AC.currentTime;
+  tone('sine', 124, 46, 0.15, 0.27);
+  const s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+  s.buffer = noiseBuf; f.type = 'lowpass'; f.frequency.setValueAtTime(620, t);
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.14, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+  s.connect(f); f.connect(g); g.connect(masterGain); s.start(t); s.stop(t + 0.10);
+}
+function playPunchSnick(on) {
+  if (state.muted || DEMO || !AC || AC.state !== 'running') return;
+  tone('triangle', on ? 1420 : 880, on ? 2100 : 540, 0.048, 0.10);
+}
+
+// ---------- Renderer, Sunlit Lyon Atelier PMREM & Selective Bloom ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+let PR = min(devicePixelRatio || 1, COARSE ? 1.5 : 2);
+renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.02;
+renderer.autoClear = false; renderer.info.autoReset = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x160e09, 0.048);
+const camera = new THREE.PerspectiveCamera(36, innerWidth / innerHeight, 0.15, 75);
+
+{
+  const pmrem = new THREE.PMREMGenerator(renderer), env = new THREE.Scene(), disp = [];
+  pmrem.compileEquirectangularShader(); env.background = new THREE.Color(0x100a06);
+  const pnl = (w, h, p, r, col, m) => {
+    const g = new THREE.PlaneGeometry(w, h), mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(m), side: THREE.DoubleSide });
+    const ms = new THREE.Mesh(g, mat); ms.position.set(...p); ms.rotation.set(...r); env.add(ms); disp.push(g, mat);
+  };
+  pnl(7, 11, [-9.2, 5.4, 5.6], [0, 0.96, 0], 0xffd28e, 2.25);
+  pnl(10, 6, [0, 10.4, 0.8], [PI / 2, 0, 0], 0xffe2ba, 1.30);
+  pnl(5, 9, [9.2, 4.6, -4.8], [0, -1.05, 0], 0xc4c8d8, 0.92);
+  pnl(9, 2.0, [0, 6.2, -9.5], [0.35, 0, 0], 0xffead0, 1.40);
+  pnl(12, 10, [0, 1.5, 9.5], [0, PI, 0], 0x080503, 1.0);
+  pnl(26, 26, [0, -6.5, 0], [-PI / 2, 0, 0], 0x2c180c, 0.90);
+  scene.environment = pmrem.fromScene(env, 0.036).texture;
+  scene.environmentIntensity = 0.88;
+  disp.forEach(d => d.dispose()); pmrem.dispose();
+}
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.10, 1.16);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// Warm Sunlit Lyon Atelier Dome (arched sunlit mullion factory window glow)
+const bgDome = new THREE.Mesh(
+  new THREE.SphereGeometry(40, 28, 18),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
+    vertexShader: `varying vec3 vD;void main(){vD=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader: `
+      varying vec3 vD;
+      void main(){
+        vec3 d = normalize(vD);
+        float h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 c = mix(vec3(0.115,0.072,0.044), vec3(0.168,0.108,0.068), smoothstep(0.30,0.54,h));
+        c = mix(c, vec3(0.064,0.042,0.030), smoothstep(0.54,0.92,h));
+        float sunWin = exp(-length(d.xy - vec2(-0.54, 0.34)) * 2.8) * smoothstep(-0.4, 0.55, d.z + 0.35);
+        float mul = smoothstep(0.014, 0.04, abs(fract(d.x * 7.0) - 0.5)) * smoothstep(0.014, 0.04, abs(fract(d.y * 5.0) - 0.5));
+        c += vec3(0.52, 0.34, 0.14) * sunWin * (0.68 + 0.32 * mul);
+        float rimW = exp(-length(d.xy - vec2(0.60, 0.26)) * 3.8) * smoothstep(0.4, -0.5, d.z);
+        c += vec3(0.12, 0.13, 0.16) * rimW;
+        gl_FragColor = vec4(pow(clamp(c, 0.0, 1.0), vec3(2.2)), 1.0);
+      }
+    `
+  })
+);
+bgDome.renderOrder = -10; bgDome.frustumCulled = false; scene.add(bgDome);
+
+scene.add(new THREE.HemisphereLight(0xf4d8b2, 0x2c170b, 0.62));
+const keyLight = new THREE.DirectionalLight(0xffd292, 2.35);
+keyLight.position.set(-5.6, 8.8, 6.0);
+keyLight.castShadow = true; keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.left = -4.5; keyLight.shadow.camera.right = 4.5;
+keyLight.shadow.camera.top = 5.6; keyLight.shadow.camera.bottom = -2.8;
+keyLight.shadow.camera.near = 1.5; keyLight.shadow.camera.far = 22;
+keyLight.shadow.bias = -0.0005; keyLight.shadow.normalBias = 0.025;
+scene.add(keyLight);
+const coolRim = new THREE.DirectionalLight(0xc2c8dc, 0.38); coolRim.position.set(6.4, 5.8, -5.4); scene.add(coolRim);
+const warmFill = new THREE.DirectionalLight(0xffb86a, 0.74); warmFill.position.set(4.4, 2.8, 5.4); scene.add(warmFill);
+const silkSpot = new THREE.PointLight(0xffd088, 1.95, 8.6, 1.55); silkSpot.position.set(-0.5, 3.25, 1.65); scene.add(silkSpot);
+
+// ---------- Procedural PBR Wood, Engraved Crest & Live 3D Punch-Card Belt Textures ----------
+const hash2 = (x, y) => fract(sin(x * 127.1 + y * 311.7) * 43758.5453);
+const vnoise = (x, y) => { const ix = floor(x), iy = floor(y), fx = x - ix, fy = y - iy, ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy); return lerp(lerp(hash2(ix, iy), hash2(ix + 1, iy), ux), lerp(hash2(ix, iy + 1), hash2(ix + 1, iy + 1), ux), uy); };
+const fbm2 = (x, y) => { let v = 0, a = 0.5; for (let i = 0; i < 4; i++) { v += a * vnoise(x, y); x = x * 2.04 + 13.7; y = y * 2.04 + 29.1; a *= 0.5; } return v; };
+
+function makeWoodTextures(maho) {
+  const S = 512, cC = document.createElement('canvas'), cR = document.createElement('canvas');
+  cC.width = cR.width = S; cC.height = cR.height = S;
+  const gC = cC.getContext('2d'), gR = cR.getContext('2d'), iC = gC.createImageData(S, S), iR = gR.createImageData(S, S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = x / S, v = y / S, w = fbm2(u * 4.5, v * 2.6);
+    const t = clamp((sin((u * 15 + w * 4.2) * PI) * 0.5 + 0.5) * 0.45 + fbm2(u * 8 + w * 2, v * 5) * 0.40 + vnoise(u * 78, v * 14) * 0.15, 0, 1);
+    let sm = 1;
+    if (!maho) {
+      const px = abs(fract(u * 6) - 0.5), py = abs(fract(v * 2 + floor(u * 6) * 0.37) - 0.5);
+      sm = (px > 0.486 || py > 0.492) ? 0.36 : (0.90 + 0.18 * hash2(floor(u * 6), floor(v * 2)));
+    }
+    const i = (y * S + x) * 4;
+    iC.data[i] = round(clamp(maho ? lerp(48, 144, pow(t, 1.12)) : lerp(38, 94, t) * sm, 0, 255));
+    iC.data[i + 1] = round(clamp(maho ? lerp(19, 64, pow(t, 1.24)) : lerp(22, 56, t) * sm, 0, 255));
+    iC.data[i + 2] = round(clamp(maho ? lerp(10, 31, pow(t, 1.35)) : lerp(12, 32, t) * sm, 0, 255));
+    iC.data[i + 3] = 255;
+    const rg = round(lerp(maho ? 68 : 96, maho ? 132 : 168, 1 - t * 0.6));
+    iR.data[i] = iR.data[i + 1] = iR.data[i + 2] = rg; iR.data[i + 3] = 255;
+  }
+  gC.putImageData(iC, 0, 0); gR.putImageData(iR, 0, 0);
+  const map = new THREE.CanvasTexture(cC), rough = new THREE.CanvasTexture(cR);
+  map.colorSpace = THREE.SRGBColorSpace; map.wrapS = map.wrapT = rough.wrapS = rough.wrapT = THREE.RepeatWrapping;
+  if (!maho) { map.repeat.set(10, 10); rough.repeat.set(10, 10); }
+  return { map, rough };
+}
+const mahoTex = makeWoodTextures(true), floorWood = makeWoodTextures(false);
+const mahoganyMat = new THREE.MeshStandardMaterial({ map: mahoTex.map, roughnessMap: mahoTex.rough, roughness: 0.42, metalness: 0.05 });
+const darkTimberMat = new THREE.MeshStandardMaterial({ map: mahoTex.map, roughnessMap: mahoTex.rough, color: 0xb69378, roughness: 0.50, metalness: 0.04 });
+const pearwoodMat = new THREE.MeshStandardMaterial({ map: mahoTex.map, color: 0xf2b86e, roughness: 0.30, metalness: 0.08 });
+const brassMat = new THREE.MeshStandardMaterial({ color: 0xe6be68, metalness: 0.90, roughness: 0.22 });
+const brassAgedMat = new THREE.MeshStandardMaterial({ color: 0xb68e42, metalness: 0.86, roughness: 0.34 });
+const steelMat = new THREE.MeshStandardMaterial({ color: 0xb2becb, metalness: 0.92, roughness: 0.24 });
+const crimsonCordMat = new THREE.MeshStandardMaterial({ color: 0x9b1e2a, roughness: 0.55, metalness: 0.08 });
+
+// Engraved Crown Brass Maker's Plaque Texture ("JACQUARD · LYON 1804")
+const plaqueTex = (() => {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d');
+  g.fillStyle = '#e4b856'; g.fillRect(0, 0, 256, 64);
+  g.strokeStyle = '#3b2108'; g.lineWidth = 4; g.strokeRect(5, 5, 246, 54);
+  g.fillStyle = '#251204'; g.font = '700 21px Georgia,serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('JACQUARD · LYON 1804', 128, 33);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+
+// Warm Sunlit Walnut Parquet Floor + Grounded Soft AO Pool + Golden Atelier Window Sunbeam Pool
+const floorMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(60, 60),
+  new THREE.MeshStandardMaterial({ map: floorWood.map, roughnessMap: floorWood.rough, roughness: 0.62, metalness: 0.03 })
+);
+floorMesh.rotation.x = -PI / 2; floorMesh.receiveShadow = true; scene.add(floorMesh);
+
+const aoTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 14, 64, 64, 62);
+  gr.addColorStop(0, 'rgba(6,3,1,0.74)'); gr.addColorStop(0.62, 'rgba(8,4,2,0.40)'); gr.addColorStop(1, 'rgba(8,4,2,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c);
+})();
+const floorAO = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 6.4), new THREE.MeshBasicMaterial({ map: aoTex, transparent: true, depthWrite: false }));
+floorAO.rotation.x = -PI / 2; floorAO.position.set(-0.25, 0.004, -0.1); scene.add(floorAO);
+
+// Warm Golden Sunlit Lyon Window Light Pool Cast Across the Parquet Floor
+const sunPoolTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 8, 64, 64, 62);
+  gr.addColorStop(0, 'rgba(255,204,120,0.22)'); gr.addColorStop(0.55, 'rgba(240,174,88,0.09)'); gr.addColorStop(1, 'rgba(240,174,88,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  g.fillStyle = 'rgba(24,14,8,0.22)'; g.fillRect(61, 8, 6, 112); g.fillRect(8, 61, 112, 6);
+  return new THREE.CanvasTexture(c);
+})();
+const sunPool = new THREE.Mesh(new THREE.PlaneGeometry(11.5, 9.5), new THREE.MeshBasicMaterial({ map: sunPoolTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+sunPool.rotation.x = -PI / 2; sunPool.rotation.z = -0.35; sunPool.position.set(0.8, 0.007, 0.9); scene.add(sunPool);
+
+// Live 3D Punch-Card Belt CanvasTexture (512x384, 12 stitched antique parchment cards x 16 holes)
+const cardBeltC = document.createElement('canvas'); cardBeltC.width = 512; cardBeltC.height = 384;
+const cardBeltG = cardBeltC.getContext('2d');
+const cardBeltTex = new THREE.CanvasTexture(cardBeltC); cardBeltTex.colorSpace = THREE.SRGBColorSpace;
+function updateCardBeltTexture() {
+  const g = cardBeltG, W = 512, H = 384, rowH = H / CARD_H;
+  g.fillStyle = '#e5cfa2'; g.fillRect(0, 0, W, H);
+  for (let r = 0; r < CARD_H; r++) {
+    const y0 = r * rowH, act = r === state.cardRow;
+    g.fillStyle = act ? '#f6e4b8' : (r & 1 ? '#e2cb9a' : '#d8bf8c');
+    g.fillRect(0, y0 + 1, W, rowH - 2);
+    g.strokeStyle = act ? '#cf9228' : '#967648'; g.lineWidth = act ? 2.5 : 1.6;
+    g.strokeRect(3, y0 + 2, W - 6, rowH - 4);
+    g.fillStyle = '#8b1f29';
+    for (const lx of [28, 174, 338, 484]) g.fillRect(lx - 4, y0, 8, rowH);
+    g.fillStyle = '#332010';
+    for (const px of [52, 460]) { g.beginPath(); g.arc(px, y0 + rowH * 0.5, 5.5, 0, TAU); g.fill(); }
+    for (let c = 0; c < CARD_W; c++) {
+      const cx = 80 + (c / (CARD_W - 1)) * 352, cy = y0 + rowH * 0.5;
+      if (cardGrid[r][c]) {
+        g.fillStyle = act ? '#180c04' : '#21140b';
+        g.beginPath(); g.arc(cx, cy, 8.6, 0, TAU); g.fill();
+        g.strokeStyle = act ? '#f8c352' : '#9e7c44'; g.lineWidth = act ? 2.4 : 1.2; g.stroke();
+      } else {
+        g.fillStyle = 'rgba(120,88,48,0.22)';
+        g.beginPath(); g.arc(cx, cy, 3.0, 0, TAU); g.fill();
+      }
+    }
+  }
+  cardBeltTex.needsUpdate = true;
+}
+
+// ---------- 1) Batched Sculpted Mahogany & Brass Loom Architecture (Low Draw Calls!) ----------
+const loom = new THREE.Group(); scene.add(loom);
+const interactiveMeshes = [];
+const boxGeo1 = new THREE.BoxGeometry(1, 1, 1), cylGeo1 = new THREE.CylinderGeometry(1, 1, 1, 18);
+const bMaho = [], bDark = [], bBrass = [], bAged = [];
+const pushBox = (arr, w, h, d, x, y, z, rx = 0) => arr.push([w, h, d, x, y, z, rx]);
+function buildBoxBatch(arr, mat) {
+  const inst = new THREE.InstancedMesh(boxGeo1, mat, arr.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), xA = new THREE.Vector3(1, 0, 0);
+  arr.forEach(([w, h, d, x, y, z, rx], i) => { q.setFromAxisAngle(xA, rx); m.compose(p.set(x, y, z), q, s.set(w, h, d)); inst.setMatrixAt(i, m); });
+  inst.castShadow = inst.receiveShadow = true; inst.instanceMatrix.needsUpdate = true; loom.add(inst);
+}
+function addBox(p, w, h, d, x, y, z, mat, cast = true) {
+  const m = new THREE.Mesh(boxGeo1, mat); m.scale.set(w, h, d); m.position.set(x, y, z); m.castShadow = cast; m.receiveShadow = true; p.add(m); return m;
+}
+function addCyl(p, rt, rb, h, seg, x, y, z, mat, rx = 0, rz = 0, cast = true) {
+  const g = (rt === rb && seg <= 20) ? cylGeo1 : new THREE.CylinderGeometry(rt, rb, h, seg);
+  const m = new THREE.Mesh(g, mat); if (g === cylGeo1) m.scale.set(rt, h, rt);
+  m.position.set(x, y, z); m.rotation.set(rx, 0, rz); m.castShadow = cast; m.receiveShadow = true; p.add(m); return m;
+}
+
+const finialGeo = new THREE.LatheGeometry([[0,0],[.10,0],[.10,.04],[.06,.09],[.085,.16],[.045,.24],[.025,.29],[0,.31]].map(p => new THREE.Vector2(...p)), 18);
+const finialInst = new THREE.InstancedMesh(finialGeo, brassMat, 6);
+let fi = 0; const _fm = new THREE.Matrix4();
+for (const sx of [-1, 1]) {
+  const fx = sx * 1.92;
+  pushBox(bMaho, 0.18, 2.08, 0.18, fx, 1.04, 1.56);
+  pushBox(bMaho, 0.18, 2.34, 0.18, fx, 1.17, -1.72);
+  pushBox(bMaho, 0.18, 4.38, 0.20, fx, 2.19, -0.58);
+  pushBox(bMaho, 0.15, 0.16, 3.38, fx, 1.80, -0.08);
+  pushBox(bMaho, 0.13, 0.14, 0.96, fx, 3.55, -0.18);
+  pushBox(bDark, 0.13, 0.15, 3.36, fx, 0.34, -0.08);
+  pushBox(bDark, 0.12, 0.12, 1.24, fx, 2.26, -1.16);
+  pushBox(bDark, 0.10, 0.11, 1.22, fx, 2.36, 0.02, 0.68);
+  pushBox(bDark, 0.10, 0.11, 1.26, fx, 2.86, -1.12, -0.74);
+  for (const [fy, fz] of [[2.08, 1.56], [2.34, -1.72], [4.38, -0.58]]) { _fm.makeTranslation(fx, fy, fz); finialInst.setMatrixAt(fi++, _fm); }
+  for (const [fy, fz] of [[0.045, 1.56], [0.045, -1.72], [0.045, -0.58]]) pushBox(bAged, 0.23, 0.09, 0.23, fx, fy, fz);
+  for (const [by, bz] of [[0.34, 1.46], [1.80, 1.46], [0.34, -1.62], [1.80, -1.62], [1.80, -0.48], [3.55, -0.48]]) pushBox(bAged, 0.20, 0.18, 0.05, fx, by, bz);
+  addCyl(loom, 0.075, 0.075, 0.22, 16, fx, 3.55, 0.18, brassMat, 0, PI / 2);
+}
+finialInst.castShadow = true; finialInst.instanceMatrix.needsUpdate = true; loom.add(finialInst);
+
+// Cross-beams, Breast Beam, Castle Crown, Comberboard, Headbox Housing & Left Punch-Card Cradle
+pushBox(bDark, 3.84, 0.14, 0.14, 0, 0.34, 1.56);
+pushBox(bDark, 3.84, 0.14, 0.14, 0, 0.34, -1.72);
+pushBox(bDark, 3.84, 0.12, 0.12, 0, 0.34, -0.58);
+pushBox(bMaho, 3.88, 0.17, 0.17, 0, 1.80, 1.53);
+pushBox(bMaho, 4.02, 0.18, 0.24, 0, 4.30, -0.58);
+pushBox(bDark, 3.86, 0.10, 0.42, 0, 3.46, -0.58);
+pushBox(bMaho, 3.64, 0.07, 0.22, 0, 2.84, -0.58);
+pushBox(bAged, 3.68, 0.03, 0.24, 0, 2.875, -0.58);
+// Headbox open frame
+for (const sx of [-1, 1]) { pushBox(bAged, 0.08, 0.82, 0.72, sx * 1.18, 3.88, -0.58); pushBox(bMaho, 0.12, 0.10, 0.84, sx * 1.18, 4.30, -0.58); }
+pushBox(bAged, 2.44, 0.07, 0.64, 0, 3.48, -0.58);
+pushBox(bAged, 2.44, 0.06, 0.24, 0, 4.28, -0.80);
+// Left Prism Bracket Arms, Needle Manifold & Carved Card Cradle (clear of belt!)
+const PRISM_X = -2.22, PRISM_Y = 3.94, PRISM_Z = -0.58;
+for (const sz of [-0.66, 0.66]) pushBox(bAged, 0.56, 0.08, 0.09, -2.06, PRISM_Y, PRISM_Z + sz);
+pushBox(bAged, 0.16, 0.18, 1.24, -1.62, PRISM_Y, PRISM_Z);
+pushBox(bMaho, 0.86, 0.07, 1.38, -2.52, 1.62, PRISM_Z);
+for (const sz of [-0.66, 0.66]) pushBox(bDark, 0.90, 0.34, 0.06, -2.52, 1.79, PRISM_Z + sz);
+for (const sz of [-0.56, 0.56]) pushBox(bAged, 0.68, 0.08, 0.08, -2.20, 1.62, PRISM_Z + sz);
+buildBoxBatch(bMaho, mahoganyMat); buildBoxBatch(bDark, darkTimberMat); buildBoxBatch(bAged, brassAgedMat);
+
+// Engraved Brass Maker's Plaque Mounted Cleanly on Overhead Castle Crown (NEVER clips cloth!)
+const crownPlaque = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.145, 0.032), new THREE.MeshStandardMaterial({ map: plaqueTex, metalness: 0.65, roughness: 0.28, emissive: 0x3b2608, emissiveIntensity: 0.32 }));
+crownPlaque.position.set(0, 4.30, -0.442); loom.add(crownPlaque);
+addCyl(loom, 0.084, 0.084, 3.68, 22, 0, 1.80, 1.53, brassAgedMat, 0, PI / 2, false);
+addCyl(loom, 0.072, 0.072, 3.68, 20, 0, 2.10, -1.62, brassMat, 0, PI / 2, false);
+
+// Twin Rocking Wooden Foot Treadles + Overhead Brass Griff Rocker Lever
+const treadles = [];
+for (let i = 0; i < 2; i++) {
+  const tp = new THREE.Group(); tp.position.set(i ? 0.44 : -0.44, 0.24, -1.62); loom.add(tp);
+  addBox(tp, 0.16, 0.055, 2.82, 0, 0, 1.40, mahoganyMat);
+  addBox(tp, 0.18, 0.025, 0.36, 0, 0.038, 2.66, brassAgedMat);
+  treadles.push(tp);
+}
+const pullRod = addCyl(loom, 0.022, 0.022, 3.72, 10, 1.48, 2.25, -0.58, brassMat);
+const rockerArm = new THREE.Group(); rockerArm.position.set(0, 4.44, -0.58); loom.add(rockerArm);
+addBox(rockerArm, 3.12, 0.08, 0.10, 0, 0, 0, brassAgedMat);
+addCyl(rockerArm, 0.09, 0.09, 0.18, 16, 0, 0, 0, brassMat, PI / 2, 0);
+
+// ---------- 2) Rotating Front Cloth Roller, Ratchet Gear & Rear Warp Roller ----------
+function makeGearGeo(outerR, cnt, thick) {
+  const s = new THREE.Shape(), rootR = outerR - 0.042;
+  for (let i = 0; i < cnt; i++) {
+    const a0 = (i / cnt) * TAU, a1 = ((i + 0.18) / cnt) * TAU, a2 = ((i + 0.48) / cnt) * TAU, a3 = ((i + 0.72) / cnt) * TAU;
+    if (!i) s.moveTo(cos(a0) * rootR, sin(a0) * rootR); else s.lineTo(cos(a0) * rootR, sin(a0) * rootR);
+    s.lineTo(cos(a1) * outerR, sin(a1) * outerR); s.lineTo(cos(a2) * outerR, sin(a2) * outerR); s.lineTo(cos(a3) * rootR, sin(a3) * rootR);
+  }
+  s.closePath();
+  for (let k = 0; k < 5; k++) {
+    const b0 = (k / 5) * TAU + 0.16, b1 = ((k + 1) / 5) * TAU - 0.16, h = new THREE.Path();
+    h.absarc(0, 0, rootR * 0.76, b0, b1, false); h.absarc(0, 0, outerR * 0.30, b1, b0, true); h.closePath(); s.holes.push(h);
+  }
+  const g = new THREE.ExtrudeGeometry(s, { depth: thick, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 1 });
+  g.translate(0, 0, -thick * 0.5); g.rotateY(PI / 2); return g;
+}
+const clothRollerGrp = new THREE.Group(); clothRollerGrp.position.set(0, 0.96, 1.50); loom.add(clothRollerGrp);
+const clothRollMat = new THREE.MeshStandardMaterial({ color: PALETTES[0].warp, roughness: 0.42, metalness: 0.16 });
+addCyl(clothRollerGrp, 0.20, 0.20, 3.04, 32, 0, 0, 0, clothRollMat, 0, PI / 2);
+for (const sx of [-1, 1]) { addCyl(clothRollerGrp, 0.285, 0.285, 0.06, 28, sx * 1.55, 0, 0, brassMat, 0, PI / 2); addCyl(clothRollerGrp, 0.10, 0.10, 0.16, 16, sx * 1.66, 0, 0, brassAgedMat, 0, PI / 2); }
+addCyl(clothRollerGrp, 0.048, 0.048, 4.24, 14, 0, 0, 0, steelMat, 0, PI / 2);
+const ratchetGear = new THREE.Mesh(makeGearGeo(0.32, 22, 0.055), brassMat);
+ratchetGear.position.set(2.07, 0, 0); ratchetGear.castShadow = true; clothRollerGrp.add(ratchetGear);
+const ratchetPawl = addBox(loom, 0.055, 0.048, 0.28, 2.07, 1.32, 1.36, brassAgedMat); ratchetPawl.rotation.x = 0.28;
+
+const warpRollerGrp = new THREE.Group(); warpRollerGrp.position.set(0, 1.62, -1.72); loom.add(warpRollerGrp);
+const warpRollMat = new THREE.MeshStandardMaterial({ color: PALETTES[0].warp, roughness: 0.36, metalness: 0.14 });
+addCyl(warpRollerGrp, 0.23, 0.23, 3.06, 32, 0, 0, 0, warpRollMat, 0, PI / 2);
+for (const sx of [-1, 1]) addCyl(warpRollerGrp, 0.31, 0.31, 0.06, 28, sx * 1.56, 0, 0, brassMat, 0, PI / 2);
+addCyl(warpRollerGrp, 0.05, 0.05, 4.18, 14, 0, 0, 0, steelMat, 0, PI / 2);
+addCyl(loom, 0.012, 0.012, 0.96, 8, 2.05, 1.12, -1.72, crimsonCordMat);
+addCyl(loom, 0.11, 0.13, 0.34, 18, 2.05, 0.62, -1.72, brassAgedMat);
+
+// ---------- 3) Live 3D Interlaced Woven Silk Tapestry & Anisotropic Satin Shader ----------
+const CLOTH_W = 2.96, VIS_ROWS = 46;
+function clothCurvePoint(v) {
+  if (v < 0.54) { const t = v / 0.54; return [lerp(2.02, 1.886, t), lerp(0.28, 1.53, t)]; }
+  if (v < 0.64) { const a = ((v - 0.54) / 0.10) * (PI * 0.5); return [1.80 + cos(a) * 0.086, 1.53 + sin(a) * 0.086]; }
+  if (v < 0.93) { const t = (v - 0.64) / 0.29; return [lerp(1.80, 1.04, t), lerp(1.616, 1.695, t)]; }
+  const a = ((v - 0.93) / 0.07) * (PI * 0.42); return [0.96 + cos(a + 0.38) * 0.205, 1.50 + sin(a + 0.38) * 0.205];
+}
+const clothGeo = (() => {
+  const sU = 64, sV = 76, pos = [], norm = [], uvs = [], idx = [];
+  for (let iv = 0; iv <= sV; iv++) {
+    const v = iv / sV, [y, z] = clothCurvePoint(v), [y0, z0] = clothCurvePoint(max(0, v - 0.004)), [y1, z1] = clothCurvePoint(min(1, v + 0.004));
+    const dy = y1 - y0, dz = z1 - z0, il = 1 / max(1e-6, hypot(dy, dz)), ny = dz * il, nz = -dy * il;
+    for (let iu = 0; iu <= sU; iu++) { const u = iu / sU; pos.push((u - 0.5) * CLOTH_W, y, z); norm.push(0, ny, nz); uvs.push(u, v); }
+  }
+  for (let iv = 0; iv < sV; iv++) for (let iu = 0; iu < sU; iu++) { const a = iv * (sU + 1) + iu, b = a + sU + 1; idx.push(a, b, b + 1, a, b + 1, a + 1); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2)); g.setIndex(idx); return g;
+})();
+
+const silkUniforms = {
+  uWeaveTex: { value: weaveTex }, uScrollRow: { value: 28 }, uVisRows: { value: VIS_ROWS }, uBeatPulse: { value: 0 },
+  uCurPal: { value: 0 }, uWarpPal: { value: PALETTES.map(p => new THREE.Color(p.warp)) },
+  uWeftPal: { value: PALETTES.map(p => new THREE.Color(p.weft)) }, uAccPal: { value: PALETTES.map(p => new THREE.Color(p.accent)) },
+  uSelvPal: { value: PALETTES.map(p => new THREE.Color(p.selvedge)) },
+  uKeyDir: { value: new THREE.Vector3(-5.6, 8.8, 6.0).normalize() }, uRimDir: { value: new THREE.Vector3(6.4, 5.8, -5.4).normalize() }
+};
+const silkMat = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide, uniforms: silkUniforms,
+  vertexShader: `
+    uniform float uBeatPulse; varying vec2 vUv; varying vec3 vWorld, vNorm;
+    void main(){
+      vUv = uv; vec3 p = position + normal * (exp(-uv.y * 14.0) * sin(uv.x * 3.14159265) * uBeatPulse * 0.013);
+      vec4 wp = modelMatrix * vec4(p, 1.0); vWorld = wp.xyz; vNorm = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D uWeaveTex; uniform float uScrollRow, uVisRows, uBeatPulse; uniform int uCurPal;
+    uniform vec3 uWarpPal[4], uWeftPal[4], uAccPal[4], uSelvPal[4], uKeyDir, uRimDir;
+    varying vec2 vUv; varying vec3 vWorld, vNorm;
+
+    vec4 fetchCell(float cx, float cy){
+      return texture2D(uWeaveTex, vec2((clamp(cx, 0.0, 63.0) + 0.5) / 64.0, (mod(cy, 128.0) + 0.5) / 128.0));
+    }
+    vec3 palPick(vec3 arr[4], int i){ return i==0 ? arr[0] : (i==1 ? arr[1] : (i==2 ? arr[2] : arr[3])); }
+
+    void main(){
+      float gx = vUv.x * 64.0, gy = uScrollRow - vUv.y * uVisRows;
+      float cx = floor(gx), cy = floor(gy);
+      vec2 f = vec2(fract(gx), fract(gy)) - 0.5;
+      vec4 cell = fetchCell(cx, cy);
+
+      float bit, acc; int pal;
+      bool selvedge = (cx < 1.5 || cx > 61.5);
+      if (cell.a < 0.5 || gy < 0.0) {
+        // Ornate woven royal starter tapestry hem & gold Greek-key border (ZERO ugly grey slab!)
+        pal = uCurPal;
+        float rNeg = floor(-gy);
+        bool goldStripe = (rNeg < 2.0 || (rNeg >= 4.0 && rNeg < 6.0));
+        bool keyRow = (rNeg >= 2.0 && rNeg < 4.0);
+        float twill = step(0.5, mod(floor((cx + cy) * 0.5), 2.0));
+        bit = goldStripe ? 0.0 : (keyRow ? step(0.5, mod(floor(cx * 0.5) + rNeg, 2.0)) : (0.78 * twill + 0.22));
+        acc = (rNeg >= 5.0 && rNeg < 6.0) ? 1.0 : 0.0;
+      } else {
+        bit = step(0.5, cell.r);
+        pal = int(clamp(floor(cell.g * 3.0 + 0.5), 0.0, 3.0));
+        acc = step(0.5, cell.b);
+      }
+
+      float bL = step(0.5, fetchCell(cx - 1.0, cy).r), bR = step(0.5, fetchCell(cx + 1.0, cy).r);
+      float bD = step(0.5, fetchCell(cx, cy - 1.0).r), bU = step(0.5, fetchCell(cx, cy + 1.0).r);
+
+      // Cylindrical silk yarn profiles + crisp dark micro-shadow troughs between interlaced threads
+      float wCross = sqrt(max(0.0, 1.0 - pow(f.x * 2.12, 2.0)));
+      float fCross = sqrt(max(0.0, 1.0 - pow(f.y * 2.12, 2.0)));
+      float wCrimp = 0.54 + 0.46 * cos(f.y * 3.14159 * (1.0 - 0.52 * ((f.y < 0.0 ? bD : bU) * bit)));
+      float fCrimp = 0.54 + 0.46 * cos(f.x * 3.14159 * (1.0 - 0.52 * ((1.0 - (f.x < 0.0 ? bL : bR)) * (1.0 - bit))));
+
+      float hWarp = bit * wCross * wCrimp + (1.0 - bit) * wCross * 0.22;
+      float hWeft = (1.0 - bit) * fCross * fCrimp + bit * fCross * 0.22;
+      bool isWarp = selvedge ? (bit > 0.5 ? wCross >= fCross * 0.85 : fCross < 0.22) : (hWarp >= hWeft);
+
+      vec3 N0 = normalize(gl_FrontFacing ? vNorm : -vNorm);
+      vec3 T = vec3(1.0, 0.0, 0.0), B = normalize(cross(T, N0));
+      float twist = isWarp ? sin((f.x * 5.0 + f.y * 15.0) * 6.283) * 0.075 : sin((f.y * 5.0 + f.x * 15.0) * 6.283) * 0.075;
+      vec2 slope = isWarp
+        ? vec2(f.x * 1.75, -sin(f.y * 3.14159) * 0.58 * (1.0 - 0.45 * bU * bD))
+        : vec2(-sin(f.x * 3.14159) * 0.58 * (1.0 - 0.45 * (1.0 - bL) * (1.0 - bR)), f.y * 1.75);
+      vec3 N = normalize(N0 + T * (slope.x + twist) + B * (slope.y + twist));
+
+      float microAO = mix(0.18, 1.0, smoothstep(0.06, 0.56, max(hWarp, hWeft)));
+      microAO *= mix(0.46, 1.0, isWarp ? smoothstep(0.50, 0.34, abs(f.x)) : smoothstep(0.50, 0.34, abs(f.y)));
+
+      vec3 colWarp = palPick(uWarpPal, pal);
+      vec3 colWeft = mix(palPick(uWeftPal, pal), palPick(uAccPal, pal), acc * 0.88);
+      if (selvedge) colWeft = palPick(uSelvPal, pal);
+      vec3 baseCol = isWarp ? colWarp : colWeft;
+
+      // Orthogonal Kajiya-Kay Anisotropic Silk Sheen (soft-clamped so silk NEVER blooms out white!)
+      vec3 V = normalize(cameraPosition - vWorld);
+      vec3 Hk = normalize(uKeyDir + V), Hr = normalize(uRimDir + V);
+      vec3 yarnT = isWarp ? B : T;
+      float thK = dot(yarnT, Hk), sinK = sqrt(max(0.0, 1.0 - thK * thK));
+      float anisoK = pow(sinK, isWarp ? 38.0 : 26.0) * max(dot(N0, uKeyDir), 0.08);
+      float thR = dot(yarnT, Hr), sinR = sqrt(max(0.0, 1.0 - thR * thR));
+      float anisoR = pow(sinR, 28.0) * max(dot(N0, uRimDir), 0.05);
+
+      float ndlK = max(dot(N, uKeyDir), 0.0), ndlR = max(dot(N, uRimDir), 0.0);
+      float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);
+      vec3 sheenCol = isWarp ? mix(baseCol * 1.95, vec3(0.86, 0.88, 0.94), 0.28) : mix(baseCol * 1.65, vec3(1.0, 0.88, 0.54), (1.0 - acc) * 0.38);
+      vec3 lit = baseCol * (0.25 + 0.92 * ndlK * vec3(1.05, 0.95, 0.82) + 0.26 * ndlR * vec3(0.86, 0.90, 1.02));
+      lit += sheenCol * (anisoK * (isWarp ? 0.42 : 0.62) + anisoR * 0.22);
+      lit += mix(baseCol * 1.3, vec3(0.96, 0.88, 0.72), 0.22) * fres * 0.18;
+
+      float apronShade = mix(1.0, 0.84, smoothstep(0.60, 0.92, vUv.y));
+      float fellFlash = exp(-vUv.y * 55.0) * uBeatPulse * 0.26;
+      lit = lit * microAO * apronShade + vec3(1.05, 0.82, 0.38) * fellFlash;
+      // Soft knee below bloom threshold (1.16) so silk keeps rich satin detail from EVERY camera angle!
+      float peak = max(max(lit.r, lit.g), lit.b);
+      if (peak > 0.86) lit *= (0.86 + (peak - 0.86) / (1.0 + (peak - 0.86) * 2.8)) / peak;
+      gl_FragColor = vec4(lit, 1.0);
+    }
+  `
+});
+const clothMesh = new THREE.Mesh(clothGeo, silkMat);
+clothMesh.castShadow = true; clothMesh.receiveShadow = true; loom.add(clothMesh);
+
+// ---------- 4) 64 Dynamic Warp Filaments, 64 Fanned Harness Cords, Heddle Eyes & Bobbing Brass Lingoes ----------
+const warpX = i => -CLOTH_W * 0.5 + (i / (COLS - 1)) * CLOTH_W;
+const hookX = h => -0.92 + (h / (CARD_W - 1)) * 1.84;
+const rodGeo = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true);
+const warpInst = new THREE.InstancedMesh(rodGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.18 }), COLS * 3);
+warpInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); warpInst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(COLS * 9), 3); loom.add(warpInst);
+
+const harnessInst = new THREE.InstancedMesh(rodGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.58, metalness: 0.14 }), COLS * 2);
+harnessInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); harnessInst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(COLS * 6), 3); loom.add(harnessInst);
+
+const lingoInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.012, 0.015, 0.23, 6), brassMat, COLS);
+lingoInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); loom.add(lingoInst);
+const eyeInst = new THREE.InstancedMesh(new THREE.TorusGeometry(0.019, 0.006, 6, 10), brassMat, COLS);
+eyeInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); loom.add(eyeInst);
+
+// ---------- 5) Swinging Overhead Mahogany Beater Batten & 64-Dent Brass Reed Comb ----------
+const beaterPivot = new THREE.Group(); beaterPivot.position.set(0, 3.55, 0.18); loom.add(beaterPivot);
+for (const sx of [-1, 1]) {
+  addBox(beaterPivot, 0.095, 1.72, 0.095, sx * 1.84, -0.82, 0, mahoganyMat);
+  addBox(beaterPivot, 0.11, 0.14, 0.12, sx * 1.84, -1.60, 0, brassAgedMat);
+  addBox(beaterPivot, 0.48, 0.13, 0.24, sx * 2.00, -1.56, 0.02, darkTimberMat);
+  addBox(beaterPivot, 0.055, 0.15, 0.24, sx * 2.22, -1.56, 0.02, brassMat);
+}
+addBox(beaterPivot, 4.50, 0.09, 0.22, 0, -1.63, 0.03, mahoganyMat);
+addBox(beaterPivot, 3.74, 0.08, 0.11, 0, -1.14, 0.02, mahoganyMat);
+addBox(beaterPivot, 3.76, 0.03, 0.12, 0, -1.09, 0.02, brassMat);
+const dentInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.009, 0.43, 0.024), brassMat, COLS + 1);
+for (let i = 0; i <= COLS; i++) { _fm.makeTranslation(-CLOTH_W * 0.5 - 0.023 + (i / COLS) * (CLOTH_W + 0.046), -1.38, 0.05); dentInst.setMatrixAt(i, _fm); }
+dentInst.instanceMatrix.needsUpdate = true; beaterPivot.add(dentInst);
+
+// ---------- 6) Hero Honey-Pearwood Boat Shuttle + Spinning Silk Bobbin + Luminous Live Weft ----------
+const shuttleGrp = new THREE.Group(); loom.add(shuttleGrp);
+const hullGeo = new THREE.LatheGeometry([[0,-0.28],[0.028,-0.23],[0.062,-0.13],[0.072,0],[0.062,0.13],[0.028,0.23],[0,0.28]].map(p => new THREE.Vector2(...p)), 16);
+hullGeo.rotateZ(PI / 2);
+const hullMesh = new THREE.Mesh(hullGeo, pearwoodMat);
+hullMesh.scale.set(1.0, 0.72, 1.05); hullMesh.castShadow = true; hullMesh.userData = { type: 'shuttle' };
+shuttleGrp.add(hullMesh); interactiveMeshes.push(hullMesh);
+for (const sx of [-1, 1]) { const tip = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.095, 10), brassMat); tip.rotation.z = -sx * PI / 2; tip.position.x = sx * 0.27; shuttleGrp.add(tip); }
+addBox(shuttleGrp, 0.26, 0.052, 0.078, 0, 0.022, 0, new THREE.MeshStandardMaterial({ color: 0x160a04, roughness: 0.85 }), false);
+const bobbinMat = new THREE.MeshStandardMaterial({ color: PALETTES[0].weft, roughness: 0.26, metalness: 0.22, emissive: PALETTES[0].weft, emissiveIntensity: 0.44 });
+const bobbinMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.028, 0.21, 14), bobbinMat);
+bobbinMesh.rotation.z = PI / 2; bobbinMesh.position.set(0, 0.030, 0); shuttleGrp.add(bobbinMesh);
+addCyl(shuttleGrp, 0.007, 0.007, 0.26, 8, 0, 0.030, 0, steelMat, 0, PI / 2, false);
+
+const liveWeftMat = new THREE.MeshStandardMaterial({ color: PALETTES[0].weft, roughness: 0.22, metalness: 0.24, emissive: PALETTES[0].weft, emissiveIntensity: 0.65 });
+const liveWeftMesh = new THREE.Mesh(rodGeo, liveWeftMat); loom.add(liveWeftMesh);
+
+// ---------- 7) Overhead Jacquard Hooks, Sensing Needles, Square Brass Prism & Laced 3D Punch-Card Belt ----------
+const headbox = new THREE.Group(); headbox.position.set(0, 3.88, -0.58); loom.add(headbox);
+const griffBar = new THREE.Group(); headbox.add(griffBar);
+addBox(griffBar, 2.22, 0.055, 0.16, 0, 0.12, 0, brassMat);
+for (const sx of [-1, 1]) addCyl(griffBar, 0.024, 0.024, 0.62, 10, sx * 1.04, 0.34, 0, steelMat);
+
+const hookInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.015, 0.015, 0.56, 8), brassMat, CARD_W);
+hookInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); hookInst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(CARD_W * 3), 3); headbox.add(hookInst);
+const hookTipInst = new THREE.InstancedMesh(new THREE.TorusGeometry(0.026, 0.009, 6, 10, PI), brassMat, CARD_W);
+hookTipInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); headbox.add(hookTipInst);
+
+for (const sz of [-0.66, 0.66]) addCyl(loom, 0.06, 0.06, 0.10, 12, PRISM_X, PRISM_Y, PRISM_Z + sz, brassMat, PI / 2, 0);
+const prismGrp = new THREE.Group(); prismGrp.position.set(PRISM_X, PRISM_Y, PRISM_Z); loom.add(prismGrp);
+const prismCore = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.21, 1.24), brassMat);
+prismCore.castShadow = true; prismCore.userData = { type: 'cardBelt' }; prismGrp.add(prismCore); interactiveMeshes.push(prismCore);
+for (const sz of [-0.63, 0.63]) addCyl(prismGrp, 0.15, 0.15, 0.04, 16, 0, 0, sz, brassAgedMat, PI / 2, 0);
+
+const needleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.011, 0.011, 0.96, 6), brassMat, CARD_W);
+needleInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); needleInst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(CARD_W * 3), 3); loom.add(needleInst);
+
+// Snug 14-Card Articulated Laced Punch-Card Waterfall Belt + Twin Continuous Crimson Lacing Cords!
+const BELT_CARDS = 14;
+const beltWaypts = [
+  [-2.22, 4.10], [-2.42, 3.94], [-2.64, 3.52], [-2.74, 2.96], [-2.72, 2.38], [-2.58, 1.88],
+  [-2.34, 1.94], [-2.32, 2.50], [-2.28, 3.10], [-2.18, 3.60], [-2.07, 3.94]
+];
+const beltCurve = new THREE.CatmullRomCurve3(beltWaypts.map(([x, y]) => new THREE.Vector3(x, y, PRISM_Z)), true, 'centripetal', 0.45);
+for (const lz of [-0.41, 0.41]) {
+  const cCurve = new THREE.CatmullRomCurve3(beltWaypts.map(([x, y]) => new THREE.Vector3(x, y, PRISM_Z + lz)), true, 'centripetal', 0.45);
+  loom.add(new THREE.Mesh(new THREE.TubeGeometry(cCurve, 64, 0.013, 6, true), crimsonCordMat));
+}
+const cardMeshes = [];
+for (let i = 0; i < BELT_CARDS; i++) {
+  const r = i % CARD_H, cg = new THREE.BoxGeometry(0.016, 0.325, 1.18), uv = cg.attributes.uv;
+  const v0 = 1 - (r + 1) / CARD_H, v1 = 1 - r / CARD_H;
+  for (let k = 0; k < uv.count; k++) uv.setXY(k, uv.getX(k), lerp(v0, v1, uv.getY(k)));
+  const cm = new THREE.Mesh(cg, new THREE.MeshStandardMaterial({ map: cardBeltTex, roughness: 0.72, metalness: 0.04 }));
+  cm.castShadow = true; cm.receiveShadow = true; cm.userData = { type: 'cardBelt', row: r };
+  loom.add(cm); interactiveMeshes.push(cm); cardMeshes.push(cm);
+}
+
+// ---------- 8) Sunlit Silk-Lint Dust Motes + Beater-Strike Golden Glint Sparks ----------
+const MOTE_N = 200, mPos = new Float32Array(MOTE_N * 3), mPhase = new Float32Array(MOTE_N);
+for (let i = 0; i < MOTE_N; i++) { mPos[i*3] = (rand() - 0.5) * 9.5; mPos[i*3+1] = 0.5 + rand() * 4.8; mPos[i*3+2] = (rand() - 0.5) * 7.5; mPhase[i] = rand() * TAU; }
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3)); moteGeo.setAttribute('aPhase', new THREE.BufferAttribute(mPhase, 1));
+const moteU = { uTime: { value: 0 }, uScale: { value: 360 }, uBoost: { value: DEMO ? 1.45 : 1.0 } };
+scene.add(new THREE.Points(moteGeo, new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: moteU,
+  vertexShader: `attribute float aPhase; uniform float uTime, uScale, uBoost; varying float vA;
+    void main(){ vec3 p = position + vec3(sin(uTime*.28+aPhase)*.25, cos(uTime*.22+aPhase*1.3)*.18, sin(uTime*.20+aPhase*.7)*.22);
+      vec4 mv = modelViewMatrix * vec4(p, 1.0); gl_PointSize = clamp((0.032 * uBoost) * uScale / max(1.0, -mv.z), 1.8, 7.2);
+      vA = (0.36 + 0.40 * sin(uTime * 1.3 + aPhase * 2.0)) * smoothstep(14.0, 2.5, -mv.z); gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `varying float vA; void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float g = exp(-d * d * 4.2); gl_FragColor = vec4(vec3(1.05, 0.84, 0.46) * g, g * vA * 0.60); }`
+})));
+
+// Fell-line silk-dust glint burst on each beater strike (48 lightweight GPU particles)
+const SP_N = 48, spPos = new Float32Array(SP_N * 3), spVel = new Float32Array(SP_N * 3), spAge = new Float32Array(SP_N).fill(9);
+const spGeo = new THREE.BufferGeometry();
+spGeo.setAttribute('position', new THREE.BufferAttribute(spPos, 3)); spGeo.setAttribute('aAge', new THREE.BufferAttribute(spAge, 1));
+const spU = { uScale: { value: 360 }, uCol: { value: new THREE.Color(PALETTES[0].weft) } };
+scene.add(new THREE.Points(spGeo, new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: spU,
+  vertexShader: `attribute float aAge; uniform float uScale; varying float vL;
+    void main(){ vL = clamp(1.0 - aAge / 0.65, 0.0, 1.0); vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = vL > 0.01 ? clamp(0.038 * vL * uScale / max(1.0, -mv.z), 1.5, 8.5) : 0.0; gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `uniform vec3 uCol; varying float vL;
+    void main(){ if(vL < 0.01) discard; float d = length(gl_PointCoord - 0.5) * 2.0; float g = exp(-d * d * 4.5); gl_FragColor = vec4((uCol * 1.4 + 0.35) * g, g * vL * 0.85); }`
+})));
+function burstBeatSparks() {
+  for (let i = 0; i < SP_N; i++) {
+    spPos[i*3] = (Math.random() - 0.5) * CLOTH_W; spPos[i*3+1] = 2.03 + Math.random() * 0.05; spPos[i*3+2] = 0.28 + (Math.random() - 0.5) * 0.06;
+    spVel[i*3] = (Math.random() - 0.5) * 0.45; spVel[i*3+1] = 0.35 + Math.random() * 0.75; spVel[i*3+2] = 0.20 + Math.random() * 0.45;
+    spAge[i] = Math.random() * 0.08;
+  }
+}
+
+// ---------- 9) Post-Bloom In-Canvas HUD (Title, Telemetry, Interactive 16x12 Punch Card, Responsive Dock) ----------
+const saTEl = document.getElementById('saT'), saBEl = document.getElementById('saB');
+let safeTop = 0, safeBottom = 0, uiButtons = [], cardRect = null, hudDirty = true, lastHudDraw = 0;
+const hudC = document.createElement('canvas'), hudCtx = hudC.getContext('2d');
+let hudTex = new THREE.CanvasTexture(hudC); hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
+const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+
+function drawHUD(elapsed) {
+  hudDirty = false; lastHudDraw = elapsed;
+  const cw = innerWidth, ch = innerHeight, mob = cw < 680, g = hudCtx;
+  g.setTransform(hudC.width / max(1, cw), 0, 0, hudC.height / max(1, ch), 0, 0);
+  g.clearRect(0, 0, cw, ch); uiButtons = []; cardRect = null;
+
+  const topY = max(12, safeTop + 12), padX = mob ? 12 : 20;
+  const pal = PALETTES[state.paletteIdx], pat = PATTERNS[state.patternIdx], spd = SPEEDS[state.speedIdx];
+
+  // Top-Left Title Plaque & Dark-Backed Telemetry Pills
+  g.save();
+  const titleTxt = mob ? 'JACQUARD LOOM' : 'J A C Q U A R D   L O O M';
+  const subTxt = 'LYON 1804 · BINARY SILK AUTOMATON';
+  g.font = `700 ${mob ? 13.5 : 17}px Georgia,"Times New Roman",serif`; const tw = g.measureText(titleTxt).width;
+  g.font = `600 ${mob ? 9.0 : 10}px "Segoe UI",system-ui,sans-serif`; const sw = g.measureText(subTxt).width;
+  const bw = min(mob ? cw - 134 : 310, max(tw, sw) + (mob ? 20 : 28)), bh = mob ? 42 : 48;
+  g.fillStyle = 'rgba(18,11,7,.82)'; g.strokeStyle = 'rgba(232,190,104,.46)'; g.lineWidth = 1.15;
+  g.beginPath(); g.roundRect(padX, topY, bw, bh, 10); g.fill(); g.stroke();
+  g.fillStyle = '#fae4b6'; g.font = `700 ${mob ? 13.5 : 17}px Georgia,"Times New Roman",serif`; g.textAlign = 'left'; g.textBaseline = 'top';
+  g.fillText(titleTxt, padX + (mob ? 10 : 14), topY + (mob ? 7 : 8));
+  g.fillStyle = '#d4a352'; g.font = `600 ${mob ? 9.0 : 10}px "Segoe UI",system-ui,sans-serif`;
+  g.fillText(subTxt, padX + (mob ? 10 : 14), topY + (mob ? 25 : 29));
+
+  const pills = mob
+    ? [[pat.short, '#fae0a8'], [`ROW #${String(state.rowsWoven).padStart(3, '0')}`, '#f4c76b'], [`${spd}×`, '#d8e4f0']]
+    : [[`PATTERN  ${pat.id}`, '#fae0a8'], [`ROW #${String(state.rowsWoven).padStart(3, '0')}`, '#f4c76b'], [`SILK  ${pal.id}`, pal.hudCol], [`SPEED  ${spd}×`, '#dce8f6']];
+  g.font = `700 ${mob ? 9.6 : 10.2}px ui-monospace,Consolas,monospace`;
+  let px = padX, py = topY + bh + 7;
+  for (const [txt, col] of pills) {
+    const pw = g.measureText(txt).width + (mob ? 14 : 18), ph = mob ? 22 : 24;
+    if (px + pw > (mob ? cw - padX : 540)) { px = padX; py += ph + 5; }
+    g.fillStyle = 'rgba(16,10,6,.78)'; g.strokeStyle = 'rgba(232,190,104,.30)'; g.lineWidth = 1;
+    g.beginPath(); g.roundRect(px, py, pw, ph, 7); g.fill(); g.stroke();
+    g.fillStyle = col; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(txt, px + pw * 0.5, py + ph * 0.5 + 0.5); px += pw + 6;
+  }
+  g.restore();
+
+  // Top-Right Interactive 16x12 Punch-Card Matrix Card (Collapsible on Mobile)
+  g.save();
+  if (mob && !state.cardDrawerOpen) {
+    const cwBtn = 104, chBtn = 42, bx = cw - padX - cwBtn;
+    g.fillStyle = 'rgba(22,14,9,.86)'; g.strokeStyle = 'rgba(236,196,112,.50)'; g.lineWidth = 1.15;
+    g.beginPath(); g.roundRect(bx, topY, cwBtn, chBtn, 10); g.fill(); g.stroke();
+    g.fillStyle = '#fae0a6'; g.font = '700 10.5px ui-monospace,Consolas,monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('CARD 16×12 ▾', bx + cwBtn * 0.5, topY + chBtn * 0.5 + 0.5);
+    uiButtons.push({ id: 'toggleCard', x: bx, y: topY, w: cwBtn, h: chBtn });
+  } else {
+    const cell = mob ? 14.5 : 14.0, gap = 2.5, gridW = CARD_W * cell + (CARD_W - 1) * gap, gridH = CARD_H * cell + (CARD_H - 1) * gap;
+    const cardW = gridW + 30, cardH = gridH + 46, cx = mob ? (cw - cardW) * 0.5 : (cw - padX - cardW), cy = mob ? (py + 28) : topY;
+    g.fillStyle = 'rgba(18,11,7,.86)'; g.strokeStyle = 'rgba(234,192,106,.48)'; g.lineWidth = 1.2;
+    g.beginPath(); g.roundRect(cx, cy, cardW, cardH, 11); g.fill(); g.stroke();
+    g.textAlign = 'left'; g.textBaseline = 'top';
+    g.fillStyle = '#fae0a6'; g.font = '700 10.5px ui-monospace,Consolas,monospace'; g.fillText('PUNCH CARD · 16×12', cx + 13, cy + 9);
+    g.fillStyle = 'rgba(234,210,166,.74)'; g.font = '500 9.4px "Segoe UI",system-ui,sans-serif'; g.fillText('click holes to program weave', cx + 13, cy + 23);
+    if (mob) {
+      const clX = cx + cardW - 28, clY = cy + 7;
+      g.fillStyle = 'rgba(236,196,112,.18)'; g.strokeStyle = 'rgba(236,196,112,.45)';
+      g.beginPath(); g.roundRect(clX, clY, 20, 20, 6); g.fill(); g.stroke();
+      g.fillStyle = '#fae0a6'; g.font = '700 12px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('×', clX + 10, clY + 10.5);
+      uiButtons.push({ id: 'toggleCard', x: clX - 4, y: clY - 4, w: 28, h: 28 });
+    } else {
+      g.textAlign = 'right'; g.fillStyle = state.cardEdits > 0 ? '#f4c76b' : 'rgba(222,196,154,.64)'; g.font = '600 9.4px ui-monospace,Consolas,monospace';
+      g.fillText(state.cardEdits > 0 ? `EDITS ${state.cardEdits}` : `ROW ${String(state.cardRow + 1).padStart(2, '0')}/12`, cx + cardW - 12, cy + 10);
+    }
+    const gx0 = cx + 17, gy0 = cy + 38; cardRect = { x: gx0, y: gy0, cell, gap, w: gridW, h: gridH };
+    const actY = gy0 + state.cardRow * (cell + gap) - 2;
+    g.fillStyle = 'rgba(244,186,74,.20)'; g.strokeStyle = 'rgba(248,200,92,.68)'; g.lineWidth = 1;
+    g.beginPath(); g.roundRect(gx0 - 4, actY, gridW + 8, cell + 4, 4); g.fill(); g.stroke();
+    g.fillStyle = '#f8ca62'; g.font = '700 10px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('▸', gx0 - 10, actY + (cell + 4) * 0.5);
+    for (let r = 0; r < CARD_H; r++) {
+      const isAct = r === state.cardRow;
+      for (let c = 0; c < CARD_W; c++) {
+        const hx = gx0 + c * (cell + gap) + cell * 0.5, hy = gy0 + r * (cell + gap) + cell * 0.5;
+        if (cardGrid[r][c]) {
+          g.fillStyle = isAct ? '#ffdc7c' : '#e6b24c'; g.beginPath(); g.arc(hx, hy, cell * 0.38, 0, TAU); g.fill();
+          g.strokeStyle = isAct ? '#fff5d0' : 'rgba(255,232,168,.55)'; g.lineWidth = isAct ? 1.3 : 0.8; g.stroke();
+        } else {
+          g.fillStyle = 'rgba(72,48,30,.52)'; g.beginPath(); g.arc(hx, hy, cell * 0.25, 0, TAU); g.fill();
+          g.strokeStyle = 'rgba(218,176,104,.16)'; g.lineWidth = 0.7; g.stroke();
+        }
+        if (state.hoverCell && state.hoverCell.r === r && state.hoverCell.c === c) {
+          g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.beginPath(); g.arc(hx, hy, cell * 0.48, 0, TAU); g.stroke();
+        }
+      }
+    }
+  }
+  g.restore();
+
+  // Bottom Dark-Glass Dock (Desktop 1-row / Mobile 2-row non-overlapping)
+  const padB = max(12, safeBottom + (mob ? 12 : 14));
+  let dockTopY = ch - padB;
+  const drawChip = (id, label, x, y, w, h, active, swc = null, dim = false) => {
+    g.save();
+    g.fillStyle = active ? 'rgba(58,36,16,.92)' : dim ? 'rgba(15,10,7,.62)' : 'rgba(18,11,7,.84)';
+    g.strokeStyle = active ? '#f0be58' : 'rgba(232,190,104,.32)'; g.lineWidth = active ? 1.45 : 1;
+    g.beginPath(); g.roundRect(x, y, w, h, 99); g.fill(); g.stroke();
+    g.font = `700 ${mob ? 10.5 : 10.4}px "Segoe UI",system-ui,sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = active ? '#fff4d8' : dim ? 'rgba(196,178,150,.58)' : 'rgba(246,232,204,.92)';
+    if (swc) {
+      g.fillText(label, x + w * 0.5 + 6, y + h * 0.5 + 0.5);
+      g.fillStyle = swc; g.beginPath(); g.arc(x + 13, y + h * 0.5, 4.4, 0, TAU); g.fill();
+      g.strokeStyle = 'rgba(255,255,255,.45)'; g.lineWidth = 0.8; g.stroke();
+    } else g.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5);
+    g.restore(); uiButtons.push({ id, x, y, w, h });
+  };
+  if (mob) {
+    const h = 38, gap = 7, mx = 12, rowW = cw - mx * 2, y2 = ch - padB - h, y1 = y2 - gap - h; dockTopY = y1;
+    const rows = [
+      [['weave', state.weaving ? 'PAUSE' : 'WEAVE', 0.24, state.weaving, null, false], ['patCycle', `${state.patternIdx + 1} ${pat.short} ▸`, 0.36, true, null, false], ['silk', pal.short, 0.24, false, pal.swatch, false], ['speed', `${spd}×`, 0.16, spd > 1, null, false]],
+      [['toggleCard', state.cardDrawerOpen ? 'HIDE CARD' : 'PUNCH CARD', 0.42, state.cardDrawerOpen, null, false], ['reset', 'RESET', 0.29, false, null, false], ['mute', state.muted ? 'SFX OFF' : 'SFX ON', 0.29, !state.muted && !!AC, null, state.muted]]
+    ];
+    rows.forEach((arr, ri) => { let rx = mx, ry = ri ? y2 : y1; for (const [id, lbl, fr, act, swc, dm] of arr) { const pw = (rowW - gap * (arr.length - 1)) * fr; drawChip(id, lbl, rx, ry, pw, h, act, swc, dm); rx += pw + gap; } });
+  } else {
+    const h = 32, gap = 6, defs = [
+      ['weave', state.weaving ? 'WEAVE [SPACE]' : 'PAUSED [SPACE]', 112, state.weaving], ['p0', '1 HOUNDSTOOTH', 112, state.patternIdx === 0],
+      ['p1', '2 DAMASK', 84, state.patternIdx === 1], ['p2', '3 RULE-30', 84, state.patternIdx === 2], ['p3', '4 DIAMOND', 88, state.patternIdx === 3],
+      ['silk', 'SILK [C]', 84, false, pal.swatch], ['speed', `SPEED ${spd}× [S]`, 96, spd > 1], ['reset', 'RESET [R]', 76, false],
+      ['mute', state.muted ? 'SFX OFF [M]' : 'SFX [M]', 84, !state.muted && !!AC, null, state.muted]
+    ];
+    const totW = defs.reduce((s, d) => s + d[2], 0) + gap * (defs.length - 1), sc = totW > cw - 24 ? (cw - 24) / totW : 1;
+    let rx = (cw - totW * sc) * 0.5, ry = ch - padB - h; dockTopY = ry;
+    for (const [id, lbl, w0, act, swc, dm] of defs) { drawChip(id, lbl, rx, ry, w0 * sc, h, act, swc || null, !!dm); rx += (w0 + gap) * sc; }
+  }
+
+  let stackY = dockTopY;
+  const drawBanner = (txt, alpha, fg, brd) => {
+    g.save(); g.globalAlpha = alpha; g.font = `600 ${mob ? 10.0 : 11.0}px "Segoe UI",system-ui,sans-serif`;
+    const pw = min(cw - 16, g.measureText(txt).width + 24), ph = 24, px = (cw - pw) * 0.5, py = stackY - 8 - ph; stackY = py;
+    g.fillStyle = 'rgba(16,10,6,.84)'; g.strokeStyle = brd; g.lineWidth = 1; g.beginPath(); g.roundRect(px, py, pw, ph, 99); g.fill(); g.stroke();
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = fg; g.fillText(txt, cw * 0.5, py + ph * 0.5 + 0.5); g.restore();
+  };
+  const hintA = DEMO ? clamp(1 - (elapsed - 2.6) / 1.4, 0, 0.88) : smooth(0, 1.8, state.hintTimer);
+  if (hintA > 0.01) drawBanner(mob ? 'TAP PUNCH CARD TO PROGRAM WEAVE · DRAG ORBIT · PINCH ZOOM' : 'CLICK PUNCH-CARD HOLES TO PROGRAM WEAVE · 1–4 PATTERNS · C SILK · S SPEED · SPACE WEAVE · R RESET · M AUDIO · DRAG ORBIT', hintA, 'rgba(246,232,204,.92)', 'rgba(232,190,104,.28)');
+  if (state.toastTimer > 0.02) drawBanner(state.toastText, smooth(0, 0.4, state.toastTimer), '#fae0a2', 'rgba(242,196,96,.55)');
+  hudTex.needsUpdate = true;
+}
+
+// ---------- 10) Controls, Pointer, Touch, Pinch-Zoom & Resize ----------
+function applyPaletteMaterials() {
+  const pal = PALETTES[state.paletteIdx];
+  silkUniforms.uCurPal.value = state.paletteIdx;
+  clothRollMat.color.setHex(pal.warp); warpRollMat.color.setHex(pal.warp);
+  bobbinMat.color.setHex(pal.weft); bobbinMat.emissive.setHex(pal.weft);
+  liveWeftMat.color.setHex(pal.weft); liveWeftMat.emissive.setHex(pal.weft);
+  spU.uCol.value.setHex(pal.weft);
+}
+function cyclePalette(silent = false) { state.paletteIdx = (state.paletteIdx + 1) % PALETTES.length; applyPaletteMaterials(); hudDirty = true; if (!silent) popToast(`SILK PALETTE · ${PALETTES[state.paletteIdx].id}`); }
+function cycleSpeed(silent = false) { state.speedIdx = (state.speedIdx + 1) % SPEEDS.length; hudDirty = true; if (!silent) popToast(`LOOM SPEED · ${SPEEDS[state.speedIdx]}×`); }
+function toggleWeave() { state.weaving = !state.weaving; hudDirty = true; popToast(state.weaving ? 'LOOM WEAVING' : 'LOOM PAUSED'); }
+function resetCloth() { loadPattern(state.patternIdx, true); preweaveRows(8); applyPaletteMaterials(); hudDirty = true; popToast(`CLOTH RESET · ${PATTERNS[state.patternIdx].id}`); }
+function toggleCardHole(c, r) {
+  cardGrid[r][c] ^= 1; state.cardEdits++;
+  if (state.patternIdx === 2) { caRow[(24 + c) & 63] ^= 1; activeBits.set(caRow); hookBits[c] = caRow[(24 + c) & 63]; }
+  else if (r === state.cardRow) { hookBits[c] = cardGrid[r][c]; for (let i = 0; i < COLS; i++) if ((i & 15) === c) activeBits[i] = cardGrid[r][c]; }
+  updateCardBeltTexture(); playPunchSnick(cardGrid[r][c] === 1);
+  popToast(`CARD HOLE (${c + 1}, ${r + 1}) → ${cardGrid[r][c] ? '1 LIFT' : '0 DROP'}`); hudDirty = true;
+}
+function hitCardCell(x, y) {
+  if (!cardRect) return null; const rx = x - cardRect.x, ry = y - cardRect.y;
+  if (rx < -4 || ry < -4 || rx > cardRect.w + 4 || ry > cardRect.h + 4) return null;
+  const st = cardRect.cell + cardRect.gap, c = floor(clamp(rx, 0, cardRect.w - 0.1) / st), r = floor(clamp(ry, 0, cardRect.h - 0.1) / st);
+  return (c >= 0 && c < CARD_W && r >= 0 && r < CARD_H) ? { c, r } : null;
+}
+const hitButton = (x, y) => { for (const b of uiButtons) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b.id; return null; };
+function runAction(id) {
+  if (id === 'mute') { toggleMute(); return; }
+  if (!state.muted) ensureAudio();
+  if (id === 'weave') toggleWeave();
+  else if (id[0] === 'p' && id.length === 2) loadPattern(+id[1]);
+  else if (id === 'patCycle') loadPattern(state.patternIdx + 1);
+  else if (id === 'silk') cyclePalette();
+  else if (id === 'speed') cycleSpeed();
+  else if (id === 'reset') resetCloth();
+  else if (id === 'toggleCard') { state.cardDrawerOpen = !state.cardDrawerOpen; hudDirty = true; }
+}
+
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), ptrs = new Map();
+let dragId = null, dragging = false, movedPx = 0, lastX = 0, lastY = 0, pinchDist = 0, pinchMid = { x: 0, y: 0 };
+addEventListener('pointerdown', e => {
+  if (DEMO) return; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { dragging = false; dragId = null; const [a, b] = [...ptrs.values()]; pinchDist = hypot(a.x - b.x, a.y - b.y); pinchMid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 }; return; }
+  if (ptrs.size > 2) return;
+  const bId = hitButton(e.clientX, e.clientY); if (bId) { runAction(bId); return; }
+  const hc = hitCardCell(e.clientX, e.clientY); if (hc) { if (!state.muted) ensureAudio(); toggleCardHole(hc.c, hc.r); return; }
+  if (!state.muted) ensureAudio(); dragging = true; dragId = e.pointerId; movedPx = 0; lastX = e.clientX; lastY = e.clientY;
+});
+addEventListener('pointermove', e => {
+  if (DEMO) return; if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()], d = hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
+    if (d > 4 && pinchDist > 4) state.tDist = clamp(state.tDist - (d - pinchDist) * 0.015, 3.6, 16.0);
+    state.tYaw -= (mx - pinchMid.x) * 0.006; state.tPitch = clamp(state.tPitch + (my - pinchMid.y) * 0.005, 0.08, 1.24);
+    state.userDragged = true; pinchDist = d; pinchMid = { x: mx, y: my }; return;
+  }
+  if (dragging && e.pointerId === dragId) {
+    const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY; movedPx += hypot(dx, dy);
+    if (movedPx > 5) { renderer.domElement.classList.add('grabbing'); state.userDragged = true; state.tYaw -= dx * 0.0062; state.tPitch = clamp(state.tPitch + dy * 0.0050, 0.08, 1.24); }
+  } else if (!COARSE) {
+    const bId = hitButton(e.clientX, e.clientY), hc = hitCardCell(e.clientX, e.clientY), prev = state.hoverCell;
+    state.hoverCell = hc; if (prev?.c !== hc?.c || prev?.r !== hc?.r) hudDirty = true;
+    renderer.domElement.classList.toggle('ptr', !!(bId || hc));
+  }
+});
+function endPtr(e) {
+  ptrs.delete(e.pointerId); if (ptrs.size < 2) pinchDist = 0; renderer.domElement.classList.remove('grabbing');
+  if (dragging && e.pointerId === dragId) {
+    dragging = false; dragId = null;
+    if (movedPx < 8 && !DEMO) {
+      ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); raycaster.setFromCamera(ndc, camera);
+      const hits = raycaster.intersectObjects(interactiveMeshes, false);
+      if (hits.length) {
+        if (hits[0].object.userData.type === 'shuttle') cycleSpeed();
+        else { if (innerWidth < 680) { state.cardDrawerOpen = true; hudDirty = true; } popToast('CLICK PUNCH-CARD MATRIX TO TOGGLE HOLES LIVE'); }
+      }
+    }
+  }
+}
+addEventListener('pointerup', endPtr); addEventListener('pointercancel', endPtr);
+addEventListener('wheel', e => { if (DEMO) return; e.preventDefault(); state.userDragged = true; state.tDist = clamp(state.tDist + e.deltaY * 0.0036, 3.6, 16.0); }, { passive: false });
+addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('keydown', e => {
+  if (DEMO) return; const k = e.key.toLowerCase();
+  if (k === 'm') { toggleMute(); return; }
+  if (!state.muted) ensureAudio();
+  if (k === ' ') { e.preventDefault(); toggleWeave(); }
+  else if (k >= '1' && k <= '4') loadPattern(+k - 1);
+  else if (k === 'c') cyclePalette();
+  else if (k === 's') cycleSpeed();
+  else if (k === 'r') resetCloth();
+});
+
+function fitCameraDefaults() {
+  const aspect = innerWidth / max(1, innerHeight);
+  state.tYaw = aspect < 0.85 ? -0.34 : -0.46; state.tPitch = aspect < 0.85 ? 0.36 : 0.34;
+  state.tDist = aspect < 0.85 ? clamp(7.4 / max(aspect, 0.44), 11.8, 14.0) : 8.55;
+  state.tLookX = aspect < 0.85 ? -0.24 : -0.20; state.tLookY = aspect < 0.85 ? 2.22 : 2.34; state.tLookZ = 0.02;
+}
+function handleResize() {
+  const w = innerWidth, h = innerHeight, aspect = w / max(1, h);
+  safeTop = saTEl.getBoundingClientRect().height || 0; safeBottom = saBEl.getBoundingClientRect().height || 0;
+  camera.aspect = aspect; camera.fov = aspect < 0.85 ? 46 : 36; camera.updateProjectionMatrix();
+  PR = min(devicePixelRatio || 1, COARSE ? 1.5 : 2);
+  renderer.setPixelRatio(PR); renderer.setSize(w, h); composer.setPixelRatio(PR); composer.setSize(w, h); bloom.resolution.set(w, h);
+  const hp = min(devicePixelRatio || 1, COARSE ? 1.5 : 2);
+  hudC.width = max(1, round(w * hp)); hudC.height = max(1, round(h * hp));
+  hudTex.dispose(); hudTex = new THREE.CanvasTexture(hudC); hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = hudTex.magFilter = THREE.LinearFilter; hudMat.map = hudTex; hudMat.needsUpdate = true;
+  moteU.uScale.value = spU.uScale.value = h * PR * 0.5 / Math.tan(camera.fov * PI / 360);
+  if (!state.userDragged && !DEMO) fitCameraDefaults();
+  hudDirty = true;
+}
+addEventListener('resize', handleResize);
+loadPattern(1, true); preweaveRows(28); applyPaletteMaterials(); handleResize();
+state.yaw = state.tYaw; state.pitch = state.tPitch; state.dist = state.tDist;
+state.lookX = state.tLookX; state.lookY = state.tLookY; state.lookZ = state.tLookZ;
+
+// ---------- 11) Kinematics, 14s ?demo Choreography & Main Loop ----------
+const _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vM = new THREE.Vector3(), _vD = new THREE.Vector3();
+const _q = new THREE.Quaternion(), _up = new THREE.Vector3(0, 1, 0), _sc = new THREE.Vector3(), _mat4 = new THREE.Matrix4();
+const _cA = new THREE.Color(), _cB = new THREE.Color(), _cGold = new THREE.Color(1.42, 1.10, 0.44), _cBrass = new THREE.Color(0xe6be68);
+const _beltPt = new THREE.Vector3(), _beltTan = new THREE.Vector3(), _zAxis = new THREE.Vector3(0, 0, 1), _beltRight = new THREE.Vector3(), _beltM = new THREE.Matrix4();
+function setRod(inst, idx, x1, y1, z1, x2, y2, z2, r) {
+  _vD.set(x2 - x1, y2 - y1, z2 - z1); const len = _vD.length();
+  _vM.set((x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5);
+  _q.setFromUnitVectors(_up, _vD.multiplyScalar(1 / max(1e-5, len)));
+  _mat4.compose(_vM, _q, _sc.set(r, len, r)); inst.setMatrixAt(idx, _mat4);
+}
+function setMeshRod(mesh, x1, y1, z1, x2, y2, z2, r) {
+  _vD.set(x2 - x1, y2 - y1, z2 - z1); const len = _vD.length();
+  mesh.position.set((x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5);
+  mesh.quaternion.setFromUnitVectors(_up, _vD.multiplyScalar(1 / max(1e-5, len))); mesh.scale.set(r, len, r);
+}
+
+let demoStage = -1, demoCycle = -1;
+function updateDemo(t) {
+  const cyc = floor(t / 14.0), lt = t % 14.0;
+  if (cyc !== demoCycle) {
+    demoCycle = cyc; demoStage = 0; state.paletteIdx = 0; applyPaletteMaterials();
+    loadPattern(1, true); preweaveRows(28); state.speedIdx = 1; state.weaving = true; hudDirty = true;
+  }
+  if (lt < 4.5) {
+    const f = smooth(0, 4.5, lt);
+    state.tYaw = lerp(-0.50, 0.28, f); state.tPitch = lerp(0.32, 0.28, f); state.tDist = lerp(8.70, 7.95, f);
+    state.tLookX = lerp(-0.22, 0.02, f); state.tLookY = lerp(2.38, 2.30, f); state.tLookZ = lerp(0.02, 0.18, f);
+  } else if (lt < 8.6) {
+    if (demoStage < 1) { demoStage = 1; state.paletteIdx = 1; applyPaletteMaterials(); loadPattern(2, false); state.speedIdx = 2; popToast('RULE-30 CA · KYOTO OBI · 4×'); }
+    const f = smooth(4.5, 8.6, lt);
+    state.tYaw = lerp(0.28, -0.56, f); state.tPitch = lerp(0.28, 0.35, f); state.tDist = lerp(7.95, 8.15, f);
+    state.tLookX = lerp(0.02, -0.28, f); state.tLookY = lerp(2.30, 2.40, f); state.tLookZ = lerp(0.18, -0.04, f);
+  } else {
+    if (demoStage < 2) { demoStage = 2; state.paletteIdx = 2; applyPaletteMaterials(); loadPattern(3, false); state.speedIdx = 2; popToast('PERSIAN DIAMOND · EMERALD DAMASK'); }
+    if (lt > 10.6 && state.speedIdx !== 1) { state.speedIdx = 1; hudDirty = true; }
+    const f = smooth(8.6, 14.0, lt);
+    state.tYaw = lerp(-0.56, -0.26, f); state.tPitch = lerp(0.35, 0.24, f); state.tDist = lerp(8.15, 5.85, f);
+    state.tLookX = lerp(-0.28, -0.34, f); state.tLookY = lerp(2.40, 2.12, f); state.tLookZ = lerp(-0.04, 0.32, f);
+  }
+}
+
+let lastNow = performance.now(), elapsed = 0, fpsEMA = 60, firstFrame = true, fAcc = 0, fCnt = 0, sceneCalls = 0, sceneTriangles = 0;
+const curHookLift = new Float32Array(CARD_W), curWarpShed = new Float32Array(COLS);
+
+function update(dt) {
+  elapsed += dt; moteU.uTime.value = elapsed;
+  if (DEMO) updateDemo(elapsed);
+
+  if (state.weaving) {
+    state.cyclePhase += dt * (SPEEDS[state.speedIdx] / 0.94);
+    if (state.cyclePhase >= 1.0) {
+      state.cyclePhase -= 1.0; state.cardRow = (state.cardRow + 1) % CARD_H; state.shuttleDir *= -1;
+      state.rowCommitted = false; state.soundFired.clack = state.soundFired.zip = state.soundFired.beat = false;
+      computeNextRowBits(state.patternIdx === 2); state.prismTarget += PI * 0.5; hudDirty = true;
+    }
+    const p = state.cyclePhase;
+    if (p >= 0.04 && !state.soundFired.clack) { state.soundFired.clack = true; playCardClack(); }
+    if (p >= 0.22 && !state.soundFired.zip) { state.soundFired.zip = true; playShuttleZip(); }
+    if (p >= 0.78 && !state.rowCommitted) {
+      state.rowCommitted = true; writeTapestryRow(state.rowsWoven, activeBits, state.paletteIdx);
+      state.rowsWoven++; state.scrollTarget = state.rowsWoven; state.beatPulse = 1.0; state.camShake = 0.008;
+      burstBeatSparks(); playBeaterThump(); hudDirty = true;
+    }
+  }
+
+  const p = state.cyclePhase;
+  const shedOpen = p < 0.20 ? smooth(0.04, 0.20, p) : (p < 0.66 ? 1.0 : 1.0 - smooth(0.66, 0.86, p));
+  const beatCurve = p < 0.65 ? 0.0 : (p < 0.78 ? pow(smooth(0.65, 0.78, p), 1.4) : 1.0 - smooth(0.78, 0.96, p));
+  const beaterAng = lerp(-0.16, 0.048, beatCurve); beaterPivot.rotation.x = beaterAng;
+  const raceZ = 0.18 + sin(beaterAng) * 1.62 + 0.05;
+
+  const flyT = p < 0.20 ? 0 : (p < 0.66 ? smooth(0.20, 0.66, p) : 1);
+  const sFrom = state.shuttleDir > 0 ? -1.88 : 1.88, shutX = lerp(sFrom, -sFrom, flyT);
+  shuttleGrp.position.set(shutX, 1.99, raceZ);
+  shuttleGrp.rotation.y = (p >= 0.20 && p <= 0.66) ? (state.shuttleDir * 0.05 * sin(flyT * PI)) : 0;
+  if (p >= 0.20 && p <= 0.66) bobbinMesh.rotation.x += dt * 32 * SPEEDS[state.speedIdx];
+
+  const selX = state.shuttleDir > 0 ? -CLOTH_W * 0.5 : CLOTH_W * 0.5;
+  if (p >= 0.20 && p < 0.66) {
+    const endX = clamp(shutX, -CLOTH_W * 0.5, CLOTH_W * 0.5);
+    liveWeftMesh.visible = abs(endX - selX) > 0.02;
+    if (liveWeftMesh.visible) setMeshRod(liveWeftMesh, selX, 2.012, 0.26, endX, 2.012, raceZ, 0.012);
+  } else if (p >= 0.66 && p < 0.80) {
+    liveWeftMesh.visible = true; const wz = lerp(raceZ, 0.28, smooth(0.66, 0.78, p));
+    setMeshRod(liveWeftMesh, -CLOTH_W * 0.5, 2.018, wz, CLOTH_W * 0.5, 2.018, wz, 0.012);
+  } else liveWeftMesh.visible = false;
+
+  state.scrollRow = lerp(state.scrollRow, state.scrollTarget, 1 - exp(-dt * 12)); silkUniforms.uScrollRow.value = state.scrollRow;
+  state.beatPulse *= exp(-dt * 9.5); silkUniforms.uBeatPulse.value = state.beatPulse;
+  state.rollerAngle = lerp(state.rollerAngle, state.rowsWoven * (TAU / 22), 1 - exp(-dt * 10));
+  clothRollerGrp.rotation.x = state.rollerAngle; warpRollerGrp.rotation.x = state.rollerAngle * 0.88;
+  ratchetPawl.rotation.x = 0.28 + abs(sin(state.rollerAngle * 11)) * 0.08;
+
+  griffBar.position.y = -0.06 + shedOpen * 0.26; rockerArm.rotation.z = -0.06 + shedOpen * 0.14;
+  pullRod.position.y = 2.25 + shedOpen * 0.18; treadles[0].rotation.x = 0.04 + shedOpen * 0.075; treadles[1].rotation.x = 0.10 - shedOpen * 0.065;
+
+  const probePress = p < 0.14 ? smooth(0, 0.08, p) : (1.0 - smooth(0.14, 0.22, p));
+  for (let h = 0; h < CARD_W; h++) {
+    const bit = hookBits[h]; curHookLift[h] = lerp(curHookLift[h], bit ? shedOpen * 0.24 : -shedOpen * 0.04, 1 - exp(-dt * 18));
+    const hx = hookX(h); _mat4.makeTranslation(hx, -0.02 + curHookLift[h], 0); hookInst.setMatrixAt(h, _mat4);
+    _mat4.makeTranslation(hx, 0.26 + curHookLift[h], 0); hookTipInst.setMatrixAt(h, _mat4);
+    _cA.copy(_cBrass).lerp(_cGold, bit ? 0.55 * shedOpen : 0); hookInst.setColorAt(h, _cA);
+    const nz = PRISM_Z - 0.54 + (h / (CARD_W - 1)) * 1.08, poke = bit ? -0.10 * (0.4 + 0.6 * probePress) : 0.02 * probePress;
+    _q.setFromAxisAngle(_zAxis, PI / 2); _mat4.compose(_vA.set(-1.64 + poke, PRISM_Y, nz), _q, _sc.set(1, 1, 1));
+    needleInst.setMatrixAt(h, _mat4); needleInst.setColorAt(h, _cA);
+  }
+  hookInst.instanceMatrix.needsUpdate = hookTipInst.instanceMatrix.needsUpdate = needleInst.instanceMatrix.needsUpdate = true;
+  if (hookInst.instanceColor) hookInst.instanceColor.needsUpdate = true;
+  if (needleInst.instanceColor) needleInst.instanceColor.needsUpdate = true;
+
+  state.prismAngle = lerp(state.prismAngle, state.prismTarget, 1 - exp(-dt * 14)); prismGrp.rotation.z = state.prismAngle;
+  const beltOff = (state.prismAngle / (PI * 0.5)) / BELT_CARDS;
+  for (let i = 0; i < BELT_CARDS; i++) {
+    const u = ((i / BELT_CARDS - beltOff) % 1 + 1) % 1;
+    beltCurve.getPointAt(u, _beltPt); beltCurve.getTangentAt(u, _beltTan).normalize();
+    _beltRight.crossVectors(_beltTan, _zAxis).normalize(); _beltM.makeBasis(_beltRight, _beltTan, _zAxis);
+    cardMeshes[i].position.copy(_beltPt); cardMeshes[i].quaternion.setFromRotationMatrix(_beltM);
+  }
+
+  const pal = PALETTES[state.paletteIdx];
+  _cA.setHex(pal.warp).multiplyScalar(1.30); _cB.setHex(pal.warp).lerp(new THREE.Color(pal.selvedge), 0.54);
+  for (let w = 0; w < COLS; w++) {
+    const bit = activeBits[w]; curWarpShed[w] = lerp(curWarpShed[w], (bit ? 0.30 : -0.22) * shedOpen, 1 - exp(-dt * 18));
+    const wx = warpX(w), eyeY = 2.04 + curWarpShed[w], col = bit ? _cB : _cA;
+    setRod(warpInst, w * 3, wx, 1.84, -1.70, wx, 2.13, -1.62, 0.0070);
+    setRod(warpInst, w * 3 + 1, wx, 2.13, -1.62, wx, eyeY, -0.58, 0.0076);
+    setRod(warpInst, w * 3 + 2, wx, eyeY, -0.58, wx, 2.02, 0.28, 0.0080);
+    warpInst.setColorAt(w * 3, col); warpInst.setColorAt(w * 3 + 1, col); warpInst.setColorAt(w * 3 + 2, col);
+    const hIdx = state.patternIdx === 2 ? clamp(w - 24, 0, CARD_W - 1) : (w & 15), lingoY = 1.24 + curWarpShed[w];
+    setRod(harnessInst, w * 2, hookX(hIdx), 3.56 + curHookLift[hIdx], -0.58, wx, 2.86, -0.58, 0.0046);
+    setRod(harnessInst, w * 2 + 1, wx, 2.84, -0.58, wx, lingoY, -0.58, 0.0046);
+    const hc = bit ? _cGold : _cBrass; harnessInst.setColorAt(w * 2, hc); harnessInst.setColorAt(w * 2 + 1, hc);
+    _mat4.makeTranslation(wx, eyeY, -0.58); eyeInst.setMatrixAt(w, _mat4);
+    _mat4.makeTranslation(wx, lingoY - 0.10, -0.58); lingoInst.setMatrixAt(w, _mat4);
+  }
+  warpInst.instanceMatrix.needsUpdate = harnessInst.instanceMatrix.needsUpdate = eyeInst.instanceMatrix.needsUpdate = lingoInst.instanceMatrix.needsUpdate = true;
+  if (warpInst.instanceColor) warpInst.instanceColor.needsUpdate = true;
+  if (harnessInst.instanceColor) harnessInst.instanceColor.needsUpdate = true;
+
+  for (let i = 0; i < SP_N; i++) if (spAge[i] < 0.7) {
+    spAge[i] += dt; const dr = exp(-dt * 3.4);
+    spPos[i*3] += spVel[i*3] * dt; spPos[i*3+1] += spVel[i*3+1] * dt; spPos[i*3+2] += spVel[i*3+2] * dt;
+    spVel[i*3] *= dr; spVel[i*3+1] = spVel[i*3+1] * dr - 1.5 * dt; spVel[i*3+2] *= dr;
+  }
+  spGeo.attributes.position.needsUpdate = spGeo.attributes.aAge.needsUpdate = true;
+
+  const ck = 1 - exp(-dt * 5.2);
+  state.yaw = lerp(state.yaw, state.tYaw, ck); state.pitch = lerp(state.pitch, state.tPitch, ck); state.dist = lerp(state.dist, state.tDist, ck);
+  state.lookX = lerp(state.lookX, state.tLookX, ck); state.lookY = lerp(state.lookY, state.tLookY, ck); state.lookZ = lerp(state.lookZ, state.tLookZ, ck);
+  state.camShake *= exp(-dt * 16);
+  camera.position.set(
+    state.lookX + sin(state.yaw) * cos(state.pitch) * state.dist + (Math.random() - 0.5) * state.camShake,
+    state.lookY + sin(state.pitch) * state.dist + (Math.random() - 0.5) * state.camShake,
+    state.lookZ + cos(state.yaw) * cos(state.pitch) * state.dist
+  );
+  camera.lookAt(state.lookX, state.lookY, state.lookZ);
+  if (state.hintTimer > 0) { state.hintTimer = max(0, state.hintTimer - dt); if (state.hintTimer < 2.0) hudDirty = true; }
+  if (state.toastTimer > 0) { state.toastTimer = max(0, state.toastTimer - dt); hudDirty = true; }
+}
+
+window.__metrics = () => ({
+  fps: +fpsEMA.toFixed(1), pattern: PATTERNS[state.patternIdx].id, palette: PALETTES[state.paletteIdx].id,
+  rowsWoven: state.rowsWoven, speed: SPEEDS[state.speedIdx], weaving: state.weaving, cardEdits: state.cardEdits,
+  geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
+  programs: renderer.info.programs ? renderer.info.programs.length : 0, sceneCalls, sceneTriangles,
+  jsHeapMB: performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null
+});
+
+renderer.compile(scene, camera);
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), rawDt = (now - lastNow) * 0.001; lastNow = now;
+  const dt = min(max(rawDt, 0.001), 0.05); fpsEMA = lerp(fpsEMA, 1 / max(0.001, rawDt), 0.08);
+  update(dt);
+  renderer.info.reset(); renderer.clear(); composer.render();
+  sceneCalls = renderer.info.render.calls; sceneTriangles = renderer.info.render.triangles;
+  if (hudDirty || elapsed - lastHudDraw > 0.14) drawHUD(elapsed);
+  renderer.clearDepth(); renderer.render(hudScene, hudCam);
+  if (firstFrame) { firstFrame = false; window.__ready = true; }
+  fAcc += rawDt; if (++fCnt >= 120) { if (fAcc / fCnt > 1 / 46 && PR > 1) { PR = max(1, PR - 0.25); handleResize(); } fAcc = fCnt = 0; }
+});
+</script>
+</body>
+</html>

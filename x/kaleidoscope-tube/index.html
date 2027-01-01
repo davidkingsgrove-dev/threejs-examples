@@ -51,6 +51,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 const qs = new URLSearchParams(location.search);
@@ -153,12 +154,20 @@ initGems(false);
 
 // WebAudio: collision glass clinks, brass rotary whisper, glass-harmonica drone
 let actx = null, mGain = null, muted = false, dOscs = [], dFilt = null, bGain = null, bFilt = null, lastClink = 0;
+let lastAudioShake = 0;
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right-below',
+  onActiveChange: active => {
+    if (actx && mGain) mGain.gain.setTargetAtTime(active || muted ? 0 : .24, actx.currentTime, .08);
+  }
+});
 function ensureAudio() {
   if (DEMO || actx) { if (actx && actx.state === 'suspended') actx.resume(); return; }
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
   actx = new AC();
-  mGain = actx.createGain(); mGain.gain.value = muted ? 0 : .24; mGain.connect(actx.destination);
+  mGain = actx.createGain(); mGain.gain.value = (muted || audioReact.isActive()) ? 0 : .24; mGain.connect(actx.destination);
   dFilt = actx.createBiquadFilter(); dFilt.type = 'lowpass'; dFilt.frequency.value = 600; dFilt.Q.value = 1.4;
   const dGain = actx.createGain(); dGain.gain.value = .03; dFilt.connect(dGain); dGain.connect(mGain);
   dOscs = PALS[palIdx].drone.map((f, i) => {
@@ -175,7 +184,7 @@ function ensureAudio() {
 }
 const retune = () => actx && dOscs.forEach((o, i) => o.frequency.setTargetAtTime(PALS[palIdx].drone[i], actx.currentTime, .28));
 function clink(str = .5, note = -1) {
-  if (!actx || muted || DEMO) return;
+  if (!actx || muted || audioReact.isActive() || DEMO) return;
   const t = actx.currentTime; if (t - lastClink < .052) return; lastClink = t;
   const sc = PALS[palIdx].notes, f = sc[(note >= 0 ? note : Math.floor(Math.random() * sc.length)) % sc.length] * (.992 + Math.random() * .016);
   const amp = clamp(str, .08, 1) * .15;
@@ -200,7 +209,7 @@ function shake(str = 1) {
 }
 function toggleMute() {
   ensureAudio(); muted = !muted;
-  if (actx && mGain) mGain.gain.setTargetAtTime(muted ? 0 : .24, actx.currentTime, .05);
+  if (actx && mGain) mGain.gain.setTargetAtTime(muted || audioReact.isActive() ? 0 : .24, actx.currentTime, .05);
   syncUI();
 }
 
@@ -889,13 +898,20 @@ function animate(now) {
     }
     fF = fA = 0;
   }
+  const ar = audioReact.frame();
+  const aOn = ar.active && !autoDemo;
   if (autoDemo) updateDemo(el);
   else {
     if (keys.has('arrowleft') || keys.has('a')) tgtBar += 1.45 * dt;
     if (keys.has('arrowright') || keys.has('d')) tgtBar -= 1.45 * dt;
     if (keys.has('arrowup') || keys.has('w')) tgtZoom = clamp(tgtZoom - 1.5 * dt, 1.95, 4.95);
     if (keys.has('arrowdown') || keys.has('s')) tgtZoom = clamp(tgtZoom + 1.5 * dt, 1.95, 4.95);
-    if (!drag && !keys.size) tgtBar += .06 * dt;
+    if (!drag && !keys.size) tgtBar += (aOn ? 0.24 + ar.energy * 0.90 + ar.bass * 1.45 : .06) * dt;
+    if (aOn && ar.beat && now - lastAudioShake > 320) {
+      lastAudioShake = now;
+      shake(0.24 + ar.pulse * 0.36);
+      geomPulse = Math.max(geomPulse, 0.34 + ar.pulse * 0.56);
+    }
   }
   const pb = barAng;
   barAng = lerp(barAng, tgtBar, clamp(dt * 7.5, 0, 1));
@@ -912,16 +928,20 @@ function animate(now) {
   curAccent.lerp(tmpV.set(...pal.accent), pL);
   stepPhysics(dt * .5, el); stepPhysics(dt * .5, el);
 
-  if (actx && !muted && bGain && dFilt) {
+  if (actx && !muted && !aOn && bGain && dFilt) {
     bGain.gain.setTargetAtTime(clamp(Math.abs(barVel) * .14, 0, .16), actx.currentTime, .06);
     bFilt.frequency.setTargetAtTime(320 + Math.min(Math.abs(barVel) * 140, 480), actx.currentTime, .08);
     dFilt.frequency.setTargetAtTime(480 + (4.95 - zoomLen) * 140 + shakeAmp * 420, actx.currentTime, .12);
   }
   const m = MIRS[geomIdx], u = scopeMat.uniforms;
+  const effZoom = aOn ? clamp(zoomLen - ar.bass * 0.34 - ar.pulse * 0.20, 1.95, 4.95) : zoomLen;
+  bloomPass.strength = aOn ? 0.22 + ar.pulse * 0.14 + ar.treble * 0.08 : 0.22;
   u.uTime.value = el; u.uBarrel.value = barAng;
   u.uSides.value = m.sides; u.uRot0.value = m.rot0;
-  u.uR0.value = m.taper > .001 ? Math.max(.24, m.cellR - m.taper * zoomLen) : m.cellR;
-  u.uTaper.value = m.taper; u.uLen.value = zoomLen; u.uShake.value = shakeAmp; u.uPulse.value = geomPulse;
+  u.uR0.value = m.taper > .001 ? Math.max(.24, m.cellR - m.taper * effZoom) : m.cellR;
+  u.uTaper.value = m.taper; u.uLen.value = effZoom;
+  u.uShake.value = clamp(shakeAmp + (aOn ? ar.treble * 0.26 : 0), 0, 1.5);
+  u.uPulse.value = clamp(geomPulse + (aOn ? ar.pulse * 0.35 : 0), 0, 1.2);
   gradePass.uniforms.uTime.value = el;
 
   renderer.clear();

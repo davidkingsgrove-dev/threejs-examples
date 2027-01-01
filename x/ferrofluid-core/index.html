@@ -20,6 +20,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
 
 // ---------- Seeded PRNG & Math ----------
 const qs = new URLSearchParams(location.search);
@@ -414,11 +415,18 @@ function dropBall(wx, wz) {
 
 // ---------- Synthesized Electromagnetic Coil & Chrome Ball WebAudio ----------
 let actx = null, masterGain = null, coilOsc = null, coilGain = null, muted = false;
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right',
+  onActiveChange: active => {
+    if (masterGain && actx) masterGain.gain.setTargetAtTime(active || muted ? 0 : 0.36, actx.currentTime, 0.08);
+  }
+});
 function initAudio() {
   if (actx || DEMO) return;
   try {
     actx = new (window.AudioContext || window.webkitAudioContext)();
-    masterGain = actx.createGain(); masterGain.gain.value = muted ? 0 : 0.36; masterGain.connect(actx.destination);
+    masterGain = actx.createGain(); masterGain.gain.value = (muted || audioReact.isActive()) ? 0 : 0.36; masterGain.connect(actx.destination);
     coilOsc = actx.createOscillator(); coilOsc.type = 'sawtooth'; coilOsc.frequency.value = 55;
     const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 140; lp.Q.value = 3.2;
     coilGain = actx.createGain(); coilGain.gain.value = 0.10;
@@ -429,7 +437,7 @@ function initAudio() {
   } catch (_) {}
 }
 function playClink(pitch = 1, vol = 0.09) {
-  if (!actx || muted || actx.state !== 'running') return;
+  if (!actx || muted || audioReact.isActive() || actx.state !== 'running') return;
   const now = actx.currentTime;
   for (const mult of [1.0, 2.38]) {
     const o = actx.createOscillator(), g = actx.createGain();
@@ -439,20 +447,28 @@ function playClink(pitch = 1, vol = 0.09) {
     o.connect(g); g.connect(masterGain); o.start(now); o.stop(now + 0.25);
   }
 }
-function toggleMute() { muted = !muted; if (masterGain && actx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.36, actx.currentTime, 0.05); }
+function toggleMute() { muted = !muted; if (masterGain && actx) masterGain.gain.setTargetAtTime(muted || audioReact.isActive() ? 0 : 0.36, actx.currentTime, 0.05); }
 
 // ---------- Crisp Post-Bloom CanvasTexture HUD ----------
 const hudCanvas = document.createElement('canvas');
 const hudCtx = hudCanvas.getContext('2d');
-const hudTex = new THREE.CanvasTexture(hudCanvas);
+let hudTex = new THREE.CanvasTexture(hudCanvas);
 hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
 const hudScene = new THREE.Scene(), orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })));
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
 
 let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [];
 function resizeHUD() {
   hudDpr = min(devicePixelRatio || 1, 2); hudW = innerWidth; hudH = innerHeight;
-  hudCanvas.width = max(1, Math.round(hudW * hudDpr)); hudCanvas.height = max(1, Math.round(hudH * hudDpr));
+  const nw = max(1, Math.round(hudW * hudDpr)), nh = max(1, Math.round(hudH * hudDpr));
+  if (hudCanvas.width !== nw || hudCanvas.height !== nh) {
+    hudCanvas.width = nw; hudCanvas.height = nh;
+    hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudMat.map = hudTex; hudMat.needsUpdate = true;
+  }
   hudTex.needsUpdate = true;
 }
 function rrect(ctx, x, y, w, h, r) {
@@ -477,7 +493,9 @@ function drawHUD() {
   ctx.shadowBlur = 0;
   ctx.font = `500 ${mobile ? 10 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
   ctx.fillStyle = 'rgba(186,210,232,0.82)';
-  ctx.fillText(`ROSENSWEIG INSTABILITY LAB  ·  ${MODES[modeIdx]}  ·  ${fin.name}  ·  ${peakTesla.toFixed(2)} T`, pad, pad + (mobile ? 23 : 29));
+  const arHud = audioReact.frame();
+  const audioTag = arHud.active ? `  ·  ♫ LIVE${arHud.bpm ? ' ' + arHud.bpm + ' BPM' : ''}` : '';
+  ctx.fillText(`ROSENSWEIG INSTABILITY LAB  ·  ${MODES[modeIdx]}  ·  ${fin.name}  ·  ${peakTesla.toFixed(2)} T${audioTag}`, pad, pad + (mobile ? 23 : 29));
   ctx.restore();
 
   const chips = [
@@ -672,39 +690,57 @@ function animate(now) {
 
   wandPos.lerp(wandTarget, min(1, dt * 7.5));
 
-  // Configure active 3D magnetic poles per mode
-  let pulseAmt = 0;
+  // Configure active 3D magnetic poles per mode + desktop/host audio modulation
+  const ar = audioReact.frame();
+  const aOn = ar.active && !DEMO;
+  const fluxBoost = aOn ? (0.85 + ar.bass * 1.15 + ar.sub * 0.55 + ar.pulse * 0.65) : 1.0;
+  const dipY = aOn ? -(ar.bass * 0.24 + ar.pulse * 0.14) : 0.0;
+  let pulseAmt = aOn ? (ar.pulse * 1.15 + ar.bass * 0.42) : 0;
   for (let i = 0; i < MAX_POLES; i++) { poleUniforms[i].set(0, 5, 0, 0); magnetMeshes[i].visible = false; }
   if (modeIdx === 0) {
     // Dipole: single interactive hovering chrome neodymium magnet wand
-    poleUniforms[0].set(wandPos.x, wandPos.y, wandPos.z, 1.95);
-    magnetMeshes[0].visible = true; magnetMeshes[0].position.set(wandPos.x, wandPos.y + 0.26, wandPos.z);
-    peakTesla = 1.18 + 0.08 * sin(elapsedReal * 4.0);
+    const py = max(0.88, wandPos.y + dipY);
+    poleUniforms[0].set(wandPos.x, py, wandPos.z, 1.95 * fluxBoost);
+    magnetMeshes[0].visible = true; magnetMeshes[0].position.set(wandPos.x, py + 0.26, wandPos.z);
+    peakTesla = (1.18 + 0.08 * sin(elapsedReal * 4.0)) * fluxBoost;
   } else if (modeIdx === 1) {
     // Quadrupole: twin counter-orbiting opposite poles + cursor bias
     for (let i = 0; i < 2; i++) {
-      const a = elapsedReal * 1.05 + i * PI;
-      const px = cos(a) * 1.35 + wandPos.x * 0.28, pz = sin(a) * 1.35 + wandPos.z * 0.28;
-      poleUniforms[i].set(px, 1.34, pz, i === 0 ? 1.75 : -1.75);
-      magnetMeshes[i].visible = true; magnetMeshes[i].position.set(px, 1.60, pz);
+      const a = elapsedReal * (aOn ? 1.05 + ar.energy * 0.55 : 1.05) + i * PI;
+      const rad = aOn ? 1.35 + ar.pulse * 0.24 : 1.35;
+      const px = cos(a) * rad + wandPos.x * 0.28, pz = sin(a) * rad + wandPos.z * 0.28;
+      const py = max(0.90, 1.34 + dipY);
+      poleUniforms[i].set(px, py, pz, (i === 0 ? 1.75 : -1.75) * fluxBoost);
+      magnetMeshes[i].visible = true; magnetMeshes[i].position.set(px, py + 0.26, pz);
     }
-    peakTesla = 1.54 + 0.12 * sin(elapsedReal * 3.0);
+    peakTesla = (1.54 + 0.12 * sin(elapsedReal * 3.0)) * fluxBoost;
   } else if (modeIdx === 2) {
     // Halbach 4-pole spinning magnetic gear array
     for (let i = 0; i < 4; i++) {
-      const a = elapsedReal * 0.92 + i * (PI * 0.5);
-      const px = cos(a) * 1.55, pz = sin(a) * 1.55;
-      poleUniforms[i].set(px, 1.38, pz, i % 2 === 0 ? 1.48 : -1.48);
-      magnetMeshes[i].visible = true; magnetMeshes[i].position.set(px, 1.64, pz);
+      const a = elapsedReal * (aOn ? 0.92 + ar.energy * 0.65 : 0.92) + i * (PI * 0.5);
+      const rad = aOn ? 1.55 + ar.bass * 0.25 : 1.55;
+      const px = cos(a) * rad, pz = sin(a) * rad;
+      const py = max(0.92, 1.38 + dipY);
+      poleUniforms[i].set(px, py, pz, (i % 2 === 0 ? 1.48 : -1.48) * fluxBoost);
+      magnetMeshes[i].visible = true; magnetMeshes[i].position.set(px, py + 0.26, pz);
     }
-    peakTesla = 1.88 + 0.15 * sin(elapsedReal * 5.0);
+    peakTesla = (1.88 + 0.15 * sin(elapsedReal * 5.0)) * fluxBoost;
   } else {
     // EM Pulse: pulsing central solenoid coil + harmonic cymatic waves
-    const p = 0.5 + 0.5 * sin(elapsedReal * 3.4);
-    pulseAmt = 1.0;
-    poleUniforms[0].set(wandPos.x * 0.35, 1.24 + (1 - p) * 0.45, wandPos.z * 0.35, 1.15 + p * 1.65);
-    magnetMeshes[0].visible = true; magnetMeshes[0].position.set(wandPos.x * 0.35, 1.58 + (1 - p) * 0.35, wandPos.z * 0.35);
-    peakTesla = 0.72 + p * 1.48;
+    const p = aOn ? clamp(ar.bass * 0.8 + ar.pulse * 0.65, 0, 1.25) : (0.5 + 0.5 * sin(elapsedReal * 3.4));
+    pulseAmt = max(1.0, pulseAmt);
+    poleUniforms[0].set(wandPos.x * 0.35, max(0.88, 1.24 + (1 - p) * 0.45), wandPos.z * 0.35, 1.15 + p * 1.85);
+    magnetMeshes[0].visible = true; magnetMeshes[0].position.set(wandPos.x * 0.35, max(1.18, 1.58 + (1 - p) * 0.35), wandPos.z * 0.35);
+    peakTesla = 0.72 + p * 1.65;
+  }
+  if (aOn) {
+    coilGlowMat.color.setRGB(0.35 + ar.pulse * 1.35 + ar.treble * 0.55, 1.15 + ar.bass * 0.90, 1.55 + ar.mid * 0.75);
+    fluidMat.uniforms.uPhase.value = FINISHES[finIdx].phase + ar.mid * 1.25 + ar.centroid * 0.9;
+    bloomPass.strength = 0.24 + ar.pulse * 0.15 + ar.energy * 0.06;
+  } else {
+    coilGlowMat.color.setRGB(0.35, 1.15, 1.55);
+    fluidMat.uniforms.uPhase.value = FINISHES[finIdx].phase;
+    bloomPass.strength = 0.24;
   }
 
   // Step rolling chrome steel ball bearings inside the magnetic vessel
@@ -752,6 +788,7 @@ function animate(now) {
     if (b.y < floorY) {
       if (b.vy < -1.0) playClink(0.95 + rand() * 0.2, 0.08);
       b.y = floorY; b.vy = -b.vy * 0.25;
+      if (aOn && ar.beat && ar.bass > 0.45) b.vy += 1.45 * ar.pulse;
     }
     const r = sqrt(b.x * b.x + b.z * b.z), maxR = DISH_R - b.r - 0.08;
     if (r > maxR) {
@@ -765,7 +802,7 @@ function animate(now) {
   }
 
   // Modulate subtle electromagnetic coil audio with magnetic flux
-  if (coilOsc && coilGain && actx && !muted) {
+  if (coilOsc && coilGain && actx && !muted && !aOn) {
     coilOsc.frequency.setTargetAtTime(48 + peakTesla * 22, actx.currentTime, 0.08);
     coilGain.gain.setTargetAtTime(0.05 + peakTesla * 0.045, actx.currentTime, 0.08);
   }

@@ -20,6 +20,7 @@ import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {ShaderPass} from 'three/addons/postprocessing/ShaderPass.js';
 import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {connectAudioReact} from '../../shared/audio-react.js';
 
 const qs=new URLSearchParams(location.search);
 const DEMO=qs.has('demo');
@@ -72,7 +73,7 @@ const PALETTES=[
 let palIdx=0;
 const C_SAND=new THREE.Color(PALETTES[0].sand),C_GLINT=new THREE.Color(PALETTES[0].glint);
 const C_AIR=new THREE.Color(PALETTES[0].air),C_ACC=new THREE.Color(PALETTES[0].accent);
-const C_WAVE=new THREE.Color(PALETTES[0].wave),C_BG=new THREE.Color(PALETTES[0].bg);
+const C_WAVE=new THREE.Color(PALETTES[0].wave),C_WAVE_BASE=new THREE.Color(PALETTES[0].wave),C_BG=new THREE.Color(PALETTES[0].bg);
 const C_SPICE=new THREE.Color('#f0ae4a'),C_SIG_GOLD=new THREE.Color('#ffda75'),C_SIG_CYAN=new THREE.Color('#42f2ff');
 
 // ---------- Renderer, Scene, Studio Lighting
@@ -604,9 +605,9 @@ const grainMat=new THREE.ShaderMaterial({
 const grains=new THREE.Points(grainGeo,grainMat);
 grains.frustumCulled=false;grains.renderOrder=2;scene.add(grains);
 
-// ---------- WebAudio Resonant Plate Synth + Homage Voices + Mic (Zero Leak, Zero First-Click Burst!)
+// ---------- WebAudio Resonant Plate Synth + Homage Voices + AudioReact (Zero Leak, Zero First-Click Burst!)
 let AC=null,masterG=null,osc1=null,osc2=null,osc3=null,toneG=null,hissG=null,hissFilt=null,muted=false;
-let micActive=false,micSilenced=false,micAnalyser=null,micData=null,micStream=null;
+let synthSilenced=false;
 function silenceSynthBed(){
   if(!AC||!toneG||!hissG)return;
   const t=AC.currentTime;
@@ -624,7 +625,7 @@ function initAudio(startMuted=false){
   masterG=AC.createGain();
   const t=AC.currentTime;
   masterG.gain.setValueAtTime(0,t);
-  if(!muted)masterG.gain.linearRampToValueAtTime(0.32,t+0.045);
+  if(!muted&&!(audioReact&&audioReact.isActive()))masterG.gain.linearRampToValueAtTime(0.32,t+0.045);
   masterG.connect(AC.destination);
   toneG=AC.createGain();toneG.gain.value=0.0;toneG.connect(masterG);
   osc1=AC.createOscillator();osc1.type='sine';osc1.frequency.value=356;
@@ -647,7 +648,7 @@ function setMuted(m){
     const t=AC.currentTime;
     masterG.gain.cancelScheduledValues(t);
     masterG.gain.setValueAtTime(masterG.gain.value,t);
-    masterG.gain.linearRampToValueAtTime(muted?0:0.32,t+0.035);
+    masterG.gain.linearRampToValueAtTime((muted||(audioReact&&audioReact.isActive()))?0:0.32,t+0.035);
   }
   hudDirty=true;
   pop(muted?'SOUND MUTED':'SOUND ON',muted?'#9aa4b8':PALETTES[palIdx].accent);
@@ -671,7 +672,7 @@ function onMuteKey(){
   setMuted(!muted);
 }
 function playSynthVoice(hz,dur,horn=false){
-  if(!AC||muted||AC.state!=='running')return;
+  if(!AC||muted||(audioReact&&audioReact.isActive())||AC.state!=='running')return;
   const t=AC.currentTime;
   const g=AC.createGain(),flt=AC.createBiquadFilter();
   flt.type='lowpass';flt.frequency.setValueAtTime(horn?hz*5.5:hz*6,t);
@@ -689,7 +690,7 @@ function playSynthVoice(hz,dur,horn=false){
 }
 let noiseBufCache=null;
 function playThumpSound(){
-  if(!AC||muted||AC.state!=='running')return;
+  if(!AC||muted||(audioReact&&audioReact.isActive())||AC.state!=='running')return;
   const t=AC.currentTime;
   // Sub-bass Arrakis thumper drop
   const o=AC.createOscillator(),g=AC.createGain();
@@ -706,22 +707,6 @@ function playThumpSound(){
   const ng=AC.createGain();ng.gain.setValueAtTime(0.32,t);ng.gain.exponentialRampToValueAtTime(0.0001,t+0.28);
   ns.connect(flt);flt.connect(ng);ng.connect(masterG);ns.start(t);ns.stop(t+0.32);
 }
-async function toggleMic(){
-  if(!muted)initAudio(false);
-  if(micActive){
-    micActive=false;if(micStream)micStream.getTracks().forEach(t=>t.stop());micStream=null;
-    hudDirty=true;pop('MIC OFF',PALETTES[palIdx].accent);return;
-  }
-  if(!AC)initAudio(muted);
-  try{
-    micStream=await navigator.mediaDevices.getUserMedia({audio:true});
-    const src=AC.createMediaStreamSource(micStream);
-    micAnalyser=AC.createAnalyser();micAnalyser.fftSize=1024;micData=new Uint8Array(micAnalyser.frequencyBinCount);
-    src.connect(micAnalyser);micActive=true;micSilenced=true;
-    silenceSynthBed(); // Fix mic audio leak immediately!
-    hudDirty=true;pop('LIVE MIC MODE',PALETTES[palIdx].air);
-  }catch(e){hudDirty=true;pop('MIC UNAVAILABLE','#ff5566');}
-}
 
 // ---------- Interactive State, Homage Sequencers & Camera
 let auto=DEMO,T=0,modePos=2.0,targetMode=2.0,shapeTarget=0,shapeVal=0,excite=0.45,drive=1.0;
@@ -730,13 +715,71 @@ let popText='',popT=0,popCol=PALETTES[0].accent,brushMode=false,hudDirty=true;
 let noteOverrideHz=0,noteHoldT=0,activeKeyCode='';
 let sigActive=false,sigIdx=0,sigNextT=0,sigMix=0;
 let thumpOn=false,thumpNextT=0,thumpAge=10,thumpPow=0,spiceMix=0,thumpRemain=0;
-let lastPulseTap=0;
+let lastPulseTap=0,lastManualModeT=-10,lastBeatScatterT=-10;
+let pendingShapeBeat=false,pendingShapeT=0,pendingBrushBeat=false,brushBeatHold=0;
+const lastBrushPt={x:0,y:0,valid:false};
 
 function pop(txt,col=PALETTES[palIdx].accent){popText=txt;popT=1.65;popCol=col;hudDirty=true;}
+
+const audioReact=connectAudioReact({
+  demo:DEMO,
+  position:'top-right-below',
+  onActiveChange:active=>{
+    if(active){
+      silenceSynthBed();synthSilenced=true;
+      if(masterG&&AC){
+        const t=AC.currentTime;
+        masterG.gain.cancelScheduledValues(t);masterG.gain.setValueAtTime(masterG.gain.value,t);
+        masterG.gain.linearRampToValueAtTime(0,t+0.06);
+      }
+      pop('AUDIO SYNC LIVE',PALETTES[palIdx].air);
+    }else{
+      synthSilenced=false;
+      if(masterG&&AC&&!muted){
+        const t=AC.currentTime;
+        masterG.gain.cancelScheduledValues(t);masterG.gain.setValueAtTime(masterG.gain.value,t);
+        masterG.gain.linearRampToValueAtTime(0.32,t+0.08);
+      }
+      pop('AUDIO SYNC OFF',PALETTES[palIdx].accent);
+    }
+    hudDirty=true;
+  }
+});
+
+audioReact.onBeat(ar=>{
+  if(DEMO||!ar.active)return;
+  thumpAge=0;
+  thumpPow=max(thumpPow,0.62+ar.pulse*0.58+ar.bass*0.28);
+  excite=max(excite,1.05+ar.energy*0.85+ar.pulse*0.55);
+  if(ar.sub>0.78&&ar.energy>0.76&&T-lastBeatScatterT>7.5){
+    simU.uScatter.value=1;
+    lastBeatScatterT=T;
+  }
+  if(pendingShapeBeat){
+    shapeTarget=1-shapeTarget;pendingShapeBeat=false;excite=max(excite,1.75);hudDirty=true;
+    pop(shapeTarget?'BEAT · CIRCULAR PLATE':'BEAT · SQUARE PLATE',PALETTES[palIdx].air);
+  }
+  if((brushing||pendingBrushBeat)&&lastBrushPt.valid){
+    simU.uBrush.value.set(lastBrushPt.x,lastBrushPt.y,2.25+ar.pulse*1.15,0);
+    brushBeatHold=0.14;pendingBrushBeat=false;
+  }
+  hudDirty=true;
+});
+
+function openAudioSync(){
+  if(audioReact.isHostControlled()){
+    pop(audioReact.isActive()?'STAGE AUDIO LIVE':'USE GALLERY STAGE AUDIO',PALETTES[palIdx].air);
+    return;
+  }
+  const btn=document.querySelector('.zz-ar-btn');
+  if(btn)setTimeout(()=>btn.click(),0);
+  else pop('USE SYNC AUDIO TOP-RIGHT',PALETTES[palIdx].air);
+}
+
 function applyPalette(idx,quiet=false){
   palIdx=(idx+PALETTES.length)%PALETTES.length;
   const p=PALETTES[palIdx];
-  C_SAND.set(p.sand);C_GLINT.set(p.glint);C_AIR.set(p.air);C_ACC.set(p.accent);C_WAVE.set(p.wave);C_BG.set(p.bg);
+  C_SAND.set(p.sand);C_GLINT.set(p.glint);C_AIR.set(p.air);C_ACC.set(p.accent);C_WAVE_BASE.set(p.wave);C_WAVE.set(p.wave);C_BG.set(p.bg);
   scene.background.copy(C_BG);scene.fog.color.copy(C_BG);
   plateU.uPlateCol.value.set(...p.plate);rimObj.mat.color.set(p.rim);
   coilMat.color.copy(C_ACC).multiplyScalar(1.38);underL.color.copy(C_ACC);
@@ -744,9 +787,14 @@ function applyPalette(idx,quiet=false){
   hudDirty=true;
   if(!quiet)pop(p.name,p.accent);
 }
-function setMode(idx,pulse=1.35){targetMode=clamp(idx,0,MODES.length-1);excite=max(excite,pulse);hudDirty=true;}
+function setMode(idx,pulse=1.35){targetMode=clamp(idx,0,MODES.length-1);excite=max(excite,pulse);lastManualModeT=T;hudDirty=true;}
 function resetSand(){simU.uScatter.value=1;excite=1.45;pop('FRESH SAND',PALETTES[palIdx].accent);}
 function triggerShape(){
+  if(audioReact.isActive()&&!DEMO){
+    pendingShapeBeat=true;pendingShapeT=T;hudDirty=true;
+    pop('SHAPE QUEUED · NEXT BEAT',PALETTES[palIdx].air);
+    return;
+  }
   shapeTarget=1-shapeTarget;excite=1.55;hudDirty=true;
   pop(shapeTarget?'CIRCULAR PLATE':'SQUARE PLATE',PALETTES[palIdx].air);
 }
@@ -798,11 +846,12 @@ simU.uModeA.value.set(2,3,-1,0);simU.uModeB.value.set(2,3,-1,0);simU.uMix.value=
 stepSim(0.016,1);
 for(let k=0;k<76;k++)stepSim(0.022,2);
 
-// ---------- Canvas HUD (CSS-pixel scaled, hudTex.dispose() on resize, complete touch UI!)
+// ---------- Canvas HUD (CSS-pixel scaled, hudTex recreated cleanly on resize, complete touch UI!)
 const hudC=document.createElement('canvas'),hudCtx=hudC.getContext('2d');
-const hudTex=new THREE.CanvasTexture(hudC);hudTex.colorSpace=THREE.SRGBColorSpace;
+let hudTex=new THREE.CanvasTexture(hudC);hudTex.minFilter=THREE.LinearFilter;hudTex.magFilter=THREE.LinearFilter;hudTex.colorSpace=THREE.SRGBColorSpace;
+const hudMat=new THREE.MeshBasicMaterial({map:hudTex,transparent:true,depthTest:false,depthWrite:false});
 const hudScene=new THREE.Scene(),hudCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
-hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:hudTex,transparent:true,depthTest:false,depthWrite:false})));
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),hudMat));
 
 const saTEl=document.getElementById('saT'),saBEl=document.getElementById('saB');
 let safeTop=0,safeBottom=0,uiPills=[],keyPills=[];
@@ -886,16 +935,22 @@ const keys={};
 function applyScrub(cx){
   const r=scrubberRect(),span=max(1,r.tx1-r.tx0);
   const t=clamp((cx-r.tx0)/span,0,1);
-  targetMode=t*(MODES.length-1);excite=max(excite,0.95);hudDirty=true;
+  targetMode=t*(MODES.length-1);excite=max(excite,0.95);lastManualModeT=T;hudDirty=true;
 }
 function updateBrush(cx,cy,strength){
   ptrNDC.set((cx/innerWidth)*2-1,-(cy/innerHeight)*2+1);
   ray.setFromCamera(ptrNDC,camera);
   if(ray.ray.intersectPlane(hitPlane,hitPt)){
     const px=hitPt.x/PLATE_R,py=hitPt.z/PLATE_R;
-    if(abs(px)<=1.04&&abs(py)<=1.04){simU.uBrush.value.set(px,py,strength,0);return true;}
+    if(abs(px)<=1.04&&abs(py)<=1.04){
+      lastBrushPt.x=px;lastBrushPt.y=py;lastBrushPt.valid=true;
+      simU.uBrush.value.set(px,py,max(strength,brushBeatHold>0?simU.uBrush.value.z:0),0);
+      return true;
+    }
   }
-  simU.uBrush.value.set(99,99,0,0);return false;
+  lastBrushPt.valid=false;
+  if(brushBeatHold<=0)simU.uBrush.value.set(99,99,0,0);
+  return false;
 }
 function hitPill(x,y){
   for(const p of uiPills){
@@ -914,7 +969,7 @@ function activatePill(hit){
     case 'palette': if(!muted&&!AC)initAudio(false);applyPalette(palIdx+1);break;
     case 'pulse':   if(!muted&&!AC)initAudio(false);triggerPulseBtn();break;
     case 'brush':   brushMode=!brushMode;hudDirty=true;pop(brushMode?'BRUSH SCULPT':'ORBIT VIEW',PALETTES[palIdx].air);break;
-    case 'mic':     toggleMic();break;
+    case 'mic':     openAudioSync();break;
     case 'reset':   if(!muted&&!AC)initAudio(false);resetSand();break;
     case 'sound':   onSoundPill();break;
     case 'signal':  triggerSignal();break;
@@ -933,7 +988,7 @@ addEventListener('keydown',e=>{
   if(c==='KeyR'){if(!muted&&!AC)initAudio(false);resetSand();return;}
   if(c==='KeyV'){if(!muted&&!AC)initAudio(false);applyPalette(palIdx+1);return;}
   if(c==='KeyG'){if(!muted&&!AC)initAudio(false);triggerShape();return;}
-  if(c==='KeyI'){toggleMic();return;}
+  if(c==='KeyI'){openAudioSync();return;}
   if(c==='KeyB'){brushMode=!brushMode;hudDirty=true;pop(brushMode?'BRUSH SCULPT':'ORBIT VIEW',PALETTES[palIdx].air);return;}
   if(c==='KeyC'){triggerSignal();return;}
   if(c==='KeyT'){toggleThumper();return;}
@@ -948,6 +1003,7 @@ addEventListener('keydown',e=>{
 addEventListener('keyup',e=>{keys[e.code]=false;});
 
 addEventListener('pointerdown',e=>{
+  if(e.target&&e.target.closest&&e.target.closest('.zz-ar'))return;
   ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
   if(ptrs.size===2){
     // Cancel single-finger orbit/brush/scrub cleanly and engage pinch + 2-finger midpoint orbit!
@@ -968,7 +1024,9 @@ addEventListener('pointerdown',e=>{
     scrubbing=true;scrubPtrId=e.pointerId;applyScrub(e.clientX);return;
   }
   if(e.shiftKey||brushMode){
-    brushing=true;dragPtrId=e.pointerId;updateBrush(e.clientX,e.clientY,1.45);return;
+    brushing=true;dragPtrId=e.pointerId;updateBrush(e.clientX,e.clientY,1.45);
+    if(audioReact.isActive()&&!DEMO)pendingBrushBeat=true;
+    return;
   }
   dragging=true;dragPtrId=e.pointerId;lastPtr={x:e.clientX,y:e.clientY};
 });
@@ -1015,7 +1073,7 @@ addEventListener('wheel',e=>{
   if(e.shiftKey){
     if(!muted&&!AC)initAudio(false);
     targetMode=clamp(targetMode+Math.sign(e.deltaY)*0.22,0,MODES.length-1);
-    excite=max(excite,0.9);hudDirty=true;
+    excite=max(excite,0.9);lastManualModeT=T;hudDirty=true;
   }else{
     tDist=clamp(tDist+e.deltaY*0.004,3.3,10.5);
   }
@@ -1032,10 +1090,14 @@ function resize(){
   composer.setPixelRatio(PR);composer.setSize(w,h);
   bloom.resolution.set(w,h);
   const hp=min(devicePixelRatio||1,COARSE?1.5:2);
-  hudC.width=max(1,Math.round(w*hp));
-  hudC.height=max(1,Math.round(h*hp));
-  hudTex.dispose(); // cleanly reallocate GPU texture on resize
-  hudTex.needsUpdate=true;
+  const nw=max(1,Math.round(w*hp)),nh=max(1,Math.round(h*hp));
+  if(hudC.width!==nw||hudC.height!==nh){
+    hudC.width=nw;hudC.height=nh;
+    if(hudTex)hudTex.dispose();
+    hudTex=new THREE.CanvasTexture(hudC);
+    hudTex.minFilter=THREE.LinearFilter;hudTex.magFilter=THREE.LinearFilter;hudTex.colorSpace=THREE.SRGBColorSpace;
+    hudMat.map=hudTex;hudMat.needsUpdate=true;
+  }
   grainU.uScale.value=h*PR*0.5/Math.tan(camera.fov*PI/360);
   layoutHUD();hudDirty=true;
 }
@@ -1085,13 +1147,14 @@ function drawSpeakerIcon(g,cx,cy,isOn,isMuted,col){
 
 function drawPill(g,p,pal,mob){
   let label='',sub='',active=false,dotCol=null,dim=false;
-  const audioLive=!!(AC&&AC.state==='running'&&!muted);
+  const arHud=audioReact.frame(),aOnHud=arHud.active&&!DEMO;
+  const audioLive=!!(AC&&AC.state==='running'&&!muted&&!aOnHud);
   switch(p.id){
-    case 'shape':   label=shapeTarget>0.5?'CIRC':'SQ'; sub=mob?'':'[G]'; active=shapeTarget>0.5; if(!mob)label=shapeTarget>0.5?'PLATE: CIRC':'PLATE: SQ'; break;
+    case 'shape':   label=shapeTarget>0.5?'CIRC':'SQ'; sub=mob?'':'[G]'; active=shapeTarget>0.5||pendingShapeBeat; if(!mob)label=shapeTarget>0.5?'PLATE: CIRC':'PLATE: SQ'; break;
     case 'palette': label=mob?'PALETTE':'PALETTE'; sub=mob?'':'[V]'; dotCol=pal.accent; break;
     case 'pulse':   label=mob?'PULSE ×2':'PULSE'; sub=mob?'':'[SPC]'; active=false; break;
     case 'brush':   label=brushMode?'BRUSH':'ORBIT'; sub=mob?'':'[B]'; active=brushMode; break;
-    case 'mic':     label=micActive?'MIC ON':'MIC'; sub=mob?'':'[I]'; active=micActive; break;
+    case 'mic':     label=aOnHud?(mob?'SYNC ●':'SYNC ON'):'SYNC'; sub=mob?'':'[I]'; active=aOnHud; break;
     case 'reset':   label='RESET'; sub=mob?'':'[R]'; break;
     case 'sound':   label=muted?'MUTED':'SOUND'; sub=mob?'':'[M]'; active=audioLive; dim=muted; break;
     case 'signal':  label='SIGNAL'; sub=mob?'':'[C]'; active=sigActive; break;
@@ -1133,7 +1196,8 @@ function drawPill(g,p,pal,mob){
 
 let hudFrame=0;
 function drawHUD(){
-  if(!hudDirty&&(hudFrame++&1)&&popT<=0&&T>4.2&&!sigActive&&!thumpOn)return;
+  const arHud=audioReact.frame(),aOnHud=arHud.active&&!DEMO;
+  if(!hudDirty&&(hudFrame++%(aOnHud?4:2))&&popT<=0&&T>4.2&&!sigActive&&!thumpOn)return;
   hudDirty=false;
   const cw=innerWidth,ch=innerHeight,mob=cw<680,pal=PALETTES[palIdx];
   const PRh=hudC.width/max(1,cw),g=hudCtx;
@@ -1154,13 +1218,16 @@ function drawHUD(){
   const mLabel=mob?`(${near.n},${near.m}) ${near.name.split(' ')[0]}`:`MODE (${near.n}, ${near.m}) · ${near.name}`;
   g.fillText(mLabel,px+11,py+(mob?43:54));
   g.font=`600 ${mob?10:10.5}px "Segoe UI",system-ui,sans-serif`;g.fillStyle='rgba(195,210,232,0.74)';
-  g.fillText(micActive?'LIVE MIC FFT':shapeVal>0.5?'CIRCULAR BESSEL':'SQUARE PLATE',px+11,py+(mob?56:69));
+  const subStatus=aOnHud?(arHud.bpm?`♫ LIVE · ${arHud.bpm} BPM`:'♫ AUDIO SYNC'):(shapeVal>0.5?'CIRCULAR BESSEL':'SQUARE PLATE');
+  g.fillText(subStatus,px+11,py+(mob?56:69));
   // Live harmonic oscilloscope
   g.strokeStyle=sigMix>0.2?'#42f2ff':pal.air;g.lineWidth=1.8;g.beginPath();
   const ox=px+(mob?126:162),oy=py+(mob?22:28),ow=pw-(mob?138:176);
   if(ow>26){
     for(let k=0;k<=24;k++){
-      const u=k/24,yv=sin(u*TAU*(1+freq/240)+T*15)*(4.5+excite*5.5)*sin(u*PI);
+      const u=k/24;
+      const ampOsc=aOnHud?(4.2+arHud.energy*7.5+arHud.pulse*4.5):(4.5+excite*5.5);
+      const yv=(sin(u*TAU*(1+freq/240)+T*15)+(aOnHud?0.35*sin(u*TAU*5-T*22)*arHud.treble:0))*ampOsc*sin(u*PI);
       k===0?g.moveTo(ox+u*ow,oy+yv):g.lineTo(ox+u*ow,oy+yv);
     }
     g.stroke();
@@ -1235,7 +1302,7 @@ function update(dt){
   if(auto)updateDemo(T);
   else{
     const dir=(keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0);
-    if(dir!==0){targetMode=clamp(targetMode+dir*dt*1.6,0,MODES.length-1);excite=max(excite,1.0);hudDirty=true;}
+    if(dir!==0){targetMode=clamp(targetMode+dir*dt*1.6,0,MODES.length-1);excite=max(excite,1.0);lastManualModeT=T;hudDirty=true;}
   }
 
   // Close Encounters 5-note signal sequencer (catch-up clamped!)
@@ -1270,18 +1337,28 @@ function update(dt){
 
   if(noteHoldT>0){noteHoldT-=dt;if(noteHoldT<=0){noteOverrideHz=0;activeKeyCode='';hudDirty=true;}}
 
-  // Live microphone FFT
-  if(micActive&&micAnalyser){
-    micAnalyser.getByteFrequencyData(micData);
-    let maxV=0,maxI=2,sum=0;
-    for(let i=2;i<140;i++){sum+=micData[i];if(micData[i]>maxV){maxV=micData[i];maxI=i;}}
-    const lvl=sum/(138*255);
-    if(lvl>0.04){
-      const hz=maxI*(AC.sampleRate/micAnalyser.fftSize);
-      const norm=clamp((Math.log2(max(hz,110)/110))/3.6,0,1);
-      targetMode=lerp(targetMode,norm*(MODES.length-1),min(1,dt*4));
-      excite=max(excite,clamp(lvl*4.2,0.3,2.2));
+  // Shared AudioReact 12-float telemetry drive (Desktop/Tab/Mic/File/Stage!)
+  const ar=audioReact.frame(),aOn=ar.active&&!DEMO;
+  if(brushBeatHold>0){
+    brushBeatHold=max(0,brushBeatHold-dt);
+    if(brushBeatHold<=0&&!brushing)simU.uBrush.value.set(99,99,0,0);
+  }
+  if(pendingShapeBeat&&(!aOn||T-pendingShapeT>1.35)){
+    shapeTarget=1-shapeTarget;pendingShapeBeat=false;excite=max(excite,1.55);hudDirty=true;
+    pop(shapeTarget?'CIRCULAR PLATE':'SQUARE PLATE',PALETTES[palIdx].air);
+  }
+  if(aOn){
+    drive=lerp(drive,0.88+ar.energy*0.92+ar.pulse*0.42,min(1,dt*8));
+    excite=max(excite,0.24+ar.energy*1.18+ar.pulse*0.68);
+    if(!sigActive&&noteHoldT<=0&&T-lastManualModeT>2.2){
+      const specPos=clamp(ar.centroid*0.46+ar.mid*0.24+ar.highMid*0.30,0,1)*(MODES.length-1);
+      targetMode=lerp(targetMode,specPos,min(1,dt*2.6));
     }
+    const lowPulse=clamp(ar.sub*0.60+ar.bass*0.55,0,1.25);
+    C_WAVE.copy(C_WAVE_BASE).multiplyScalar(1+lowPulse*1.45).lerp(C_AIR,clamp(lowPulse*0.48,0,0.62));
+  }else{
+    drive=lerp(drive,1.0,min(1,dt*5));
+    C_WAVE.copy(C_WAVE_BASE);
   }
 
   const prevMode=modePos;
@@ -1298,7 +1375,8 @@ function update(dt){
   simU.uModeA.value.set(ma.n,ma.m,ma.s,0);
   simU.uModeB.value.set(mb.n,mb.m,mb.s,0);
   simU.uMix.value=fr;simU.uShape.value=shapeVal;simU.uExcite.value=excite;simU.uDrive.value=drive;
-  simU.uThump.value.set(thumpAge,thumpAge<2.6?1.0:0.0,spiceMix,0);
+  const thumpStr=aOn?clamp(0.45+thumpPow*0.75+ar.pulse*0.35,0,1.4):1.0;
+  simU.uThump.value.set(thumpAge,thumpAge<2.6?thumpStr:0.0,spiceMix,0);
   plateU.uTime.value=T;plateU.uSpice.value=spiceMix;plateU.uSigMix.value=sigMix;
   grainU.uTime.value=T;grainU.uSpice.value=spiceMix;grainU.uSigMix.value=sigMix;
   finPass.uniforms.uExcite.value=clamp(excite-0.3,0,1.4);
@@ -1306,17 +1384,17 @@ function update(dt){
   stepSim(dt,2);
   grainU.uPos.value=rtA.texture;
 
-  // WebAudio synth bed — silenced immediately when mic is active OR homage signal plays!
+  // WebAudio synth bed — auto-ducked immediately when external AudioReact is active OR homage signal plays!
   if(AC&&osc1&&AC.state==='running'){
-    if(micActive){
-      if(!micSilenced){silenceSynthBed();micSilenced=true;}
+    if(aOn){
+      if(!synthSilenced){silenceSynthBed();synthSilenced=true;}
     }else if(sigActive){
-      micSilenced=false;
+      synthSilenced=false;
       const t=AC.currentTime;
       toneG.gain.setTargetAtTime(0.015,t,0.05);
       hissG.gain.setTargetAtTime(0.01+clamp(excite-0.2,0,1.5)*0.035,t,0.05);
     }else{
-      micSilenced=false;
+      synthSilenced=false;
       const t=AC.currentTime;
       osc1.frequency.setTargetAtTime(freq,t,0.04);
       osc2.frequency.setTargetAtTime(freq*2,t,0.04);
@@ -1327,7 +1405,7 @@ function update(dt){
   }
 
   // Radiating acoustic wave rings around plate
-  underL.intensity=4.5+excite*6.2+thumpPow*5.5;
+  underL.intensity=4.5+excite*6.2+thumpPow*5.5+(aOn?(ar.sub*4.2+ar.bass*3.8):0);
   for(const r of waveRings){
     r.phase=(r.phase+dt*(0.28+excite*0.25+thumpPow*0.42))%1;
     const sc=PLATE_R*(1.08+r.phase*0.88);

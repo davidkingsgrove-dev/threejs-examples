@@ -22,6 +22,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.has('demo');
@@ -139,6 +140,7 @@ const curM = {
   exposure: MOODS[0].exposure, bloomStr: MOODS[0].bloomStr, bloomThr: MOODS[0].bloomThr,
   moonPos: MOODS[0].moonPos.clone()
 };
+const effBioCore = curM.bioCore.clone(), effBioBright = curM.bioBright.clone(), effBioHot = curM.bioHot.clone();
 scene.fog = new THREE.FogExp2(curM.fogCol.getHex(), curM.fogDen);
 
 // --- shared GLSL cove math & domain-warped organic foam lace (ZERO grid dots!) ---
@@ -265,11 +267,13 @@ vec3 evalGerstner(vec2 p0, float phase, float waveAmp, float surgeZ, float surge
     float age = uTime - rp.z;
     if (age < 0.0 || age > 4.6) continue;
     float d = length(p0 - rp.xy);
-    float rWave = age * 4.2;
-    float env = exp(-age * 0.92) * exp(-pow(d - rWave, 2.0) / (0.38 + age * 0.52));
+    float isHarm = step(1.5, rp.w);
+    float rWave = age * (4.2 + isHarm * 1.15);
+    float env = exp(-age * (0.92 - isHarm * 0.18)) * exp(-pow(d - rWave, 2.0) / (0.38 + age * 0.52));
+    float env2 = isHarm * exp(-age * 0.78) * exp(-pow(d - rWave * 0.62, 2.0) / (0.28 + age * 0.34));
     float center = exp(-age * 1.45) * exp(-d * d / 1.05);
-    ripH += env * 0.16 * sin((d - rWave) * 5.6);
-    ripS += (env * 1.05 + center * 1.25) * (rp.w > 0.5 ? 1.1 : 1.0);
+    ripH += (env * 0.16 * sin((d - rWave) * 5.6) + env2 * 0.14 * sin((d - rWave * 0.62) * 7.2)) * (1.0 + isHarm * 0.55);
+    ripS += (env * (1.05 + isHarm * 0.85) + env2 * 0.95 + center * (1.25 + isHarm * 0.65));
   }
   disp.y += ripH * deepMask;
   float swashLift = 0.16 * sin(phase * 1.18 - p0.x * 0.05) + 0.24 * surgeAmp * smoothstep(2.0, -8.0, surgeZ);
@@ -398,10 +402,10 @@ const beachUniforms = {
   uTime: { value: 0 }, uPhase: { value: 0 }, uWaveAmp: { value: 1 }, uBioScale: { value: 1 },
   uSurgeZ: { value: -99 }, uSurgeAmp: { value: 0 },
   uMoonDir: { value: curM.moonPos.clone().normalize() }, uMoonCol: { value: curM.moonCol }, uMoonHalo: { value: curM.moonHalo },
-  uBioCore: { value: curM.bioCore }, uBioBright: { value: curM.bioBright }, uBioHot: { value: curM.bioHot },
+  uBioCore: { value: effBioCore }, uBioBright: { value: effBioBright }, uBioHot: { value: effBioHot },
   uSkyHor: { value: curM.skyHor }, uSkyMid: { value: curM.skyMid },
   uFogCol: { value: curM.fogCol }, uFogDen: { value: curM.fogDen },
-  uRipples: { value: rippleUniform }, uFlash: { value: 0 }
+  uRipples: { value: rippleUniform }, uFlash: { value: 0 }, uAudioFoam: { value: 0 }
 };
 const beachMat = new THREE.ShaderMaterial({
   uniforms: beachUniforms,
@@ -414,7 +418,7 @@ const beachMat = new THREE.ShaderMaterial({
     }
   `,
   fragmentShader: `
-    uniform float uTime, uPhase, uWaveAmp, uBioScale, uSurgeZ, uSurgeAmp, uFlash;
+    uniform float uTime, uPhase, uWaveAmp, uBioScale, uSurgeZ, uSurgeAmp, uFlash, uAudioFoam;
     uniform vec3 uMoonDir, uMoonCol, uMoonHalo, uBioCore, uBioBright, uBioHot, uSkyHor, uSkyMid, uFogCol;
     uniform float uFogDen;
     uniform vec4 uRipples[16];
@@ -460,29 +464,34 @@ const beachMat = new THREE.ShaderMaterial({
       float band2 = pow(max(0.0, sin(mirPhase * 1.24 - d * 0.16 + 0.5)), 7.0);
       float surgeRefl = uSurgeAmp * 0.48 * exp(-pow(d - 1.4, 2.0) / 14.0);
       float waveMirror = (band1 * 0.42 + band2 * 0.22 + surgeRefl) * (0.30 + 0.70 * fres) * wetness;
-      col += mix(uBioCore, uBioBright, clamp(band1 * 0.75, 0.0, 1.0)) * waveMirror * 0.86 * uBioScale;
+      col += mix(uBioCore, uBioBright, clamp(band1 * 0.75, 0.0, 1.0)) * waveMirror * (0.86 + uAudioFoam * 0.68) * uBioScale;
 
       // razor-delicate glowing Voronoi swash foam lace clinging to receding black sand!
       float laceV = foamWeb(vPos.xz * 0.72 + vec2(0.0, -uPhase * 0.10));
       float edgeBand = exp(-pow(d - (wetLine - 0.7), 2.0) / 0.62);
       float trailLace = smoothstep(wetLine + 0.2, wetLine - 4.2, d) * laceV * (0.35 + 0.65 * sin(uPhase * 1.18 - vPos.x * 0.05) * 0.5 + 0.5);
-      float stranded = smoothstep(0.952, 0.994, n2(vPos.xz * 12.0 + vec2(uTime * 0.2, 0.0))) * freshSwash * laceV;
-      float sandBio = (edgeBand * (0.28 + 0.68 * laceV) + trailLace * 0.34 + stranded * 0.55) * (0.78 + 0.32 * uSurgeAmp);
+      float stranded = smoothstep(0.952 - uAudioFoam * 0.04, 0.994, n2(vPos.xz * 12.0 + vec2(uTime * 0.2, 0.0))) * freshSwash * laceV;
+      float sandBio = (edgeBand * (0.28 + 0.68 * laceV) + trailLace * 0.34 + stranded * (0.55 + 0.65 * uAudioFoam)) * (0.78 + 0.32 * uSurgeAmp + 0.62 * uAudioFoam);
       col += mix(uBioCore, uBioBright, clamp(edgeBand * 0.85, 0.0, 1.0)) * sandBio * 0.88 * uBioScale;
-      col += uBioHot * pow(max(0.0, edgeBand * laceV), 2.2) * 0.38 * uBioScale;
+      col += uBioHot * pow(max(0.0, edgeBand * laceV), 2.2) * (0.38 + 0.50 * uAudioFoam) * uBioScale;
 
-      // interactive glowing sand handprint / ripple rings (crisp liquid cobalt on wet black glass!)
+      // interactive glowing sand handprint / ripple rings (+ beat-timed harmonic double rings!)
       for (int i = 0; i < 16; i++) {
         vec4 rp = uRipples[i];
         float age = uTime - rp.z;
         if (age < 0.0 || age > 4.6) continue;
-        float distR = length(vPos.xz - rp.xy);
-        float ringR = 0.24 + age * (rp.w > 0.5 ? 0.58 : 1.08);
-        float ring = exp(-pow(distR - ringR, 2.0) / (rp.w > 0.5 ? 0.042 : 0.095)) * exp(-age * 0.72);
-        float palm = exp(-distR * distR / (rp.w > 0.5 ? 0.34 : 0.52)) * exp(-age * 0.84);
+        vec2 dp = vPos.xz - rp.xy;
+        float distR = length(dp);
+        float isHarm = step(1.5, rp.w);
+        float isSand = step(0.5, mod(rp.w, 2.0));
+        float ringR = 0.24 + age * (isSand > 0.5 ? (0.58 + isHarm * 0.42) : (1.08 + isHarm * 0.55));
+        float ring = exp(-pow(distR - ringR, 2.0) / (isSand > 0.5 ? 0.048 : 0.105)) * exp(-age * (0.72 - isHarm * 0.14));
+        float ring2 = isHarm * exp(-pow(distR - ringR * 0.60, 2.0) / 0.065) * exp(-age * 0.65);
+        float angMod = mix(1.0, 0.78 + 0.22 * cos(atan(dp.y, dp.x) * 6.0 - uTime * 4.5), isHarm);
+        float palm = exp(-distR * distR / (isSand > 0.5 ? 0.34 : 0.52)) * exp(-age * 0.84);
         float specks = smoothstep(0.84, 0.99, n2(vPos.xz * 16.0 + vec2(rp.x, rp.z))) * exp(-distR * 0.68) * exp(-age * 0.68);
-        float rBio = (ring * 1.15 + palm * 0.78 + specks * 0.68) * (0.52 + 0.48 * wetness);
-        col += mix(uBioBright, uBioHot, clamp(ring * 0.78, 0.0, 1.0)) * rBio * 1.02 * uBioScale;
+        float rBio = ((ring * 1.15 + ring2 * 1.05) * angMod + palm * 0.78 + specks * (0.68 + isHarm * 0.55)) * (0.52 + 0.48 * wetness) * (1.0 + isHarm * 0.58);
+        col += mix(uBioBright, uBioHot, clamp((ring + ring2) * 0.82, 0.0, 1.0)) * rBio * 1.02 * uBioScale;
       }
 
       col += vec3(0.06, 0.08, 0.22) * uFlash * (0.25 + 0.75 * wetness);
@@ -515,10 +524,10 @@ const oceanUniforms = {
   uSurgeZ: { value: -99 }, uSurgeAmp: { value: 0 }, uSurgeAge: { value: 99 },
   uMoonDir: { value: curM.moonPos.clone().normalize() }, uMoonCol: { value: curM.moonCol }, uMoonHalo: { value: curM.moonHalo },
   uWaterDeep: { value: curM.waterDeep }, uWaterShallow: { value: curM.waterShallow },
-  uBioCore: { value: curM.bioCore }, uBioBright: { value: curM.bioBright }, uBioHot: { value: curM.bioHot },
+  uBioCore: { value: effBioCore }, uBioBright: { value: effBioBright }, uBioHot: { value: effBioHot },
   uSkyHor: { value: curM.skyHor }, uSkyMid: { value: curM.skyMid }, uSkyZen: { value: curM.skyZen },
   uFogCol: { value: curM.fogCol }, uFogDen: { value: curM.fogDen },
-  uRipples: { value: rippleUniform }, uFlash: { value: 0 }
+  uRipples: { value: rippleUniform }, uFlash: { value: 0 }, uAudioFoam: { value: 0 }, uAudioTreble: { value: 0 }
 };
 const oceanMat = new THREE.ShaderMaterial({
   uniforms: oceanUniforms, transparent: true, depthWrite: true,
@@ -544,7 +553,7 @@ const oceanMat = new THREE.ShaderMaterial({
     }
   `,
   fragmentShader: `
-    uniform float uTime, uPhase, uWaveAmp, uBioScale, uSurgeZ, uSurgeAmp, uFlash;
+    uniform float uTime, uPhase, uWaveAmp, uBioScale, uSurgeZ, uSurgeAmp, uFlash, uAudioFoam, uAudioTreble;
     uniform vec3 uMoonDir, uMoonCol, uMoonHalo, uWaterDeep, uWaterShallow;
     uniform vec3 uBioCore, uBioBright, uBioHot, uSkyHor, uSkyMid, uSkyZen, uFogCol;
     uniform float uFogDen;
@@ -588,43 +597,47 @@ const oceanMat = new THREE.ShaderMaterial({
       col += uBioCore * barrelFace * (0.64 + 0.42 * vSurgeHit) * uBioScale;
 
       // 2) Crisp shear-triggered Noctiluca lip eruption (saturated neon cyan, controlled HDR peaks!)
-      float lipNoise = fineFoam * 0.32 + lace * 0.28;
-      float lipMask = smoothstep(0.66, 1.38, vShear + lipNoise);
-      float lipFoam = lipMask * (0.28 + 0.82 * lace + 0.22 * fineFoam);
-      float hotLip = smoothstep(1.16, 1.92, vShear + lace * 0.45 + vSurgeHit * 0.35);
+      float lipNoise = fineFoam * 0.32 + lace * (0.28 + 0.22 * uAudioFoam);
+      float lipMask = smoothstep(max(0.52, 0.66 - uAudioFoam * 0.16), 1.38, vShear + lipNoise);
+      float lipFoam = lipMask * (0.28 + (0.82 + 0.44 * uAudioFoam) * lace + 0.22 * fineFoam);
+      float hotLip = smoothstep(max(0.98, 1.16 - uAudioFoam * 0.18), 1.92, vShear + lace * 0.45 + vSurgeHit * 0.35 + uAudioTreble * 0.24);
       float surgeErupt = smoothstep(0.28, 1.15, vSurgeHit) * (0.36 + 0.86 * lace + 0.30 * microSpk);
 
-      col += uBioCore * lipMask * 0.34 * uBioScale;
-      col += uBioBright * (lipFoam * 0.64 + surgeErupt * 0.44 + microSpk * lipMask * 0.38) * uBioScale;
-      col += uBioHot * (hotLip * 0.40 + pow(max(0.0, surgeErupt), 2.6) * 0.22) * uBioScale;
+      col += uBioCore * lipMask * (0.34 + 0.18 * uAudioFoam) * uBioScale;
+      col += uBioBright * (lipFoam * (0.64 + 0.28 * uAudioFoam) + surgeErupt * 0.44 + microSpk * (lipMask + uAudioTreble * 0.45) * (0.38 + 0.42 * uAudioTreble)) * uBioScale;
+      col += uBioHot * (hotLip * (0.40 + 0.24 * uAudioFoam) + pow(max(0.0, surgeErupt), 2.6) * 0.22) * uBioScale;
 
       // 3) Shore-break swash edge glowing lace ribbon
       float swashEdge = smoothstep(0.32, 0.02, vDepth);
-      float swashBand = swashEdge * (0.24 + 0.85 * lace + 0.22 * fineFoam);
-      col += mix(uBioCore, uBioBright, clamp(lace * 0.95, 0.0, 1.0)) * swashBand * 0.82 * uBioScale;
-      col += uBioHot * pow(max(0.0, swashEdge * lace), 2.4) * 0.32 * uBioScale;
+      float swashBand = swashEdge * (0.24 + (0.85 + 0.58 * uAudioFoam) * lace + 0.22 * fineFoam);
+      col += mix(uBioCore, uBioBright, clamp(lace * 0.95, 0.0, 1.0)) * swashBand * (0.82 + 0.48 * uAudioFoam) * uBioScale;
+      col += uBioHot * pow(max(0.0, swashEdge * lace), 2.4) * (0.32 + 0.42 * uAudioFoam) * uBioScale;
 
       // 4) Basalt sea-stack crashing collar foam
       float dStack = length(vPos.xz - vec2(20.5, -17.5));
       float stackFoam = exp(-pow(dStack - 4.3, 2.0) / 2.6) * (0.35 + 0.85 * lace + 0.28 * sin(uPhase * 2.2 - dStack));
-      col += mix(uBioBright, uBioHot, clamp(stackFoam * 0.6, 0.0, 1.0)) * stackFoam * (0.68 + 0.46 * vSurgeHit) * uBioScale;
+      col += mix(uBioBright, uBioHot, clamp(stackFoam * 0.6, 0.0, 1.0)) * stackFoam * (0.68 + 0.46 * vSurgeHit + 0.42 * uAudioFoam) * uBioScale;
 
-      // 5) Interactive 16-slot wake & ripple glowing ribbons (blazing against velvet dark water!)
+      // 5) Interactive 16-slot wake & ripple glowing ribbons (+ beat-timed harmonic rings!)
       float ripGlow = 0.0, ripHot = 0.0;
       for (int i = 0; i < 16; i++) {
         vec4 rp = uRipples[i];
         float age = uTime - rp.z;
         if (age < 0.0 || age > 4.6) continue;
-        float distR = length(vPos.xz - rp.xy);
-        float rWave = age * 4.2;
-        float ring = exp(-pow(distR - rWave, 2.0) / (0.18 + age * 0.32)) * exp(-age * 0.80);
+        vec2 dp = vPos.xz - rp.xy;
+        float distR = length(dp);
+        float isHarm = step(1.5, rp.w);
+        float rWave = age * (4.2 + isHarm * 1.15);
+        float ring = exp(-pow(distR - rWave, 2.0) / (0.18 + age * 0.32)) * exp(-age * (0.80 - isHarm * 0.16));
+        float ring2 = isHarm * exp(-pow(distR - rWave * 0.62, 2.0) / (0.14 + age * 0.22)) * exp(-age * 0.72);
+        float angMod = mix(1.0, 0.76 + 0.24 * cos(atan(dp.y, dp.x) * 6.0 - uTime * 5.0), isHarm);
         float trail = exp(-distR * distR / (1.05 + age * 0.42)) * exp(-age * 0.66);
         float spk = smoothstep(0.84, 0.99, n2(vPos.xz * 10.5 + vec2(rp.x, rp.z))) * exp(-distR * 0.55) * exp(-age * 0.72);
-        ripGlow += ring * 0.92 + trail * (0.72 + 0.52 * lace) + spk * 0.65;
-        ripHot += pow(max(0.0, ring + trail * 0.58), 2.2);
+        ripGlow += ((ring * 0.92 + ring2 * 1.10) * angMod + trail * (0.72 + 0.52 * lace) + spk * (0.65 + isHarm * 0.55)) * (1.0 + isHarm * 0.52);
+        ripHot += pow(max(0.0, ring + ring2 * 0.95 + trail * 0.58), 2.2) * (1.0 + isHarm * 0.65);
       }
-      col += uBioBright * clamp(ripGlow, 0.0, 1.45) * 0.94 * uBioScale;
-      col += uBioHot * clamp(ripHot, 0.0, 1.0) * 0.46 * uBioScale;
+      col += uBioBright * clamp(ripGlow, 0.0, 2.0) * 0.94 * uBioScale;
+      col += uBioHot * clamp(ripHot, 0.0, 1.45) * 0.48 * uBioScale;
 
       col += vec3(0.08, 0.11, 0.28) * uFlash * (0.25 + 0.75 * fres);
       float distCam = length(vPos - cameraPosition);
@@ -642,7 +655,7 @@ scene.add(oceanMesh);
 
 // --- 3. sculpted organic volcanic basalt sea-stack & smooth dark wet boulders (ZERO Moai / gem facets!) ---
 const rockUniforms = {
-  uBioCol: { value: curM.bioBright }, uBioInt: { value: 1.0 }, uTime: { value: 0 }, uFlash: { value: 0 },
+  uBioCol: { value: effBioBright }, uBioInt: { value: 1.0 }, uTime: { value: 0 }, uFlash: { value: 0 },
   uMoonDir: { value: curM.moonPos.clone().normalize() }
 };
 const rockMat = new THREE.MeshStandardMaterial({ color: '#070a0f', roughness: 0.78, metalness: 0.08 });
@@ -871,7 +884,7 @@ sprayGeo.setAttribute('aLife', new THREE.BufferAttribute(sprayLife, 1));
 sprayGeo.setAttribute('aMaxLife', new THREE.BufferAttribute(sprayMaxLife, 1));
 sprayGeo.setAttribute('aSize', new THREE.BufferAttribute(spraySize, 1));
 const sprayUniforms = {
-  uBioBright: { value: curM.bioBright }, uBioHot: { value: curM.bioHot },
+  uBioBright: { value: effBioBright }, uBioHot: { value: effBioHot },
   uDpr: { value: Math.min(devicePixelRatio, 2) }, uDemoBoost: { value: DEMO ? 1.24 : 1.0 }
 };
 const sprayPts = new THREE.Points(sprayGeo, new THREE.ShaderMaterial({
@@ -926,7 +939,7 @@ for (let i = 0; i < MIST_N; i++) {
 const mistGeo = new THREE.BufferGeometry();
 mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
 scene.add(new THREE.Points(mistGeo, new THREE.ShaderMaterial({
-  uniforms: { uCol: { value: curM.bioBright }, uDpr: { value: Math.min(devicePixelRatio, 2) } },
+  uniforms: { uCol: { value: effBioBright }, uDpr: { value: Math.min(devicePixelRatio, 2) } },
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   vertexShader: `uniform float uDpr; void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = clamp(uDpr * (52.0 / max(8.0, -mv.z)), 2.0, 7.0); gl_Position = projectionMatrix * mv; }`,
   fragmentShader: `uniform vec3 uCol; void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard; gl_FragColor = vec4(uCol * 0.55, exp(-d * d * 4.5) * 0.28); }`
@@ -942,30 +955,97 @@ composer.addPass(new OutputPass());
 // --- crisp post-bloom CanvasTexture HUD ---
 const hudCanvas = document.createElement('canvas');
 const hudCtx = hudCanvas.getContext('2d');
-const hudTex = new THREE.CanvasTexture(hudCanvas);
+let hudTex = new THREE.CanvasTexture(hudCanvas);
 hudTex.colorSpace = THREE.SRGBColorSpace;
+hudTex.minFilter = THREE.LinearFilter;
+hudTex.magFilter = THREE.LinearFilter;
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false });
 const hudScene = new THREE.Scene();
 const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 hudScene.add(new THREE.Mesh(
   new THREE.PlaneGeometry(2, 2),
-  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })
+  hudMat
 ));
 let hudW = 1280, hudH = 720, hudDpr = 1, hudButtons = [], hudDirty = true, hintAlpha = 1;
 function resizeHUD() {
   hudW = innerWidth; hudH = innerHeight; hudDpr = Math.min(devicePixelRatio, 2);
-  hudCanvas.width = Math.round(hudW * hudDpr); hudCanvas.height = Math.round(hudH * hudDpr);
+  const nw = Math.max(1, Math.round(hudW * hudDpr)), nh = Math.max(1, Math.round(hudH * hudDpr));
+  if (hudCanvas.width !== nw || hudCanvas.height !== nh) {
+    hudCanvas.width = nw; hudCanvas.height = nh;
+    if (hudTex) hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudTex.minFilter = THREE.LinearFilter;
+    hudTex.magFilter = THREE.LinearFilter;
+    hudMat.map = hudTex;
+    hudMat.needsUpdate = true;
+  }
   hudDirty = true;
 }
 
-// --- WebAudio (wave-synced surf crash + swash + bio-sparkle chimes!) ---
+// --- WebAudio (wave-synced surf crash + swash + bio-sparkle chimes) + Sync Audio ---
 let actx = null, masterGain = null, surfGain = null, surfFilter = null, swashGain = null, swashFilter = null;
 let audioReady = false, muted = false;
+let beatFlash = 0, lastBeatMs = -1e9, harmonicBanner = 0, harmonicStreak = 0, audioHueShift = 0;
+const recentWakes = [];
+
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right',
+  onActiveChange: active => {
+    if (masterGain && actx) {
+      masterGain.gain.setTargetAtTime((active || muted) ? 0 : 0.62, actx.currentTime, 0.08);
+    }
+    if (!active) { harmonicStreak = 0; harmonicBanner = 0; recentWakes.length = 0; }
+    hudDirty = true;
+  }
+});
+
+function spawnHarmonicRing(x, z, onSand, boost = 1.0) {
+  spawnRipple(x, z, onSand ? 3.0 : 2.0);
+  const py = Math.max(0.30, beachHeight(x, z) + 0.30);
+  const cnt = Math.round(14 * boost);
+  for (let i = 0; i < cnt; i++) {
+    const a = (i / cnt) * Math.PI * 2 + rand() * 0.25;
+    const spd = 2.0 + rand() * 2.2 * boost;
+    spawnSpray(x + Math.cos(a) * 0.55, py + rand() * 0.35, z + Math.sin(a) * 0.55, Math.cos(a) * spd, 2.2 + rand() * 3.0, Math.sin(a) * spd, 0.20 + rand() * 0.22, 0.70 + rand() * 0.58);
+  }
+  harmonicStreak++;
+  harmonicBanner = 1.5;
+  hudDirty = true;
+}
+
+audioReact.onBeat(f => {
+  if (DEMO || !f.active) return;
+  lastBeatMs = performance.now();
+  beatFlash = Math.min(1.35, 0.75 + f.pulse * 0.55);
+  shakeAmt = Math.max(shakeAmt, 0.065 * f.pulse);
+  // Ignite glowing spray bursts along breaking surf line & basalt sea-stack on beat
+  const nBurst = 14 + Math.round((f.bass + f.treble) * 10);
+  for (let i = 0; i < nBurst; i++) {
+    const sx = (rand() - 0.5) * 42;
+    const sz = zShore(sx) - (2.8 + rand() * 11.0);
+    spawnSpray(sx, 1.15 + rand() * 0.85, sz, (rand() - 0.5) * 2.0, 2.2 + rand() * 3.0 + f.bass * 1.6, 1.8 + rand() * 1.8, 0.18 + rand() * 0.20, 0.70 + rand() * 0.55);
+  }
+  // Amplify recent pointer drag wakes into glowing harmonic bioluminescent rings!
+  let fired = 0;
+  for (let i = recentWakes.length - 1; i >= 0 && fired < 2; i--) {
+    const w = recentWakes[i];
+    if (simTime - w.t <= 0.48 && !w.used) {
+      w.used = true;
+      spawnHarmonicRing(w.x, w.z, w.onSand, 1.0 + f.pulse * 0.35);
+      fired++;
+    }
+  }
+  hudDirty = true;
+});
+
 function initAudio() {
   if (audioReady) { if (actx && actx.state === 'suspended') actx.resume(); return; }
   try {
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
     actx = new AC();
-    masterGain = actx.createGain(); masterGain.gain.value = muted ? 0 : 0.62; masterGain.connect(actx.destination);
+    masterGain = actx.createGain(); masterGain.gain.value = (muted || audioReact.isActive()) ? 0 : 0.62; masterGain.connect(actx.destination);
     const len = actx.sampleRate * 4, buf = actx.createBuffer(1, len, actx.sampleRate), data = buf.getChannelData(0);
     let b0 = 0, b1 = 0, b2 = 0;
     for (let i = 0; i < len; i++) {
@@ -988,7 +1068,7 @@ function initAudio() {
 const CHIME_NOTES = [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.5];
 let lastChimeT = -99;
 function playBioChime(energy = 0.5) {
-  if (!audioReady || muted || !actx || simTime - lastChimeT < 0.085) return;
+  if (!audioReady || muted || audioReact.isActive() || !actx || simTime - lastChimeT < 0.085) return;
   lastChimeT = simTime;
   const now = actx.currentTime, osc = actx.createOscillator(), g = actx.createGain();
   const freq = CHIME_NOTES[Math.floor(rand() * CHIME_NOTES.length)] * (moodTarget === 1 ? 0.75 : 1.0);
@@ -998,7 +1078,7 @@ function playBioChime(energy = 0.5) {
   osc.connect(g).connect(masterGain); osc.start(now); osc.stop(now + 0.70);
 }
 function playSurgeBoom() {
-  if (!audioReady || muted || !actx) return;
+  if (!audioReady || muted || audioReact.isActive() || !actx) return;
   const now = actx.currentTime, osc = actx.createOscillator(), g = actx.createGain();
   osc.type = 'sine'; osc.frequency.setValueAtTime(68, now); osc.frequency.exponentialRampToValueAtTime(28, now + 2.4);
   g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.32, now + 0.25); g.gain.exponentialRampToValueAtTime(0.0001, now + 2.8);
@@ -1021,6 +1101,7 @@ function triggerSurge() {
 function setMood(i) { moodTarget = i; hudDirty = true; }
 function resetAll() {
   surgeActive = false; surgeZ = -99; surgeAmp = 0; surgeAge = 99; shakeAmt = 0; orbitMode = false;
+  beatFlash = 0; harmonicStreak = 0; harmonicBanner = 0; recentWakes.length = 0;
   dom.classList.remove('orbit-mode');
   for (const r of rippleUniform) r.set(0, 0, -999, 0);
   tAz = -0.46; tEl = 0.115; tDist = 38.0; setMood(0); hudDirty = true;
@@ -1054,10 +1135,20 @@ function paintWakeAt(cx, cy, force = false) {
   if (!force && Math.hypot(p.x - lastWakePos.x, p.z - lastWakePos.y) < 0.8 && simTime - lastWakeT < 0.08) return true;
   lastWakePos.set(p.x, p.z); lastWakeT = simTime;
   const onSand = p.z > zShore(p.x) - 0.1;
-  spawnRipple(p.x, p.z, onSand ? 1.0 : 0.0);
-  const py = Math.max(0.25, beachHeight(p.x, p.z) + 0.24);
-  for (let i = 0; i < (onSand ? 4 : 8); i++) {
-    spawnSpray(p.x + (rand() - 0.5) * 0.9, py + rand() * 0.35, p.z + (rand() - 0.5) * 0.9, (rand() - 0.5) * 2.0, 1.4 + rand() * 2.4, (rand() - 0.5) * 1.8, 0.16 + rand() * 0.18, 0.52 + rand() * 0.52);
+  const arNow = audioReact.frame();
+  const aOn = arNow.active && !DEMO;
+  if (aOn && performance.now() - lastBeatMs < 175) {
+    spawnHarmonicRing(p.x, p.z, onSand, 1.15 + arNow.pulse * 0.35);
+  } else {
+    spawnRipple(p.x, p.z, onSand ? 1.0 : 0.0);
+    if (aOn) {
+      recentWakes.push({ x: p.x, z: p.z, onSand, t: simTime, used: false });
+      if (recentWakes.length > 8) recentWakes.shift();
+    }
+    const py = Math.max(0.25, beachHeight(p.x, p.z) + 0.24);
+    for (let i = 0; i < (onSand ? 4 : 8); i++) {
+      spawnSpray(p.x + (rand() - 0.5) * 0.9, py + rand() * 0.35, p.z + (rand() - 0.5) * 0.9, (rand() - 0.5) * 2.0, 1.4 + rand() * 2.4, (rand() - 0.5) * 1.8, 0.16 + rand() * 0.18, 0.52 + rand() * 0.52);
+    }
   }
   playBioChime(onSand ? 0.65 : 0.9); return true;
 }
@@ -1104,7 +1195,7 @@ addEventListener('keydown', e => {
   else if (e.key === ' ') { e.preventDefault(); triggerSurge(); }
   else if (e.key === 'o' || e.key === 'O') { orbitMode = !orbitMode; dom.classList.toggle('orbit-mode', orbitMode); hudDirty = true; }
   else if (e.key === 'r' || e.key === 'R') resetAll();
-  else if (e.key === 'm' || e.key === 'M') { muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.62; hudDirty = true; }
+  else if (e.key === 'm' || e.key === 'M') { muted = !muted; if (masterGain) masterGain.gain.value = (muted || audioReact.isActive()) ? 0 : 0.62; hudDirty = true; }
   else if (e.key === 'ArrowLeft') tAz = clamp(tAz - 0.14, -0.76, 0.42);
   else if (e.key === 'ArrowRight') tAz = clamp(tAz + 0.14, -0.76, 0.42);
   else if (e.key === 'ArrowUp') tEl = clamp(tEl + 0.06, 0.06, 0.44);
@@ -1127,8 +1218,12 @@ function drawHUD() {
   ctx.fillText('ELECTRIC SURF', pad + 12, pad);
   ctx.font = `600 ${compact ? 9.5 : 11}px "Helvetica Neue", "Segoe UI", system-ui, sans-serif`;
   ctx.fillStyle = m.hudSub;
+  const arHud = audioReact.frame();
+  const arTag = arHud.active && !DEMO
+    ? (harmonicBanner > 0.05 ? `   ·   ♫ HARMONIC ×${harmonicStreak}` : `   ·   ♫${arHud.bpm ? ' ' + arHud.bpm + ' BPM' : ' LIVE'}`)
+    : '';
   const statusTag = surgeActive && surgeAge < 6.8 ? `SURGE  ${displayedSurfM.toFixed(1)} m` : `${m.label}  ${displayedBioPct}%`;
-  ctx.fillText(`${statusTag}   ·   SURF  ${displayedSurfM.toFixed(1)} m`, pad + 12, pad + (compact ? 25 : 32));
+  ctx.fillText(`${statusTag}   ·   SURF  ${displayedSurfM.toFixed(1)} m${arTag}`, pad + 12, pad + (compact ? 25 : 32));
   ctx.restore();
 
   hudButtons = [];
@@ -1140,7 +1235,7 @@ function drawHUD() {
     { label: 'ORBIT', active: orbitMode, action: () => { orbitMode = !orbitMode; dom.classList.toggle('orbit-mode', orbitMode); hudDirty = true; } },
     { label: 'RESET', active: false, action: () => resetAll() },
     { label: muted ? 'MUTE' : (audioReady ? 'SFX' : 'AUDIO'), active: audioReady && !muted, action: () => {
-      initAudio(); muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.62; hudDirty = true;
+      initAudio(); muted = !muted; if (masterGain) masterGain.gain.value = (muted || audioReact.isActive()) ? 0 : 0.62; hudDirty = true;
     }}
   ];
   const bh = compact ? 27 : 30, gap = compact ? 4 : 7;
@@ -1177,7 +1272,11 @@ function drawHUD() {
 function updateSimulation(dt) {
   simTime += dt;
   const m = curM;
-  wavePhase += dt * m.waveSpeed * 1.18;
+  const ar = audioReact.frame();
+  const aOn = ar.active && !DEMO;
+  beatFlash = Math.max(0, beatFlash - dt * 2.8);
+  if (harmonicBanner > 0) { harmonicBanner = Math.max(0, harmonicBanner - dt); if (harmonicBanner === 0) hudDirty = true; }
+  wavePhase += dt * m.waveSpeed * 1.18 * (aOn ? 1.0 + ar.energy * 0.28 + ar.bass * 0.18 : 1.0);
 
   if (DEMO) {
     if (simTime < 5.8) {
@@ -1227,9 +1326,10 @@ function updateSimulation(dt) {
     if (surgeAge > 8.6) { surgeActive = false; surgeAmp = 0; hudDirty = true; }
   }
 
-  if (Math.random() < 0.65) {
+  if (Math.random() < (aOn ? 0.65 + ar.treble * 0.35 + ar.pulse * 0.25 : 0.65)) {
     const sx = (rand() - 0.5) * 38, sz = zShore(sx) - (4.0 + rand() * 10.0);
-    spawnSpray(sx, 0.9 + rand() * 0.6, sz, (rand() - 0.5) * 1.5, 1.4 + rand() * 2.0, 1.1 + rand() * 1.4, 0.14 + rand() * 0.16, 0.6 + rand() * 0.6);
+    const spBoost = aOn ? (1.0 + ar.treble * 0.65 + ar.pulse * 0.55) : 1.0;
+    spawnSpray(sx, 0.9 + rand() * 0.6, sz, (rand() - 0.5) * 1.5, (1.4 + rand() * 2.0) * spBoost, 1.1 + rand() * 1.4, (0.14 + rand() * 0.16) * (0.9 + spBoost * 0.2), 0.6 + rand() * 0.6);
   }
   if (Math.random() < 0.42) {
     const a = rand() * Math.PI * 2;
@@ -1266,10 +1366,10 @@ function updateSimulation(dt) {
   }
   flashVal = Math.max(0, flashVal - dt * 3.2);
 
-  surfGlowLight.color.copy(m.bioBright);
-  surfGlowLight.intensity = (8.0 + 7.5 * (0.7 + 0.3 * Math.sin(wavePhase * 1.18) + surgeAmp * 0.65)) * m.bioScale;
+  surfGlowLight.color.copy(effBioBright);
+  surfGlowLight.intensity = (8.0 + 7.5 * (0.7 + 0.3 * Math.sin(wavePhase * 1.18) + surgeAmp * 0.65 + (aOn ? ar.pulse * 0.85 + ar.bass * 0.45 : 0))) * m.bioScale;
 
-  if (audioReady && actx && !muted) {
+  if (audioReady && actx && !muted && !aOn) {
     const roll = Math.pow(Math.max(0, Math.sin(wavePhase * 1.18)), 1.6);
     const swash = Math.pow(Math.max(0, Math.sin(wavePhase * 1.18 - 1.35)), 1.4);
     const sBoost = surgeAmp * 0.25;
@@ -1280,9 +1380,10 @@ function updateSimulation(dt) {
   }
 
   const prevSurf = displayedSurfM.toFixed(1), prevPct = displayedBioPct;
-  displayedSurfM = lerp(displayedSurfM, 1.55 * m.waveAmp + surgeAmp * 1.35 + Math.sin(wavePhase * 1.18) * 0.28, clamp(dt * 3.0, 0, 1));
+  const audioWaveBoost = aOn ? (ar.sub * 0.45 + ar.bass * 0.52 + ar.pulse * 0.24) : 0;
+  displayedSurfM = lerp(displayedSurfM, 1.55 * (m.waveAmp + audioWaveBoost) + surgeAmp * 1.35 + Math.sin(wavePhase * 1.18) * 0.28, clamp(dt * 3.0, 0, 1));
   let activeRip = 0; for (const r of rippleUniform) if (simTime - r.z < 3.6 && simTime >= r.z) activeRip++;
-  displayedBioPct = Math.round(clamp(54 * m.bioScale + Math.sin(wavePhase * 1.18) * 14 + surgeAmp * 18 + activeRip * 2.5, 28, 100));
+  displayedBioPct = Math.round(clamp(54 * m.bioScale + Math.sin(wavePhase * 1.18) * 14 + surgeAmp * 18 + activeRip * 2.5 + (aOn ? ar.energy * 22 + ar.pulse * 18 : 0), 28, 100));
   if (displayedSurfM.toFixed(1) !== prevSurf || displayedBioPct !== prevPct) hudDirty = true;
 
   shakeAmt = Math.max(0, shakeAmt - dt * 0.85);
@@ -1304,20 +1405,41 @@ function updateMood(dt) {
   scene.fog.color.copy(curM.fogCol); scene.fog.density = curM.fogDen;
   moonLight.position.copy(curM.moonPos).multiplyScalar(0.55); moonLight.color.copy(curM.moonCol);
 
+  const ar = audioReact.frame();
+  const aOn = ar.active && !DEMO;
+  // Shift bioluminescent hue strictly within sapphire (+0.05) <-> electric cyan (0) <-> emerald (-0.095)
+  const tgtHue = aOn ? clamp((0.36 - ar.centroid) * 0.18, -0.095, 0.055) : 0;
+  audioHueShift = lerp(audioHueShift, tgtHue, clamp(dt * 6.5, 0, 1));
+  effBioCore.copy(curM.bioCore); effBioBright.copy(curM.bioBright); effBioHot.copy(curM.bioHot);
+  if (Math.abs(audioHueShift) > 0.001) {
+    effBioCore.offsetHSL(audioHueShift, 0, 0);
+    effBioBright.offsetHSL(audioHueShift, 0, 0);
+    effBioHot.offsetHSL(audioHueShift * 0.6, 0, 0);
+  }
+  const effWaveAmp = curM.waveAmp + (aOn ? ar.sub * 0.24 + ar.bass * 0.28 + ar.pulse * 0.12 : 0);
+  const effBioScale = curM.bioScale + (aOn ? ar.energy * 0.12 + ar.pulse * 0.15 : 0);
+  const tgtFoam = aOn ? clamp(ar.pulse * 0.34 + ar.treble * 0.26 + beatFlash * 0.30, 0, 0.72) : 0;
+  const tgtTreb = aOn ? ar.treble * 0.65 : 0;
+
   const md = curM.moonPos.clone().normalize();
   skyUniforms.uMoonDir.value.copy(md); skyUniforms.uCloud.value = curM.cloudCover;
   skyUniforms.uFlash.value = flashVal; skyUniforms.uTime.value = simTime;
   oceanUniforms.uTime.value = simTime; oceanUniforms.uPhase.value = wavePhase;
-  oceanUniforms.uWaveAmp.value = curM.waveAmp; oceanUniforms.uBioScale.value = curM.bioScale;
+  oceanUniforms.uWaveAmp.value = effWaveAmp; oceanUniforms.uBioScale.value = effBioScale;
   oceanUniforms.uSurgeZ.value = surgeZ; oceanUniforms.uSurgeAmp.value = surgeAmp; oceanUniforms.uSurgeAge.value = surgeAge;
   oceanUniforms.uMoonDir.value.copy(md); oceanUniforms.uFogDen.value = curM.fogDen; oceanUniforms.uFlash.value = flashVal;
+  oceanUniforms.uAudioFoam.value = lerp(oceanUniforms.uAudioFoam.value, tgtFoam, clamp(dt * 12, 0, 1));
+  oceanUniforms.uAudioTreble.value = lerp(oceanUniforms.uAudioTreble.value, tgtTreb, clamp(dt * 12, 0, 1));
   beachUniforms.uTime.value = simTime; beachUniforms.uPhase.value = wavePhase;
-  beachUniforms.uWaveAmp.value = curM.waveAmp; beachUniforms.uBioScale.value = curM.bioScale;
+  beachUniforms.uWaveAmp.value = effWaveAmp; beachUniforms.uBioScale.value = effBioScale;
   beachUniforms.uSurgeZ.value = surgeZ; beachUniforms.uSurgeAmp.value = surgeAmp;
   beachUniforms.uMoonDir.value.copy(md); beachUniforms.uFogDen.value = curM.fogDen; beachUniforms.uFlash.value = flashVal;
-  rockUniforms.uBioInt.value = curM.bioScale * (0.85 + surgeAmp * 0.45);
+  beachUniforms.uAudioFoam.value = oceanUniforms.uAudioFoam.value;
+  rockUniforms.uBioInt.value = effBioScale * (0.85 + surgeAmp * 0.45 + (aOn ? ar.pulse * 0.25 : 0));
   rockUniforms.uTime.value = simTime; rockUniforms.uFlash.value = flashVal; rockUniforms.uMoonDir.value.copy(md);
-  renderer.toneMappingExposure = curM.exposure; bloom.strength = curM.bloomStr; bloom.threshold = curM.bloomThr;
+  renderer.toneMappingExposure = curM.exposure;
+  bloom.strength = curM.bloomStr + (aOn ? ar.pulse * 0.045 + ar.treble * 0.025 : 0);
+  bloom.threshold = curM.bloomThr;
 }
 
 function onResize() {

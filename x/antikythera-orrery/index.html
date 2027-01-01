@@ -1,0 +1,1437 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Antikythera Brass Mechanism</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0a0a0e;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+const seedStr = qs.get('seed') || '';
+let rngState = (seedStr ? seedStr.split('').reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261) : 0x51a7c3e9) >>> 0;
+const rand = () => {
+  rngState = (rngState + 0x6D2B79F5) >>> 0;
+  let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const TAU = Math.PI * 2, DEG = Math.PI / 180;
+const wrapTau = a => ((a % TAU) + TAU) % TAU;
+const wrapPi = a => ((a + Math.PI) % TAU + TAU) % TAU - Math.PI;
+
+// ---------- Astronomical Model ----------
+const TROPICAL_YEAR = 365.24219, SYNODIC_MONTH = 29.530588, ANOMALISTIC_MONTH = 27.55455, DRACONIC_HALF_YEAR = 173.31004;
+const EPOCH_YEAR_BCE = 124, NODE_PHASE_0 = 0.42;
+const ZODIAC_GR = ['ΚΡΙΟΣ','ΤΑΥΡΟΣ','ΔΙΔΥΜΟΙ','ΚΑΡΚΙΝΟΣ','ΛΕΩΝ','ΠΑΡΘΕΝΟΣ','ΖΥΓΟΣ','ΣΚΟΡΠΙΟΣ','ΤΟΞΟΤΗΣ','ΑΙΓΟΚΕΡΩΣ','ΥΔΡΟΧΟΟΣ','ΙΧΘΥΕΣ'];
+const ZODIAC_EN = ['ARI','TAU','GEM','CAN','LEO','VIR','LIB','SCO','SAG','CAP','AQU','PIS'];
+const ROMAN = ['I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII'];
+const EGYPT_MONTHS = ['THOTH','PHAOPHI','ATHYR','CHOIAK','TYBI','MECHIR','PHAMENOTH','PHARMOUTHI','PACHON','PAYNI','EPIPHI','MESORE'];
+const INIT_SIM_DAYS = seedStr ? Math.floor(rand() * 4200) + 85 : 108.4;
+
+function getAstroState(days) {
+  const solarTurns = days / TROPICAL_YEAR;
+  const sunLon = wrapTau(solarTurns * TAU);
+  const synTurns = days / SYNODIC_MONTH;
+  const synPhase = wrapTau(synTurns * TAU);
+  const anomAng = (days / ANOMALISTIC_MONTH) * TAU;
+
+  // Authentic Hipparchus Pin-and-Slot Epicyclic Lunar Anomaly (pin on k1 drives slotted eccentric wheel k2)
+  const rPin = 0.145, ecc = 0.045;
+  const phiK1 = -anomAng;
+  const phiK2 = Math.atan2(rPin * Math.sin(phiK1) - ecc, rPin * Math.cos(phiK1));
+  const anomalyRad = wrapPi(phiK2 - phiK1) * 0.29;
+  const moonLon = wrapTau(sunLon + synPhase + anomalyRad);
+  const speedPct = -Math.sin(anomAng) * 10.8;
+
+  const nodeLon = wrapTau(sunLon - (days / DRACONIC_HALF_YEAR) * Math.PI - NODE_PHASE_0);
+  const nodeSep = Math.abs(Math.sin(moonLon - nodeLon));
+  const syzSharp = Math.pow(Math.abs(Math.cos(synPhase)), 10);
+  const nodeSharp = Math.pow(clamp(1 - nodeSep / 0.26, 0, 1), 2.2);
+  const eclipseProx = clamp(syzSharp * nodeSharp, 0, 1);
+  const eclipseAlert = eclipseProx > 0.72;
+  const eclipseType = Math.cos(synPhase) >= 0 ? 'SOLAR' : 'LUNAR';
+
+  const sarosIdx = ((Math.floor(synTurns) % 223) + 223) % 223 + 1;
+  const metonicTurns = solarTurns * (5 / 19);
+  const sarosTurns = solarTurns * (400 / 1802);
+
+  const yearFloat = -EPOCH_YEAR_BCE + solarTurns;
+  const yearBCE = yearFloat <= 0 ? `${Math.max(1, Math.round(-yearFloat + 1))} BCE` : `${Math.round(yearFloat)} CE`;
+  const monthIdx = Math.floor(sunLon / TAU * 12) % 12;
+  const zodiacIdx = Math.floor(sunLon / (TAU / 12)) % 12;
+  const moonZodiacIdx = Math.floor(moonLon / (TAU / 12)) % 12;
+  const phaseFrac = synPhase / TAU;
+  let phaseName = 'NEW MOON';
+  if (phaseFrac > 0.04 && phaseFrac <= 0.21) phaseName = 'WAXING CRESCENT';
+  else if (phaseFrac > 0.21 && phaseFrac <= 0.29) phaseName = 'FIRST QUARTER';
+  else if (phaseFrac > 0.29 && phaseFrac <= 0.46) phaseName = 'WAXING GIBBOUS';
+  else if (phaseFrac > 0.46 && phaseFrac <= 0.54) phaseName = 'FULL MOON';
+  else if (phaseFrac > 0.54 && phaseFrac <= 0.71) phaseName = 'WANING GIBBOUS';
+  else if (phaseFrac > 0.71 && phaseFrac <= 0.79) phaseName = 'LAST QUARTER';
+  else if (phaseFrac > 0.79 && phaseFrac <= 0.96) phaseName = 'WANING CRESCENT';
+
+  return {
+    solarTurns, sunLon, synPhase, phaseFrac, phaseName, phiK1, phiK2, speedPct,
+    moonLon, nodeLon, eclipseProx, eclipseAlert, eclipseType,
+    sarosIdx, metonicTurns, sarosTurns, yearBCE, monthName: EGYPT_MONTHS[monthIdx], zodiacIdx, moonZodiacIdx
+  };
+}
+
+function findNextEclipse(fromDays) {
+  const halfSyn = SYNODIC_MONTH * 0.5;
+  const k0 = Math.floor((fromDays + 2.5) / halfSyn) + 1;
+  let bestT = fromDays + halfSyn * 6, bestScore = -1;
+  for (let i = 0; i < 48; i++) {
+    const t = (k0 + i) * halfSyn;
+    const st = getAstroState(t);
+    if (st.eclipseProx > 0.84) return t;
+    if (st.eclipseProx > bestScore) { bestScore = st.eclipseProx; bestT = t; }
+  }
+  return bestT;
+}
+
+// ---------- Renderer, Selective HDR Post-Processing & Museum PMREM ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const isCoarse = matchMedia('(pointer:coarse)').matches;
+const PR = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+renderer.setPixelRatio(PR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.autoClear = false;
+renderer.info.autoReset = false;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(37, innerWidth / innerHeight, 0.15, 70);
+
+const composerRT = new THREE.WebGLRenderTarget(
+  Math.max(1, Math.floor(innerWidth * PR)),
+  Math.max(1, Math.floor(innerHeight * PR)),
+  { type: THREE.HalfFloatType, samples: 4 }
+);
+const composer = new EffectComposer(renderer, composerRT);
+composer.setPixelRatio(PR);
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.18, 0.12, 1.26);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+function buildMuseumEnv() {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const es = new THREE.Scene();
+  es.background = new THREE.Color(0x0b0b0f);
+  const addPanel = (col, int, pos, rot, w, h) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(int), side: THREE.DoubleSide }));
+    m.position.set(...pos); m.rotation.set(...rot); es.add(m);
+  };
+  addPanel(0xfff2dc, 4.6, [-6, 8, 7], [0.65, -0.58, 0], 11, 7);
+  addPanel(0xffc074, 3.1, [9, 2.5, 6], [0.18, 0.95, 0], 8, 9);
+  addPanel(0xffe8c8, 3.8, [-4, 7, -8], [-0.72, -0.35, 0], 11, 7);
+  addPanel(0x98c2ef, 2.6, [7, 5, -8], [-0.45, 0.65, 0], 9, 6);
+  addPanel(0x5a4530, 1.2, [0, -9, 0], [-Math.PI / 2, 0, 0], 18, 18);
+  const rt = pmrem.fromScene(es, 0.035);
+  es.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  pmrem.dispose();
+  return rt.texture;
+}
+scene.environment = buildMuseumEnv();
+scene.environmentIntensity = 1.08;
+
+// ---------- Vitrine Backdrop & Dual-Sided Museum Studio Lighting ----------
+const backdropMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  uniforms: {
+    uTop: { value: new THREE.Color(0x241d17) }, uMid: { value: new THREE.Color(0x131217) },
+    uBot: { value: new THREE.Color(0x07070b) }, uGlow: { value: new THREE.Color(0x4a3520) }
+  },
+  vertexShader: `varying vec3 vD;void main(){vD=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader: `uniform vec3 uTop,uMid,uBot,uGlow;varying vec3 vD;void main(){vec3 c=mix(uBot,uMid,smoothstep(-0.45,0.18,vD.y));c=mix(c,uTop,smoothstep(0.18,0.85,vD.y));float p1=pow(max(dot(vD,normalize(vec3(-0.22,0.52,0.82))),0.),3.8);float p2=pow(max(dot(vD,normalize(vec3(0.28,0.42,-0.86))),0.),4.2);c+=uGlow*(p1*0.44+p2*0.32);gl_FragColor=vec4(c,1.);}`
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(34, 24, 16), backdropMat));
+
+scene.add(new THREE.HemisphereLight(0xffe9c8, 0x222732, 0.65));
+
+const keyLight = new THREE.DirectionalLight(0xfff1d8, 2.35);
+keyLight.position.set(-4.2, 6.4, 6.4);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 2.5; keyLight.shadow.camera.far = 18;
+keyLight.shadow.camera.left = -3.8; keyLight.shadow.camera.right = 3.8;
+keyLight.shadow.camera.top = 3.8; keyLight.shadow.camera.bottom = -3.8;
+keyLight.shadow.bias = -0.0006; keyLight.shadow.normalBias = 0.025;
+scene.add(keyLight);
+
+// Dedicated warm rear museum showcase light so Metonic & Saros spirals gleam crisply!
+const rearKeyLight = new THREE.DirectionalLight(0xffeed4, 2.25);
+rearKeyLight.position.set(-3.4, 4.8, -6.8);
+scene.add(rearKeyLight);
+
+const rearRimLight = new THREE.DirectionalLight(0x9bc8f6, 1.35);
+rearRimLight.position.set(5.2, 3.8, -5.2);
+scene.add(rearRimLight);
+
+const warmFill = new THREE.PointLight(0xffb866, 3.6, 16, 1.5);
+warmFill.position.set(4.2, -1.2, 5.2);
+scene.add(warmFill);
+
+const eclipseGlowLight = new THREE.PointLight(0xff6e28, 0.0, 9, 1.6);
+eclipseGlowLight.position.set(0, 0.15, 2.0);
+scene.add(eclipseGlowLight);
+
+// ---------- Procedural Low-Memory Textures (Single In-Place Redrawn Canvases!) ----------
+function makeBrushedMetalTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#929292'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 600; i++) {
+    const v = 110 + Math.floor(rand() * 78);
+    g.fillStyle = `rgba(${v},${v},${v},0.22)`;
+    g.fillRect(0, rand() * 256, 256, 0.8 + rand() * 1.4);
+  }
+  for (let i = 0; i < 200; i++) {
+    const x = rand() * 256, y = rand() * 256, r = 2 + rand() * 10, v = 90 + Math.floor(rand() * 90);
+    const rg = g.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, `rgba(${v},${v},${v},0.16)`); rg.addColorStop(1, 'rgba(128,128,128,0)');
+    g.fillStyle = rg; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(2, 2);
+  return tex;
+}
+
+function makeWhiteTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 4;
+  const g = c.getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(0, 0, 4, 4);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+function makeVerdigrisTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#7e7652'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 240; i++) {
+    const x = rand() * 256, y = rand() * 256, r = 8 + rand() * 32, p = rand();
+    const col = p < 0.48 ? 'rgba(72,172,148,0.42)' : p < 0.78 ? 'rgba(176,138,72,0.38)' : 'rgba(38,92,84,0.36)';
+    const rg = g.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, col); rg.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = rg; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+  }
+  for (let i = 0; i < 320; i++) {
+    g.fillStyle = rand() > 0.46 ? 'rgba(118,210,186,0.26)' : 'rgba(92,70,38,0.24)';
+    g.fillRect(rand() * 256, rand() * 256, 1.5 + rand() * 3.2, 1.5 + rand() * 3.2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(1.5, 1.5);
+  return tex;
+}
+
+const whiteTex = makeWhiteTex();
+const metalGrainTex = makeBrushedMetalTex();
+const verdigrisTex = makeVerdigrisTex();
+
+// Reusable 512² dial canvases (zero extra GPU textures when switching Patina!)
+function makeDynamicCanvasTex(w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  return { c, g: c.getContext('2d'), tex };
+}
+
+const zodiacDyn = makeDynamicCanvasTex(512, 512);
+const metonicDyn = makeDynamicCanvasTex(512, 512);
+const sarosDyn = makeDynamicCanvasTex(512, 512);
+const plateDyn = makeDynamicCanvasTex(256, 256);
+
+function paintPlateTex(mode) {
+  const { g } = plateDyn;
+  const gr = g.createLinearGradient(0, 0, 256, 256);
+  if (mode === 0) { gr.addColorStop(0, '#856946'); gr.addColorStop(0.5, '#6b5234'); gr.addColorStop(1, '#7e6340'); }
+  else if (mode === 1) { gr.addColorStop(0, '#5d7b68'); gr.addColorStop(0.48, '#466a5c'); gr.addColorStop(1, '#736e4c'); }
+  else { gr.addColorStop(0, '#0f283e'); gr.addColorStop(0.5, '#091b2c'); gr.addColorStop(1, '#143652'); }
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+  if (mode === 1) {
+    // Organic mottled Mediterranean verdigris & exposed warm antique bronze patches
+    for (let i = 0; i < 95; i++) {
+      const x = (i * 73.1) % 256, y = (i * 139.7) % 256, r = 10 + (i % 22);
+      const rg = g.createRadialGradient(x, y, 0, x, y, r);
+      rg.addColorStop(0, i % 3 === 0 ? 'rgba(178,142,76,0.34)' : 'rgba(72,174,148,0.36)');
+      rg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = rg; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+    }
+  }
+  for (let i = 0; i < 160; i++) {
+    g.fillStyle = mode === 1 ? 'rgba(138,224,196,0.08)' : mode === 2 ? 'rgba(92,220,255,0.06)' : 'rgba(255,224,160,0.06)';
+    g.fillRect(0, (i * 1.6) % 256, 256, 1);
+  }
+  g.strokeStyle = mode === 2 ? 'rgba(104,228,255,0.45)' : mode === 1 ? 'rgba(208,186,128,0.34)' : 'rgba(242,202,126,0.28)';
+  g.lineWidth = 1.4;
+  g.strokeRect(10, 10, 236, 236); g.strokeRect(16, 16, 224, 224);
+  g.fillStyle = mode === 2 ? 'rgba(255,204,102,0.55)' : mode === 1 ? 'rgba(18,36,30,0.46)' : 'rgba(28,16,6,0.42)';
+  g.font = 'bold 8.5px Georgia,serif'; g.textAlign = 'center';
+  const lines = ['ΠΑΡΑΠΗΓΜΑ · ΕΠΙΤΟΛΑΙ · ΔΥΣΕΙΣ', 'ΚΥΚΛΟΣ ΜΕΤΩΝΟΣ · ΚΥΚΛΟΣ ΣΑΡΟΥ', 'ΑΝΤΙΚΥΘΗΡΑ · ΗΛΙΟΣ · ΣΕΛΗΝΗ'];
+  for (let y = 32; y < 240; y += 26) g.fillText(lines[(y / 26 | 0) % 3], 128, y);
+  plateDyn.tex.needsUpdate = true;
+}
+
+function paintZodiacDial(mode) {
+  const { g } = zodiacDyn, S = 512, cx = 256, cy = 256;
+  g.clearRect(0, 0, S, S);
+  const rOuter = 250, rMid = 216, rInner = 178;
+  const grad = g.createRadialGradient(cx - 45, cy - 55, rInner * 0.85, cx, cy, rOuter);
+  if (mode === 0) { grad.addColorStop(0, '#d2a858'); grad.addColorStop(0.5, '#ba8c40'); grad.addColorStop(0.85, '#8f682c'); grad.addColorStop(1, '#e0ba6c'); }
+  else if (mode === 1) { grad.addColorStop(0, '#78b4a0'); grad.addColorStop(0.5, '#598f7e'); grad.addColorStop(0.85, '#6a7252'); grad.addColorStop(1, '#96ccb8'); }
+  else { grad.addColorStop(0, '#122f46'); grad.addColorStop(0.5, '#0b1f32'); grad.addColorStop(1, '#1e4a6a'); }
+
+  g.save();
+  g.beginPath(); g.arc(cx, cy, rOuter, 0, TAU); g.arc(cx, cy, rInner, 0, TAU, true); g.closePath();
+  g.fillStyle = grad; g.fill();
+  g.clip();
+  for (let i = 0; i < 140; i++) {
+    const a = (i * 2.3999) % TAU, rr = rInner + ((i * 37) % (rOuter - rInner));
+    g.fillStyle = mode === 1 ? 'rgba(130,226,198,0.14)' : mode === 2 ? 'rgba(255,204,100,0.06)' : 'rgba(255,234,174,0.08)';
+    g.beginPath(); g.arc(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr, 6 + (i % 10), 0, TAU); g.fill();
+  }
+  g.restore();
+
+  const ink = mode === 2 ? '#ffd068' : mode === 1 ? '#0e1f1b' : '#1b1005';
+  const hi = mode === 2 ? '#72eeff' : mode === 1 ? '#d4f5ea' : '#ffebb8';
+
+  for (const r of [rOuter - 2, rOuter - 7, rMid, rMid - 3, rInner + 5, rInner + 1.5]) {
+    g.strokeStyle = (r === rOuter - 2 || r === rInner + 1.5) ? hi : ink;
+    g.lineWidth = r === rMid ? 2.2 : 1.2;
+    g.beginPath(); g.arc(cx, cy, r, 0, TAU); g.stroke();
+  }
+
+  for (let d = 0; d < 360; d++) {
+    const a = d * DEG, is30 = d % 30 === 0, is5 = d % 5 === 0;
+    const r0 = rInner + 2, r1 = is30 ? rOuter - 2 : is5 ? rInner + 13 : rInner + 7;
+    g.strokeStyle = is30 || is5 ? ink : (mode === 2 ? 'rgba(255,208,104,0.52)' : 'rgba(24,14,6,0.52)');
+    g.lineWidth = is30 ? 2.2 : is5 ? 1.3 : 0.7;
+    g.beginPath(); g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); g.stroke();
+    if (d % 3 === 0) {
+      g.beginPath();
+      g.moveTo(cx + Math.cos(a) * (rOuter - 7), cy + Math.sin(a) * (rOuter - 7));
+      g.lineTo(cx + Math.cos(a) * (rOuter - (d % 15 === 0 ? 15 : 11)), cy + Math.sin(a) * (rOuter - (d % 15 === 0 ? 15 : 11)));
+      g.stroke();
+    }
+  }
+
+  // Engraved Greek Zodiac Names + Classical Roman House Numerals (ZERO purple emoji!)
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (let i = 0; i < 12; i++) {
+    const midA = (i + 0.5) * (TAU / 12);
+    g.save();
+    g.translate(cx + Math.cos(midA) * 197, cy + Math.sin(midA) * 197);
+    g.rotate(midA + Math.PI / 2);
+    g.fillStyle = ink; g.font = 'bold 10.5px Georgia,serif';
+    g.fillText(ZODIAC_GR[i], 0, -4.5);
+    g.fillStyle = mode === 2 ? '#78efff' : (mode === 1 ? '#1a362e' : '#3a2208');
+    g.font = 'bold 8.5px Georgia,serif';
+    g.fillText(`${ROMAN[i]} · ${ZODIAC_EN[i]}`, 0, 7.5);
+    g.restore();
+
+    g.save();
+    g.translate(cx + Math.cos(midA) * 231, cy + Math.sin(midA) * 231);
+    g.rotate(midA + Math.PI / 2);
+    g.fillStyle = ink; g.font = 'bold 9.2px Georgia,serif';
+    g.fillText(EGYPT_MONTHS[i], 0, 0);
+    g.restore();
+  }
+  zodiacDyn.tex.needsUpdate = true;
+}
+
+function paintRearSpiral(dyn, isSaros, mode) {
+  const { g } = dyn, S = 512, cx = 256, cy = 256;
+  const grad = g.createRadialGradient(cx - 45, cy - 45, 20, cx, cy, 250);
+  if (mode === 0) { grad.addColorStop(0, '#d8b062'); grad.addColorStop(0.65, '#b2863e'); grad.addColorStop(1, '#7d5a24'); }
+  else if (mode === 1) { grad.addColorStop(0, '#88c4b0'); grad.addColorStop(0.65, '#629888'); grad.addColorStop(1, '#3e685c'); }
+  else { grad.addColorStop(0, '#13324d'); grad.addColorStop(0.7, '#0a1c2d'); grad.addColorStop(1, '#1d496c'); }
+  g.fillStyle = grad; g.fillRect(0, 0, S, S);
+
+  const ink = mode === 2 ? '#ffd26e' : mode === 1 ? '#0c1c17' : '#180e04';
+  const hi = mode === 2 ? '#7aefff' : mode === 1 ? '#e2faf0' : '#fff0c8';
+  const accent = isSaros ? (mode === 2 ? '#ff6450' : '#a4160e') : ink;
+
+  g.strokeStyle = ink; g.lineWidth = 3.2; g.beginPath(); g.arc(cx, cy, 244, 0, TAU); g.stroke();
+  g.strokeStyle = hi; g.lineWidth = 1.4; g.beginPath(); g.arc(cx, cy, 236, 0, TAU); g.stroke();
+
+  const turns = isSaros ? 4 : 5, cells = isSaros ? 223 : 235;
+  const rStart = 66, rEnd = 224, drPerTurn = (rEnd - rStart) / turns;
+
+  // Crisp engraved Archimedean spiral channel
+  g.strokeStyle = ink; g.lineWidth = 2.4;
+  g.beginPath();
+  for (let i = 0; i <= turns * 120; i++) {
+    const t = i / (turns * 120), a = t * turns * TAU, r = rStart + t * (rEnd - rStart);
+    const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+    if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+  }
+  g.stroke();
+
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (let i = 0; i < cells; i++) {
+    const t = i / cells, a = t * turns * TAU;
+    const r0 = rStart + t * (rEnd - rStart), r1 = r0 + drPerTurn * 0.96;
+    g.strokeStyle = ink; g.lineWidth = 1.1;
+    g.beginPath(); g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); g.stroke();
+
+    if (isSaros && (i % 6 === 1 || i % 29 === 5 || i % 47 === 11)) {
+      const tm = (i + 0.5) / cells, am = tm * turns * TAU, rm = rStart + tm * (rEnd - rStart) + drPerTurn * 0.48;
+      g.save();
+      g.translate(cx + Math.cos(am) * rm, cy + Math.sin(am) * rm); g.rotate(am + Math.PI / 2);
+      // Warm cream-gold lacquer cell backing for eclipse glyph readability
+      g.fillStyle = mode === 2 ? 'rgba(255,90,64,0.22)' : 'rgba(255,235,190,0.42)';
+      g.fillRect(-7, -8, 14, 16);
+      g.fillStyle = accent; g.font = 'bold 13.5px Georgia,serif';
+      g.fillText(i % 2 === 0 ? 'Η' : 'Σ', 0, 0);
+      g.restore();
+    } else if (!isSaros && i % 5 === 0) {
+      const tm = (i + 0.5) / cells, am = tm * turns * TAU, rm = rStart + tm * (rEnd - rStart) + drPerTurn * 0.48;
+      g.save();
+      g.translate(cx + Math.cos(am) * rm, cy + Math.sin(am) * rm); g.rotate(am + Math.PI / 2);
+      g.fillStyle = ink; g.font = 'bold 10px Georgia,serif';
+      g.fillText(String(i + 1), 0, 0);
+      g.restore();
+    }
+  }
+
+  g.fillStyle = mode === 2 ? '#0c2338' : mode === 1 ? '#2c4e44' : '#6d4d1e';
+  g.beginPath(); g.arc(cx, cy, 58, 0, TAU); g.fill();
+  g.strokeStyle = hi; g.lineWidth = 2; g.stroke();
+  g.fillStyle = mode === 2 ? '#84f0ff' : '#fff0c8'; g.font = 'bold 14px Georgia,serif';
+  g.fillText(isSaros ? 'ΣΑΡΟΣ' : 'ΜΕΤΩΝ', cx, cy - 12);
+  g.font = 'bold 10px Georgia,serif';
+  g.fillText(isSaros ? '223 ΜΗΝΕΣ' : '19 ΕΤΗ · 235', cx, cy + 6);
+  g.fillStyle = isSaros ? '#ffb084' : '#e6d4a8'; g.font = 'bold 9px Georgia,serif';
+  g.fillText(isSaros ? 'ECLIPSE SPIRAL' : 'METONIC SPIRAL', cx, cy + 22);
+  dyn.tex.needsUpdate = true;
+}
+
+function makeMoonOrbTex() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#0a0b10'; g.fillRect(0, 0, 128, 128);
+  g.fillStyle = '#f0f4fa'; g.fillRect(128, 0, 128, 128);
+  for (let i = 0; i < 38; i++) {
+    g.fillStyle = `rgba(165,175,192,${0.12 + rand() * 0.14})`;
+    g.beginPath(); g.arc(132 + rand() * 120, 10 + rand() * 108, 4 + rand() * 13, 0, TAU); g.fill();
+  }
+  g.fillStyle = '#d0a34a'; g.fillRect(126, 0, 4, 128); g.fillRect(0, 0, 2, 128); g.fillRect(254, 0, 2, 128);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makePlacardTex() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 256, 64);
+  gr.addColorStop(0, '#d2ac5c'); gr.addColorStop(0.5, '#a47d34'); gr.addColorStop(1, '#d2ac5c');
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 64);
+  g.strokeStyle = '#241608'; g.lineWidth = 3; g.strokeRect(5, 5, 246, 54);
+  g.fillStyle = '#180e04'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = 'bold 17px Georgia,serif'; g.fillText('ΑΝΤΙΚΥΘΗΡΑ', 128, 24);
+  g.font = 'bold 10.5px Georgia,serif'; g.fillText('HELLENISTIC EPOCH · c. 124 BCE', 128, 44);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const moonOrbTex = makeMoonOrbTex();
+const placardTex = makePlacardTex();
+paintPlateTex(0); paintZodiacDial(0); paintRearSpiral(metonicDyn, false, 0); paintRearSpiral(sarosDyn, true, 0);
+
+// ---------- Shared PBR Material Palette (Uniform map binding avoids shader recompile hitch!) ----------
+const matGoldBrass = new THREE.MeshStandardMaterial({ map: whiteTex, color: 0xe0b458, metalness: 0.90, roughness: 0.25, roughnessMap: metalGrainTex, bumpMap: metalGrainTex, bumpScale: 0.008 });
+const matWarmBronze = new THREE.MeshStandardMaterial({ map: whiteTex, color: 0xbd8042, metalness: 0.88, roughness: 0.30, roughnessMap: metalGrainTex, bumpMap: metalGrainTex, bumpScale: 0.010 });
+const matElectrum = new THREE.MeshStandardMaterial({ map: whiteTex, color: 0xe4d4a8, metalness: 0.92, roughness: 0.21, roughnessMap: metalGrainTex, bumpMap: metalGrainTex, bumpScale: 0.006 });
+const matPlateBronze = new THREE.MeshStandardMaterial({ map: plateDyn.tex, color: 0xffffff, metalness: 0.78, roughness: 0.35, roughnessMap: metalGrainTex, bumpMap: metalGrainTex, bumpScale: 0.010 });
+const matSteelPin = new THREE.MeshStandardMaterial({ color: 0xdde5ef, metalness: 0.95, roughness: 0.16 });
+const matSunOrb = new THREE.MeshStandardMaterial({ color: 0xffd66e, emissive: 0xff9e2c, emissiveIntensity: 1.35, metalness: 0.62, roughness: 0.20 });
+const matMoonOrb = new THREE.MeshStandardMaterial({ map: moonOrbTex, metalness: 0.50, roughness: 0.26 });
+const matCrimsonTip = new THREE.MeshStandardMaterial({ color: 0xd2382c, emissive: 0xff3c1f, emissiveIntensity: 0.42, metalness: 0.48, roughness: 0.28 });
+const matSlatePlinth = new THREE.MeshStandardMaterial({ color: 0x191b22, metalness: 0.16, roughness: 0.68, bumpMap: metalGrainTex, bumpScale: 0.004 });
+const matVelvetTop = new THREE.MeshStandardMaterial({ color: 0x141218, metalness: 0.05, roughness: 0.94 });
+const matAxisGlow = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffca66).multiplyScalar(1.42), transparent: true, opacity: 0.0, depthWrite: false });
+const matWireXray = new THREE.LineBasicMaterial({ color: new THREE.Color(0xffca5e).multiplyScalar(1.42), transparent: true, opacity: 0.82 });
+const matWireCyan = new THREE.LineBasicMaterial({ color: new THREE.Color(0x58e0ff).multiplyScalar(1.24), transparent: true, opacity: 0.62 });
+
+const dialFrontMat = new THREE.MeshStandardMaterial({ map: zodiacDyn.tex, transparent: true, alphaTest: 0.08, metalness: 0.76, roughness: 0.31, roughnessMap: metalGrainTex, side: THREE.DoubleSide });
+const dialMetonicMat = new THREE.MeshStandardMaterial({ map: metonicDyn.tex, metalness: 0.72, roughness: 0.32, roughnessMap: metalGrainTex });
+const dialSarosMat = new THREE.MeshStandardMaterial({ map: sarosDyn.tex, metalness: 0.72, roughness: 0.32, roughnessMap: metalGrainTex });
+
+// ---------- Procedural Involute-Tooth Spoked Gear Builder ----------
+function makeGearGeo(teeth, mod, thickness, spokes = 4, opts = {}) {
+  const rp = (mod * teeth) * 0.5, ha = mod * 0.84, hd = mod * 1.08;
+  const ro = rp + ha, rr = Math.max(0.06, rp - hd), step = TAU / teeth;
+  const shape = new THREE.Shape();
+  for (let i = 0; i < teeth; i++) {
+    const a = i * step;
+    const pts = [
+      [a - step * 0.31, rr], [a - step * 0.225, rp], [a - step * 0.095, ro],
+      [a + step * 0.095, ro], [a + step * 0.225, rp], [a + step * 0.31, rr]
+    ];
+    for (let j = 0; j < 6; j++) {
+      const x = Math.cos(pts[j][0]) * pts[j][1], y = Math.sin(pts[j][0]) * pts[j][1];
+      if (i === 0 && j === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
+    }
+  }
+  shape.closePath();
+
+  const boreR = opts.boreR || 0.045;
+  if (rr > boreR + 0.04) { const b = new THREE.Path(); b.absarc(0, 0, boreR, 0, TAU, true); shape.holes.push(b); }
+
+  const rimR = rr - Math.max(0.062, mod * 2.1), hubR = Math.max(boreR + 0.068, rr * 0.26);
+  if (spokes >= 3 && rimR - hubR > 0.095 && !opts.solidWeb) {
+    const spStep = TAU / spokes, halfGap = Math.max(0.11, 0.055 / Math.max(0.22, (hubR + rimR) * 0.5));
+    for (let s = 0; s < spokes; s++) {
+      const a0 = s * spStep + halfGap, a1 = (s + 1) * spStep - halfGap;
+      if (a1 - a0 < 0.14) continue;
+      const hole = new THREE.Path();
+      for (let k = 0; k <= 10; k++) { const a = lerp(a0, a1, k / 10); if (k === 0) hole.moveTo(Math.cos(a) * rimR, Math.sin(a) * rimR); else hole.lineTo(Math.cos(a) * rimR, Math.sin(a) * rimR); }
+      for (let k = 10; k >= 0; k--) { const a = lerp(a0, a1, k / 10); hole.lineTo(Math.cos(a) * hubR, Math.sin(a) * hubR); }
+      hole.closePath(); shape.holes.push(hole);
+    }
+  }
+
+  if (opts.slot) {
+    const slot = new THREE.Path(), r0 = 0.072, r1 = Math.min(rr - 0.03, 0.206), hw = 0.022;
+    slot.moveTo(r0, -hw); slot.lineTo(r1, -hw); slot.absarc(r1, 0, hw, -Math.PI / 2, Math.PI / 2, false);
+    slot.lineTo(r0, hw); slot.absarc(r0, 0, hw, Math.PI / 2, Math.PI * 1.5, false); slot.closePath();
+    shape.holes.push(slot);
+  }
+
+  const bev = Math.min(0.011, thickness * 0.24);
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.012, thickness - bev * 2), bevelEnabled: true, bevelThickness: bev, bevelSize: bev * 0.85, bevelSegments: 1, curveSegments: 8 });
+  geo.translate(0, 0, -(thickness - bev * 2) * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function makeOpenworkPlateGeo(w, h, thickness, style) {
+  const hw = w * 0.5, hh = h * 0.5, ch = 0.26;
+  const s = new THREE.Shape();
+  s.moveTo(-hw + ch, -hh); s.lineTo(hw - ch, -hh); s.lineTo(hw, -hh + ch); s.lineTo(hw, hh - ch);
+  s.lineTo(hw - ch, hh); s.lineTo(-hw + ch, hh); s.lineTo(-hw, hh - ch); s.lineTo(-hw, -hh + ch); s.closePath();
+
+  if (style === 'front') {
+    const win = new THREE.Path(); win.absarc(0, 0, 1.32, 0, TAU, true); s.holes.push(win);
+    for (const sy of [1, -1]) {
+      const arch = new THREE.Path(), y0 = sy * 1.48, y1 = sy * 1.84;
+      arch.moveTo(-0.78, y0); arch.lineTo(0.78, y0); arch.quadraticCurveTo(0.92, (y0 + y1) * 0.5, 0.56, y1);
+      arch.lineTo(-0.56, y1); arch.quadraticCurveTo(-0.92, (y0 + y1) * 0.5, -0.78, y0); arch.closePath(); s.holes.push(arch);
+    }
+  } else if (style === 'mid') {
+    for (const [cx, cy] of [[-0.68, 0.85], [0.68, 0.85], [-0.68, -0.85], [0.68, -0.85]]) {
+      const h2 = new THREE.Path(); h2.absellipse(cx, cy, 0.48, 0.55, 0, TAU, true, 0); s.holes.push(h2);
+    }
+  } else {
+    for (const cy of [0.95, -0.95]) { const h2 = new THREE.Path(); h2.absarc(0, cy, 0.78, 0, TAU, true); s.holes.push(h2); }
+    for (const sx of [-1, 1]) { const side = new THREE.Path(); side.absellipse(sx * 1.18, 0, 0.22, 0.52, 0, TAU, true, 0); s.holes.push(side); }
+  }
+
+  const geo = new THREE.ExtrudeGeometry(s, { depth: thickness, bevelEnabled: true, bevelThickness: 0.016, bevelSize: 0.014, bevelSegments: 1 });
+  geo.translate(0, 0, -thickness * 0.5);
+  // Normalize UVs onto [0,1] for engraved plate texture!
+  const uv = geo.attributes.uv, pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + hw) / w, (pos.getY(i) + hh) / h);
+  uv.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// ---------- Root Assembly & Explodable Axial Layers ----------
+const rootGroup = new THREE.Group();
+rootGroup.position.set(0, 0.26, 0);
+scene.add(rootGroup);
+
+const layers = {};
+function makeLayer(name, zBase, zExp) {
+  const g = new THREE.Group(); g.position.z = zBase; rootGroup.add(g);
+  layers[name] = { group: g, zBase, zExp };
+  return g;
+}
+
+const L_FRONT_DIAL  = makeLayer('frontDial',   0.64,  2.36);
+const L_FRONT_PLATE = makeLayer('frontPlate',  0.50,  1.86);
+const L_PLANE1      = makeLayer('plane1',      0.34,  1.26);
+const L_PLANE2      = makeLayer('plane2',      0.17,  0.64);
+const L_PLANE2B     = makeLayer('plane2b',     0.05,  0.18);
+const L_PLANE3      = makeLayer('plane3',     -0.06, -0.26);
+const L_MID_BRIDGE  = makeLayer('midBridge',  -0.13, -0.58);
+const L_PLANE4      = makeLayer('plane4',     -0.21, -0.96);
+const L_PLANE5      = makeLayer('plane5',     -0.35, -1.52);
+const L_REAR_PLATE  = makeLayer('rearPlate',  -0.50, -1.98);
+const L_REAR_DIALS  = makeLayer('rearDials',  -0.61, -2.40);
+
+const xrayLines = [];
+function addXrayEdge(mesh, cyan = false) {
+  const line = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 26), cyan ? matWireCyan : matWireXray);
+  line.visible = false; mesh.add(line); xrayLines.push(line);
+}
+
+// ---------- 29-Gear Mathematically Meshed Kinematical Tree (Instanced Hubs & Arbor Pins!) ----------
+const gears = [];
+
+function addRootGear(id, parentGroup, x, y, Z, mod, thick, spokes, mat, ratio, phase0 = 0, opts = {}) {
+  const mesh = new THREE.Mesh(makeGearGeo(Z, mod, thick, spokes, opts), mat);
+  mesh.position.set(x, y, opts.zLocal || 0);
+  mesh.castShadow = Z >= 24;
+  mesh.receiveShadow = true;
+  addXrayEdge(mesh, opts.cyanWire);
+  parentGroup.add(mesh);
+  const hubScale = clamp((mod * Z * 0.5) * 0.34 / 0.09, 0.58, 1.50);
+  const rec = { id, group: mesh, x, y, Z, mod, thick, hubScale, ratio, phase0, customAngle: opts.customAngle || null, isOrthogonalX: false };
+  gears.push(rec);
+  return rec;
+}
+
+function addMeshedGear(id, parentGear, parentGroup, Z, mod, angleDeg, thick, spokes, mat, opts = {}) {
+  const alpha = angleDeg * DEG, d = mod * (parentGear.Z + Z) * 0.5;
+  const x = parentGear.x + Math.cos(alpha) * d, y = parentGear.y + Math.sin(alpha) * d;
+  const ratio = -parentGear.ratio * (parentGear.Z / Z);
+  const phase0 = alpha + Math.PI + (parentGear.Z / Z) * (alpha - parentGear.phase0) - Math.PI / Z;
+  return addRootGear(id, parentGroup, x, y, Z, mod, thick, spokes, mat, ratio, phase0, opts);
+}
+
+function addCoaxialGear(id, hostGear, parentGroup, Z, mod, thick, spokes, mat, opts = {}) {
+  return addRootGear(id, parentGroup, hostGear.x, hostGear.y, Z, mod, thick, spokes, mat, hostGear.ratio, hostGear.phase0, opts);
+}
+
+function addBridgeMeshedGear(id, parentGear, parentGroup, targetX, targetY, Z, thick, spokes, mat, opts = {}) {
+  const dx = targetX - parentGear.x, dy = targetY - parentGear.y, dist = Math.hypot(dx, dy);
+  const alpha = Math.atan2(dy, dx), mod = (2 * dist) / (parentGear.Z + Z);
+  const ratio = -parentGear.ratio * (parentGear.Z / Z);
+  const phase0 = alpha + Math.PI + (parentGear.Z / Z) * (alpha - parentGear.phase0) - Math.PI / Z;
+  return addRootGear(id, parentGroup, targetX, targetY, Z, mod, thick, spokes, mat, ratio, phase0, opts);
+}
+
+// Group 1: Main Solar & Crank Input (Plane 1)
+const g_b1 = addRootGear('b1', L_PLANE1, 0, 0, 60, 0.035, 0.068, 4, matGoldBrass, 1.0, 0);
+const g_a2 = addMeshedGear('a2', g_b1, L_PLANE1, 16, 0.035, 0, 0.062, 0, matWarmBronze);
+const g_a1 = addRootGear('a1', L_PLANE1, g_a2.x + 0.30, 0, 18, 0.029, 0.052, 4, matElectrum, -3.75, 0, { customAngle: st => -st.solarTurns * TAU * 3.75 });
+g_a1.group.rotation.y = Math.PI / 2; g_a1.isOrthogonalX = true;
+const g_b3 = addMeshedGear('b3', g_b1, L_PLANE1, 18, 0.035, -145, 0.056, 4, matWarmBronze);
+const g_b4 = addMeshedGear('b4', g_b3, L_PLANE1, 18, 0.035, -90, 0.054, 5, matElectrum);
+
+// Group 2: Upper Sidereal Speed-Up Train (Plane 2 & 2b)
+const g_b2 = addCoaxialGear('b2', g_b1, L_PLANE2, 48, 0.034, 0.056, 5, matWarmBronze);
+const g_c1 = addMeshedGear('c1', g_b2, L_PLANE2, 24, 0.034, 90, 0.052, 4, matGoldBrass);
+const g_e1 = addMeshedGear('e1', g_c1, L_PLANE2, 15, 0.034, 15, 0.050, 0, matElectrum);
+const g_c2 = addCoaxialGear('c2', g_c1, L_PLANE2B, 16, 0.034, 0.050, 0, matWarmBronze);
+const g_d1 = addMeshedGear('d1', g_c2, L_PLANE2B, 26, 0.034, -165, 0.050, 5, matGoldBrass);
+
+// Group 3: Working Hipparchus Epicyclic Pin-and-Slot Lunar Anomaly Assembly (Plane 3)
+const g_e3 = addRootGear('e3', L_PLANE3, 0, 0, 52, 0.033, 0.062, 5, matWarmBronze, 1 / 8.85, 0.25);
+const g_e4 = addMeshedGear('e4', g_e3, L_PLANE3, 18, 0.033, -32, 0.054, 4, matGoldBrass);
+
+const epicycleCarrier = new THREE.Group();
+epicycleCarrier.position.z = 0.085;
+L_PLANE3.add(epicycleCarrier);
+
+const g_k0 = addRootGear('k0', epicycleCarrier, 0, 0, 15, 0.024, 0.044, 0, matElectrum, 0, 0, { customAngle: st => -(20 / 15) * st.phiK1 });
+const g_k1 = addRootGear('k1', epicycleCarrier, 0.420, 0, 20, 0.024, 0.042, 0, matGoldBrass, 0, Math.PI - Math.PI / 20, { solidWeb: true, customAngle: st => st.phiK1 + Math.PI - Math.PI / 20 });
+const k1PinCarrier = new THREE.Group();
+k1PinCarrier.position.set(0.420, 0, 0);
+const hipparchusPin = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.115, 10), matSteelPin);
+hipparchusPin.rotation.x = Math.PI / 2; hipparchusPin.position.set(0.145, 0, 0.035);
+k1PinCarrier.add(hipparchusPin); epicycleCarrier.add(k1PinCarrier);
+
+const g_k2 = addRootGear('k2', epicycleCarrier, 0.420, 0.045, 20, 0.024, 0.038, 0, matElectrum, 0, 0, { zLocal: 0.054, solidWeb: true, slot: true, cyanWire: true, customAngle: st => st.phiK2 });
+const g_k3 = addRootGear('k3', epicycleCarrier, -0.420, 0, 20, 0.024, 0.042, 4, matGoldBrass, 0, -Math.PI / 20, { customAngle: st => st.phiK1 - Math.PI / 20 });
+
+// Group 4: Rear Upper Metonic 19-Year Spiral Train (EXACT 5/19 = 20/38 * 24/48!)
+const m1X = 0, m1Y = 0.95, m2Dist = 0.025 * 36;
+const m2X = m1X + Math.cos(-25 * DEG) * m2Dist, m2Y = m1Y + Math.sin(-25 * DEG) * m2Dist;
+const lMod = (2 * Math.hypot(m2X, m2Y)) / 58;
+const g_l1 = addRootGear('l1', L_PLANE4, 0, 0, 20, lMod, 0.054, 0, matGoldBrass, 1.0, 0);
+const g_l2 = addBridgeMeshedGear('l2', g_l1, L_PLANE4, m2X, m2Y, 38, 0.054, 5, matWarmBronze);
+const g_m2 = addCoaxialGear('m2', g_l2, L_PLANE5, 24, 0.025, 0.050, 4, matElectrum);
+const g_m1 = addBridgeMeshedGear('m1', g_m2, L_PLANE5, m1X, m1Y, 48, 0.056, 5, matGoldBrass);
+const g_n1 = addMeshedGear('n1', g_m1, L_PLANE5, 24, 0.025, 155, 0.048, 4, matWarmBronze);
+const g_n2 = addMeshedGear('n2', g_n1, L_PLANE5, 16, 0.025, -108, 0.046, 0, matElectrum);
+
+// Group 5: Rear Lower Saros 223-Month Eclipse Spiral Train (20/34 * 20/53 = 0.22198 vs true 0.22185!)
+const g_g2 = addMeshedGear('g2', g_l1, L_PLANE4, 34, lMod, -144, 0.054, 5, matGoldBrass);
+const f1X = 0, f1Y = -0.95;
+const fMod = (2 * Math.hypot(f1X - g_g2.x, f1Y - g_g2.y)) / 73;
+const g_f2 = addCoaxialGear('f2', g_g2, L_PLANE5, 20, fMod, 0.050, 0, matElectrum);
+const g_f1 = addBridgeMeshedGear('f1', g_f2, L_PLANE5, f1X, f1Y, 53, 0.058, 5, matWarmBronze);
+const g_h1 = addMeshedGear('h1', g_f1, L_PLANE5, 27, fMod, -25, 0.048, 4, matGoldBrass);
+const g_h2 = addMeshedGear('h2', g_h1, L_PLANE5, 21, fMod, 68, 0.046, 4, matElectrum);
+const g_p1 = addMeshedGear('p1', g_f1, L_PLANE5, 18, fMod, -148, 0.048, 0, matGoldBrass);
+const g_p2 = addMeshedGear('p2', g_p1, L_PLANE5, 16, fMod, 120, 0.046, 0, matElectrum);
+
+// Instanced Raised Brass Collars & Steel Arbor Pins (2 draw calls total instead of 116!)
+const hubGeoShared = new THREE.CylinderGeometry(0.088, 0.098, 0.080, 14); hubGeoShared.rotateX(Math.PI / 2);
+const pinGeoShared = new THREE.CylinderGeometry(0.024, 0.024, 0.088, 8); pinGeoShared.rotateX(Math.PI / 2);
+const instHubs = new THREE.InstancedMesh(hubGeoShared, matWarmBronze, gears.length);
+const instPins = new THREE.InstancedMesh(pinGeoShared, matSteelPin, gears.length);
+instHubs.frustumCulled = false; instPins.frustumCulled = false;
+scene.add(instHubs); scene.add(instPins);
+const _m4 = new THREE.Matrix4(), _pos = new THREE.Vector3(), _quat = new THREE.Quaternion(), _scl = new THREE.Vector3();
+
+// ---------- Side Bronze Hand Crank Assembly ----------
+const crankPivot = new THREE.Group();
+crankPivot.position.set(g_a1.x + 0.08, 0, 0);
+L_PLANE1.add(crankPivot);
+{
+  const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.56, 14), matWarmBronze);
+  axle.rotation.z = Math.PI / 2; axle.position.x = 0.22; axle.castShadow = true; crankPivot.add(axle);
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.09, 14), matGoldBrass);
+  collar.rotation.z = Math.PI / 2; collar.position.x = 0.44; crankPivot.add(collar);
+  const armCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(0.48, 0, 0), new THREE.Vector3(0.55, 0.26, 0), new THREE.Vector3(0.52, 0.58, 0), new THREE.Vector3(0.58, 0.80, 0)]);
+  const arm = new THREE.Mesh(new THREE.TubeGeometry(armCurve, 14, 0.044, 10, false), matGoldBrass);
+  arm.castShadow = true; addXrayEdge(arm, true); crankPivot.add(arm);
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.054, 0.34, 14), matPlateBronze);
+  grip.rotation.z = Math.PI / 2; grip.position.set(0.76, 0.80, 0); grip.castShadow = true; crankPivot.add(grip);
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 10), matGoldBrass);
+  cap.position.set(0.93, 0.80, 0); crankPivot.add(cap);
+}
+
+// ---------- Engraved Openwork Bronze Frame Plates & Turned Corner Pillars ----------
+const frontPlateMesh = new THREE.Mesh(makeOpenworkPlateGeo(3.26, 4.18, 0.068, 'front'), matPlateBronze);
+frontPlateMesh.castShadow = true; frontPlateMesh.receiveShadow = true; addXrayEdge(frontPlateMesh, true); L_FRONT_PLATE.add(frontPlateMesh);
+const midBridgeMesh = new THREE.Mesh(makeOpenworkPlateGeo(3.04, 3.88, 0.044, 'mid'), matPlateBronze);
+midBridgeMesh.receiveShadow = true; addXrayEdge(midBridgeMesh, true); L_MID_BRIDGE.add(midBridgeMesh);
+const rearPlateMesh = new THREE.Mesh(makeOpenworkPlateGeo(3.26, 4.18, 0.068, 'rear'), matPlateBronze);
+rearPlateMesh.rotation.y = Math.PI; // Keeps engraved rear Greek inscriptions unmirrored!
+rearPlateMesh.castShadow = true; rearPlateMesh.receiveShadow = true; addXrayEdge(rearPlateMesh, true); L_REAR_PLATE.add(rearPlateMesh);
+
+const zodiacRingMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.06, 3.06), dialFrontMat);
+zodiacRingMesh.position.z = 0.015; L_FRONT_DIAL.add(zodiacRingMesh);
+const frontBezelOuter = new THREE.Mesh(new THREE.TorusGeometry(1.50, 0.046, 12, 60), matGoldBrass);
+frontBezelOuter.castShadow = true; L_FRONT_DIAL.add(frontBezelOuter);
+L_FRONT_DIAL.add(new THREE.Mesh(new THREE.TorusGeometry(1.07, 0.026, 10, 52), matWarmBronze));
+
+const bossGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.09, 12); bossGeo.rotateX(Math.PI / 2);
+const PILLAR_COORDS = [[-1.38, 1.82], [1.38, 1.82], [-1.38, -1.82], [1.38, -1.82]];
+for (const [px, py] of PILLAR_COORDS) {
+  for (const grp of [L_FRONT_PLATE, L_REAR_PLATE]) {
+    const b = new THREE.Mesh(bossGeo, matGoldBrass); b.position.set(px, py, 0); grp.add(b);
+  }
+}
+
+const pillarGeo = new THREE.LatheGeometry([
+  new THREE.Vector2(0.065, -0.52), new THREE.Vector2(0.098, -0.46), new THREE.Vector2(0.072, -0.36),
+  new THREE.Vector2(0.064, 0), new THREE.Vector2(0.072, 0.36), new THREE.Vector2(0.098, 0.46), new THREE.Vector2(0.065, 0.52)
+], 14);
+pillarGeo.rotateX(Math.PI / 2);
+const guideRodGeo = new THREE.CylinderGeometry(0.011, 0.011, 4.3, 8); guideRodGeo.rotateX(Math.PI / 2);
+const cornerPillars = [];
+for (const [px, py] of PILLAR_COORDS) {
+  const p = new THREE.Mesh(pillarGeo, matWarmBronze); p.position.set(px, py, 0); p.castShadow = true; rootGroup.add(p); cornerPillars.push(p);
+  const rod = new THREE.Mesh(guideRodGeo, matAxisGlow); rod.position.set(px, py, 0); rootGroup.add(rod);
+}
+
+// ---------- Front Astronomical Pointers & 3D Half-Silver/Half-Obsidian Moon Orb ----------
+function makePointerMesh(len, width, mat) {
+  const s = new THREE.Shape();
+  s.moveTo(-0.22, -width * 0.65); s.lineTo(len * 0.72, -width * 0.36); s.lineTo(len, 0);
+  s.lineTo(len * 0.72, width * 0.36); s.lineTo(-0.22, width * 0.65); s.lineTo(-0.14, 0); s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, { depth: 0.022, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.005, bevelSegments: 1 });
+  geo.translate(0, 0, -0.011);
+  return new THREE.Mesh(geo, mat);
+}
+
+const sunHandPivot = new THREE.Group(); sunHandPivot.position.z = 0.07; L_FRONT_DIAL.add(sunHandPivot);
+const sunNeedle = makePointerMesh(1.42, 0.056, matGoldBrass); sunNeedle.castShadow = true; sunHandPivot.add(sunNeedle);
+const sunOrb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 18, 14), matSunOrb); sunOrb.position.set(1.06, 0, 0.03); sunHandPivot.add(sunOrb);
+const sunCrown = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.014, 8, 24), matGoldBrass); sunCrown.position.set(1.06, 0, 0.03); sunHandPivot.add(sunCrown);
+
+const moonHandPivot = new THREE.Group(); moonHandPivot.position.z = 0.14; L_FRONT_DIAL.add(moonHandPivot);
+const moonNeedle = makePointerMesh(1.26, 0.044, matElectrum); moonNeedle.castShadow = true; moonHandPivot.add(moonNeedle);
+const moonGimbal = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.015, 8, 22), matWarmBronze); moonGimbal.position.set(0.74, 0, 0.035); moonHandPivot.add(moonGimbal);
+const moonSphere = new THREE.Mesh(new THREE.SphereGeometry(0.102, 20, 14), matMoonOrb); moonSphere.position.set(0.74, 0, 0.035); moonHandPivot.add(moonSphere);
+
+const nodeHandPivot = new THREE.Group(); nodeHandPivot.position.z = 0.035; L_FRONT_DIAL.add(nodeHandPivot);
+nodeHandPivot.add(new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.022, 0.016), matPlateBronze));
+for (const sx of [-1, 1]) {
+  const tip = new THREE.Mesh(new THREE.OctahedronGeometry(0.056, 0), matCrimsonTip); tip.position.set(sx * 1.22, 0, 0.012); nodeHandPivot.add(tip);
+}
+
+const centerCap = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.14, 16), matGoldBrass);
+centerCap.rotation.x = Math.PI / 2; centerCap.position.z = 0.12; L_FRONT_DIAL.add(centerCap);
+
+// Crisp Golden-Crimson Syzygy Eclipse Corona Ring (subtle selective HDR pulse, never washed out!)
+const syzygyMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff8e2c).multiplyScalar(1.65), transparent: true, opacity: 0.0, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+const syzygyHalo = new THREE.Mesh(new THREE.RingGeometry(1.05, 1.13, 60), syzygyMat);
+syzygyHalo.position.z = 0.06; L_FRONT_DIAL.add(syzygyHalo);
+
+// ---------- Rear Metonic & Saros Spiral Dials (Upright Unrotated CircleGeometry Face!) ----------
+function buildRearDial(yPos, mat, isSaros) {
+  const g = new THREE.Group(); g.position.set(0, yPos, 0); g.rotation.y = Math.PI; L_REAR_DIALS.add(g);
+  const backDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.86, 0.042, 44), matWarmBronze);
+  backDisc.rotation.x = Math.PI / 2; g.add(backDisc);
+  const face = new THREE.Mesh(new THREE.CircleGeometry(0.84, 48), mat);
+  face.position.z = 0.024; face.receiveShadow = true; g.add(face);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.036, 10, 44), matGoldBrass); rim.position.z = 0.018; g.add(rim);
+  const armPivot = new THREE.Group(); armPivot.position.z = 0.048; g.add(armPivot);
+  armPivot.add(makePointerMesh(0.82, 0.036, isSaros ? matWarmBronze : matGoldBrass));
+  const stylus = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.08, 10), isSaros ? matCrimsonTip : matElectrum);
+  stylus.rotation.x = -Math.PI / 2; stylus.position.set(0.45, 0, 0.012); armPivot.add(stylus);
+  let beacon = null;
+  if (isSaros) {
+    beacon = new THREE.Mesh(new THREE.RingGeometry(0.045, 0.098, 24), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff5228).multiplyScalar(2.0), transparent: true, opacity: 0.0, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+    beacon.position.set(0.45, 0, 0.022); armPivot.add(beacon);
+  }
+  return { group: g, armPivot, stylus, beacon };
+}
+const rearMetonic = buildRearDial(0.95, dialMetonicMat, false);
+const rearSaros = buildRearDial(-0.95, dialSarosMat, true);
+
+// ---------- Glowing Coaxial Alignment Shafts & Museum Slate Stand ----------
+const axisShafts = [];
+for (const [ax, ay, len] of [[0,0,4.9],[g_a2.x,0,1.3],[g_c1.x,g_c1.y,1.4],[g_l2.x,g_l2.y,1.6],[g_g2.x,g_g2.y,1.6],[0,0.95,1.65],[0,-0.95,1.65]]) {
+  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, len, 8), matAxisGlow);
+  cyl.rotation.x = Math.PI / 2;
+  cyl.position.set(ax, ay, ax === 0 && ay === 0 ? 0 : (ay < -0.5 || (Math.abs(ax) > 0.6 && ax !== g_a2.x) ? -1.4 : 0.65));
+  rootGroup.add(cyl); axisShafts.push(cyl);
+}
+const mainSpindle = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 1.28, 14), matSteelPin);
+mainSpindle.rotation.x = Math.PI / 2; rootGroup.add(mainSpindle);
+
+const standGroup = new THREE.Group(); standGroup.position.set(0, -2.16, 0); scene.add(standGroup);
+{
+  const bLo = new THREE.Mesh(new THREE.BoxGeometry(3.85, 0.24, 2.25), matSlatePlinth); bLo.position.y = -0.18; bLo.receiveShadow = true; standGroup.add(bLo);
+  const bHi = new THREE.Mesh(new THREE.BoxGeometry(3.48, 0.16, 1.88), matVelvetTop); bHi.position.y = 0.02; bHi.receiveShadow = true; standGroup.add(bHi);
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(3.60, 0.032, 1.98), matGoldBrass); trim.position.y = -0.055; standGroup.add(trim);
+  for (const sx of [-1.05, 1.05]) {
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.088, 0.44, 12), matPlateBronze); stem.position.set(sx, 0.26, 0); standGroup.add(stem);
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.18, 0.05, 14), matWarmBronze); foot.position.set(sx, 0.11, 0); standGroup.add(foot);
+    const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.10, 0.56), matWarmBronze); saddle.position.set(sx, 0.45, 0); standGroup.add(saddle);
+  }
+  const placard = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 0.28), new THREE.MeshStandardMaterial({ map: placardTex, metalness: 0.80, roughness: 0.28 }));
+  placard.position.set(0, -0.15, 1.135); placard.rotation.x = -0.12; standGroup.add(placard);
+}
+
+// Museum Spotlight Dust Motes
+const MOTE_N = 90, motePos = new Float32Array(MOTE_N * 3), motePh = new Float32Array(MOTE_N);
+for (let i = 0; i < MOTE_N; i++) {
+  motePos[i * 3] = (rand() - 0.5) * 9.5; motePos[i * 3 + 1] = (rand() - 0.5) * 6.5 + 0.4; motePos[i * 3 + 2] = (rand() - 0.5) * 7.0; motePh[i] = rand() * TAU;
+}
+const moteGeo = new THREE.BufferGeometry(); moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+const moteMat = new THREE.PointsMaterial({ color: 0xffd792, size: DEMO ? 0.050 : 0.036, transparent: true, opacity: 0.42, depthWrite: false, blending: THREE.AdditiveBlending });
+scene.add(new THREE.Points(moteGeo, moteMat));
+
+// ---------- Patina & Blueprint X-Ray Mode Switcher ----------
+const PATINA_NAMES = ['WORKSHOP BRASS', 'AEGEAN PATINA', 'BLUEPRINT X-RAY'];
+let patinaIdx = 0;
+
+function applyPatina(idx) {
+  patinaIdx = ((idx % 3) + 3) % 3;
+  const isXray = patinaIdx === 2, isAegean = patinaIdx === 1;
+
+  paintPlateTex(patinaIdx);
+  paintZodiacDial(patinaIdx);
+  paintRearSpiral(metonicDyn, false, patinaIdx);
+  paintRearSpiral(sarosDyn, true, patinaIdx);
+
+  if (patinaIdx === 0) {
+    Object.assign(matGoldBrass, { map: whiteTex, metalness: 0.90, roughness: 0.25, transparent: false, opacity: 1 }); matGoldBrass.color.setHex(0xe0b458); matGoldBrass.emissive.setHex(0);
+    Object.assign(matWarmBronze, { map: whiteTex, metalness: 0.88, roughness: 0.30, transparent: false, opacity: 1 }); matWarmBronze.color.setHex(0xbd8042); matWarmBronze.emissive.setHex(0);
+    Object.assign(matElectrum, { map: whiteTex, metalness: 0.92, roughness: 0.21, transparent: false, opacity: 1 }); matElectrum.color.setHex(0xe4d4a8); matElectrum.emissive.setHex(0);
+    Object.assign(matPlateBronze, { metalness: 0.78, roughness: 0.35, transparent: false, opacity: 1 }); matPlateBronze.color.setHex(0xffffff); matPlateBronze.emissive.setHex(0);
+    dialFrontMat.opacity = 1; dialMetonicMat.transparent = false; dialMetonicMat.opacity = 1; dialSarosMat.transparent = false; dialSarosMat.opacity = 1;
+    backdropMat.uniforms.uTop.value.setHex(0x241d17); backdropMat.uniforms.uMid.value.setHex(0x131217); backdropMat.uniforms.uBot.value.setHex(0x07070b); backdropMat.uniforms.uGlow.value.setHex(0x4a3520);
+    keyLight.color.setHex(0xfff1d8); rearKeyLight.color.setHex(0xffeed4); warmFill.color.setHex(0xffb866); moteMat.color.setHex(0xffd792);
+  } else if (isAegean) {
+    Object.assign(matGoldBrass, { map: verdigrisTex, metalness: 0.72, roughness: 0.40, transparent: false, opacity: 1 }); matGoldBrass.color.setHex(0xb8c49e); matGoldBrass.emissive.setHex(0);
+    Object.assign(matWarmBronze, { map: verdigrisTex, metalness: 0.64, roughness: 0.46, transparent: false, opacity: 1 }); matWarmBronze.color.setHex(0x96b89e); matWarmBronze.emissive.setHex(0);
+    Object.assign(matElectrum, { map: verdigrisTex, metalness: 0.76, roughness: 0.36, transparent: false, opacity: 1 }); matElectrum.color.setHex(0xd2dcc8); matElectrum.emissive.setHex(0);
+    Object.assign(matPlateBronze, { metalness: 0.56, roughness: 0.50, transparent: false, opacity: 1 }); matPlateBronze.color.setHex(0xd2dfd4); matPlateBronze.emissive.setHex(0);
+    dialFrontMat.opacity = 1; dialMetonicMat.transparent = false; dialMetonicMat.opacity = 1; dialSarosMat.transparent = false; dialSarosMat.opacity = 1;
+    backdropMat.uniforms.uTop.value.setHex(0x142c30); backdropMat.uniforms.uMid.value.setHex(0x0b191d); backdropMat.uniforms.uBot.value.setHex(0x050b0d); backdropMat.uniforms.uGlow.value.setHex(0x285e5a);
+    keyLight.color.setHex(0xf2faf4); rearKeyLight.color.setHex(0xeef8f0); warmFill.color.setHex(0x88cfb4); moteMat.color.setHex(0x92f0d6);
+  } else {
+    Object.assign(matGoldBrass, { map: whiteTex, metalness: 0.35, roughness: 0.35, transparent: true, opacity: 0.34 }); matGoldBrass.color.setHex(0x3b2a12); matGoldBrass.emissive.setHex(0x74440c);
+    Object.assign(matWarmBronze, { map: whiteTex, metalness: 0.35, roughness: 0.35, transparent: true, opacity: 0.30 }); matWarmBronze.color.setHex(0x2e1e0e); matWarmBronze.emissive.setHex(0x563008);
+    Object.assign(matElectrum, { map: whiteTex, metalness: 0.40, roughness: 0.28, transparent: true, opacity: 0.38 }); matElectrum.color.setHex(0x173446); matElectrum.emissive.setHex(0x1f6e8e);
+    Object.assign(matPlateBronze, { metalness: 0.25, roughness: 0.45, transparent: true, opacity: 0.22 }); matPlateBronze.color.setHex(0x467a9c); matPlateBronze.emissive.setHex(0x0c3650);
+    dialFrontMat.opacity = 0.84; dialMetonicMat.transparent = true; dialMetonicMat.opacity = 0.76; dialSarosMat.transparent = true; dialSarosMat.opacity = 0.76;
+    backdropMat.uniforms.uTop.value.setHex(0x0a1c2e); backdropMat.uniforms.uMid.value.setHex(0x06101b); backdropMat.uniforms.uBot.value.setHex(0x03080e); backdropMat.uniforms.uGlow.value.setHex(0x16446e);
+    keyLight.color.setHex(0xd6ecff); rearKeyLight.color.setHex(0xcce8ff); warmFill.color.setHex(0xffa944); moteMat.color.setHex(0x6be0ff);
+  }
+  for (const ln of xrayLines) ln.visible = isXray;
+  hudDirty = true;
+}
+
+// ---------- Procedural WebAudio Horology ----------
+let audioCtx = null, audioMuted = false, tickAccum = 0, lastEclipseChime = -10;
+function ensureAudio() {
+  if (DEMO || audioMuted) return null;
+  if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+function playGearTick(velNorm = 1) {
+  const ac = ensureAudio(); if (!ac || ac.state !== 'running') return;
+  const now = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
+  o.type = 'triangle'; o.frequency.setValueAtTime(2200 + rand() * 680, now); o.frequency.exponentialRampToValueAtTime(520, now + 0.022);
+  g.gain.setValueAtTime(0.03 * clamp(velNorm, 0.35, 1.2), now); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.026);
+  o.connect(g); g.connect(ac.destination); o.start(now); o.stop(now + 0.03);
+}
+function playExplodeWhoosh(exp) {
+  const ac = ensureAudio(); if (!ac || ac.state !== 'running') return;
+  const now = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(exp ? 160 : 420, now); o.frequency.exponentialRampToValueAtTime(exp ? 460 : 145, now + 0.34);
+  g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.052, now + 0.07); g.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+  o.connect(g); g.connect(ac.destination); o.start(now); o.stop(now + 0.40);
+}
+function playEclipseBell() {
+  const ac = ensureAudio(); if (!ac || ac.state !== 'running') return;
+  const now = ac.currentTime;
+  for (const [f, amp, dur] of [[246.9, 0.072, 2.2], [493.8, 0.04, 1.5], [681.5, 0.026, 1.1], [1005, 0.016, 0.75]]) {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(f, now);
+    g.gain.setValueAtTime(amp, now); g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    o.connect(g); g.connect(ac.destination); o.start(now); o.stop(now + dur + 0.05);
+  }
+}
+
+// ---------- Simulation & Camera State ----------
+const SPEEDS = [1, 5, 25];
+let speedIdx = 1, simDays = INIT_SIM_DAYS, cranking = true;
+let explodeTarget = 0, explodeVal = 0, explodeVel = 0;
+let eclipseSeekTarget = null, flippedRear = false, userInteracted = false;
+
+let camAz = 0.32, camEl = 0.13, camDist = 8.35;
+let targetAz = 0.32, targetEl = 0.13, targetDist = 8.35;
+const camTarget = new THREE.Vector3(0, -0.14, 0);
+
+function toggleExplode(forceState = null) {
+  const next = forceState !== null ? (forceState ? 1 : 0) : (explodeTarget > 0.5 ? 0 : 1);
+  if (next !== explodeTarget) {
+    explodeTarget = next;
+    playExplodeWhoosh(next > 0.5);
+    if (next > 0.5 && !DEMO) {
+      if (Math.abs(Math.sin(targetAz)) < 0.45) targetAz += (targetAz >= 0 ? 0.62 : -0.62);
+      targetDist = Math.max(targetDist, 8.95);
+    } else if (next < 0.5 && !DEMO) {
+      targetDist = Math.min(targetDist, 8.35);
+    }
+    hudDirty = true;
+  }
+}
+function toggleCrank() { cranking = !cranking; eclipseSeekTarget = null; hudDirty = true; }
+function cycleSpeed() { speedIdx = (speedIdx + 1) % SPEEDS.length; playGearTick(1.1); hudDirty = true; }
+function triggerNextEclipse() { eclipseSeekTarget = findNextEclipse(simDays); cranking = true; playGearTick(1.2); hudDirty = true; }
+function cyclePatina() { applyPatina(patinaIdx + 1); playGearTick(1.0); }
+function toggleFlip() {
+  flippedRear = !flippedRear;
+  targetAz = flippedRear ? Math.PI - 0.28 : 0.32; targetEl = 0.11;
+  playExplodeWhoosh(flippedRear); hudDirty = true;
+}
+function resetAll() {
+  simDays = INIT_SIM_DAYS; cranking = true; speedIdx = 1; explodeTarget = 0; eclipseSeekTarget = null; flippedRear = false;
+  applyPatina(0); targetAz = 0.32; targetEl = 0.13; targetDist = 8.35; hudDirty = true;
+}
+function toggleMute() { audioMuted = !audioMuted; hudDirty = true; }
+
+// ---------- Crisp Post-Bloom In-Canvas HUD (Clean Resize Texture Reallocation — ZERO WebGL Warnings!) ----------
+const hudCanvas = document.createElement('canvas');
+const hudCtx = hudCanvas.getContext('2d');
+let hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace; hudTex.minFilter = THREE.LinearFilter;
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
+const hudScene = new THREE.Scene();
+const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
+
+let hudW = innerWidth, hudH = innerHeight, hudDpr = PR, hudButtons = [], hudDirty = true, lastHudDraw = -1;
+let astroCardCollapsed = false;
+
+function resizeAll() {
+  const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
+  hudDpr = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+  renderer.setPixelRatio(hudDpr); renderer.setSize(w, h);
+  composer.setPixelRatio(hudDpr); composer.setSize(w, h);
+  bloomPass.resolution.set(w, h);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+
+  const cw = Math.max(1, Math.round(w * hudDpr)), ch = Math.max(1, Math.round(h * hudDpr));
+  hudW = w; hudH = h;
+  if (hudCanvas.width !== cw || hudCanvas.height !== ch) {
+    hudCanvas.width = cw; hudCanvas.height = ch;
+    const oldTex = hudTex;
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudTex.minFilter = THREE.LinearFilter;
+    hudMat.map = hudTex;
+    hudMat.needsUpdate = true;
+    oldTex.dispose();
+  }
+  hudDirty = true;
+}
+addEventListener('resize', resizeAll);
+resizeAll();
+
+function rrect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+
+// Vector-drawn classical Sun & Crescent Moon icons (zero OS emoji squares!)
+function drawSunIcon(ctx, x, y, r, col) {
+  ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1.3;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, r * 0.34, 0, TAU); ctx.fill();
+}
+function drawCrescentIcon(ctx, x, y, r, col) {
+  ctx.fillStyle = col;
+  ctx.beginPath(); ctx.arc(x, y, r, -Math.PI * 0.55, Math.PI * 0.55);
+  ctx.arc(x - r * 0.45, y, r * 0.82, Math.PI * 0.42, -Math.PI * 0.42, true);
+  ctx.closePath(); ctx.fill();
+}
+
+// Bulletproof 2D Lunar Phase Disc (p=0 New=Dark, p=0.25 First Quarter, p=0.5 Full=Lit, p=0.75 Last Quarter)
+function drawMoonPhaseDisc(ctx, mx, my, mr, p) {
+  ctx.save();
+  ctx.beginPath(); ctx.arc(mx, my, mr, 0, TAU); ctx.fillStyle = '#0c0d14'; ctx.fill();
+  ctx.clip();
+  const waxing = p < 0.5;
+  const rx = Math.abs(Math.cos(p * TAU)) * mr;
+  // Base lit hemisphere (right half when waxing, left half when waning)
+  ctx.fillStyle = '#f2f5fc';
+  ctx.beginPath();
+  ctx.arc(mx, my, mr, waxing ? -Math.PI / 2 : Math.PI / 2, waxing ? Math.PI / 2 : Math.PI * 1.5);
+  ctx.closePath(); ctx.fill();
+  // Terminator ellipse: dark covers crescent (p<0.25 or p>0.75), white extends gibbous (0.25<=p<=0.75)
+  const isGibbous = p >= 0.25 && p <= 0.75;
+  ctx.fillStyle = isGibbous ? '#f2f5fc' : '#0c0d14';
+  if (rx > 0.35) {
+    ctx.beginPath(); ctx.ellipse(mx, my, rx, mr + 0.5, 0, 0, TAU); ctx.fill();
+  }
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(232,196,120,0.68)'; ctx.lineWidth = 1.25;
+  ctx.beginPath(); ctx.arc(mx, my, mr, 0, TAU); ctx.stroke();
+}
+
+function drawHud(nowSec, st) {
+  const ctx = hudCtx;
+  ctx.save();
+  ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
+  ctx.clearRect(0, 0, hudW, hudH);
+  hudButtons = [];
+
+  const mobile = hudW < 640;
+  const pad = mobile ? 12 : 20;
+  const isXray = patinaIdx === 2, isAegean = patinaIdx === 1;
+  const accentGold = isXray ? '#ffc85a' : isAegean ? '#7ce2c6' : '#e8bb60';
+  const accentWarm = isXray ? '#6ee8ff' : isAegean ? '#e2c278' : '#f6d68c';
+  const panelBg = isXray ? 'rgba(6,18,32,0.80)' : isAegean ? 'rgba(9,24,24,0.78)' : 'rgba(13,12,15,0.78)';
+  const panelBr = isXray ? 'rgba(108,226,255,0.36)' : isAegean ? 'rgba(124,226,198,0.34)' : 'rgba(232,188,96,0.34)';
+
+  // Top-Left: Classical Title, Fading Hint & Status Pills (zero overlap with ASTRO card on 390×844!)
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#f8f2e4';
+  ctx.font = `600 ${mobile ? 13.5 : 21}px Georgia,serif`;
+  ctx.fillText(mobile ? 'ANTIKYTHERA ORRERY' : 'ANTIKYTHERA MECHANISM', pad, pad);
+
+  const hintAlpha = DEMO ? clamp(1 - (nowSec - 2.6) / 1.4, 0, 0.85) : clamp(1 - (nowSec - 7.5) / 2.5, 0.28, 0.86);
+  if (hintAlpha > 0.02) {
+    ctx.fillStyle = `rgba(222,212,192,${hintAlpha.toFixed(2)})`;
+    ctx.font = `${mobile ? 9 : 11.5}px system-ui,-apple-system,sans-serif`;
+    ctx.fillText(
+      mobile ? 'Drag orbit · Pinch zoom' : 'Drag orbit · Shift+drag or ←/→ crank · X explode · E eclipse · P patina · V rear dials',
+      pad, pad + (mobile ? 18 : 27)
+    );
+  }
+
+  const pills = mobile
+    ? [`${st.yearBCE} · ${st.monthName}`, `GEARS: ${gears.length}`]
+    : [`${st.yearBCE} · ${st.monthName}`, `LUNAR: ${st.phaseName}`, `SAROS ${String(st.sarosIdx).padStart(3,'0')}/223`, `GEARS: ${gears.length} MESHED`];
+  let px = pad, py = pad + (mobile ? 35 : 47);
+  ctx.font = `600 ${mobile ? 9.2 : 10.5}px ui-monospace,Consolas,monospace`;
+  for (let i = 0; i < pills.length; i++) {
+    const txt = pills[i], tw = ctx.measureText(txt).width;
+    const pw = tw + (mobile ? 12 : 18), ph = mobile ? 19 : 22;
+    if (px + pw > hudW - pad - (mobile ? 118 : 0)) { px = pad; py += ph + 5; }
+    rrect(ctx, px, py, pw, ph, 10);
+    ctx.fillStyle = panelBg; ctx.fill();
+    ctx.strokeStyle = i === 0 ? accentGold : panelBr; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = i === 0 ? accentWarm : '#e8e0cf'; ctx.textBaseline = 'middle';
+    ctx.fillText(txt, px + (mobile ? 6 : 9), py + ph * 0.5 + 0.5);
+    px += pw + 6;
+  }
+
+  // Top-Right: Sleek Dark-Glass Astronomical Telemetry Card (collapsible on mobile!)
+  const cardW = mobile ? (astroCardCollapsed ? 96 : 158) : 238;
+  const cardH = mobile ? (astroCardCollapsed ? 28 : 114) : 156;
+  const cx = hudW - pad - cardW, cy = pad;
+  rrect(ctx, cx, cy, cardW, cardH, 12);
+  ctx.fillStyle = panelBg; ctx.fill();
+  ctx.strokeStyle = st.eclipseAlert ? '#ff6a3a' : panelBr;
+  ctx.lineWidth = st.eclipseAlert ? 1.8 : 1.1; ctx.stroke();
+
+  if (mobile) hudButtons.push({ x: cx, y: cy, w: cardW, h: 28, act: () => { astroCardCollapsed = !astroCardCollapsed; hudDirty = true; } });
+
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillStyle = accentGold;
+  ctx.font = `700 ${mobile ? 9.2 : 10.5}px ui-monospace,Consolas,monospace`;
+  ctx.fillText(mobile ? (astroCardCollapsed ? 'ASTRO ▾' : 'ASTRO ▴') : 'ASTRONOMICAL TELEMETRY', cx + 11, cy + 15);
+
+  if (!mobile || !astroCardCollapsed) {
+    const mr = mobile ? 13 : 18;
+    drawMoonPhaseDisc(ctx, cx + cardW - mr - 12, cy + (mobile ? 46 : 54), mr, st.phaseFrac);
+
+    const sunDeg = Math.round(st.sunLon / DEG) % 360, moonDeg = Math.round(st.moonLon / DEG) % 360;
+    const row1Y = cy + (mobile ? 37 : 42), row2Y = cy + (mobile ? 53 : 62);
+    drawSunIcon(ctx, cx + 16, row1Y, 4.5, '#f6d57a');
+    drawCrescentIcon(ctx, cx + 16, row2Y, 4.8, '#d8e4f6');
+    ctx.font = `600 ${mobile ? 9.8 : 11.5}px ui-monospace,Consolas,monospace`;
+    ctx.fillStyle = '#f6d57a';
+    ctx.fillText(`${String(sunDeg).padStart(3,'0')}° ${mobile ? ZODIAC_EN[st.zodiacIdx] : ZODIAC_GR[st.zodiacIdx]}`, cx + 26, row1Y + 0.5);
+    ctx.fillStyle = '#d8e4f6';
+    ctx.fillText(`${String(moonDeg).padStart(3,'0')}° ${mobile ? ZODIAC_EN[st.moonZodiacIdx] : ZODIAC_GR[st.moonZodiacIdx]}`, cx + 26, row2Y + 0.5);
+
+    const sgn = st.speedPct >= 0 ? '+' : '';
+    const reg = st.speedPct > 2 ? 'PERIGEE' : st.speedPct < -2 ? 'APOGEE' : 'MEAN';
+    ctx.fillStyle = '#bfb49c'; ctx.font = `500 ${mobile ? 8.8 : 10}px ui-monospace,Consolas,monospace`;
+    ctx.fillText(`ANOMALY Δv ${sgn}${st.speedPct.toFixed(1)}%${mobile ? '' : ' ' + reg}`, cx + 11, cy + (mobile ? 71 : 84));
+    if (!mobile) ctx.fillText(`METONIC 5/19 · SAROS 223M`, cx + 11, cy + 101);
+
+    const bx = cx + 11, by = cy + (mobile ? 90 : 118), bw = cardW - 22, bh = 7.5;
+    ctx.fillStyle = st.eclipseAlert ? '#ff8444' : '#9c927d';
+    ctx.font = `700 ${mobile ? 8.2 : 9.5}px ui-monospace,Consolas,monospace`;
+    ctx.fillText(st.eclipseAlert ? `★ ${st.eclipseType} ECLIPSE ★` : `SAROS ECLIPSE PROXIMITY`, bx, by - 7);
+    rrect(ctx, bx, by + 3, bw, bh, 4); ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fill();
+    rrect(ctx, bx, by + 3, Math.max(4, bw * st.eclipseProx), bh, 4);
+    const barG = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    barG.addColorStop(0, '#c89238'); barG.addColorStop(0.7, '#f28c28'); barG.addColorStop(1, '#ff3b28');
+    ctx.fillStyle = barG; ctx.fill();
+  }
+
+  // Center Top Eclipse Syzygy Alert Banner
+  if (st.eclipseAlert) {
+    const bw = mobile ? 210 : 292, bh = mobile ? 26 : 30;
+    const bx = (hudW - bw) * 0.5, by = mobile ? Math.max(py + 28, cy + cardH + 8) : pad + 6;
+    rrect(ctx, bx, by, bw, bh, 14);
+    ctx.fillStyle = 'rgba(132,28,14,0.88)'; ctx.fill();
+    ctx.strokeStyle = '#ffaa44'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#fff0cc'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `700 ${mobile ? 9.8 : 12}px ui-monospace,Consolas,monospace`;
+    ctx.fillText(`★ SAROS ${st.eclipseType} ECLIPSE ALIGNED ★`, hudW * 0.5, by + bh * 0.5 + 0.5);
+  }
+
+  // Bottom Responsive Dark-Glass Dock (8 Controls)
+  const btns = [
+    { label: explodeTarget > 0.5 ? 'ASSEMBLE [X]' : 'EXPLODE [X]', primary: true, active: explodeTarget > 0.5, act: () => toggleExplode() },
+    { label: cranking ? 'PAUSE [SPACE]' : 'CRANK [SPACE]', active: cranking, act: toggleCrank },
+    { label: `SPEED ${SPEEDS[speedIdx]}× [S]`, active: speedIdx > 0, act: cycleSpeed },
+    { label: 'ECLIPSE [E]', active: eclipseSeekTarget !== null || st.eclipseAlert, act: triggerNextEclipse },
+    { label: `${PATINA_NAMES[patinaIdx].split(' ')[0]} [P]`, active: patinaIdx > 0, act: cyclePatina },
+    { label: flippedRear ? 'FRONT [V]' : 'REAR [V]', active: flippedRear, act: toggleFlip },
+    { label: 'RESET [R]', active: false, act: resetAll },
+    { label: audioMuted ? 'MUTED [M]' : 'SFX [M]', active: !audioMuted && !DEMO, act: toggleMute }
+  ];
+
+  if (mobile) {
+    const cols = 4, gap = 6, rowH = 34, dockW = hudW - pad * 2;
+    const cellW = (dockW - gap * (cols - 1)) / cols, startY = hudH - pad - rowH * 2 - gap;
+    ctx.font = '700 9.5px ui-monospace,Consolas,monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i], col = i % cols, row = Math.floor(i / cols);
+      const bx = pad + col * (cellW + gap), by = startY + row * (rowH + gap);
+      const shortLbl = b.label.replace(' [SPACE]', '').replace(/ \[[A-Z]\]/, '');
+      rrect(ctx, bx, by, cellW, rowH, 9);
+      ctx.fillStyle = b.primary ? (b.active ? '#f6ca62' : '#d8a440') : (b.active ? 'rgba(232,188,96,0.24)' : panelBg); ctx.fill();
+      ctx.strokeStyle = b.primary ? '#ffe6a6' : (b.active ? accentGold : panelBr); ctx.lineWidth = b.primary ? 1.4 : 1; ctx.stroke();
+      ctx.fillStyle = b.primary ? '#1a1105' : '#f4ecd8';
+      ctx.fillText(shortLbl, bx + cellW * 0.5, by + rowH * 0.5 + 0.5);
+      hudButtons.push({ x: bx, y: by, w: cellW, h: rowH, act: b.act });
+    }
+  } else {
+    ctx.font = '700 11px ui-monospace,Consolas,monospace';
+    const gap = 8, bh = 33, padX = 13, dockPad = 7;
+    const widths = btns.map(b => ctx.measureText(b.label).width + padX * 2);
+    const totalW = widths.reduce((a, b) => a + b, 0) + gap * (btns.length - 1);
+    const dx = (hudW - totalW) * 0.5 - dockPad, dy = hudH - pad - bh - dockPad;
+    rrect(ctx, dx, dy, totalW + dockPad * 2, bh + dockPad * 2, 14);
+    ctx.fillStyle = panelBg; ctx.fill(); ctx.strokeStyle = panelBr; ctx.lineWidth = 1; ctx.stroke();
+    let bx = dx + dockPad, by = dy + dockPad;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i], bw = widths[i];
+      rrect(ctx, bx, by, bw, bh, 9);
+      ctx.fillStyle = b.primary ? (b.active ? '#f6cb62' : '#d8a440') : (b.active ? 'rgba(232,188,96,0.22)' : 'rgba(255,255,255,0.05)'); ctx.fill();
+      ctx.strokeStyle = b.primary ? '#ffe6a6' : (b.active ? accentGold : 'rgba(255,255,255,0.14)'); ctx.lineWidth = b.primary ? 1.4 : 1; ctx.stroke();
+      ctx.fillStyle = b.primary ? '#1a1105' : (b.active ? accentWarm : '#e8e0cf');
+      ctx.fillText(b.label, bx + bw * 0.5, by + bh * 0.5 + 0.5);
+      hudButtons.push({ x: bx, y: by, w: bw, h: bh, act: b.act });
+      bx += bw + gap;
+    }
+  }
+
+  ctx.restore();
+  hudTex.needsUpdate = true;
+  hudDirty = false;
+  lastHudDraw = nowSec;
+}
+
+// ---------- Pointer, Touch, Pinch-Zoom & Keyboard Controls ----------
+let dragging = false, crankDragging = false, lastX = 0, lastY = 0;
+const pointers = new Map();
+let pinchStartDist = 0, pinchStartCamDist = 7.75;
+
+function hitHud(x, y) {
+  for (const b of hudButtons) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b;
+  return null;
+}
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  userInteracted = true; ensureAudio();
+  const rect = renderer.domElement.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
+  const btn = hitHud(x, y); if (btn) { btn.act(); return; }
+  renderer.domElement.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x, y });
+  if (pointers.size === 2) {
+    const [p1, p2] = [...pointers.values()];
+    pinchStartDist = Math.hypot(p2.x - p1.x, p2.y - p1.y); pinchStartCamDist = targetDist;
+    dragging = false; crankDragging = false;
+  } else {
+    dragging = true;
+    crankDragging = e.shiftKey || (x > hudW * 0.68 && x < hudW * 0.90 && y > hudH * 0.34 && y < hudH * 0.68 && !flippedRear);
+    lastX = x; lastY = y;
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', e => {
+  const rect = renderer.domElement.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x, y });
+  if (pointers.size === 2) {
+    const [p1, p2] = [...pointers.values()], d = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    if (pinchStartDist > 10) targetDist = clamp(pinchStartCamDist * (pinchStartDist / d), 4.0, 14.0);
+    return;
+  }
+  if (!dragging) return;
+  const dx = x - lastX, dy = y - lastY; lastX = x; lastY = y;
+  if (crankDragging) {
+    simDays += (dx - dy * 0.5) * 0.45 * SPEEDS[speedIdx]; eclipseSeekTarget = null;
+    tickAccum += Math.abs(dx) * 0.08; if (tickAccum > 1) { tickAccum = 0; playGearTick(0.8); }
+    hudDirty = true;
+  } else {
+    targetAz -= dx * 0.0075; targetEl = clamp(targetEl + dy * 0.0065, -0.72, 1.05);
+  }
+});
+
+function releasePtr(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinchStartDist = 0;
+  if (pointers.size === 0) { dragging = false; crankDragging = false; }
+}
+renderer.domElement.addEventListener('pointerup', releasePtr);
+renderer.domElement.addEventListener('pointercancel', releasePtr);
+renderer.domElement.addEventListener('wheel', e => { e.preventDefault(); userInteracted = true; targetDist = clamp(targetDist + e.deltaY * 0.0038, 4.0, 14.0); }, { passive: false });
+
+const keysHeld = new Set();
+addEventListener('keydown', e => {
+  userInteracted = true; ensureAudio();
+  const k = e.key.toLowerCase(); keysHeld.add(k);
+  if (k === 'x') toggleExplode();
+  else if (k === ' ') { e.preventDefault(); toggleCrank(); }
+  else if (k === 's') cycleSpeed();
+  else if (k === 'e') triggerNextEclipse();
+  else if (k === 'p') cyclePatina();
+  else if (k === 'v') toggleFlip();
+  else if (k === 'r') resetAll();
+  else if (k === 'm') toggleMute();
+});
+addEventListener('keyup', e => keysHeld.delete(e.key.toLowerCase()));
+
+// ---------- Metrics API & Main Loop ----------
+let lastTime = performance.now(), elapsed = 0, fpsEMA = 60, readySet = false;
+let sceneCalls = 0, sceneTriangles = 0, demoEclipseTriggered = false, demoPatinaStage = 0;
+
+window.__metrics = () => {
+  const st = getAstroState(simDays);
+  return {
+    fps: +fpsEMA.toFixed(1), gears: gears.length, exploded: +explodeVal.toFixed(2),
+    patina: PATINA_NAMES[patinaIdx], simDays: +simDays.toFixed(1), lunarPhase: st.phaseName,
+    eclipseAlert: st.eclipseAlert, geometries: renderer.info.memory.geometries,
+    textures: renderer.info.memory.textures, programs: renderer.info.programs ? renderer.info.programs.length : 0,
+    sceneCalls, sceneTriangles,
+    jsHeapMB: performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null
+  };
+};
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) * 0.001));
+  lastTime = now; elapsed += dt; fpsEMA = lerp(fpsEMA, 1 / dt, 0.08);
+
+  // 14s Demo Choreography: Workshop Brass -> 3D Explode -> Solar Eclipse Lock -> Rear Aegean Saros -> Blueprint CT X-Ray
+  if (DEMO && !userInteracted) {
+    const t = elapsed % 14.2;
+    if (t < 3.2) {
+      if (demoPatinaStage !== 0) { applyPatina(0); demoPatinaStage = 0; }
+      explodeTarget = 0; targetAz = lerp(0.26, 0.48, t / 3.2); targetEl = 0.13; targetDist = 8.2; demoEclipseTriggered = false;
+    } else if (t < 7.6) {
+      explodeTarget = 1;
+      const u = (t - 3.2) / 4.4;
+      targetAz = lerp(0.55, 1.15, smoothstep(0, 1, u));
+      targetEl = lerp(0.13, 0.21, Math.sin(u * Math.PI));
+      targetDist = lerp(8.3, 8.85, smoothstep(0, 0.35, u));
+    } else if (t < 9.9) {
+      explodeTarget = 0;
+      if (!demoEclipseTriggered) { demoEclipseTriggered = true; eclipseSeekTarget = findNextEclipse(simDays); }
+      targetAz = lerp(1.08, 0.16, smoothstep(7.6, 9.1, t)); targetEl = 0.10; targetDist = 7.95;
+    } else if (t < 11.9) {
+      if (demoPatinaStage !== 1) { applyPatina(1); demoPatinaStage = 1; }
+      explodeTarget = 0;
+      targetAz = lerp(0.16, Math.PI - 0.30, smoothstep(9.9, 11.2, t)); targetEl = 0.10; targetDist = 8.05;
+    } else {
+      if (demoPatinaStage !== 2) { applyPatina(2); demoPatinaStage = 2; }
+      explodeTarget = 0.72;
+      targetAz = lerp(Math.PI - 0.30, Math.PI + 0.68, smoothstep(11.9, 13.8, t)); targetEl = 0.16; targetDist = 8.85;
+    }
+  }
+
+  let dayRate = 0;
+  if (keysHeld.has('arrowright')) { dayRate = 18 * SPEEDS[speedIdx]; eclipseSeekTarget = null; }
+  else if (keysHeld.has('arrowleft')) { dayRate = -18 * SPEEDS[speedIdx]; eclipseSeekTarget = null; }
+  else if (eclipseSeekTarget !== null) {
+    const diff = eclipseSeekTarget - simDays;
+    if (Math.abs(diff) < 0.06) {
+      simDays = eclipseSeekTarget; eclipseSeekTarget = null;
+      cranking = false;
+      if (elapsed - lastEclipseChime > 1.5) { playEclipseBell(); lastEclipseChime = elapsed; }
+      hudDirty = true;
+    } else {
+      dayRate = clamp(diff * 5.2, -380, 380);
+      if (Math.abs(dayRate) < 10) dayRate = Math.sign(diff) * 10;
+    }
+  } else if (cranking) {
+    dayRate = DEMO ? 19.5 : 4.2 * SPEEDS[speedIdx];
+  } else if (DEMO && elapsed % 14.2 > 11.8) {
+    dayRate = 18.0; // resume cranking smoothly during rear Blueprint finale
+  }
+  simDays += dayRate * dt;
+
+  if (!DEMO && Math.abs(dayRate) > 0.2) {
+    tickAccum += Math.abs(dayRate) * dt * 0.42;
+    if (tickAccum >= 1) { tickAccum %= 1; playGearTick(clamp(Math.abs(dayRate) / 28, 0.4, 1.15)); }
+  }
+
+  // Explode spring physics
+  explodeVel += ((explodeTarget - explodeVal) * 52.0 - explodeVel * 11.5) * dt;
+  explodeVal = clamp(explodeVal + explodeVel * dt, 0, 1.06);
+  for (const k in layers) layers[k].group.position.z = lerp(layers[k].zBase, layers[k].zExp, explodeVal);
+  for (const p of cornerPillars) p.scale.z = 1 + explodeVal * 0.22;
+  matAxisGlow.opacity = clamp(explodeVal * 0.78 + (patinaIdx === 2 ? 0.42 : 0), 0, 0.92);
+  for (const ax of axisShafts) ax.visible = matAxisGlow.opacity > 0.02;
+
+  // Drive all 29 genuinely meshed gears
+  const st = getAstroState(simDays), baseTheta = st.solarTurns * TAU;
+  for (let i = 0; i < gears.length; i++) {
+    const g = gears[i], ang = g.customAngle ? g.customAngle(st) : (g.phase0 + g.ratio * baseTheta);
+    if (g.isOrthogonalX) g.group.rotation.set(ang, Math.PI / 2, 0);
+    else g.group.rotation.z = ang;
+  }
+  crankPivot.rotation.x = -baseTheta * 3.75;
+  epicycleCarrier.rotation.z = g_e3.phase0 + g_e3.ratio * baseTheta;
+  k1PinCarrier.rotation.z = st.phiK1;
+
+  // Sync instanced hubs & steel arbor pins cleanly from gear world matrices (zero GC!)
+  rootGroup.updateMatrixWorld(true);
+  for (let i = 0; i < gears.length; i++) {
+    const g = gears[i];
+    g.group.matrixWorld.decompose(_pos, _quat, _scl);
+    _scl.set(g.hubScale, g.hubScale, g.thick / 0.055);
+    _m4.compose(_pos, _quat, _scl);
+    instHubs.setMatrixAt(i, _m4);
+    _scl.set(1.05, 1.05, g.thick / 0.055 + 0.35);
+    _m4.compose(_pos, _quat, _scl);
+    instPins.setMatrixAt(i, _m4);
+  }
+  instHubs.instanceMatrix.needsUpdate = true;
+  instPins.instanceMatrix.needsUpdate = true;
+
+  // Pointers & 3D Moon Orb
+  sunHandPivot.rotation.z = st.sunLon;
+  moonHandPivot.rotation.z = st.moonLon;
+  nodeHandPivot.rotation.z = st.nodeLon;
+  moonSphere.rotation.set(0, -st.synPhase + Math.PI * 0.5, 0);
+
+  const metFrac = ((st.metonicTurns % 5) + 5) % 5;
+  rearMetonic.armPivot.rotation.z = metFrac * TAU;
+  rearMetonic.stylus.position.x = lerp(0.24, 0.74, metFrac / 5);
+
+  const sarFrac = ((st.sarosTurns % 4) + 4) % 4;
+  rearSaros.armPivot.rotation.z = sarFrac * TAU;
+  const sarR = lerp(0.24, 0.74, sarFrac / 4);
+  rearSaros.stylus.position.x = sarR;
+  if (rearSaros.beacon) {
+    rearSaros.beacon.position.x = sarR;
+    rearSaros.beacon.material.opacity = st.eclipseProx > 0.45 ? smoothstep(0.45, 0.9, st.eclipseProx) * (0.65 + 0.35 * Math.sin(elapsed * 8.0)) : 0;
+  }
+
+  // Refined Eclipse Corona Pulse
+  const ecPulse = st.eclipseProx > 0.55 ? smoothstep(0.55, 0.95, st.eclipseProx) * (0.75 + 0.25 * Math.sin(elapsed * 7.5)) : 0;
+  syzygyMat.opacity = ecPulse * 0.65;
+  syzygyHalo.scale.setScalar(1 + ecPulse * 0.06);
+  eclipseGlowLight.intensity = ecPulse * 4.8;
+  if (st.eclipseAlert && !DEMO && elapsed - lastEclipseChime > 3.5 && Math.abs(dayRate) > 0.1) { playEclipseBell(); lastEclipseChime = elapsed; }
+
+  const mp = moteGeo.attributes.position.array;
+  for (let i = 0; i < MOTE_N; i++) {
+    mp[i * 3 + 1] += dt * 0.042;
+    mp[i * 3] += Math.sin(elapsed * 0.6 + motePh[i]) * dt * 0.022;
+    if (mp[i * 3 + 1] > 3.8) mp[i * 3 + 1] = -2.4;
+  }
+  moteGeo.attributes.position.needsUpdate = true;
+
+  // Responsive Portrait & Landscape Orbit Camera
+  camAz = lerp(camAz, targetAz, clamp(dt * 5.2, 0, 1));
+  camEl = lerp(camEl, targetEl, clamp(dt * 5.2, 0, 1));
+  camDist = lerp(camDist, targetDist, clamp(dt * 5.2, 0, 1));
+  const aspectPad = camera.aspect < 0.72 ? (1.76 + explodeVal * 0.44) : camera.aspect < 1.0 ? 1.40 : 1.0;
+  const d = camDist * aspectPad;
+  camera.position.set(
+    camTarget.x + Math.cos(camEl) * Math.sin(camAz) * d,
+    camTarget.y + Math.sin(camEl) * d,
+    camTarget.z + Math.cos(camEl) * Math.cos(camAz) * d
+  );
+  camera.lookAt(camTarget);
+
+  renderer.info.reset();
+  renderer.clear();
+  composer.render();
+  sceneCalls = renderer.info.render.calls;
+  sceneTriangles = renderer.info.render.triangles;
+
+  if (hudDirty || elapsed - lastHudDraw > 0.12) drawHud(elapsed, st);
+  renderer.clearDepth();
+  renderer.render(hudScene, hudCam);
+
+  if (!readySet) { readySet = true; window.__ready = true; }
+}
+// Pre-warm Blueprint X-Ray shader pipelines once before first frame so runtime Patina switching has ZERO hitch!
+applyPatina(2);
+renderer.compile(scene, camera);
+applyPatina(0);
+
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

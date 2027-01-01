@@ -5,7 +5,7 @@ Small, high-quality, single-file three.js browser experiences inspired by what's
 Live gallery: https://davidkingsgrove-dev.github.io/threejs-examples/ (GitHub Pages from `main`, repo root).
 
 ## Read first (every run)
-1. This file. 2. `docs/HANDOFF.md` (current state — resume anything `wip`). 3. `docs/BACKLOG.md`. 4. `experiences.json`.
+1. This file. 2. `docs/QUALITY_UPGRADE_GUIDE.md` + `docs/VERIFIED_TECH_PLAYBOOK.md` (mandatory UI diversity, photorealistic procedural geometry, live-verified `three@0.188.0` WebGPU/TSL signatures & safe zero-build CDN imports, added 2026-12-31). 3. `docs/HANDOFF.md` (current state — resume anything `wip`). 4. `docs/BACKLOG.md`. 5. `experiences.json`.
 
 ## Layout
 ```
@@ -20,12 +20,16 @@ docs/                   BACKLOG.md, HANDOFF.md, LOG.md
 
 ## Experience contract (must)
 - One `index.html`, no build step. Import map pinned to **three@0.188.0** from jsDelivr:
-  `{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}`
-  Addons (post-processing, OrbitControls, etc.) and other CDN libs are fine; they don't count toward own-code size.
+  - **WebGPU + TSL (preferred for new/upgraded experiences; auto-falls back to WebGL2 via `await renderer.init()`):**
+    `{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}`
+  - **WebGL2 (when WebGL-only GLSL is needed):**
+    `{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}`
+  Addons (post-processing, OrbitControls, TSL display nodes, etc.) and vetted ESM CDN libs (UI, CSG, subdivision, AO, physics) are fine; they don't count toward own-code size.
 - `<link rel="icon" href="data:,">` (avoid favicon 404).
-- `const DEMO = new URLSearchParams(location.search).has('demo');` — **demo/attract mode** plays itself convincingly (autopilot, scripted camera, auto-interactions), hides "click to start" gates, and still shows the title/HUD. It's what the video shows, so make it look great in the first 2 seconds.
+- `const DEMO = new URLSearchParams(location.search).has('demo');` — **demo/attract mode** plays itself convincingly (autopilot, scripted camera, auto-interactions), hides "click to start" gates, and shows only a clean title card / essential game telemetry (never cluttered button rows). It's what the video shows, so make it look great in the first 2 seconds.
 - Set `window.__ready = true` after the first rendered frame.
-- The capture video records **only the largest WebGL canvas** (the poster JPG includes HTML). If the title/score/HUD matters in the clip, draw it into the canvas (e.g. a CanvasTexture overlay rendered after post-processing) — see `x/unicorn-runner`. Very fine additive particles blur under H.264; keep them a little brighter/larger in demo mode.
+- **UI diversity (updated 2026-12-31):** Do **NOT** default to identical dark rounded text-pill bars along the bottom edge. Choose an experience-matched UI archetype from `docs/QUALITY_UPGRADE_GUIDE.md` & `docs/VERIFIED_TECH_PLAYBOOK.md` (Krea/Runway minimal `Lucide` icon rail + popover, Teenage Engineering `NexusUI` hardware rack, diegetic 3D / `@pmndrs/uikit` spatial UI, editorial museum placard + `ninja-keys` `Cmd+K`, cockpit telemetry + radial wheel, or collapsible `Tweakpane v4` / `Shoelace` inspector — note `dialkit` UI is React-only). Keep `>= 90%` of the viewport unobstructed on load. For `?demo` video capture (`tools/capture.mjs` records only the largest WebGL/WebGPU canvas; the poster JPG includes HTML), draw only a clean title card (or `@pmndrs/uikit` spatial UI) into the canvas, and keep full interactive HTML/CDN panels cleanly hidden or collapsed in `?demo`. Very fine additive particles blur under H.264; keep them a little brighter/larger in demo mode.
+- **Geometry & photorealism craft (updated 2026-12-31):** Unless targeting an explicit stylized look, aim for **photorealism** while keeping own code small (`<= 30 KB` gzip) and VRAM light. Ban raw un-beveled `Box`/`Cylinder`/`Sphere` primitive stacks on hero subjects — use built-in `three@0.188.0` `LoftGeometry` / `RoundedBoxGeometry` / `DecalGeometry` / `Sculptor` / `Impostor` / `GaussianSplat`, `three-subdivide`, watertight booleans (`manifold-3d` WASM or `three-bvh-csg` via `esm.sh?external=three,three-mesh-bvh`), `@dgreenheck/ez-tree` (`?external=three`), SDF-to-mesh extraction with baked vertex AO, 1-draw-call instanced micro-detail, POM/Interior Mapping, 4-channel zero-VRAM TSL `MeshPhysicalNodeMaterial` (EON rough diffuse), structured PMREM IBL, `AgXToneMapping`, and native WebGPU/TSL `RenderPipeline` nodes (`GTAONode`, `SSGINode`, `VXGINode`, `SSRNode` options-object signature, `SSSNode` contact shadows, `GodraysNode`, `ClusteredLighting`, `OITPassNode`, `TRAANode`). See `docs/VERIFIED_TECH_PLAYBOOK.md` for live-tested zero-error recipes.
 - Mouse + keyboard **and** touch. Resize-safe. `renderer.setPixelRatio(Math.min(devicePixelRatio, 2))`.
 - Title + one-line controls hint visible on load (fades after a few seconds), restart without reload, `M` mutes if there's audio. Audio only starts after a user gesture (demo mode may stay silent).
 - No console errors. Target ≥ 55 fps at 1280×720 on the capture machine (RTX-class GPU), and keep it sensible for laptops (quality scales down if fps drops is a nice-to-have).

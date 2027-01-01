@@ -19,6 +19,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
 
 const qs = new URLSearchParams(location.search);
 const DEMO = qs.has('demo');
@@ -52,6 +53,8 @@ const PALETTES = [
   { name: 'JADE MALACHITE', short: 'JADE',   dot: '#34a27d', cA: new Col(0.04, 0.42, 0.28), cB: new Col(0.24, 0.68, 0.48), cC: new Col(0.76, 0.52, 0.18), glint: 0.94 }
 ];
 let ratioIdx = 0, palIdx = 0, realDamp = false;
+const SPEEDS = [0.5, 1.0, 1.5, 2.0];
+let speedIdx = 1; // default 1.0x = serene museum pendulum cadence (~3s/swing)
 
 // Renderer & Post
 const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: false });
@@ -501,10 +504,16 @@ const prevLine = new THREE.Points(prevGeo, new THREE.PointsMaterial({ color: 0xf
 prevLine.visible = false; prevLine.frustumCulled = false; scene.add(prevLine);
 
 // Harmonograph Physics & Streakline History
-const OMEGA_BASE = 1.92, TRACE_N = 88, HIST_N = 48, RAKE_START = -PI * 0.5;
+const OMEGA_BASE = 2.15, TRACE_N = 88, HIST_N = 48, RAKE_START = -PI * 0.5;
+const getOmegas = r => {
+  const b = OMEGA_BASE / Math.max(r.fx, r.fz, 2);
+  return { wx: r.fx * b, wz: r.fz * b, wr: r.rot * b };
+};
 let oscX = 0, oscVx = 0, oscZ = 0, oscVz = 0, rotX = 0, rotVx = 0, rotZ = 0, rotVz = 0;
 let bobX = 0, bobY = PIVOT_Y - WIRE_LEN, bobZ = 0, bobVx = 0, bobVz = 0, pourClock = 0, pouring = true;
 const activeSandCol = new Col().copy(PALETTES[0].cA), warmTint = new Col(1, 0.85, 0.62);
+const goldMicaCol = new Col(0.99, 0.79, 0.26), iridGoldCol = new Col(1.0, 0.93, 0.58);
+let audioBeatPulse = 0, audioGoldBurst = 0, pendingBeatStamp = null;
 const traceX = new Float32Array(TRACE_N), traceZ = new Float32Array(TRACE_N);
 const hX = new Float32Array(HIST_N), hY = new Float32Array(HIST_N), hZ = new Float32Array(HIST_N), hVx = new Float32Array(HIST_N), hVz = new Float32Array(HIST_N), hT = new Float32Array(HIST_N);
 let traceHead = 0, traceCount = 0, histHead = 0, histCount = 0, simElapsed = 0;
@@ -514,11 +523,13 @@ function pushHist(tReal) {
   hX[histHead] = bobX; hY[histHead] = bobY; hZ[histHead] = bobZ; hVx[histHead] = bobVx; hVz[histHead] = bobVz; hT[histHead] = tReal;
   histHead = (histHead + 1) % HIST_N; if (histCount < HIST_N) histCount++;
 }
-function sampleSandColor(t, out) {
+function sampleSandColor(t, out, centroidShift = 0, goldMix = 0) {
   const p = PALETTES[palIdx];
-  const m1 = 0.5 + 0.5 * Math.sin(t * 0.95 + seedVal * 0.13);
-  const m2 = smoothstep(0.58, 0.98, 0.5 + 0.5 * Math.sin(t * 2.15 + 1.4));
-  return out.copy(p.cA).lerp(p.cB, m1 * 0.58).lerp(p.cC, m2 * 0.44);
+  const m1 = clamp(0.5 + 0.5 * Math.sin(t * 0.95 + seedVal * 0.13) + centroidShift, 0, 1);
+  const m2 = smoothstep(clamp(0.58 - centroidShift * 0.35, 0.22, 0.72), 0.98, 0.5 + 0.5 * Math.sin(t * 2.15 + 1.4));
+  out.copy(p.cA).lerp(p.cB, m1 * 0.58).lerp(p.cC, m2 * 0.44);
+  if (goldMix > 0.01) out.lerp(goldMicaCol, clamp(goldMix, 0, 0.78));
+  return out;
 }
 function syncPalette() {
   const p = PALETTES[palIdx];
@@ -536,28 +547,27 @@ function syncBob() {
 }
 function launchPreset(idx, cPos = null, cVel = null, phOff = 0) {
   ratioIdx = ((idx % RATIOS.length) + RATIOS.length) % RATIOS.length;
-  const r = RATIOS[ratioIdx], wx = r.fx * OMEGA_BASE, wz = r.fz * OMEGA_BASE;
+  const r = RATIOS[ratioIdx], { wx, wz, wr } = getOmegas(r);
   if (cPos) {
     oscX = clamp(cPos.x, -2.66, 2.66); oscZ = clamp(cPos.z, -2.66, 2.66);
     const rad = Math.hypot(oscX, oscZ), tx = rad > 0.08 ? -oscZ / rad : 0, tz = rad > 0.08 ? oscX / rad : 1, sp = Math.max(rad, 1.1) * 0.86;
-    oscVx = cVel ? clamp(cVel.x, -14, 14) : tx * sp * wx * 0.48;
-    oscVz = cVel ? clamp(cVel.z, -14, 14) : tz * sp * wz * 0.48;
+    oscVx = cVel ? clamp(cVel.x, -9, 9) : tx * sp * wx * 0.48;
+    oscVz = cVel ? clamp(cVel.z, -9, 9) : tz * sp * wz * 0.48;
     rotX = rotZ = rotVx = rotVz = 0;
   } else {
     const ph = r.ph + phOff;
     oscX = r.ax; oscVx = 0; oscZ = r.az * Math.sin(ph); oscVz = r.az * wz * Math.cos(ph);
-    rotX = r.rot ? r.rotA : 0; rotVx = 0; rotZ = 0; rotVz = r.rot ? r.rotA * r.rot * OMEGA_BASE : 0;
+    rotX = r.rot ? r.rotA : 0; rotVx = 0; rotZ = 0; rotVz = r.rot ? r.rotA * wr : 0;
   }
   traceCount = traceHead = histCount = histHead = 0; syncBob(); pushHist(simElapsed);
 }
 function stepOsc(dt) {
-  const r = RATIOS[ratioIdx], wx = r.fx * OMEGA_BASE, wz = r.fz * OMEGA_BASE, dmp = realDamp ? 0.125 : 0.036;
+  const r = RATIOS[ratioIdx], { wx, wz, wr } = getOmegas(r), dmp = realDamp ? 0.044 : 0.013;
   const mx = oscX + oscVx * dt * 0.5, mvx = oscVx + (-wx * wx * oscX - dmp * oscVx) * dt * 0.5;
   const mz = oscZ + oscVz * dt * 0.5, mvz = oscVz + (-wz * wz * oscZ - dmp * oscVz) * dt * 0.5;
   oscX += mvx * dt; oscVx += (-wx * wx * mx - dmp * mvx) * dt;
   oscZ += mvz * dt; oscVz += (-wz * wz * mz - dmp * mvz) * dt;
   if (r.rot) {
-    const wr = r.rot * OMEGA_BASE;
     const rmx = rotX + rotVx * dt * 0.5, rmvx = rotVx + (-wr * wr * rotX - dmp * rotVx) * dt * 0.5;
     const rmz = rotZ + rotVz * dt * 0.5, rmvz = rotVz + (-wr * wr * rotZ - dmp * rotVz) * dt * 0.5;
     rotX += rmvx * dt; rotVx += (-wr * wr * rmx - dmp * rmvx) * dt;
@@ -565,22 +575,22 @@ function stepOsc(dt) {
   } else { rotX *= 0.92; rotZ *= 0.92; rotVx *= 0.92; rotVz *= 0.92; }
   if (!realDamp) {
     const eX = oscX * oscX + (oscVx / wx) ** 2, eZ = oscZ * oscZ + (oscVz / wz) ** 2;
-    if (eX > 0.01 && eX < r.ax * r.ax * 0.22) { const g = 1 + dt * 0.45; oscX *= g; oscVx *= g; }
-    if (eZ > 0.01 && eZ < r.az * r.az * 0.22) { const g = 1 + dt * 0.45; oscZ *= g; oscVz *= g; }
+    if (eX > 0.01 && eX < r.ax * r.ax * 0.22) { const g = 1 + dt * 0.22; oscX *= g; oscVx *= g; }
+    if (eZ > 0.01 && eZ < r.az * r.az * 0.22) { const g = 1 + dt * 0.22; oscZ *= g; oscVz *= g; }
   }
   syncBob();
 }
 function getAmpNorm() {
-  const r = RATIOS[ratioIdx], wx = r.fx * OMEGA_BASE, wz = r.fz * OMEGA_BASE;
+  const r = RATIOS[ratioIdx], { wx, wz } = getOmegas(r);
   return clamp(Math.hypot(oscX, oscVx / wx, oscZ, oscVz / wz) / Math.max(Math.hypot(r.ax, r.az), 0.1), 0, 1.15);
 }
 function boostPendulum() {
-  const r = RATIOS[ratioIdx], cur = getAmpNorm();
+  const r = RATIOS[ratioIdx], { wr } = getOmegas(r), cur = getAmpNorm();
   if (cur < 0.25) launchPreset(ratioIdx);
   else {
     const sc = clamp(1.02 / Math.max(cur, 0.35), 1.08, 2.4);
     oscX = clamp(oscX * sc, -2.64, 2.64); oscVx *= sc; oscZ = clamp(oscZ * sc, -2.64, 2.64); oscVz *= sc;
-    if (r.rot && Math.hypot(rotX, rotZ) < 0.2) { rotX = r.rotA; rotVz = r.rotA * r.rot * OMEGA_BASE; }
+    if (r.rot && Math.hypot(rotX, rotZ) < 0.2) { rotX = r.rotA; rotVz = r.rotA * wr; }
   }
   sfxChime(1.15); emitBurst(18);
 }
@@ -642,7 +652,7 @@ function startSweep(relaunch = true) {
 function preseedOpening() {
   simMat.uniforms.uPour.value = 0; simMat.uniforms.uRakeOn.value = 0; stepSim(true);
   launchPreset(0); palIdx = 0; syncPalette();
-  const count = 220, subDt = 0.012;
+  const count = 220, subDt = 0.032;
   for (let p = 0; p < count; p++) {
     for (let s = 0; s < 7; s++) {
       if (s > 0) { stepOsc(subDt); pourClock += subDt; }
@@ -663,13 +673,26 @@ function preseedOpening() {
   }
 }
 
-// WebAudio
+// WebAudio + Live Audio React
 let audioCtx = null, masterGain = null, sandGain = null, sandFilter = null, bowlA = null, bowlB = null, bowlGain = null, muted = false, audioOn = false;
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right-below',
+  onActiveChange: active => {
+    if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(active || muted ? 0 : 0.28, audioCtx.currentTime, 0.08);
+  }
+});
+audioReact.onBeat(f => {
+  if (DEMO || rakeActive || dragMode === 'pull') return;
+  audioBeatPulse = 1.0;
+  audioGoldBurst = clamp(0.65 + f.pulse * 0.45, 0, 1.1);
+  pendingBeatStamp = { bass: f.bass, sub: f.sub, pulse: f.pulse, energy: f.energy, centroid: f.centroid };
+});
 function initAudio() {
   if (DEMO || audioOn) return;
   try {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    masterGain = audioCtx.createGain(); masterGain.gain.value = muted ? 0 : 0.28; masterGain.connect(audioCtx.destination);
+    masterGain = audioCtx.createGain(); masterGain.gain.value = (muted || audioReact.isActive()) ? 0 : 0.28; masterGain.connect(audioCtx.destination);
     const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 2, audioCtx.sampleRate), d = buf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (0.6 + 0.4 * Math.sin(i * 0.02));
     const n = audioCtx.createBufferSource(); n.buffer = buf; n.loop = true;
@@ -741,22 +764,24 @@ function drawHud(elapsed) {
   const alpha = clamp((elapsed - 0.04) / 0.42, 0, 1), rObj = RATIOS[ratioIdx], pObj = PALETTES[palIdx];
   const ampPct = Math.round(clamp(getAmpNorm() * 100, 0, 100));
   const phDeg = Math.round(((Math.atan2(bobZ, bobX) * 180 / PI) + 360) % 360);
-  const padX = (cmp ? 11 : 24) * s, padY = (cmp ? 12 : 20) * s, telW = (cmp ? 118 : 162) * s, telH = (cmp ? 42 : 52) * s;
+  const padX = (cmp ? 11 : 24) * s, padY = (cmp ? 10 : 12) * s, telW = (cmp ? 118 : 162) * s, telH = (cmp ? 40 : 44) * s;
+  const arHud = audioReact.frame(), aHudOn = arHud.active && !DEMO;
 
   ctx.save(); ctx.globalAlpha = alpha;
   const tStr = cmp ? 'S A N D  H A R M O N O G R A P H' : 'S A N D   H A R M O N O G R A P H';
-  const sStr = dragMode === 'pull' ? `AIM & RELEASE  ·  ${pObj.short}` : rakeActive ? `ZEN COMB SWEEP  ·  ${rObj.tag}` : cmp ? `${rObj.name} · ${pObj.short} · ${ampPct}%` : `${rObj.name}  ·  ${pObj.name}  ·  AMP ${ampPct}%`;
-  const tF = `600 ${(cmp ? 11.0 : 18.2) * s}px "Segoe UI",system-ui,sans-serif`, sF = `500 ${(cmp ? 8.2 : 10.4) * s}px ui-monospace,Consolas,monospace`;
+  const aTag = aHudOn ? ` · ♫${arHud.bpm ? ' ' + arHud.bpm : ''}` : '';
+  const sStr = dragMode === 'pull' ? `AIM & RELEASE  ·  ${pObj.short}` : rakeActive ? `ZEN COMB SWEEP  ·  ${rObj.tag}` : cmp ? `${rObj.name} · ${pObj.short}${aTag}` : `${rObj.name}  ·  ${pObj.name}  ·  AMP ${ampPct}%${aTag}`;
+  const tF = `600 ${(cmp ? 11.0 : 17.4) * s}px "Segoe UI",system-ui,sans-serif`, sF = `500 ${(cmp ? 8.2 : 10.2) * s}px ui-monospace,Consolas,monospace`;
   ctx.font = tF; const tw1 = ctx.measureText(tStr).width;
   ctx.font = sF; const tw2 = ctx.measureText(sStr).width + 12 * s;
-  const boxW = Math.min(W - padX * 2 - telW - 8 * s, Math.max(tw1, tw2) + (cmp ? 18 : 30) * s), tx = padX + (cmp ? 9 : 15) * s;
-  drawBox(ctx, padX, padY, boxW, telH, 13 * s, 'rgba(8,7,11,0.74)', 'rgba(222,188,124,0.34)', s);
-  ctx.font = tF; ctx.fillStyle = 'rgba(252,244,230,0.97)'; ctx.textAlign = 'left'; ctx.fillText(tStr, tx, padY + (cmp ? 18 : 23) * s);
-  ctx.fillStyle = pObj.dot; ctx.beginPath(); ctx.arc(tx + 3.2 * s, padY + (cmp ? 31.5 : 37) * s, 3 * s, 0, TAU); ctx.fill();
-  ctx.font = sF; ctx.fillStyle = 'rgba(232,212,178,0.92)'; ctx.fillText(sStr, tx + 10 * s, padY + (cmp ? 34.5 : 40.5) * s);
+  const boxW = Math.min(W - padX * 2 - telW - 8 * s, Math.max(tw1, tw2) + (cmp ? 18 : 28) * s), tx = padX + (cmp ? 9 : 14) * s;
+  drawBox(ctx, padX, padY, boxW, telH, 12 * s, 'rgba(8,7,11,0.74)', 'rgba(222,188,124,0.34)', s);
+  ctx.font = tF; ctx.fillStyle = 'rgba(252,244,230,0.97)'; ctx.textAlign = 'left'; ctx.fillText(tStr, tx, padY + (cmp ? 17 : 20) * s);
+  ctx.fillStyle = pObj.dot; ctx.beginPath(); ctx.arc(tx + 3.2 * s, padY + (cmp ? 30 : 33) * s, 3 * s, 0, TAU); ctx.fill();
+  ctx.font = sF; ctx.fillStyle = 'rgba(232,212,178,0.92)'; ctx.fillText(sStr, tx + 10 * s, padY + (cmp ? 33 : 36) * s);
 
-  const telX = W - padX - telW, scR = (cmp ? 12.5 : 16.5) * s, scCx = telX + (cmp ? 18 : 25) * s, scCy = padY + telH * 0.5;
-  drawBox(ctx, telX, padY, telW, telH, 13 * s, 'rgba(8,7,11,0.74)', 'rgba(222,188,124,0.34)', s);
+  const telX = W - padX - telW, scR = (cmp ? 12.0 : 14.5) * s, scCx = telX + (cmp ? 18 : 23) * s, scCy = padY + telH * 0.5;
+  drawBox(ctx, telX, padY, telW, telH, 12 * s, 'rgba(8,7,11,0.74)', 'rgba(222,188,124,0.34)', s);
   ctx.beginPath(); ctx.arc(scCx, scCy, scR, 0, TAU); ctx.fillStyle = 'rgba(18,16,22,0.92)'; ctx.fill(); ctx.strokeStyle = 'rgba(214,178,112,0.36)'; ctx.lineWidth = s * 0.9; ctx.stroke();
   if (traceCount > 2) {
     ctx.beginPath();
@@ -767,17 +792,17 @@ function drawHud(elapsed) {
     ctx.strokeStyle = pObj.dot; ctx.lineWidth = 1.3 * s; ctx.stroke();
   }
   ctx.beginPath(); ctx.arc(scCx + (bobX / 2.8) * (scR - 2.5 * s), scCy + (bobZ / 2.8) * (scR - 2.5 * s), 2.1 * s, 0, TAU); ctx.fillStyle = '#fff5dc'; ctx.fill();
-  const rtX = scCx + scR + (cmp ? 7 : 11) * s;
-  ctx.font = `600 ${(cmp ? 9.4 : 12.0) * s}px ui-monospace,Consolas,monospace`; ctx.fillStyle = 'rgba(250,224,166,0.96)';
-  ctx.fillText(cmp ? `${rObj.tag} · ${phDeg}°` : `${rObj.tag} · Φ ${String(phDeg).padStart(3, '0')}°`, rtX, padY + (cmp ? 18 : 23) * s);
-  ctx.font = `500 ${(cmp ? 7.9 : 9.4) * s}px ui-monospace,Consolas,monospace`; ctx.fillStyle = realDamp ? 'rgba(232,168,112,0.88)' : 'rgba(182,196,214,0.82)';
-  ctx.fillText(realDamp ? 'DAMP · REAL' : 'DAMP · LOW', rtX, padY + (cmp ? 33 : 39.5) * s);
+  const rtX = scCx + scR + (cmp ? 7 : 10) * s;
+  ctx.font = `600 ${(cmp ? 9.4 : 11.4) * s}px ui-monospace,Consolas,monospace`; ctx.fillStyle = 'rgba(250,224,166,0.96)';
+  ctx.fillText(cmp ? `${rObj.tag} · ${phDeg}°` : `${rObj.tag} · Φ ${String(phDeg).padStart(3, '0')}°`, rtX, padY + (cmp ? 17 : 20) * s);
+  ctx.font = `500 ${(cmp ? 7.9 : 9.0) * s}px ui-monospace,Consolas,monospace`; ctx.fillStyle = realDamp ? 'rgba(232,168,112,0.88)' : 'rgba(182,196,214,0.82)';
+  ctx.fillText(realDamp ? 'DAMP · REAL' : 'DAMP · LOW', rtX, padY + (cmp ? 31.5 : 34.5) * s);
   hudButtons.push({ id: 'damp', x: telX / s, y: padY / s, w: telW / s, h: telH / s });
 
   const hFade = DEMO ? clamp(1 - (elapsed - 6.8) / 2.4, 0, 0.84) : clamp(1 - (hintTimer - 8.5) / 2.6, 0, 0.84);
   if (hFade > 0.02) {
     ctx.save(); ctx.globalAlpha = alpha * hFade;
-    const hint = cmp ? 'Drag bob/basin to launch · Drag edge to orbit · Tap SWEEP or SAND' : 'Grab bob or drag basin to launch · Drag backdrop to orbit · Space sweep · 1–4 ratio · P sand · D damp · B boost · R reset · M mute';
+    const hint = cmp ? 'Drag bob/basin to launch · Drag edge to orbit · Tap PACE, SWEEP or SAND' : 'Grab bob or drag basin to launch · Drag backdrop to orbit · Space sweep · S/[ ] pace · 1–4 ratio · P sand · D damp · B boost · R reset · M mute';
     ctx.font = `400 ${(cmp ? 9.0 : 10.6) * s}px "Segoe UI",system-ui,sans-serif`;
     const tw = Math.min(W - 24 * s, ctx.measureText(hint).width + 22 * s), hh = 22 * s, hy = H - (cmp ? 74 : 46) * s - hh - 10 * s;
     drawBox(ctx, (W - tw) * 0.5, hy, tw, hh, 11 * s, 'rgba(10,9,14,0.74)', 'rgba(218,188,136,0.24)', s);
@@ -785,15 +810,17 @@ function drawHud(elapsed) {
     ctx.restore();
   }
 
+  const spVal = SPEEDS[speedIdx];
   const pills = [
     { id: 'ratio', lbl: `RATIO ${rObj.tag}`, act: true }, { id: 'sand', lbl: `SAND ${pObj.short}`, dot: pObj.dot },
+    { id: 'speed', lbl: `PACE ${spVal === 1 ? '1×' : spVal + '×'}`, act: speedIdx !== 1 },
     { id: 'sweep', lbl: 'SWEEP', act: rakeActive }, { id: 'boost', lbl: 'BOOST', gold: true },
     { id: 'mute', lbl: muted ? 'MUTED' : 'AUDIO', act: !muted && audioOn }, { id: 'reset', lbl: 'RESET' }
   ];
   ctx.font = `600 ${(cmp ? 9.5 : 10.4) * s}px ui-monospace,Consolas,monospace`;
   const gap = (cmp ? 6 : 8) * s, ch = (cmp ? 29 : 30) * s;
   const drawRow = (row, y) => {
-    const pad = (cmp ? 10 : 14) * s, ws = row.map(p => Math.max(cmp ? 108 * s : 84 * s, ctx.measureText(p.lbl).width + pad * 2 + (p.dot ? 12 * s : 0)));
+    const pad = (cmp ? 10 : 14) * s, ws = row.map(p => Math.max(cmp ? 86 * s : 82 * s, ctx.measureText(p.lbl).width + pad * 2 + (p.dot ? 12 * s : 0)));
     let cx = (W - ws.reduce((a, b) => a + b, 0) - gap * (row.length - 1)) * 0.5;
     row.forEach((p, idx) => {
       const cw = ws[idx];
@@ -805,7 +832,7 @@ function drawHud(elapsed) {
       cx += cw + gap;
     });
   };
-  if (cmp) { drawRow(pills.slice(0, 3), H - ch * 2 - 22 * s); drawRow(pills.slice(3, 6), H - ch - 14 * s); }
+  if (cmp) { drawRow(pills.slice(0, 3), H - ch * 2 - 22 * s); drawRow(pills.slice(3, 7), H - ch - 14 * s); }
   else drawRow(pills, H - ch - 18 * s);
   ctx.restore();
   hudMesh.material.map.needsUpdate = true;
@@ -826,13 +853,13 @@ function hitInteractive(cx, cy) {
   return raycaster.ray.distanceToPoint(tmpBobC) < 0.72 || (raycaster.ray.intersectPlane(basinPlane, hitPt) !== null && Math.hypot(hitPt.x, hitPt.z) < BASIN_R * 0.94);
 }
 function updatePreview() {
-  const r = RATIOS[ratioIdx], wx = r.fx * OMEGA_BASE, wz = r.fz * OMEGA_BASE;
+  const r = RATIOS[ratioIdx], { wx, wz } = getOmegas(r);
   let px = pullCurr.x, pz = pullCurr.z;
   const rad = Math.hypot(px, pz), tx = rad > 0.08 ? -pz / rad : 0, tz = rad > 0.08 ? px / rad : 1, sp = Math.max(rad, 1.1) * 0.86;
-  let vx = tx * sp * wx * 0.48 + (pullCurr.x - pullStart.x) * 0.65, vz = tz * sp * wz * 0.48 + (pullCurr.z - pullStart.z) * 0.65;
+  let vx = tx * sp * wx * 0.48 + (pullCurr.x - pullStart.x) * 0.35, vz = tz * sp * wz * 0.48 + (pullCurr.z - pullStart.z) * 0.35;
   for (let i = 0; i < PREV_N; i++) {
     prevPos[i * 3] = px; prevPos[i * 3 + 1] = BASIN_Y + 0.24; prevPos[i * 3 + 2] = pz;
-    vx += -wx * wx * px * 0.018; vz += -wz * wz * pz * 0.018; px += vx * 0.018; pz += vz * 0.018;
+    vx += -wx * wx * px * 0.052; vz += -wz * wz * pz * 0.052; px += vx * 0.052; pz += vz * 0.052;
   }
   prevGeo.attributes.position.needsUpdate = true;
 }
@@ -841,11 +868,12 @@ function handleAction(id) {
   if (id === 'ratio') { launchPreset(ratioIdx + 1); retuneBowl(); sfxChime(1); }
   else if (id.startsWith('ratio')) { launchPreset(parseInt(id.slice(5), 10)); retuneBowl(); sfxChime(1); }
   else if (id === 'sand') { palIdx = (palIdx + 1) % PALETTES.length; syncPalette(); sfxChime(1.25); }
+  else if (id === 'speed') { speedIdx = (speedIdx + 1) % SPEEDS.length; sfxChime(0.85 + speedIdx * 0.12); }
   else if (id === 'sweep') startSweep(true);
   else if (id === 'boost') boostPendulum();
   else if (id === 'damp') { realDamp = !realDamp; sfxChime(realDamp ? 0.88 : 1.12); }
-  else if (id === 'mute') { muted = !muted; if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.28, audioCtx.currentTime, 0.06); }
-  else if (id === 'reset') { seedVal = (seedVal + 137) % 99999; realDamp = false; targetAz = -0.18; targetEl = 0.54; targetZoom = 1; rakeActive = false; rakePivot.visible = false; preseedOpening(); retuneBowl(); sfxChime(1); }
+  else if (id === 'mute') { muted = !muted; if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted || audioReact.isActive() ? 0 : 0.28, audioCtx.currentTime, 0.06); }
+  else if (id === 'reset') { pendingBeatStamp = null; audioBeatPulse = 0; audioGoldBurst = 0; seedVal = (seedVal + 137) % 99999; realDamp = false; speedIdx = 1; targetAz = -0.18; targetEl = 0.54; targetZoom = 1; rakeActive = false; rakePivot.visible = false; preseedOpening(); retuneBowl(); sfxChime(1); }
 }
 
 const dom = renderer.domElement;
@@ -881,9 +909,9 @@ dom.addEventListener('pointermove', e => {
 const endPtr = e => {
   pointers.delete(e.pointerId);
   if (dragMode === 'pull' && !pointers.size) {
-    const r = RATIOS[ratioIdx], wx = r.fx * OMEGA_BASE, wz = r.fz * OMEGA_BASE, rad = Math.hypot(pullCurr.x, pullCurr.z);
+    const r = RATIOS[ratioIdx], { wx, wz } = getOmegas(r), rad = Math.hypot(pullCurr.x, pullCurr.z);
     const tx = rad > 0.08 ? -pullCurr.z / rad : 0, tz = rad > 0.08 ? pullCurr.x / rad : 1, sp = Math.max(rad, 1.1) * 0.86;
-    tmpVel.set(tx * sp * wx * 0.48 + (pullCurr.x - pullStart.x) * 0.65, 0, tz * sp * wz * 0.48 + (pullCurr.z - pullStart.z) * 0.65);
+    tmpVel.set(tx * sp * wx * 0.48 + (pullCurr.x - pullStart.x) * 0.35, 0, tz * sp * wz * 0.48 + (pullCurr.z - pullStart.z) * 0.35);
     launchPreset(ratioIdx, pullCurr, tmpVel); prevLine.visible = false; pouring = true; emitBurst(16); sfxChime(1.08);
   }
   if (!pointers.size) { dragMode = 'none'; dom.style.cursor = 'grab'; }
@@ -894,6 +922,9 @@ addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k >= '1' && k <= '4') handleAction('ratio' + (parseInt(k, 10) - 1));
   else if (k === 'p') handleAction('sand'); else if (k === 'd') handleAction('damp');
+  else if (k === 's') handleAction('speed');
+  else if (k === '[') { autoDemo = false; initAudio(); speedIdx = Math.max(0, speedIdx - 1); sfxChime(0.85 + speedIdx * 0.12); }
+  else if (k === ']') { autoDemo = false; initAudio(); speedIdx = Math.min(SPEEDS.length - 1, speedIdx + 1); sfxChime(0.85 + speedIdx * 0.12); }
   else if (k === 'b') handleAction('boost'); else if (k === 'r') handleAction('reset');
   else if (k === 'm') handleAction('mute'); else if (k === ' ') { e.preventDefault(); handleAction('sweep'); }
 });
@@ -948,7 +979,7 @@ function animate(now) {
 
   let rakeStep = false;
   if (rakeActive) {
-    rakeProg += dt / 1.20;
+    rakeProg += dt / 1.85;
     if (rakeProg >= 1) {
       rakeActive = false; rakePivot.visible = false; simMat.uniforms.uRakeOn.value = 0;
       if (pendingLaunch) { pendingLaunch = false; launchPreset(ratioIdx); emitBurst(16); }
@@ -962,10 +993,23 @@ function animate(now) {
     }
   } else simMat.uniforms.uRakeOn.value = 0;
 
+  const ar = audioReact.frame();
+  const aOn = ar.active && !DEMO;
+  audioBeatPulse = Math.max(0, audioBeatPulse - dt * 3.4);
+  audioGoldBurst = Math.max(0, audioGoldBurst - dt * 2.8);
+
   const activePour = pouring && !rakeActive && dragMode !== 'pull';
   if (activePour) {
     prevNoz.set(bobX, bobY, bobZ);
-    const cycT = elapsed % 12.2, simScale = autoDemo ? (cycT > 8.6 ? 2.25 : cycT > 3.4 ? 2.15 : 1.45) : 1.30;
+    if (aOn) {
+      const drive = ar.bass * 0.22 + ar.sub * 0.28 + ar.pulse * 0.16;
+      if (drive > 0.02 && getAmpNorm() < 1.05) {
+        const g = 1 + dt * drive * 0.34;
+        oscX = clamp(oscX * g, -2.66, 2.66); oscVx = clamp(oscVx * g, -9, 9);
+        oscZ = clamp(oscZ * g, -2.66, 2.66); oscVz = clamp(oscVz * g, -9, 9);
+      }
+    }
+    const cycT = elapsed % 12.2, simScale = autoDemo ? (cycT > 8.6 ? 1.35 : cycT > 3.4 ? 1.25 : 1.05) : SPEEDS[speedIdx];
     const subDt = (dt * simScale) / 6;
     for (let s = 0; s < 7; s++) {
       if (s > 0) { stepOsc(subDt); pourClock += subDt; }
@@ -973,18 +1017,37 @@ function animate(now) {
       nozzleImpact(bobX, bobY, bobZ, bobVx, bobVz, simSegPts[s]);
     }
     pushHist(elapsed);
-    sampleSandColor(pourClock, activeSandCol);
+    const centShift = aOn ? (ar.centroid - 0.35) * 0.72 : 0;
+    sampleSandColor(pourClock, activeSandCol, centShift, aOn ? audioGoldBurst * 0.75 : 0);
     const spd = Math.hypot(bobVx, bobVz);
+    const reliefBoost = aOn ? (1 + ar.bass * 0.44 + ar.sub * 0.36 + audioGoldBurst * 0.48) : 1;
     simMat.uniforms.uSandCol.value.copy(activeSandCol);
-    simMat.uniforms.uPour.value = clamp(0.118 * (dt / 0.016) * (0.78 + 0.36 / (1 + spd * 0.12)), 0.032, 0.18);
-    simMat.uniforms.uBrushR.value = 0.0074; simMat.uniforms.uRelax.value = 1;
+    simMat.uniforms.uPour.value = clamp(0.050 * (dt / 0.016) * (0.62 + 0.55 * clamp((spd * simScale) / 4.2, 0, 1.35)) * reliefBoost, 0.015, 0.175);
+    simMat.uniforms.uBrushR.value = 0.0074 * (aOn ? (1 + ar.sub * 0.28 + audioGoldBurst * 0.32) : 1);
+    simMat.uniforms.uRelax.value = 1;
     stepSim(false);
+    if (pendingBeatStamp && aOn) {
+      const bf = pendingBeatStamp; pendingBeatStamp = null;
+      const n = Math.round(16 + bf.energy * 18);
+      for (let i = 0; i < n; i++) {
+        const a = rand() * TAU, sp = 0.15 + rand() * 0.52;
+        emitGrain(bobX + (rand() - 0.5) * 0.04, bobY - 0.02, bobZ + (rand() - 0.5) * 0.04, bobVx * CARRY + Math.cos(a) * sp, -0.55 - rand() * 0.95, bobVz * CARRY + Math.sin(a) * sp, i % 3 === 0 ? iridGoldCol : goldMicaCol, 0.72 + rand() * 0.58, 0.30 + rand() * 0.16);
+      }
+      nozzleImpact(bobX, bobY, bobZ, bobVx, bobVz, simSegPts[0]);
+      for (let k = 1; k < 7; k++) simSegPts[k].copy(simSegPts[0]);
+      simMat.uniforms.uSandCol.value.copy(goldMicaCol).lerp(iridGoldCol, bf.centroid * 0.45);
+      simMat.uniforms.uPour.value = clamp(0.075 + bf.bass * 0.065 + bf.pulse * 0.055, 0.06, 0.175);
+      simMat.uniforms.uBrushR.value = 0.0112 + bf.sub * 0.0038;
+      simMat.uniforms.uRelax.value = 0.55;
+      stepSim(false);
+    } else if (!aOn) pendingBeatStamp = null;
     traceX[traceHead] = bobX; traceZ[traceHead] = bobZ; traceHead = (traceHead + 1) % TRACE_N; if (traceCount < TRACE_N) traceCount++;
-    for (let i = 0; i < 10; i++) {
-      const f = (i + rand()) / 10;
-      emitGrain(lerp(prevNoz.x, bobX, f) + (rand() - 0.5) * 0.016, lerp(prevNoz.y, bobY, f), lerp(prevNoz.z, bobZ, f) + (rand() - 0.5) * 0.016, bobVx * CARRY + (rand() - 0.5) * 0.06, -0.45 - rand() * 0.35, bobVz * CARRY + (rand() - 0.5) * 0.06, activeSandCol, 0.65 + rand() * 0.45, 0.34);
+    for (let i = 0; i < 8; i++) {
+      const f = (i + rand()) / 8;
+      emitGrain(lerp(prevNoz.x, bobX, f) + (rand() - 0.5) * 0.016, lerp(prevNoz.y, bobY, f), lerp(prevNoz.z, bobZ, f) + (rand() - 0.5) * 0.016, bobVx * CARRY + (rand() - 0.5) * 0.05, -0.45 - rand() * 0.35, bobVz * CARRY + (rand() - 0.5) * 0.05, activeSandCol, 0.65 + rand() * 0.45, 0.34);
     }
   } else if (rakeStep) {
+    pendingBeatStamp = null;
     simMat.uniforms.uPour.value = 0; simMat.uniforms.uRelax.value = 0.45; stepSim(false);
     oscX = lerp(oscX, 0, dt * 3); oscZ = lerp(oscZ, 0, dt * 3); syncBob();
   }
@@ -1003,17 +1066,20 @@ function animate(now) {
   streamGeo.attributes.position.needsUpdate = streamGeo.attributes.aCol.needsUpdate = streamGeo.attributes.aSize.needsUpdate = true;
   updateRibbon(activePour, elapsed);
 
-  if (audioOn) {
-    const t = audioCtx.currentTime, spd = Math.hypot(bobVx, bobVz), amp = getAmpNorm();
-    sandGain.gain.setTargetAtTime(activePour ? clamp(0.032 + spd * 0.008, 0.02, 0.095) : 0.0001, t, 0.06);
-    sandFilter.frequency.setTargetAtTime(2700 + spd * 320, t, 0.06);
-    bowlGain.gain.setTargetAtTime(activePour ? clamp(0.014 + amp * 0.042 + spd * 0.003, 0.005, 0.085) : 0.0001, t, 0.12);
+  if (audioOn && !aOn) {
+    const t = audioCtx.currentTime, spd = Math.hypot(bobVx, bobVz) * SPEEDS[speedIdx], amp = getAmpNorm();
+    sandGain.gain.setTargetAtTime(activePour ? clamp(0.028 + spd * 0.016, 0.018, 0.090) : 0.0001, t, 0.06);
+    sandFilter.frequency.setTargetAtTime(2550 + spd * 420, t, 0.06);
+    bowlGain.gain.setTargetAtTime(activePour ? clamp(0.014 + amp * 0.042 + spd * 0.006, 0.005, 0.085) : 0.0001, t, 0.12);
   }
 
   basinMat.uniforms.uBobPos.value.set(bobX, bobY, bobZ);
+  basinMat.uniforms.uGlint.value = PALETTES[palIdx].glint * (aOn ? (0.86 + ar.centroid * 0.92 + ar.treble * 0.55 + audioBeatPulse * 0.48) : 1.0);
   basinMat.uniforms.uTime.value = ribMat.uniforms.uTime.value = studioMat.uniforms.uTime.value = moteMat.uniforms.uTime.value = gradePass.uniforms.uTime.value = elapsed;
   gradePass.uniforms.uFade.value = clamp(elapsed / (DEMO ? 0.22 : 0.55), 0, 1);
   nozzleLight.position.set(bobX, bobY - 0.18, bobZ);
+  nozzleLight.intensity = 0.65 + (aOn ? ar.bass * 0.58 + ar.pulse * 0.68 : 0);
+  bloomPass.strength = 0.16 + (aOn ? ar.pulse * 0.075 + ar.treble * 0.035 : 0);
   candleLight.intensity = 1.78 + 0.18 * Math.sin(elapsed * 5.3) + 0.08 * Math.sin(elapsed * 12.7);
 
   camAz = lerp(camAz, targetAz, clamp(dt * 4.4, 0, 1));

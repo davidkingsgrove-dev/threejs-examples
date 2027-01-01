@@ -16,6 +16,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.has('demo');
@@ -234,12 +235,12 @@ function runPass(mat, target) {
   renderer.render(quadScene, quadCam);
 }
 
-// 1. Velocity & marbled ink splats (supports swirl, Ebru comb rake, and Heptapod rings!)
+// 1. Velocity & marbled ink splats (supports swirl, Ebru comb rake, radial shock-rings, and Heptapod rings!)
 const splatVelMat = simMat(/* glsl */`
 varying vec2 vUv;
 uniform sampler2D uTarget;
 uniform vec2 uPoint, uForce, uDir;
-uniform float uSwirl, uRadius, uBasin, uComb;
+uniform float uSwirl, uRadius, uBasin, uComb, uRadial;
 void main() {
   vec2 base = texture2D(uTarget, vUv).xy;
   vec2 p = vUv - uPoint;
@@ -257,9 +258,12 @@ void main() {
     float d2 = dot(p, p);
     float g = exp(-d2 / max(uRadius, 1e-5));
     float rLen = length(p);
-    vec2 tang = rLen > 1e-4 ? vec2(-p.y, p.x) / rLen : vec2(0.0);
+    vec2 radDir = rLen > 1e-4 ? p / rLen : vec2(0.0);
+    vec2 tang = vec2(-radDir.y, radDir.x);
     float swirlProf = g * smoothstep(0.0, 0.035, rLen);
-    v = base + uForce * g + tang * (uSwirl * swirlProf);
+    float rr = sqrt(max(uRadius, 1e-5)) * 1.15;
+    float shockBand = exp(-pow((rLen - rr) / max(rr * 0.45, 0.012), 2.0)) * smoothstep(0.0, 0.02, rLen);
+    v = base + uForce * g + tang * (uSwirl * swirlProf) + radDir * (uRadial * shockBand);
   }
   float br = length(vUv - 0.5);
   v *= smoothstep(uBasin + 0.02, uBasin - 0.025, br);
@@ -269,7 +273,7 @@ void main() {
 }`, {
   uTarget: { value: null }, uPoint: { value: new THREE.Vector2(0.5, 0.5) },
   uForce: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2(1, 0) },
-  uSwirl: { value: 0 }, uRadius: { value: 0.002 }, uBasin: { value: R_BASIN }, uComb: { value: 0 }
+  uSwirl: { value: 0 }, uRadius: { value: 0.002 }, uBasin: { value: R_BASIN }, uComb: { value: 0 }, uRadial: { value: 0 }
 });
 
 const splatDyeMat = simMat(/* glsl */`
@@ -558,7 +562,7 @@ float smoothHeight(vec2 uv, float s) {
 const _tmpCol = new THREE.Vector3();
 let energyAvg = 0.0, peakEnergy = 0.0;
 
-function splatRaw(uvx, uvy, fx, fy, colorVec, radius = 0.00075, strength = 0.62, swirl = 0.0, ring = 0.0, comb = 0.0, dirX = 1.0, dirY = 0.0) {
+function splatRaw(uvx, uvy, fx, fy, colorVec, radius = 0.00075, strength = 0.62, swirl = 0.0, ring = 0.0, comb = 0.0, dirX = 1.0, dirY = 0.0, radial = 0.0) {
   splatVelMat.uniforms.uTarget.value = velocity.read.texture;
   splatVelMat.uniforms.uPoint.value.set(uvx, uvy);
   splatVelMat.uniforms.uForce.value.set(fx, fy);
@@ -566,6 +570,7 @@ function splatRaw(uvx, uvy, fx, fy, colorVec, radius = 0.00075, strength = 0.62,
   splatVelMat.uniforms.uSwirl.value = swirl;
   splatVelMat.uniforms.uRadius.value = max(radius * 2.2, 0.0018);
   splatVelMat.uniforms.uComb.value = comb;
+  splatVelMat.uniforms.uRadial.value = radial;
   runPass(splatVelMat, velocity.write);
   velocity.swap();
 
@@ -583,7 +588,7 @@ function splatRaw(uvx, uvy, fx, fy, colorVec, radius = 0.00075, strength = 0.62,
   }
 }
 
-function splat(uvx, uvy, fx, fy, colorVec, radius = 0.00075, strength = 0.62, swirl = 0.0, ring = 0.0, useSym = false, comb = 0.0) {
+function splat(uvx, uvy, fx, fy, colorVec, radius = 0.00075, strength = 0.62, swirl = 0.0, ring = 0.0, useSym = false, comb = 0.0, radial = 0.0) {
   const n = useSym ? SYM_LEVELS[symIdx] : 1;
   const fLen = Math.hypot(fx, fy);
   const d0x = fLen > 1e-4 ? fx / fLen : 1, d0y = fLen > 1e-4 ? fy / fLen : 0;
@@ -596,10 +601,10 @@ function splat(uvx, uvy, fx, fy, colorVec, radius = 0.00075, strength = 0.62, sw
       0.5 + ox * ca - oy * sa, 0.5 + ox * sa + oy * ca,
       fx * ca - fy * sa, fx * sa + fy * ca,
       colorVec, radius, strength * sGain, swirl * sGain, ring, comb,
-      d0x * ca - d0y * sa, d0x * sa + d0y * ca
+      d0x * ca - d0y * sa, d0x * sa + d0y * ca, radial * sGain
     );
   }
-  const imp = fLen + abs(swirl) * 1.1;
+  const imp = fLen + abs(swirl) * 1.1 + abs(radial) * 0.9;
   energyAvg = min(2.2, energyAvg + imp * (0.14 + 0.02 * n));
   peakEnergy = max(peakEnergy, min(2.0, imp * 0.6));
 }
@@ -794,7 +799,8 @@ function buildUniformDisc(segs, radius) {
 const poolUniforms = {
   uDye: { value: dye.read.texture }, uVel: { value: velocity.read.texture }, uCurl: { value: curl.texture },
   uTime: { value: 0 }, uBasin: { value: R_BASIN }, uRimA: { value: curRimA }, uRimB: { value: curRimB },
-  uBase: { value: curBase }, uIrid: { value: curIrid }, uFerro: { value: curFerro }, uWorldRadius: { value: R_WORLD }
+  uBase: { value: curBase }, uIrid: { value: curIrid }, uFerro: { value: curFerro }, uWorldRadius: { value: R_WORLD },
+  uAudioCentroid: { value: 0 }, uAudioTreble: { value: 0 }
 };
 
 const poolMat = new THREE.ShaderMaterial({
@@ -818,7 +824,7 @@ const poolMat = new THREE.ShaderMaterial({
     }`,
   fragmentShader: /* glsl */`
     uniform sampler2D uDye, uVel, uCurl;
-    uniform float uTime, uBasin, uIrid, uFerro, uWorldRadius;
+    uniform float uTime, uBasin, uIrid, uFerro, uWorldRadius, uAudioCentroid, uAudioTreble;
     uniform vec3 uRimA, uRimB, uBase;
     varying vec2 vUv;
     varying vec3 vWorldPos;
@@ -912,9 +918,9 @@ const poolMat = new THREE.ShaderMaterial({
       float fresnel = 0.04 + 0.96 * pow(max(1.0 - ndv, 0.0), mix(4.6, 3.6, uFerro));
       float slope = 1.0 - clamp(N.y, 0.0, 1.0);
 
-      float iridPhase = (1.0 - ndv) * 1.85 + mass * 0.72 + abs(w) * 12.0 + uTime * 0.03;
+      float iridPhase = (1.0 - ndv) * 1.85 + mass * 0.72 + abs(w) * 12.0 + uTime * 0.03 + uAudioCentroid * 2.15;
       vec3 iridTint = iridescence(iridPhase);
-      float iridMask = uIrid * (0.20 + 0.80 * fresnel) * smoothstep(0.015, 0.22, slope + inkMask * 0.20);
+      float iridMask = clamp(uIrid + uAudioTreble * 0.34 + uAudioCentroid * 0.22, 0.0, 1.0) * (0.20 + 0.80 * fresnel) * smoothstep(0.015, 0.22, slope + inkMask * 0.20);
 
       vec3 R = reflect(-V, N);
       vec3 refl = studioEnv(R);
@@ -1144,17 +1150,18 @@ function readSafeArea() {
 
 const hudCanvas = document.createElement('canvas');
 const hx = hudCanvas.getContext('2d');
-const hudTex = new THREE.CanvasTexture(hudCanvas);
+let hudTex = new THREE.CanvasTexture(hudCanvas);
 hudTex.colorSpace = THREE.SRGBColorSpace;
 hudTex.generateMipmaps = false;
 hudTex.minFilter = THREE.LinearFilter;
 hudTex.magFilter = THREE.LinearFilter;
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
 const hudScene = new THREE.Scene();
 const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
 hudCam.position.z = 1;
 hudScene.add(new THREE.Mesh(
   new THREE.PlaneGeometry(2, 2),
-  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+  hudMat
 ));
 
 const hudButtons = []; // { id, x, y, w, h } in CSS px
@@ -1219,7 +1226,9 @@ function drawHud() {
   const hintAlpha = autoDemo
     ? clamp(1.0 - smooth(4.5, 6.5, hudTime), 0.34, 1.0)
     : clamp(1.0 - smooth(6.0, 9.0, hudTime), 0.0, 1.0);
-  const key = [cw, ch, PR, paletteIdx, symIdx, brushMode, paused, muted, audioActive, Math.round(hintAlpha * 24), autoDemo, safeTop, safeBottom].join('|');
+  const arHud = audioReact.frame();
+  const arLive = arHud.active && !DEMO;
+  const key = [cw, ch, PR, paletteIdx, symIdx, brushMode, paused, muted, audioActive, arLive ? (arHud.bpm || 1) : 0, Math.round(hintAlpha * 24), autoDemo, safeTop, safeBottom].join('|');
   if (key === hudDirtyKey) return;
   hudDirtyKey = key;
 
@@ -1253,7 +1262,8 @@ function drawHud() {
   hx.font = `600 ${fontPx}px "Segoe UI", system-ui, -apple-system, sans-serif`;
 
   // Top-left PALETTE pill
-  const palText = mob ? `${paletteIdx + 1} · ${pal.short}` : `${paletteIdx + 1}  ·  ${pal.name}`;
+  const arBadge = arLive ? (arHud.bpm ? ` · ♫${arHud.bpm}` : ' · ♫') : '';
+  const palText = (mob ? `${paletteIdx + 1} · ${pal.short}` : `${paletteIdx + 1}  ·  ${pal.name}`) + arBadge;
   const palW = Math.round(hx.measureText(palText).width + (mob ? 38 : 42) * sc);
   const palY = ruleY + Math.round(10 * PR);
   drawPill(padX, palY, palW, pillH, palText, sc, { dotColor: pal.accent });
@@ -1269,30 +1279,32 @@ function drawHud() {
   });
   hudButtons.push({ id: 'mute', x: mX / PR, y: mY / PR, w: mW / PR, h: max(42, pillH / PR) });
 
-  // Bottom 5 action pills (SYM, SWIRL/COMB, BURST, PAUSE, CLEAR) — sleek non-overlapping 42px hit height!
+  // Bottom 6 action pills (SYM, SWIRL/COMB, BURST, PAUSE, CLEAR, RESET) — non-overlapping 42px hit height!
   const actDefs = [
     { id: 'sym', label: `SYM ${SYM_LEVELS[symIdx]}×`, active: symIdx > 0 },
     { id: 'brush', label: brushMode === 'comb' ? 'COMB' : 'SWIRL', active: brushMode === 'comb' },
     { id: 'burst', label: paletteIdx === 4 ? 'RING' : 'BURST', active: false },
     { id: 'pause', label: paused ? 'PLAY' : 'PAUSE', active: paused },
-    { id: 'clear', label: 'CLEAR', active: false }
+    { id: 'clear', label: 'CLEAR', active: false },
+    { id: 'reset', label: mob ? '↺' : 'RESET', active: false }
   ];
 
   const barBottom = H - Math.round((mob ? max(12, safeBottom + 10) : max(18, safeBottom + 12)) * PR);
   const actH = Math.round((mob ? 42 : 34) * PR);
   const actY = barBottom - actH;
-  const gap = Math.round((mob ? 6 : 8) * PR);
+  const gap = Math.round((mob ? 5 : 8) * PR);
 
-  let actFont = Math.round(max(10 * PR, (mob ? 10.2 : 11) * sc));
+  let actFont = Math.round(max(9.5 * PR, (mob ? 9.8 : 11) * sc));
   hx.font = `600 ${actFont}px "Segoe UI", system-ui, -apple-system, sans-serif`;
 
   const availW = W - padX * 2;
   let widths;
   if (mob) {
-    const bw = Math.floor((availW - gap * (actDefs.length - 1)) / actDefs.length);
-    widths = actDefs.map(() => bw);
+    const resetW = Math.round(38 * PR);
+    const bw = Math.floor((availW - resetW - gap * (actDefs.length - 1)) / (actDefs.length - 1));
+    widths = actDefs.map(d => d.id === 'reset' ? resetW : bw);
   } else {
-    widths = actDefs.map(d => Math.round(max(78 * PR, hx.measureText(d.label).width + 28 * sc)));
+    widths = actDefs.map(d => Math.round(max(74 * PR, hx.measureText(d.label).width + 26 * sc)));
   }
   const totalW = widths.reduce((a, b) => a + b, 0) + gap * (actDefs.length - 1);
   let cx = Math.round((W - totalW) * 0.5);
@@ -1332,10 +1344,43 @@ function drawHud() {
   hudTex.needsUpdate = true;
 }
 
-// ---------- procedural WebAudio (liquid noise bed + harmonic pad + Symbiote sub-bass hum + splash SFX)
+// ---------- procedural WebAudio (liquid noise bed + harmonic pad + Symbiote sub-bass hum + splash SFX) + Sync Audio
 let AC = null, masterGain = null, noiseF1 = null, noiseF2 = null, noiseG = null;
 let droneG = null, subHumG = null, droneOscs = [];
 let muted = false, audioActive = false;
+let audioJetAngle = 0, audioSwirlDir = 1;
+
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right-below',
+  onActiveChange: active => {
+    if (masterGain && AC) {
+      const t = AC.currentTime;
+      masterGain.gain.cancelScheduledValues(t);
+      masterGain.gain.setValueAtTime(masterGain.gain.value, t);
+      masterGain.gain.setTargetAtTime((active || muted) ? 0 : 0.40, t, 0.08);
+    }
+    hudDirtyKey = '';
+  }
+});
+
+audioReact.onBeat(f => {
+  if (DEMO || paused || !f.active || clearPauseTimer > 0) return;
+  audioSwirlDir = -audioSwirlDir;
+  const useSym = symIdx > 0;
+  const cx = 0.5 + cos(audioJetAngle * 0.7) * 0.11;
+  const cy = 0.5 + sin(audioJetAngle * 0.9) * 0.11;
+  const ringRad = 0.0010 + f.bass * 0.0012 + f.sub * 0.0008;
+  colorPhase += 0.20 + f.centroid * 0.26;
+  samplePaletteColor(paletteIdx, colorPhase + f.centroid * 0.55, _tmpCol);
+  splat(
+    cx, cy, 0, 0, _tmpCol,
+    ringRad, 0.34 + f.pulse * 0.16,
+    audioSwirlDir * (0.95 + f.bass * 0.85),
+    paletteIdx === 4 ? 1.55 : 0.96,
+    useSym, 0.0, 0.68 + f.sub * 0.55 + f.pulse * 0.38
+  );
+});
 
 function initAudio() {
   if (autoDemo) return;
@@ -1344,7 +1389,7 @@ function initAudio() {
   if (!Ctor) return;
   AC = new Ctor();
   masterGain = AC.createGain();
-  masterGain.gain.value = muted ? 0 : 0.40;
+  masterGain.gain.value = (muted || audioReact.isActive()) ? 0 : 0.40;
   const comp = AC.createDynamicsCompressor();
   masterGain.connect(comp); comp.connect(AC.destination);
 
@@ -1400,7 +1445,7 @@ function retuneDrone() {
   droneOscs.forEach((o, i) => rampTarget(o.frequency, PALETTES[paletteIdx].chord[i], t, 0.32));
 }
 function updateAudio() {
-  if (!AC || !audioActive || AC.state !== 'running') return;
+  if (!AC || !audioActive || audioReact.isActive() || AC.state !== 'running') return;
   const t = AC.currentTime, e = paused ? 0.0 : clamp(energyAvg * 0.65, 0, 1);
   rampTarget(noiseF1.frequency, 220 + e * 900, t, 0.08);
   rampTarget(noiseF2.frequency, 340 + e * 1400 + peakEnergy * 300, t, 0.08);
@@ -1412,7 +1457,7 @@ function updateAudio() {
   }
 }
 function playSplashSound(intensity = 0.8) {
-  if (!AC || muted || AC.state !== 'running') return;
+  if (!AC || muted || audioReact.isActive() || AC.state !== 'running') return;
   const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
   const isFerro = paletteIdx === 4;
   const b = isFerro ? 68 + rand() * 32 : 175 + rand() * 85;
@@ -1426,7 +1471,7 @@ function playSplashSound(intensity = 0.8) {
   o.connect(g); g.connect(masterGain); o.start(t); o.stop(t + (isFerro ? 0.82 : 0.6));
 }
 function playChimeSound(idx) {
-  if (!AC || muted || AC.state !== 'running') return;
+  if (!AC || muted || audioReact.isActive() || AC.state !== 'running') return;
   const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
   o.type = idx === 4 ? 'triangle' : 'sine';
   o.frequency.setValueAtTime(PALETTES[idx].chord[2] * (idx === 4 ? 1 : 2), t);
@@ -1446,7 +1491,7 @@ function handleMuteToggle(fromButton = false) {
         const t = AC.currentTime;
         masterGain.gain.cancelScheduledValues(t);
         masterGain.gain.setValueAtTime(0.0001, t);
-        masterGain.gain.setTargetAtTime(0.40, t, 0.05);
+        masterGain.gain.setTargetAtTime(audioReact.isActive() ? 0 : 0.40, t, 0.05);
       }
     } else {
       // Keyboard M before audio starts
@@ -1460,7 +1505,7 @@ function handleMuteToggle(fromButton = false) {
       const t = AC.currentTime;
       masterGain.gain.cancelScheduledValues(t);
       masterGain.gain.setValueAtTime(masterGain.gain.value, t);
-      masterGain.gain.setTargetAtTime(muted ? 0 : 0.40, t, 0.04);
+      masterGain.gain.setTargetAtTime((muted || audioReact.isActive()) ? 0 : 0.40, t, 0.04);
     }
   }
   hudDirtyKey = '';
@@ -1568,6 +1613,7 @@ function triggerHudAction(id) {
   else if (id === 'burst') twinBurst(0.5, 0.5, true);
   else if (id === 'pause') togglePause();
   else if (id === 'clear') clearAll();
+  else if (id === 'reset') resetAll();
 }
 
 const dom = renderer.domElement;
@@ -1643,13 +1689,23 @@ dom.addEventListener('pointermove', e => {
       // Exact dt-normalization so 120Hz phones match 60Hz mice identically!
       const dtRef = clamp(pDt * 60.0, 0.25, 2.0);
       const spdRate = spd / dtRef;
-      p.phase += spd * 2.0; colorPhase += spd * 0.6;
-      samplePaletteColor(paletteIdx, p.phase, _tmpCol);
+      const arPtr = audioReact.frame();
+      const vjOn = arPtr.active && !DEMO;
+      const vjBoost = vjOn ? (1.0 + arPtr.pulse * 1.45 + arPtr.bass * 0.45) : 1.0;
+      p.phase += spd * 2.0 + (vjOn ? arPtr.centroid * 0.08 : 0);
+      colorPhase += spd * 0.6;
+      samplePaletteColor(paletteIdx, p.phase + (vjOn ? arPtr.centroid * 0.5 : 0), _tmpCol);
       const isComb = brushMode === 'comb';
-      const vGain = clamp(18.0 / max(0.04, spdRate), 16.0, 30.0);
-      const dyeAlpha = 1.0 - Math.pow(1.0 - clamp((isComb ? 0.42 : 0.52) + spdRate * 10.0, 0.38, 0.84), dtRef);
-      const swirlImp = isComb ? 0.0 : 0.14 * dtRef * (du >= 0 ? 1 : -1);
-      splat(uv.u, uv.v, du * vGain * (isComb ? 1.15 : 1.0), dv * vGain * (isComb ? 1.15 : 1.0), _tmpCol, isComb ? 0.0012 : 0.00078, dyeAlpha, swirlImp, 0.0, true, isComb ? 1.0 : 0.0);
+      const vGain = clamp(18.0 / max(0.04, spdRate), 16.0, 30.0) * vjBoost;
+      const dyeAlpha = 1.0 - Math.pow(1.0 - clamp((isComb ? 0.42 : 0.52) + spdRate * 10.0 + (vjOn ? arPtr.pulse * 0.22 : 0), 0.38, 0.90), dtRef);
+      const swirlImp = isComb ? 0.0 : (vjOn ? -audioSwirlDir * (0.28 + arPtr.pulse * 0.72) : 0.14 * (du >= 0 ? 1 : -1)) * dtRef;
+      splat(uv.u, uv.v, du * vGain * (isComb ? 1.15 : 1.0), dv * vGain * (isComb ? 1.15 : 1.0), _tmpCol, (isComb ? 0.0012 : 0.00078) * (vjOn ? 1.0 + arPtr.pulse * 0.55 : 1.0), dyeAlpha, swirlImp, 0.0, true, isComb ? 1.0 : 0.0, vjOn && arPtr.pulse > 0.45 ? arPtr.pulse * 0.35 : 0.0);
+      if (vjOn && !isComb && arPtr.pulse > 0.38) {
+        const inv = 1 / max(spd, 1e-4);
+        const px = -dv * inv * 0.024, py = du * inv * 0.024;
+        samplePaletteColor(paletteIdx, p.phase + 0.45 + arPtr.centroid * 0.4, _tmpCol);
+        splat(uv.u + px, uv.v + py, du * vGain * 0.72, dv * vGain * 0.72, _tmpCol, 0.00062, min(0.86, dyeAlpha * 0.95), -swirlImp * 1.25, 0.0, true, 0.0);
+      }
     }
   }
   p.u = uv.u; p.v = uv.v; p.valid = true;
@@ -1659,7 +1715,11 @@ function endPointer(e) {
   if (orbitPtr && orbitPtr.id === e.pointerId) { orbitPtr = null; return; }
   const p = pointers.get(e.pointerId);
   if (!p) return;
-  if (!paused && !p.suppressed && p.moved < 10 && p.valid) vortexSplash(p.u, p.v, 1.0, true, true);
+  if (!paused && !p.suppressed && p.moved < 10 && p.valid) {
+    const arTap = audioReact.frame();
+    const tapScale = (arTap.active && !DEMO) ? (1.05 + arTap.pulse * 0.85 + arTap.bass * 0.35) : 1.0;
+    vortexSplash(p.u, p.v, tapScale, true, true);
+  }
   pointers.delete(e.pointerId);
   if (pointers.size < 2) { pinchPrevDist = 0; pinchPrevMid = null; }
 }
@@ -1705,8 +1765,14 @@ function resize() {
   const nw = max(1, Math.round(w * PR)), nh = max(1, Math.round(h * PR));
   if (hudCanvas.width !== nw || hudCanvas.height !== nh) {
     hudCanvas.width = nw; hudCanvas.height = nh;
-    hudTex.dispose();
-    hudTex.needsUpdate = true;
+    if (hudTex) hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudTex.generateMipmaps = false;
+    hudTex.minFilter = THREE.LinearFilter;
+    hudTex.magFilter = THREE.LinearFilter;
+    hudMat.map = hudTex;
+    hudMat.needsUpdate = true;
   }
   hudDirtyKey = '';
 }
@@ -1724,6 +1790,9 @@ renderer.setAnimationLoop(() => {
   const dt = clamp(rawDt, 0.004, 0.022);
   hudTime += dt;
 
+  const ar = audioReact.frame();
+  const aOn = ar.active && !DEMO;
+
   if (!paused) {
     simTime += dt;
     if (autoDemo) {
@@ -1736,6 +1805,35 @@ renderer.setAnimationLoop(() => {
         lastDemoBurst = burstSlot;
         if (burstSlot % 2 === 0) twinBurst(0.5, 0.5, false);
         else vortexSplash(0.36 + 0.28 * sin(simTime * 0.7), 0.38 + 0.24 * cos(simTime * 0.9), 0.95, false, paletteIdx === 2);
+      }
+    } else if (aOn && clearPauseTimer <= 0) {
+      // Smooth bass/sub-driven vortex swirls & fine calligraphy edge ink jets sweeping pigment with spectral centroid
+      const drive = ar.bass * 0.72 + ar.sub * 0.58 + ar.energy * 0.30;
+      audioJetAngle += dt * (0.85 + drive * 1.65) * audioSwirlDir;
+      if (drive > 0.16) {
+        const dtS = clamp(dt * 60.0, 0.5, 1.4);
+        const rEdge = 0.32 + 0.08 * sin(simTime * 1.35);
+        const ca = cos(audioJetAngle), sa = sin(audioJetAngle);
+        const tx = -sa * audioSwirlDir, ty = ca * audioSwirlDir;
+        const jForce = (0.55 + drive * 1.35) * dtS;
+        const inPull = (0.32 + ar.sub * 0.65) * dtS;
+        const sw = audioSwirlDir * (0.38 + ar.bass * 0.85 + ar.sub * 0.55) * dtS;
+        const phBase = colorPhase + ar.centroid * 0.95 + simTime * 0.09;
+        // Inject dye primarily on bass/pulse swells so deep obsidian lacquer ribbons stay sculptural!
+        const dyeGate = smooth(0.28, 0.72, max(ar.bass, ar.pulse));
+        const jetAlpha = dyeGate * clamp(0.14 + drive * 0.22, 0.10, 0.34) * dtS;
+        samplePaletteColor(paletteIdx, phBase, _tmpCol);
+        splat(
+          0.5 + ca * rEdge, 0.5 + sa * rEdge,
+          tx * jForce - ca * inPull, ty * jForce - sa * inPull,
+          jetAlpha > 0.01 ? _tmpCol : null, 0.00018 + ar.bass * 0.00016, jetAlpha, sw, 0.0, false
+        );
+        samplePaletteColor(paletteIdx, phBase + 0.52, _tmpCol);
+        splat(
+          0.5 - ca * rEdge, 0.5 - sa * rEdge,
+          -tx * jForce + ca * inPull, -ty * jForce + sa * inPull,
+          jetAlpha > 0.01 ? _tmpCol : null, 0.00018 + ar.sub * 0.00016, jetAlpha, -sw, 0.0, false
+        );
       }
     } else if (pointers.size === 0 && energyAvg < 0.14 && clearPauseTimer <= 0) {
       const t = simTime * 0.40;
@@ -1762,7 +1860,10 @@ renderer.setAnimationLoop(() => {
   poolUniforms.uTime.value = simTime;
   poolUniforms.uIrid.value = curIrid;
   poolUniforms.uFerro.value = curFerro;
-  tableUniforms.uEnergy.value = energyAvg;
+  poolUniforms.uAudioCentroid.value = lerp(poolUniforms.uAudioCentroid.value, aOn ? ar.centroid : 0, min(1, dt * 8.0));
+  poolUniforms.uAudioTreble.value = lerp(poolUniforms.uAudioTreble.value, aOn ? ar.treble : 0, min(1, dt * 10.0));
+  tableUniforms.uEnergy.value = energyAvg + (aOn ? ar.energy * 0.75 + ar.pulse * 0.55 : 0);
+  bloom.strength = 0.24 + (aOn ? ar.pulse * 0.10 + ar.bass * 0.05 : 0);
 
   if (micaMat && micaState) {
     micaMat.uniforms.uMica.value = micaState.read.texture;

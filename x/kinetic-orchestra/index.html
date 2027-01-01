@@ -22,6 +22,7 @@ import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
 import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
 import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+import {connectAudioReact} from '../../shared/audio-react.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 const PI = Math.PI, TAU = PI * 2, {sin, cos, abs, min, max, exp, pow, hypot, atan2} = Math;
@@ -618,6 +619,73 @@ scene.add(new THREE.Points(
 
 // ---------- Polyphonic WebAudio Synth + Algorithmic Stereo Convolution Reverb ----------
 let AC = null, masterGain = null, reverbSend = null;
+let syncBeatIdx = 0, queuedCascade = false, queuedCascadeAt = 0, audioBeatPulse = 0;
+const queuedPadDrops = [];
+
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right-below',
+  onActiveChange: active => {
+    if (DEMO) return;
+    if (AC && masterGain) masterGain.gain.setTargetAtTime(active ? 0.22 : 0.68, AC.currentTime, 0.08);
+    if (active) {
+      pendingLaunches.length = 0;
+      popToast('♫ AUDIO SYNC · BEAT-QUANTIZED', MOODS[state.moodIdx].hudSec);
+    } else {
+      queuedCascade = false;
+      queuedPadDrops.length = 0;
+      popToast('INTERNAL EUCLIDEAN CLOCK', MOODS[state.moodIdx].hudHex);
+    }
+    layoutHUD();
+  }
+});
+
+audioReact.onBeat(f => {
+  if (DEMO || !audioReact.isActive()) return;
+  audioBeatPulse = 1.0;
+  if (f.bpm >= 55 && f.bpm <= 190) state.bpm = Math.round(lerp(state.bpm, f.bpm, 0.45));
+  const nearestBeatStep = Math.round(state.clockSteps / 4) * 4;
+  state.clockSteps += clamp(nearestBeatStep - state.clockSteps, -0.75, 0.75) * 0.45;
+
+  if (queuedCascade) {
+    queuedCascade = false;
+    fireCascadeNow();
+  }
+  while (queuedPadDrops.length) {
+    const q = queuedPadDrops.shift();
+    spawnActiveMarble({
+      cannonIdx: pickCannonForPad(q.padIdx), padIdx: q.padIdx,
+      launchStep: state.clockSteps, hitStep: state.clockSteps + 2.0,
+      flightSteps: 2.0, yArc: 2.05, isCascade: true
+    }, false);
+  }
+
+  // Launch brass marble cannon in lockstep with live beats!
+  let chosen = -1;
+  for (let k = 0; k < 8; k++) {
+    const cand = (syncBeatIdx + k) % 8;
+    if (state.padPattern[cand]) { chosen = cand; break; }
+  }
+  if (chosen < 0) chosen = syncBeatIdx % 8;
+  const cIdx = pickCannonForPad(chosen);
+  spawnActiveMarble({
+    cannonIdx: cIdx, padIdx: chosen,
+    launchStep: state.clockSteps, hitStep: state.clockSteps + 4.0,
+    flightSteps: 4.0, yArc: 1.78 + f.bass * 0.45, isCascade: false
+  }, false);
+  if (f.bass > 0.68 && f.energy > 0.55) {
+    const opp = (chosen + 4) % 8;
+    spawnActiveMarble({
+      cannonIdx: pickCannonForPad(opp), padIdx: opp,
+      launchStep: state.clockSteps, hitStep: state.clockSteps + 4.0,
+      flightSteps: 4.0, yArc: 2.15, isCascade: true
+    }, false);
+  }
+  if (syncBeatIdx % 4 === 0) triggerSpireChord(false);
+  else spawnFloorRipple(1.1, 0.48 + f.pulse * 0.45, 0.24, f.centroid);
+  syncBeatIdx++;
+});
+
 function ensureAudio() {
   if (DEMO || state.muted) return null;
   if (!AC) {
@@ -626,7 +694,7 @@ function ensureAudio() {
     AC = new Ctx();
     const comp = AC.createDynamicsCompressor();
     comp.threshold.value = -14; comp.knee.value = 18; comp.ratio.value = 4;
-    masterGain = AC.createGain(); masterGain.gain.value = 0.68;
+    masterGain = AC.createGain(); masterGain.gain.value = audioReact.isActive() ? 0.22 : 0.68;
     masterGain.connect(comp); comp.connect(AC.destination);
     const len = Math.floor(AC.sampleRate * 1.7), ir = AC.createBuffer(2, len, AC.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
@@ -734,8 +802,9 @@ function strikeChimeBar(idx, playSound = true) {
   impactPowerA = down ? 5.2 : 3.4;
   if (down) state.camShake = max(state.camShake, 0.042);
   if (playSound) {
-    const m = MOODS[state.moodIdx], hz = down ? mhz(m.bass[(idx >> 2) % 4] + 12) : mhz(m.outer[idx]);
-    playFMVoice(hz, m.fmR, down ? 1.45 : 0.95, 0.085, down ? 0.62 : 0.42, down ? 0.22 : 0.14, panX(b.worldPos.x), down ? m.bassW : null);
+    const m = MOODS[state.moodIdx], ext = audioReact.isActive() && !DEMO;
+    const hz = (down ? mhz(m.bass[(idx >> 2) % 4] + 12) : mhz(m.outer[idx])) * (ext ? 2.0 : 1.0);
+    playFMVoice(hz, m.fmR, down ? 1.45 : 0.95, 0.085, down ? 0.50 : 0.36, (down ? 0.22 : 0.14) * (ext ? 0.38 : 1.0), panX(b.worldPos.x), (!ext && down) ? m.bassW : null);
   }
 }
 
@@ -747,8 +816,8 @@ function strikeXylophonePad(idx, boost = 1.0, playSound = true) {
   impactLightB.position.set(p.impactPos.x, 1.48, p.impactPos.z); impactLightB.color.copy(state.cSecondary);
   impactPowerB = 4.95 * boost; state.camShake = max(state.camShake, 0.032 * boost);
   if (playSound) {
-    const m = MOODS[state.moodIdx];
-    playFMVoice(mhz(m.pads[idx]), m.padR, 1.9, 0.065, 0.72, 0.18 * boost, panX(p.impactPos.x));
+    const m = MOODS[state.moodIdx], ext = audioReact.isActive() && !DEMO;
+    playFMVoice(mhz(m.pads[idx]) * (ext ? 2.0 : 1.0), m.padR, 1.9, 0.065, ext ? 0.45 : 0.72, 0.18 * boost * (ext ? 0.36 : 1.0), panX(p.impactPos.x));
   }
 }
 
@@ -758,19 +827,31 @@ function triggerSpireChord(playSound = true) {
   spawnHalo(new THREE.Vector3(0, 1.98, 0), null, 0.25, 2.40, 0.85, state.cSecondary, -1.50);
   spawnFloorRipple(0.85, 0.95, 0.28, 0.65);
   spawnSparks(new THREE.Vector3(0, 1.98, 0), 22, 2.6, 0.45, true);
-  if (playSound) { const ch = MOODS[state.moodIdx].chords; playChordSwell(ch[state.barCount % ch.length]); }
+  if (playSound && !(audioReact.isActive() && !DEMO)) { const ch = MOODS[state.moodIdx].chords; playChordSwell(ch[state.barCount % ch.length]); }
 }
 
-function triggerCascade() {
+function fireCascadeNow() {
   for (let i = 0; i < 8; i++) scheduleLaunch(i, state.clockSteps + i * 0.52 + 3.4, 3.4, true, i % 4);
   state.spireSpinBoost = 1.5;
   popToast('GOLDEN CASCADE VOLLEY', MOODS[state.moodIdx].hudHex);
 }
 
+function triggerCascade() {
+  if (audioReact.isActive() && !DEMO) {
+    queuedCascade = true;
+    queuedCascadeAt = performance.now();
+    popToast('CASCADE QUANTIZED TO BEAT', MOODS[state.moodIdx].hudHex);
+    return;
+  }
+  fireCascadeNow();
+}
+
 function planUpcomingSteps() {
   const horizon = Math.floor(state.clockSteps) + 8;
+  const extSync = audioReact.isActive() && !DEMO;
   while (state.nextPlanStep <= horizon) {
     const st = state.nextPlanStep++, s = ((st % 16) + 16) % 16;
+    if (extSync) continue;
     if (s % 2 === 0) {
       if (state.padPattern[s >> 1]) scheduleLaunch(s >> 1, st, 6.0, false);
     } else if (state.euclidIdx >= 2 && state.outerPattern[s] && (s === 3 || s === 11 || (state.euclidIdx === 3 && s === 7))) {
@@ -829,6 +910,7 @@ function fitDist(aspect) {
   return clamp(5.95 / tanH, 10.6, 28.0);
 }
 function resetAutomaton() {
+  queuedCascade = false; queuedPadDrops.length = 0;
   setMood(0, true); state.bpmIdx = 1; state.bpm = 118; cycleEuclid(1, true);
   const asp = innerWidth / max(innerHeight, 1);
   state.tYaw = 0.42; state.tPitch = asp < 0.85 ? 0.58 : 0.49; state.tDist = fitDist(asp);
@@ -838,25 +920,29 @@ function resetAutomaton() {
 
 // ---------- Post-Bloom Crisp Canvas HUD (Desktop 1280×720 & Mobile 390×844 Safe) ----------
 const hudC = document.createElement('canvas'), hudCtx = hudC.getContext('2d');
-const hudTex = new THREE.CanvasTexture(hudC);
+let hudTex = new THREE.CanvasTexture(hudC);
 hudTex.colorSpace = THREE.SRGBColorSpace; hudTex.minFilter = hudTex.magFilter = THREE.LinearFilter; hudTex.generateMipmaps = false;
+const hudMat = new THREE.MeshBasicMaterial({map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false});
 const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false})));
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
 
 const saTEl = document.getElementById('saT'), saBEl = document.getElementById('saB');
 let safeTop = 0, safeBottom = 0, uiPills = [], radarBounds = {cx: 0, cy: 0, r: 42};
 
 function layoutHUD() {
   const cw = innerWidth, ch = innerHeight, mob = cw < 640;
-  const radD = mob ? 60 : 84, radPad = mob ? 12 : 20;
-  radarBounds = {cx: cw - radPad - radD * 0.5, cy: safeTop + radPad + radD * 0.5, r: radD * 0.5};
-  const ph = mob ? 34 : 32, py = ch - safeBottom - (mob ? 12 : 18) - ph, gap = mob ? 5 : 7;
+  const hasArPill = !DEMO && !audioReact.isHostControlled();
+  const radD = mob ? 56 : 80, radPad = mob ? 12 : 18;
+  radarBounds = {cx: cw - radPad - radD * 0.5, cy: safeTop + (hasArPill ? 102 : radPad) + radD * 0.5, r: radD * 0.5};
+  const ph = mob ? 34 : 32, py = ch - safeBottom - (mob ? 12 : 18) - ph, gap = mob ? 4 : 6;
   const items = mob
-    ? [['moodCycle',80],['euclid',64],['bpm',66],['cascade',76],['mute',58]]
-    : [['mood0',84],['mood1',84],['mood2',74],['mood3',76],['euclid',80],['bpm',82],['cascade',94],['mute',74]];
-  const tot = items.reduce((s, it) => s + it[1], 0) + gap * (items.length - 1);
+    ? [['moodCycle',66],['euclid',58],['bpm',58],['cascade',66],['mute',52],['reset',38]]
+    : [['mood0',80],['mood1',80],['mood2',70],['mood3',72],['euclid',76],['bpm',78],['cascade',88],['mute',70],['reset',66]];
+  const rawTot = items.reduce((s, it) => s + it[1], 0) + gap * (items.length - 1);
+  const sc = rawTot > cw - 16 ? (cw - 16 - gap * (items.length - 1)) / (rawTot - gap * (items.length - 1)) : 1;
+  const tot = items.reduce((s, it) => s + it[1] * sc, 0) + gap * (items.length - 1);
   let x = (cw - tot) * 0.5;
-  uiPills = items.map(([id, w]) => { const p = {id, x, y: py, w, h: ph}; x += w + gap; return p; });
+  uiPills = items.map(([id, w]) => { const sw = w * sc; const p = {id, x, y: py, w: sw, h: ph}; x += sw + gap; return p; });
 }
 
 const getEuclidTag = () => state.customEdited ? `E(${state.outerPattern.reduce((a, b) => a + b, 0)},16)*` : EUCLID_PRESETS[state.euclidIdx].label;
@@ -872,7 +958,8 @@ function drawHUD() {
   g.font = `700 ${mob ? 13.5 : 19}px "Segoe UI",system-ui,-apple-system,sans-serif`; g.fillStyle = '#f8f2e6';
   g.fillText(mob ? 'K I N E T I C  P O L Y P H O N Y' : 'K I N E T I C   P O L Y P H O N Y', tx, ty);
   g.font = `600 ${mob ? 10 : 11.5}px "Segoe UI",system-ui,sans-serif`; g.fillStyle = m.hudHex;
-  g.fillText(`${m.name}  ·  ${state.bpm} BPM  ·  ${getEuclidTag()}`, tx, ty + (mob ? 16 : 20));
+  const arHud = audioReact.frame(), aHudOn = arHud.active && !DEMO;
+  g.fillText(`${m.name}  ·  ${aHudOn ? '♫ ' : ''}${state.bpm} BPM  ·  ${getEuclidTag()}`, tx, ty + (mob ? 16 : 20));
   g.restore();
 
   // Top-right live circular Euclidean Rhythm Radar
@@ -918,8 +1005,9 @@ function drawHUD() {
     else if (p.id === 'moodCycle') { label = m.short; active = true; dot = m.hudHex; }
     else if (p.id === 'euclid') { label = getEuclidTag(); accent = m.hudSec; }
     else if (p.id === 'bpm') label = `${state.bpm} BPM`;
-    else if (p.id === 'cascade') label = 'CASCADE';
+    else if (p.id === 'cascade') { label = queuedCascade ? 'QUEUED' : 'CASCADE'; active = queuedCascade; }
     else if (p.id === 'mute') { label = state.muted ? 'MUTED' : 'SOUND'; active = !state.muted && !!AC; dim = state.muted; }
+    else if (p.id === 'reset') label = mob ? '↺' : '↺ RESET';
     g.save();
     g.fillStyle = active ? 'rgba(22,28,48,.86)' : p.id === 'cascade' ? 'rgba(34,26,18,.80)' : dim ? 'rgba(8,10,20,.50)' : 'rgba(8,11,24,.72)';
     g.strokeStyle = active || p.id === 'cascade' ? accent : 'rgba(255,255,255,.20)';
@@ -987,6 +1075,7 @@ function runHUDAction(id) {
   else if (id === 'bpm') cycleBPM();
   else if (id === 'cascade') triggerCascade();
   else if (id === 'mute') toggleMute();
+  else if (id === 'reset') resetAutomaton();
 }
 
 addEventListener('pointerdown', e => {
@@ -1033,8 +1122,17 @@ function endPtr(e) {
           popToast(`CHIME ${String(u.idx + 1).padStart(2, '0')} ${state.outerPattern[u.idx] ? 'ON' : 'OFF'}`, MOODS[state.moodIdx].hudHex);
         } else if (u.type === 'pad') {
           state.padPattern[u.idx] ^= 1; state.customEdited = true; strikeXylophonePad(u.idx, 1.12, true);
-          if (state.padPattern[u.idx]) scheduleLaunch(u.idx, state.clockSteps + 3.2, 3.2, true);
-          popToast(`PAD ${u.idx + 1} ${state.padPattern[u.idx] ? 'ON' : 'OFF'}`, MOODS[state.moodIdx].hudSec);
+          if (state.padPattern[u.idx]) {
+            if (audioReact.isActive() && !DEMO) {
+              queuedPadDrops.push({padIdx: u.idx});
+              popToast(`PAD ${u.idx + 1} ON · BEAT QUEUED`, MOODS[state.moodIdx].hudSec);
+            } else {
+              scheduleLaunch(u.idx, state.clockSteps + 3.2, 3.2, true);
+              popToast(`PAD ${u.idx + 1} ON`, MOODS[state.moodIdx].hudSec);
+            }
+          } else {
+            popToast(`PAD ${u.idx + 1} OFF`, MOODS[state.moodIdx].hudSec);
+          }
         } else if (u.type === 'spire') {
           state.barCount++; triggerSpireChord(true); popToast('HARMONIC CHORD SWELL', MOODS[state.moodIdx].hudHex);
         }
@@ -1062,8 +1160,17 @@ function handleResize() {
   renderer.setPixelRatio(PR); renderer.setSize(w, h); composer.setPixelRatio(PR); composer.setSize(w, h);
   bloom.resolution.set(w, h);
   const hp = min(devicePixelRatio || 1, COARSE ? 1.5 : 2);
-  hudC.width = max(1, Math.round(w * hp)); hudC.height = max(1, Math.round(h * hp));
-  hudTex.dispose(); hudTex.needsUpdate = true;
+  const nw = max(1, Math.round(w * hp)), nh = max(1, Math.round(h * hp));
+  if (hudC.width !== nw || hudC.height !== nh) {
+    hudC.width = nw; hudC.height = nh;
+    hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudC);
+    hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudTex.minFilter = hudTex.magFilter = THREE.LinearFilter;
+    hudTex.generateMipmaps = false;
+    hudMat.map = hudTex;
+    hudMat.needsUpdate = true;
+  }
   sparkUniforms.uScale.value = moteUniforms.uScale.value = h * PR * 0.5 / Math.tan(camera.fov * PI / 360);
   if (!state.userDragged && !DEMO) {
     state.tDist = fitDist(aspect);
@@ -1093,6 +1200,10 @@ let lastNow = performance.now(), elapsed = 0, firstFrame = true, fAcc = 0, fCnt 
 
 function update(dt) {
   elapsed += dt;
+  const ar = audioReact.frame(), aOn = ar.active && !DEMO;
+  audioBeatPulse = max(0, audioBeatPulse - dt * 3.8);
+  if (aOn && ar.bpm >= 55 && ar.bpm <= 190) state.bpm = Math.round(lerp(state.bpm, ar.bpm, min(1, dt * 1.5)));
+  if (queuedCascade && (!aOn || performance.now() - queuedCascadeAt > 1400)) { queuedCascade = false; fireCascadeNow(); }
   if (DEMO) updateDemo(elapsed); else if (!state.userDragged) state.tYaw += dt * 0.065;
 
   // Update camera FIRST so camera-facing comet ribbons align 1:1 on Frame 0!
@@ -1168,11 +1279,13 @@ function update(dt) {
     b.recoilY = clamp(b.recoilY + b.recoilVel * dt, -0.16, 0.08);
     b.flash *= exp(-dt * 6.5); glowSum += b.flash;
     b.mesh.position.y = b.baseY + b.recoilY; b.mesh.rotation.x = b.recoilY * 1.15;
-    b.mat.emissive.copy(on ? state.cPrimary : state.cSecondary).lerp(state.cMarble, b.flash * 0.52);
-    b.mat.emissiveIntensity = (on ? 0.48 : 0.07) + b.flash * 1.35;
+    const aGlow = aOn ? (ar.energy * 0.52 + ar.pulse * 0.40 + (i % 4 === 0 ? ar.bass * 0.34 : ar.treble * 0.24)) : 0;
+    b.mat.emissive.copy(on ? state.cPrimary : state.cSecondary).lerp(state.cSecondary, aOn ? ar.centroid * 0.45 : 0).lerp(state.cMarble, clamp(b.flash * 0.52 + (aOn ? ar.pulse * 0.25 : 0), 0, 0.9));
+    b.mat.emissiveIntensity = (on ? 0.48 : 0.07) + b.flash * 1.35 + aGlow;
     b.mat.color.setHex(on ? 0x262d42 : 0x101422);
   }
-  floorUniforms.uBeatGlow.value = lerp(floorUniforms.uBeatGlow.value, clamp(glowSum * 0.45, 0, 1.5), min(1, dt * 10));
+  const floorEnergy = aOn ? (ar.energy * 0.95 + ar.pulse * 0.85 + ar.centroid * 0.30) : 0;
+  floorUniforms.uBeatGlow.value = lerp(floorUniforms.uBeatGlow.value, clamp(glowSum * 0.45 + floorEnergy, 0, 2.0), min(1, dt * 10));
 
   // Mid-tier xylophone pads
   for (let i = 0; i < 8; i++) {
@@ -1180,8 +1293,8 @@ function update(dt) {
     p.recoilVel += (-180 * p.recoilY - 13 * p.recoilVel) * dt;
     p.recoilY = clamp(p.recoilY + p.recoilVel * dt, -0.15, 0.08); p.flash *= exp(-dt * 6.8);
     p.pivot.position.y = p.baseY + p.recoilY; p.pivot.rotation.x = 0.28 - p.recoilY * 1.4;
-    p.mat.emissive.copy(state.cSecondary).lerp(state.cMarble, p.flash * 0.56);
-    p.mat.emissiveIntensity = (on ? 0.46 : 0.08) + p.flash * 1.45;
+    p.mat.emissive.copy(state.cSecondary).lerp(state.cPrimary, aOn ? ar.centroid * 0.40 : 0).lerp(state.cMarble, clamp(p.flash * 0.56 + (aOn ? ar.pulse * 0.22 : 0), 0, 0.9));
+    p.mat.emissiveIntensity = (on ? 0.46 : 0.08) + p.flash * 1.45 + (aOn ? ar.energy * 0.45 + ar.mid * 0.32 : 0);
     p.mat.color.setHex(on ? 0x22304a : 0x101524);
   }
 
@@ -1230,7 +1343,9 @@ function update(dt) {
   crystalMat.emissiveIntensity = min(1.25, 0.58 + state.spirePulse * 0.67);
   pendBob.position.set(sin(pp * 0.75) * 0.34, -0.42 + cos(pp * 1.5) * 0.06, cos(pp) * 0.34);
   pendBobMat.emissive.copy(state.cSecondary).lerp(state.cMarble, state.spirePulse * 0.35);
-  spireLight.intensity = 2.4 + state.spirePulse * 3.4; columnMat.opacity = 0.12 + state.spirePulse * 0.22;
+  spireLight.intensity = 2.4 + state.spirePulse * 3.4 + (aOn ? ar.energy * 1.8 + audioBeatPulse * 1.6 : 0);
+  columnMat.opacity = 0.12 + state.spirePulse * 0.22 + (aOn ? ar.energy * 0.14 : 0);
+  bloom.strength = 0.23 + (aOn ? ar.pulse * 0.08 + ar.energy * 0.04 : 0);
 
   // Impact lights, 3D halo rings, floor audio-ripples & sparks
   impactPowerA *= exp(-dt * 14); impactLightA.intensity = impactPowerA;

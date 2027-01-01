@@ -20,6 +20,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
 
 // ---------- Seeded PRNG & Math ----------
 const qs = new URLSearchParams(location.search);
@@ -681,10 +682,40 @@ function stepFlipLife() {
   }
 }
 
-// ---------- Synthesized Electromagnetic Split-Flap / Flip-Dot WebAudio + Optional MIC FFT ----------
+// ---------- Synthesized Electromagnetic Split-Flap / Flip-Dot WebAudio + Shared AudioReact ----------
 let actx = null, masterGain = null, compNode = null, clickBuf = null, muted = false;
-let micActive = false, micAnalyser = null, micData = null, micStream = null;
-let micBass = 0, micMid = 0, micHigh = 0;
+let beatCounter = 0;
+
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right',
+  onActiveChange: active => {
+    // Auto-duck / soften solenoid clatter cleanly when external music is active
+    if (masterGain && actx) {
+      masterGain.gain.setTargetAtTime(muted ? 0 : (active ? 0.14 : 0.52), actx.currentTime, 0.08);
+    }
+  }
+});
+
+audioReact.onBeat(ar => {
+  if (DEMO || !ar.active) return;
+  beatCounter++;
+  // Concentric 24k gold soliton wave erupting across the kinetic flip-disc matrix!
+  const ox = (beatCounter % 3 === 0 ? 0 : (beatCounter % 2 ? -2.2 : 2.2)) * (0.4 + ar.centroid * 0.6);
+  const oy = sin(beatCounter * 1.7) * 1.15;
+  fireShockwave(ox, oy, 0.92 + ar.pulse * 0.55 + ar.bass * 0.35);
+  // In Flip-Life: step immediately on beat before BPM locks, and seed fresh brass glider every 4th strong kick
+  if (modeIdx === 2) {
+    if (ar.bpm < 55) stepFlipLife();
+    if (beatCounter % 4 === 0 && ar.bass > 0.55) {
+      const cx = 8 + ((beatCounter * 7) % 32), cy = 5 + ((beatCounter * 5) % 16);
+      for (const [dx, dy] of [[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]]) {
+        const idx = ((cy + dy) % ROWS) * COLS + ((cx + dx) % COLS);
+        lifeCurr[idx] = 1; lifeAge[idx] = 1; zVel[idx] += 2.0;
+      }
+    }
+  }
+});
 
 function initAudio() {
   if (actx || DEMO) return;
@@ -694,7 +725,7 @@ function initAudio() {
     compNode.threshold.value = -16; compNode.knee.value = 12; compNode.ratio.value = 6;
     compNode.attack.value = 0.002; compNode.release.value = 0.09;
     masterGain = actx.createGain();
-    masterGain.gain.value = muted ? 0 : 0.52;
+    masterGain.gain.value = muted ? 0 : (audioReact.isActive() ? 0.14 : 0.52);
     compNode.connect(masterGain);
     masterGain.connect(actx.destination);
 
@@ -716,9 +747,10 @@ function triggerFlipClatter(flipCount) {
   if (actx.state === 'suspended') actx.resume().catch(() => {});
   if (actx.state !== 'running') return;
   const now = actx.currentTime;
+  const softDuck = audioReact.isActive() ? 0.35 : 1.0;
   // Density-capped micro-staggered grains so 300 simultaneous flips sound like a Grand Central cascade without clipping
-  const grains = min(flipCount, 6);
-  const densityBoost = 1.0 + 0.22 * Math.log2(max(1, flipCount));
+  const grains = min(flipCount, audioReact.isActive() ? 3 : 6);
+  const densityBoost = (1.0 + 0.22 * Math.log2(max(1, flipCount))) * softDuck;
   for (let g = 0; g < grains; g++) {
     const tStart = now + g * 0.0042 + Math.random() * 0.0035;
     const src = actx.createBufferSource();
@@ -737,7 +769,7 @@ function triggerFlipClatter(flipCount) {
     src.start(tStart);
   }
   // Subtle warm walnut-cabinet low thud resonance when a shockwave or major clock cascade fires
-  if (flipCount >= 18) {
+  if (flipCount >= 18 && !audioReact.isActive()) {
     const osc = actx.createOscillator(), og = actx.createGain();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(148, now);
@@ -749,53 +781,45 @@ function triggerFlipClatter(flipCount) {
   }
 }
 
-async function toggleMic() {
-  initAudio();
-  if (micActive) {
-    micActive = false;
-    if (micStream) { for (const tr of micStream.getTracks()) tr.stop(); micStream = null; }
-    micAnalyser = null; micBass = micMid = micHigh = 0;
+function openAudioSync() {
+  if (audioReact.isHostControlled()) {
+    setMode(3);
     return;
   }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !actx) return;
-  try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-    const src = actx.createMediaStreamSource(micStream);
-    micAnalyser = actx.createAnalyser();
-    micAnalyser.fftSize = 128;
-    micAnalyser.smoothingTimeConstant = 0.78;
-    micData = new Uint8Array(micAnalyser.frequencyBinCount);
-    src.connect(micAnalyser);
-    micActive = true;
-    modeIdx = 3; // Jump straight to Chladni Mandala so live voice/music drives sacred brass cymatics
-  } catch (_) {
-    micActive = false;
-  }
+  const btn = document.querySelector('.zz-ar-btn');
+  if (btn) setTimeout(() => btn.click(), 0);
 }
 
 function toggleMute() {
   initAudio();
   muted = !muted;
-  if (masterGain && actx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.52, actx.currentTime, 0.04);
+  if (masterGain && actx) {
+    masterGain.gain.setTargetAtTime(muted ? 0 : (audioReact.isActive() ? 0.14 : 0.52), actx.currentTime, 0.04);
+  }
 }
 
-// ---------- Crisp Post-Bloom CanvasTexture HUD (Responsive Desktop + 2-Row 390x844 Mobile) ----------
+// ---------- Crisp Post-Bloom CanvasTexture HUD (Disposed & Recreated on Resize!) ----------
 const hudCanvas = document.createElement('canvas');
 const hudCtx = hudCanvas.getContext('2d');
-const hudTex = new THREE.CanvasTexture(hudCanvas);
+let hudTex = new THREE.CanvasTexture(hudCanvas);
 hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false });
 const hudScene = new THREE.Scene(), orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-hudScene.add(new THREE.Mesh(
-  new THREE.PlaneGeometry(2, 2),
-  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })
-));
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
 
 let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [];
 function resizeHUD() {
   hudDpr = min(devicePixelRatio || 1, 2); hudW = innerWidth; hudH = innerHeight;
-  hudCanvas.width = max(1, Math.round(hudW * hudDpr));
-  hudCanvas.height = max(1, Math.round(hudH * hudDpr));
-  hudTex.needsUpdate = true;
+  const nw = max(1, Math.round(hudW * hudDpr)), nh = max(1, Math.round(hudH * hudDpr));
+  if (hudCanvas.width !== nw || hudCanvas.height !== nh) {
+    hudCanvas.width = nw;
+    hudCanvas.height = nh;
+    if (hudTex) hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudMat.map = hudTex;
+    hudMat.needsUpdate = true;
+  }
 }
 function rrect(ctx, x, y, w, h, r) {
   ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
@@ -813,8 +837,9 @@ function drawHUD() {
   ctx.save();
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   const fpsFlips = Math.round(smoothFlipsPerSec);
-  const micTag = micActive ? '  ·  MIC LIVE' : '';
-  const subText = `${MODES[modeIdx]}  ·  ${fpsFlips} FLIPS/S  ·  ${activeGoldPct}% GOLD${ inverted ? ' (INV)' : '' }${micTag}`;
+  const arHud = audioReact.frame(), aOnHud = arHud.active && !DEMO;
+  const syncTag = aOnHud ? `  ·  ♫ ${arHud.bpm ? arHud.bpm + ' BPM' : 'SYNC LIVE'}` : '';
+  const subText = `${MODES[modeIdx]}  ·  ${fpsFlips} FLIPS/S  ·  ${activeGoldPct}% GOLD${ inverted ? ' (INV)' : '' }${syncTag}`;
   ctx.font = `600 ${mobile ? 15.5 : 21}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
   const titleW = ctx.measureText('K I N E T I C   F L I P - D I S C   W A L L').width;
   ctx.font = `500 ${mobile ? 9.8 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
@@ -840,7 +865,7 @@ function drawHUD() {
     { id: 'm3', label: mobile ? 'MANDALA' : '4 MANDALA', active: modeIdx === 3 },
     { id: 'pulse', label: mobile ? 'PULSE' : 'SPACE PULSE', active: false },
     { id: 'inv', label: mobile ? 'INVERT' : 'I INVERT', active: inverted === 1 },
-    { id: 'mic', label: micActive ? 'MIC ON' : 'MIC', active: micActive },
+    { id: 'mic', label: aOnHud ? 'SYNC ON' : 'SYNC', active: aOnHud },
     { id: 'mute', label: muted ? 'MUTED' : 'SOUND', active: !muted && !!actx },
     { id: 'reset', label: 'RESET', active: false }
   ];
@@ -944,7 +969,7 @@ function handleChip(id) {
   else if (id === 'm3') setMode(3);
   else if (id === 'pulse') fireShockwave(0, 0, 1.15);
   else if (id === 'inv') toggleInvert();
-  else if (id === 'mic') toggleMic();
+  else if (id === 'mic') openAudioSync();
   else if (id === 'mute') toggleMute();
   else if (id === 'reset') resetSculpture();
 }
@@ -1178,19 +1203,15 @@ function animate(now) {
     }
   }
 
-  // Optional live microphone FFT bands
-  if (micActive && micAnalyser && micData) {
-    micAnalyser.getByteFrequencyData(micData);
-    let b = 0, m = 0, h = 0;
-    for (let i = 1; i < 8; i++) b += micData[i];
-    for (let i = 8; i < 24; i++) m += micData[i];
-    for (let i = 24; i < 48; i++) h += micData[i];
-    const nb = b / (7 * 255), nm = m / (16 * 255), nh = h / (24 * 255);
-    if (nb - micBass > 0.22) fireShockwave((rand() - 0.5) * 4, (rand() - 0.5) * 2, 0.8 + nb);
-    micBass = lerp(micBass, nb, 0.35);
-    micMid = lerp(micMid, nm, 0.35);
-    micHigh = lerp(micHigh, nh, 0.35);
-  }
+  // Shared AudioReact 6-band EQ spectrum interpolation across the 48 columns
+  const ar = audioReact.frame();
+  const aOn = ar.active && !DEMO;
+  const eqBands = aOn ? [ar.sub, ar.bass, ar.lowMid, ar.mid, ar.highMid, ar.treble] : null;
+  const sampleEqCol = col => {
+    const f = (col / (COLS - 1)) * 5.0;
+    const i0 = Math.floor(f), i1 = min(5, i0 + 1);
+    return lerp(eqBands[i0], eqBands[i1], f - i0);
+  };
 
   // ---------- Step 2D Wave-Equation Field & Expanding Shockwaves ----------
   for (let s = 0; s < MAX_SHOCKS; s++) {
@@ -1225,51 +1246,87 @@ function animate(now) {
   // ---------- Evaluate Active Mode Pattern & Relief Targets ----------
   zTarget.fill(0);
   if (modeIdx === 0) {
-    // Mode 1: Fluid Wake & Concentric Electromagnetic Shockwave Rings
-    for (let i = 0; i < COUNT; i++) {
-      const x = discX[i], y = discY[i];
-      // Subtle ambient diagonal ribbon wave (~18-32% gold coverage so rings & wakes read razor-sharp!)
-      const swell = 0.115 * sin(x * 0.72 + y * 0.45 - elapsedReal * 2.1) * cos(y * 0.65 - elapsedReal * 1.15);
-      let shBoost = 0;
-      for (let s = 0; s < MAX_SHOCKS; s++) {
-        const sh = shocks[s];
-        if (!sh.active) continue;
-        const d = Math.hypot(x - sh.x, y - sh.y);
-        const band = (d - sh.r) * 1.45;
-        // Multi-ring packet so shockwaves sculpt 2-3 concentric alternating Gold & Obsidian wave crests!
-        shBoost += sh.amp * Math.exp(-band * band * 0.55) * cos(band * 2.45);
+    // Mode 1: Fluid Wake, Concentric Soliton Rings & 6-Band Telescoping 3D Brass EQ Columns!
+    for (let r = 0; r < ROWS; r++) {
+      const rowNorm = (ROWS - 1 - r) / (ROWS - 1); // 0 = bottom, 1 = top
+      for (let c = 0; c < COLS; c++) {
+        const i = r * COLS + c;
+        const x = discX[i], y = discY[i];
+        const swell = 0.115 * sin(x * 0.72 + y * 0.45 - elapsedReal * 2.1) * cos(y * 0.65 - elapsedReal * 1.15);
+        let shBoost = 0;
+        for (let s = 0; s < MAX_SHOCKS; s++) {
+          const sh = shocks[s];
+          if (!sh.active) continue;
+          const d = Math.hypot(x - sh.x, y - sh.y);
+          const band = (d - sh.r) * 1.45;
+          shBoost += sh.amp * Math.exp(-band * band * 0.55) * cos(band * 2.45);
+        }
+        let eqLift = 0, eqLit = 0;
+        if (aOn) {
+          const bv = sampleEqCol(c);
+          const colWave = bv * (0.86 + 0.14 * sin(c * 0.45 - elapsedReal * 5.2));
+          if (rowNorm <= colWave * 0.88) {
+            eqLit = 1;
+            eqLift = 0.24 + (1.0 - rowNorm / max(0.08, colWave)) * 0.38 * bv + ar.pulse * 0.12;
+          } else {
+            eqLift = max(0, (bv - rowNorm) * 0.25);
+          }
+        }
+        const h = waveCurr[i] * 0.52 + swell + shBoost * 0.60 + eqLift;
+        zTarget[i] = clamp(h, -0.05, 0.76);
+        if (eqLit || h > 0.145) targetBit[i] = 1;
+        else if (h < 0.095 && paintTimer[i] <= 0.15) targetBit[i] = 0;
       }
-      const h = waveCurr[i] * 0.52 + swell + shBoost * 0.60;
-      zTarget[i] = clamp(h, -0.05, 0.72);
-      // Tight crisp hysteresis -> distinct golden wave crests & mid-flip copper transitions over velvet obsidian
-      if (h > 0.145) targetBit[i] = 1;
-      else if (h < 0.095 && paintTimer[i] <= 0.15) targetBit[i] = 0;
     }
   } else if (modeIdx === 1) {
-    // Mode 2: Horological HH:MM:SS Flip-Clock + Sweeping Seconds Ring
+    // Mode 2: Horological HH:MM:SS Flip-Clock + Sweeping Seconds Ring (+ subtle bottom EQ relief when synced)
     updateHorologicalClock();
+    if (aOn) {
+      for (let r = ROWS - 6; r < ROWS; r++) {
+        const rowH = (ROWS - 1 - r) / 5.0;
+        for (let c = 1; c < COLS - 1; c++) {
+          const i = r * COLS + c;
+          const bv = sampleEqCol(c);
+          if (rowH < bv * 0.78) zTarget[i] = max(zTarget[i], 0.18 + bv * 0.36 + ar.pulse * 0.10);
+        }
+      }
+    }
   } else if (modeIdx === 2) {
-    // Mode 3: Conway's Flip-Life + Cell-Age Piston Elevation
+    // Mode 3: Conway's Flip-Life (BPM-clocked when synced!) + Cell-Age & EQ Piston Elevation
+    const lifeStepDur = (aOn && ar.bpm >= 55) ? clamp(60 / ar.bpm / 2, 0.10, 0.45) : 0.135;
     lifeAccum += dt;
-    if (lifeAccum >= 0.135) { lifeAccum -= 0.135; stepFlipLife(); }
-    for (let i = 0; i < COUNT; i++) {
-      targetBit[i] = lifeCurr[i];
-      zTarget[i] = lifeCurr[i] ? (0.18 + min(lifeAge[i], 12) * 0.042) : 0.0;
+    if (lifeAccum >= lifeStepDur) { lifeAccum -= lifeStepDur; stepFlipLife(); }
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const i = r * COLS + c;
+        targetBit[i] = lifeCurr[i];
+        const eqAdd = aOn ? (sampleEqCol(c) * 0.28 + ar.pulse * 0.12) : 0;
+        zTarget[i] = lifeCurr[i] ? clamp(0.18 + min(lifeAge[i], 12) * 0.042 + eqAdd, 0, 0.76) : (aOn ? eqAdd * 0.25 : 0.0);
+      }
     }
   } else {
-    // Mode 4: Chladni Cymatic Standing-Wave Mandala (+ Live MIC FFT Drive)
-    const cyc = elapsedReal * 0.26 + micMid * 1.8;
-    const n1 = 2.0 + 2.0 * (0.5 + 0.5 * sin(cyc * 0.83)) + micBass * 2.5;
-    const m1 = 4.0 + 3.0 * (0.5 + 0.5 * cos(cyc * 0.61)) + micHigh * 3.0;
-    const radK = 2.4 + 1.4 * sin(cyc * 0.5) + micBass * 2.0;
-    for (let i = 0; i < COUNT; i++) {
-      const ux = discX[i] / 3.6, uy = discY[i] / 3.6;
-      const r = Math.hypot(ux, uy);
-      const chladni = 0.52 * (cos(n1 * PI * ux * 0.52) * cos(m1 * PI * uy * 0.52) + cos(m1 * PI * ux * 0.52) * cos(n1 * PI * uy * 0.52))
-                    + 0.48 * cos(radK * r * PI * 0.55 - elapsedReal * 1.9);
-      const nodal = abs(chladni) < (0.27 + micBass * 0.14) ? 1 : 0;
-      targetBit[i] = nodal;
-      zTarget[i] = nodal ? (0.16 + (0.30 - abs(chladni)) * 0.95 + micBass * 0.28) : max(0, chladni * 0.08);
+    // Mode 4: Chladni Cymatic Standing-Wave Mandala (+ Live 6-Band AudioReact EQ & Soliton Drive!)
+    const aBass = aOn ? (ar.bass * 0.75 + ar.sub * 0.45) : 0;
+    const aMid = aOn ? (ar.mid * 0.65 + ar.lowMid * 0.45 + ar.centroid * 0.45) : 0;
+    const aHigh = aOn ? (ar.treble * 0.7 + ar.highMid * 0.45) : 0;
+    const cyc = elapsedReal * 0.26 + aMid * 1.8;
+    const n1 = 2.0 + 2.0 * (0.5 + 0.5 * sin(cyc * 0.83)) + aBass * 2.4;
+    const m1 = 4.0 + 3.0 * (0.5 + 0.5 * cos(cyc * 0.61)) + aHigh * 2.8;
+    const radK = 2.4 + 1.4 * sin(cyc * 0.5) + aBass * 2.2;
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const i = r * COLS + c;
+        const ux = discX[i] / 3.6, uy = discY[i] / 3.6;
+        const rad = Math.hypot(ux, uy);
+        const eqCol = aOn ? sampleEqCol(c) : 0;
+        const chladni = 0.52 * (cos(n1 * PI * ux * 0.52) * cos(m1 * PI * uy * 0.52) + cos(m1 * PI * ux * 0.52) * cos(n1 * PI * uy * 0.52))
+                      + 0.48 * cos(radK * rad * PI * 0.55 - elapsedReal * 1.9);
+        const nodal = abs(chladni) < (0.27 + aBass * 0.14 + eqCol * 0.06) ? 1 : 0;
+        targetBit[i] = nodal;
+        zTarget[i] = nodal
+          ? clamp(0.16 + (0.30 - abs(chladni)) * 0.95 + aBass * 0.24 + eqCol * 0.26 + (aOn ? ar.pulse * 0.14 : 0), 0, 0.76)
+          : max(0, chladni * 0.08 + eqCol * 0.12);
+      }
     }
   }
 

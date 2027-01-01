@@ -163,22 +163,29 @@ composer.addPass(new OutputPass());
 // --- Post-bloom CanvasTexture HUD ---
 const hudCanvas = document.createElement('canvas');
 const hudCtx = hudCanvas.getContext('2d');
-const hudTex = new THREE.CanvasTexture(hudCanvas);
+let hudTex = new THREE.CanvasTexture(hudCanvas);
 hudTex.colorSpace = THREE.SRGBColorSpace;
 hudTex.minFilter = THREE.LinearFilter;
+hudTex.magFilter = THREE.LinearFilter;
 const hudScene = new THREE.Scene();
 const hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-hudScene.add(new THREE.Mesh(
-  new THREE.PlaneGeometry(2, 2),
-  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
-));
+const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
 let hudButtons = [], hudW = 1280, hudH = 720, hudDpr = 1, hudDirty = true;
 function resizeHUD() {
   hudDpr = Math.min(devicePixelRatio, 2);
   hudW = innerWidth; hudH = innerHeight;
-  hudCanvas.width = Math.max(1, Math.round(hudW * hudDpr));
-  hudCanvas.height = Math.max(1, Math.round(hudH * hudDpr));
-  hudTex.needsUpdate = true; hudDirty = true;
+  const nw = Math.max(1, Math.round(hudW * hudDpr)), nh = Math.max(1, Math.round(hudH * hudDpr));
+  if (hudCanvas.width !== nw || hudCanvas.height !== nh) {
+    hudCanvas.width = nw; hudCanvas.height = nh;
+    if (hudTex) hudTex.dispose();
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudTex.colorSpace = THREE.SRGBColorSpace;
+    hudTex.minFilter = THREE.LinearFilter;
+    hudTex.magFilter = THREE.LinearFilter;
+    hudMat.map = hudTex; hudMat.needsUpdate = true;
+  }
+  hudDirty = true;
 }
 
 // --- Lights (PCFShadowMap) ---
@@ -1569,9 +1576,15 @@ function checkHudClick(cx, cy) {
 }
 function setMood(i) { moodTarget = i; hudDirty = true; }
 function resetView() {
-  tYaw = -0.08; tPitch = 0.03; tZoom = 0; setMood(0);
+  tYaw = -0.08; tPitch = 0.03; tZoom = 0;
+  gustCount = 0; gustBoost = 0; gustWaveR = -50;
+  shared.uGustBoost.value = 0; shared.uGustWaveR.value = -50;
+  shared.uVortex.value.set(0, 999, 0, 0);
+  swirlActive = false; trailIdx = 0; trailTimer = 0;
+  lastCursorWorld.set(0, 0, 999);
   for (const tr of trailArr) tr.set(0, 999, 0, 10);
-  triggerGustBurst(0, 5);
+  setMood(0);
+  hudDirty = true;
 }
 
 const dom = renderer.domElement;
@@ -1655,41 +1668,54 @@ function drawHUD() {
 
   hudButtons = [];
   const items = [
-    { label: '1 BREEZE', active: moodTarget === 0, action: () => setMood(0) },
-    { label: '2 GOLDEN', active: moodTarget === 1, action: () => setMood(1) },
-    { label: '3 TWILIGHT', active: moodTarget === 2, action: () => setMood(2) },
+    { label: compact ? 'BREEZE' : '1 BREEZE', active: moodTarget === 0, action: () => setMood(0) },
+    { label: compact ? 'GOLDEN' : '2 GOLDEN', active: moodTarget === 1, action: () => setMood(1) },
+    { label: compact ? 'TWILIGHT' : '3 TWILIGHT', active: moodTarget === 2, action: () => setMood(2) },
     { label: 'GUST', active: false, action: () => triggerGustBurst(0, 4.5) },
-    { label: muted ? 'MUTED' : (audioUnlocked ? 'AUDIO ON' : 'AUDIO'), active: audioUnlocked && !muted, action: () => {
+    { label: compact ? '↺' : 'RESET', active: false, action: resetView },
+    { label: compact ? (muted ? 'MUTE' : 'AUDIO') : (muted ? 'MUTED' : (audioUnlocked ? 'AUDIO ON' : 'AUDIO')), active: audioUnlocked && !muted, action: () => {
       initAudio(); muted = !muted; if (masterGain) masterGain.gain.value = muted ? 0 : 0.42; hudDirty = true;
     }}
   ];
   const bh = compact ? 34 : 32, gap = compact ? 5 : 8;
   ctx.font = `600 ${compact ? 9.5 : 11}px system-ui, -apple-system, sans-serif`;
-  const widths = items.map(it => Math.ceil(ctx.measureText(it.label).width) + (compact ? 13 : 22));
+  const widths = items.map(it => Math.max(compact && it.label === '↺' ? 34 : 0, Math.ceil(ctx.measureText(it.label).width) + (compact ? 12 : 22)));
   const totalW = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
-  let bx = (hudW - totalW) * 0.5;
   const by = hudH - bh - (compact ? 16 : 18);
-  items.forEach((it, i) => {
-    const bw = widths[i];
-    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, bh / 2);
+  const drawPill = (bx, py, bw, it) => {
+    ctx.beginPath(); ctx.roundRect(bx, py, bw, bh, bh / 2);
     ctx.fillStyle = it.active ? m.hudActiveBg : m.hudChipBg; ctx.fill();
     ctx.strokeStyle = it.active ? 'transparent' : m.hudChipBr; ctx.lineWidth = 1.1; ctx.stroke();
     ctx.fillStyle = it.active ? m.hudActiveInk : m.hudInk;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(it.label, bx + bw / 2, by + bh / 2 + 0.5);
-    hudButtons.push({ x: bx, y: by, w: bw, h: bh, action: it.action });
-    bx += bw + gap;
-  });
+    ctx.fillText(it.label, bx + bw / 2, py + bh / 2 + 0.5);
+    hudButtons.push({ x: bx, y: py, w: bw, h: bh, action: it.action });
+  };
+  let topBarY = by;
+  if (totalW > hudW - 14) {
+    const split = Math.ceil(items.length / 2);
+    [items.slice(0, split), items.slice(split)].forEach((row, rIdx) => {
+      const rw = row.map(it => Math.max(compact && it.label === '↺' ? 34 : 0, Math.ceil(ctx.measureText(it.label).width) + (compact ? 14 : 22)));
+      const rt = rw.reduce((a, b) => a + b, 0) + gap * (row.length - 1);
+      let rx = (hudW - rt) * 0.5;
+      const ry = by - (1 - rIdx) * (bh + 6);
+      row.forEach((it, i) => { drawPill(rx, ry, rw[i], it); rx += rw[i] + gap; });
+    });
+    topBarY = by - (bh + 6);
+  } else {
+    let bx = (hudW - totalW) * 0.5;
+    items.forEach((it, i) => { drawPill(bx, by, widths[i], it); bx += widths[i] + gap; });
+  }
 
   if (hintAlpha > 0.02) {
     ctx.save(); ctx.globalAlpha = hintAlpha;
-    const hint = compact ? 'Drag to part grass · Pinch zoom · Tap GUST' : 'Move cursor to part grass · Hold to swirl · WASD / Shift-drag orbit · Space gust · 1–3 mood · M mute';
+    const hint = compact ? 'Drag to part grass · Pinch zoom · Tap GUST' : 'Move cursor to part grass · Hold to swirl · WASD / Shift-drag orbit · Space gust · 1–3 mood · R reset · M mute';
     ctx.font = `500 ${compact ? 10 : 11.5}px system-ui, -apple-system, sans-serif`;
-    const hw = Math.ceil(ctx.measureText(hint).width) + 24, hh = 26;
-    ctx.beginPath(); ctx.roundRect(hudW / 2 - hw / 2, by - hh - 8, hw, hh, 13);
+    const hw = Math.min(hudW - 16, Math.ceil(ctx.measureText(hint).width) + 24), hh = 26;
+    ctx.beginPath(); ctx.roundRect(hudW / 2 - hw / 2, topBarY - hh - 8, hw, hh, 13);
     ctx.fillStyle = m.hintBg; ctx.fill();
     ctx.fillStyle = m.hintInk; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(hint, hudW / 2, by - hh / 2 - 7.5);
+    ctx.fillText(hint, hudW / 2, topBarY - hh / 2 - 7.5);
     ctx.restore();
   }
   hudTex.needsUpdate = true; hudDirty = false;

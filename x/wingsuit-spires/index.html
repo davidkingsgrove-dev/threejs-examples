@@ -17,6 +17,7 @@ import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
 
 const qs=new URLSearchParams(location.search);
 const DEMO=qs.has('demo');
+let demoActive=DEMO;
 let worldSeed=parseInt(qs.get('seed'),10);if(!Number.isFinite(worldSeed))worldSeed=7749;
 function makeRng(s){
   let a=s|0;
@@ -453,27 +454,42 @@ let score=0,highScore=0,combo=1.0,proxMeter=0,archCount=0;
 let autoPilot=DEMO,crashedT=0,shakeAmp=0,paused=false;
 try{highScore=parseInt(localStorage.getItem('skythread_hi')||'0',10)||0;}catch(_){}
 
-function buildWorld(newSeed){
-  if(newSeed!==undefined)worldSeed=newSeed;
+function resetCorridor(){
   rng=makeRng(worldSeed);
   nextSpireSeq=0;nextArchSeq=0;nextRingSeq=0;nextCloudSeq=0;
   for(let i=0;i<N_SPIRES;i++)placeSpire(i,nextSpireSeq++);
   for(let i=0;i<N_ARCHES;i++)placeArch(i,nextArchSeq++);
-  for(let i=0;i<N_RINGS;i++)placeRing(i,nextRingSeq++);
+  for(let i=0;i<N_RINGS;i++){
+    placeRing(i,nextRingSeq++);
+    dummy.position.set(rgX[i],rgY[i],rgZ[i]);
+    dummy.rotation.set(0,0,i);
+    dummy.scale.setScalar(rgR[i]);
+    dummy.updateMatrix();
+    ringIM.setMatrixAt(i,dummy.matrix);
+  }
   for(let i=0;i<N_CLOUDS;i++)placeCloud(i,nextCloudSeq++);
   spireIM.instanceMatrix.needsUpdate=true;
   archIM.instanceMatrix.needsUpdate=true;
+  ringIM.instanceMatrix.needsUpdate=true;
   cloudIM.instanceMatrix.needsUpdate=true;
+}
+
+function buildWorld(newSeed){
+  if(newSeed!==undefined)worldSeed=newSeed;
   respawnFlyer();
 }
 
 function respawnFlyer(){
+  resetCorridor();
   fz=-18;
   fx=canyonCenterX(fz);
   fy=canyonGlideY(fz)+3.5;
   fYaw=0;fPitch=-0.04;fRoll=0;fSpd=54;
-  score=0;combo=1.0;proxMeter=0;archCount=0;crashedT=0;shakeAmp=0;
+  score=0;combo=1.0;proxMeter=0;archCount=0;crashedT=0;shakeAmp=0;paused=false;
+  skL.fill(0);
+  tetherLine.visible=false;proxOrb.visible=false;
   clearTipRibbon(tipL);clearTipRibbon(tipR);
+  evaluateProximitySDF(fx,fy,fz);
 }
 
 function computeAutopilot(){
@@ -527,7 +543,8 @@ let ptrSteerX=0,ptrSteerY=0,ptrActive=false;
 
 let audioCtx=null,muted=false,windGain=null,windFilter=null,proxOsc=null,proxGain=null;
 function initAudio(){
-  if(audioCtx||DEMO)return;
+  if(audioCtx){if(audioCtx.state==='suspended')audioCtx.resume().catch(()=>{});return;}
+  if(demoActive)return;
   const AC=window.AudioContext||window.webkitAudioContext;
   if(!AC)return;
   audioCtx=new AC();
@@ -566,15 +583,21 @@ function sfxChime(notes){
 // ---------- Canvas HUD Overlay (Post-Bloom, Responsive 2-Row Mobile Chips)
 const hudCanvas=document.createElement('canvas');
 const hctx=hudCanvas.getContext('2d');
-const hudTex=new THREE.CanvasTexture(hudCanvas);
-hudTex.minFilter=THREE.LinearFilter;hudTex.magFilter=THREE.LinearFilter;
+let hudTex=null;
+const hudMat=new THREE.MeshBasicMaterial({transparent:true,depthTest:false,depthWrite:false});
 const hudScene=new THREE.Scene();
 const hudCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
-hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshBasicMaterial({map:hudTex,transparent:true,depthTest:false,depthWrite:false})));
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),hudMat));
 
 function syncHudSize(){
   const w=max(1,Math.floor(innerWidth*PR)),h=max(1,Math.floor(innerHeight*PR));
-  if(hudCanvas.width!==w||hudCanvas.height!==h){hudCanvas.width=w;hudCanvas.height=h;}
+  if(!hudTex||hudCanvas.width!==w||hudCanvas.height!==h){
+    hudCanvas.width=w;hudCanvas.height=h;
+    if(hudTex)hudTex.dispose();
+    hudTex=new THREE.CanvasTexture(hudCanvas);
+    hudTex.minFilter=THREE.LinearFilter;hudTex.magFilter=THREE.LinearFilter;
+    hudMat.map=hudTex;hudMat.needsUpdate=true;
+  }
 }
 syncHudSize();
 
@@ -668,8 +691,9 @@ function drawHUD(dt){
     {id:'bio2',label:'3 ECLIPSE',on:biomeIdx===2},
     {id:'ai',label:autoPilot?'AI PILOT: ON':'AI PILOT',on:autoPilot,gold:true},
     {id:'seed',label:'N NEW SEED',on:false},
+    {id:'reset',label:'↺ RESET',on:false},
   ];
-  if(!DEMO)chips.push({id:'mute',label:muted?'UNMUTE':'MUTE',on:!muted});
+  if(!demoActive)chips.push({id:'mute',label:muted?'UNMUTE':'MUTE',on:!muted});
 
   hctx.save();
   hctx.font=`600 ${mob?10.5:11.5}px system-ui,Segoe UI,sans-serif`;
@@ -703,8 +727,8 @@ function drawHUD(dt){
     hctx.fillStyle=`rgba(245,235,225,${(0.86*hAl).toFixed(2)})`;
     hctx.font=`500 ${mob?11:13}px system-ui,Segoe UI,sans-serif`;
     hctx.textAlign='center';
-    const msg=mob?'Drag to bank & dive · Skim cliffs & thread stone arches · Tap AI PILOT':'WASD / Arrows / Drag to carve · Space Dive Boost · Skim cliffs & thread stone arches · P AI Pilot · N New Seed';
-    hctx.fillText(msg,W*0.5,H-pad-totH-12);
+    const msg=mob?'Drag to bank & dive · Skim cliffs & thread stone arches · Tap AI PILOT':'WASD / Arrows / Drag to carve · Space Dive Boost · Skim cliffs & thread stone arches · P AI Pilot · N New Seed · R Reset';
+    hctx.fillText(msg,W*0.5,H-pad-totH-12,W-pad*2);
   }
   hctx.restore();
   hudTex.needsUpdate=true;
@@ -722,6 +746,7 @@ function applyBiome(idx){
 }
 
 function handleAction(id){
+  demoActive=false;
   initAudio();
   if(id.startsWith('bio')){
     applyBiome(parseInt(id.slice(3),10));
@@ -732,6 +757,9 @@ function handleAction(id){
   }else if(id==='seed'){
     buildWorld(((worldSeed*1664525+1013904223)>>>0)%9000+1000);
     showCallout(`NEW CANYON SEED #${worldSeed}`);
+  }else if(id==='reset'){
+    respawnFlyer();
+    showCallout('WINGSUIT & CANYON RESET');
   }else if(id==='mute'){
     muted=!muted;if(muted&&windGain)windGain.gain.value=0;
   }
@@ -739,6 +767,7 @@ function handleAction(id){
 
 let pStartX=0,pStartY=0;
 window.addEventListener('pointerdown',e=>{
+  demoActive=false;
   initAudio();
   const rect=renderer.domElement.getBoundingClientRect();
   const x=e.clientX-rect.left,y=e.clientY-rect.top;
@@ -746,7 +775,7 @@ window.addEventListener('pointerdown',e=>{
     if(x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h){handleAction(b.id);return;}
   }
   ptrActive=true;pStartX=x;pStartY=y;ptrSteerX=0;ptrSteerY=0;
-  if(!DEMO)autoPilot=false;
+  autoPilot=false;
 });
 window.addEventListener('pointermove',e=>{
   if(!ptrActive)return;
@@ -758,9 +787,10 @@ window.addEventListener('pointermove',e=>{
 window.addEventListener('pointerup',()=>{ptrActive=false;ptrSteerX=0;ptrSteerY=0;});
 
 window.addEventListener('keydown',e=>{
+  demoActive=false;
   initAudio();keys[e.code]=true;
   if(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)){
-    if(!DEMO)autoPilot=false;
+    autoPilot=false;
   }
   if(e.code==='Digit1')handleAction('bio0');
   else if(e.code==='Digit2')handleAction('bio1');
@@ -768,7 +798,7 @@ window.addEventListener('keydown',e=>{
   else if(e.code==='KeyP')handleAction('ai');
   else if(e.code==='KeyN')handleAction('seed');
   else if(e.code==='KeyM')handleAction('mute');
-  else if(e.code==='KeyR'){respawnFlyer();showCallout('WINGSUIT RESPAWNED');}
+  else if(e.code==='KeyR')handleAction('reset');
 });
 window.addEventListener('keyup',e=>{keys[e.code]=false;});
 
@@ -869,7 +899,7 @@ function stepFlight(dt){
   }
 
   const clr=evaluateProximitySDF(fx,fy,fz);
-  if(clr<0.55&&!DEMO){
+  if(clr<0.55&&!demoActive){
     crashedT=0.85;shakeAmp=0.95;
     emitBurst(fx,fy,fz,28);
     tetherLine.visible=false;proxOrb.visible=false;
@@ -933,7 +963,7 @@ function animate(now){
   const dt=min(0.05,(now-lastT)*0.001);
   lastT=now;
 
-  if(DEMO&&simT>7.2&&!demoBioSwitched){
+  if(demoActive&&simT>7.2&&!demoBioSwitched){
     demoBioSwitched=true;
     applyBiome(1);
     showCallout('ALPINE MIST · AI DAREDEVIL PROXIMITY RUN',2.4);
