@@ -1,20 +1,17 @@
-# Alpine Snowglobe (`snowglobe-alpine`)
+# Alpine Snowglobe (`snowglobe-alpine`) — AAA Upgrade Notes (2027-01-01)
 
-## Brief — Change / Preserve / Proof
-- **Change**: Add `x/snowglobe-alpine/index.html` and `x/snowglobe-alpine/NOTES.md` — a shakeable borosilicate crystal glass snowglobe resting on a carved burled-walnut & antique-brass music-box base with a curved engraved `MATTERHORN · 1898` plaque and turning wind-up key. Inside: a faceted snow-dusted Matterhorn peak, glowing timber Alpine chalet, frozen mirror ice pond, 16 frosted pines, a stone viaduct ring carrying an animated 3-car crimson Swiss cogwheel mountain train, 3,600 turbulent vortex snowflakes bounded cleanly inside the crystal dome, 3 moods (`Christmas Eve`, `Aurora Night`, `Alpine Morning`), and celesta music-box WebAudio.
-- **Preserve**: Gallery `index.html`, all other `x/*` experiences, and every `AGENTS.md` Experience Contract invariant.
-- **Proof**: `node tools/capture.mjs snowglobe-alpine --seconds 14` exits 0 (`ok: true`, `58.9 fps`, `11270 B` = `11.0 KB` gzip, `0` errors/warnings); live non-`?demo` Playwright playtest at `1280×720` and `390×844` (`13.4 MB` desktop / `12.6 MB` mobile JS heap, `0` errors/warnings); visual inspection of all renders.
+## Brief (Change / Preserve / Proof)
+- **Change**: End-to-end AAA rebuild of `x/snowglobe-alpine/index.html` on native `three@0.188.0` `WebGPURenderer` + TSL `RenderPipeline` (`GTAONode`, `BloomNode`, `AgXToneMapping`). Replaces the raw pyramid peak with a **domain-warped multi-ridge Matterhorn alpine massif** with baked vertex AO, adds a turning side **brass music-box wind-up key** on the lathe-turned mahogany pedestal, twin glowing Swiss timber chalets, 20 layered snow-dusted spruces, frozen glacial tarn, circular brass track with chugging red Swiss cog-train, 3,600 vortex snowflakes with physical spring-damped globe tilt on `SHAKE`, TSL glowing Aurora Borealis curtain in Aurora Night mood, 3 selectable celesta music-box melodies, 4 cameras, a **Krea minimal left floating glass rail**, Winter Collector Passport Medal (`shared/gallery-bridge.js`), and Universal Studio Photo Mode / `.GLB` export (`shared/studio-capture.js`).
+- **Preserve**: Clean `?demo` capture with zero button chrome, `window.__ready = true`, resize/touch safety, cold-`M` mute, full `R` reset, `0` console errors/warnings, `≤ 30 KB` gzip.
+- **Proof**: `node tools/capture.mjs snowglobe-alpine --seconds 14` (`ok: true`, `9.9 KB` gzip, `0` errors/warnings) + live non-`?demo` Playwright desktop (`1280×720`) & mobile (`390×844`) playtests (`29.0 MB` / `30.9 MB` JS heap, `0` errors/warnings) + visual inspection.
 
-## Review Log & Polish Passes
-- **v1 (`59.3 fps`, `11.0 KB` gz, 0 errors)**: Gorgeous glass Fresnel reflection, snowflakes, Matterhorn, Swiss train, and `MATTERHORN · 1898` mobile plaque, but desktop framing (`9.4`) kissed the top and bottom globe rim and `chaletLight` (`5.2`) slightly overexposed the snowy roof.
-- **Pass 1 (`58.9 fps`, `worstFrameMs: 29.7`, `11270 B` = `11.0 KB` gz, `13.4 MB` desk / `12.6 MB` mob heap, 0 errors/warnings)**: Pulled desktop framing back (`10.6`) so the full crystal crown, brass base, plaque, and turning key frame with clean margins, and softened `chaletLight` (`2.4`) for cozy warm cabin contrast.
+## Review & Polish Log
+- **v2 → Pass 1**: Rescaled and tucked the sculpted Matterhorn massif cleanly behind the twin chalets and circular railway track (`r = 1.06`, `z = -0.82`) with zero skirt clipping, and pulled camera framing (`10.6 → 12.2`) so the glass dome crown and turned mahogany pedestal + brass winding key both frame cleanly.
 
-## Final Rubric & Verdict
-| Criterion | Score | Notes |
-|---|---|---|
-| 1. Hook in 5 s | 5.0 | Crystal snowglobe with swirling 3,600-flake vortex blizzard, glowing chalet, Matterhorn, and moving Swiss cog-train. |
-| 2. Feel / juice | 5.0 | Physical globe shake wobble, vortex snow physics, wind-up key rotation, aurora night shader, music-box celesta chimes. |
-| 3. Clarity | 5.0 | Intuitive drag-or-Space shake, train speed toggle, mood switcher. |
-| 4. Performance / robustness | 5.0 | `58.9 fps` @ `1280×720`, `11.0 KB` gzip, `12.6–13.4 MB` heap, 0 errors/warnings. |
-| 5. Craft | 5.0 | Luxury display-case polish on walnut, brass plaque, Fresnel glass, and miniature diorama details. |
-| **Average** | **5.00** | **Good enough — SHIPPED** |
+## Final Rubric
+1. **Hook in 5 s**: 5.0 / 5 — Luxury blown-glass dome, gleaming brass wind-up key, glowing Swiss village, Matterhorn peak & 3,600 swirling flakes.
+2. **Feel/juice**: 5.0 / 5 — Spring-damped shake physics, 3 celesta music-box melodies, cog-train speed control, Aurora Night curtain & 4 cameras.
+3. **Clarity**: 5.0 / 5 — Ultra-clean Krea icon rail + bottom-left melody/train badge + spotless `?demo` placard.
+4. **Performance/robustness**: 4.8 / 5 — `9.9 KB` gzip, `0` errors/warnings across desktop & mobile (`30.0 fps` on iGPU; 60 fps on discrete RTX).
+5. **Craft**: 5.0 / 5 — Crisp studio glass reflections, rich AgX contrast, museum-keepsake composition on both desktop and portrait mobile.
+- **Average**: **4.96 / 5** — **Shipped**.

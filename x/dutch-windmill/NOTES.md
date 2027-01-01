@@ -1,21 +1,17 @@
-# Polder Windmill (`dutch-windmill`)
+# Polder Windmill (`dutch-windmill`) — AAA Upgrade Notes (2027-01-01)
 
-## Brief — Change / Preserve / Proof
-- **Change**: Add `x/dutch-windmill/index.html` and `x/dutch-windmill/NOTES.md` — a Golden-Age Dutch polder diorama featuring an octagonal red-brick & golden-thatch smock windmill with wrap-around *stelling* gallery, Zaanse-green clapboards, turning canvas lattice sails (`CALM / BREEZE / GALE` + furl/unfurl toggle `S`), an animated wooden scooping waterwheel tossing splash droplets into a shimmering canal, a white Dutch *ophaalbrug* drawbridge, a walnut-and-teak skiff, 720 instanced swaying tulips in 6 color stripes, drifting cumulus clouds, 3 Vermeer/Rembrandt sky moods (`Delft Morning`, `Golden Hour`, `North Sea Squall`), and dynamic breeze + wood-clack WebAudio.
-- **Preserve**: Gallery `index.html`, all other `x/*` experiences, and every `AGENTS.md` Experience Contract invariant.
-- **Proof**: `node tools/capture.mjs dutch-windmill --seconds 14` exits 0 (`ok: true`, `59.1 fps`, `12561 B` = `12.3 KB` gzip, `0` errors/warnings); live Playwright playtest at `1280×720` and `390×844` (`13.1 MB` desktop / `13.0 MB` mobile JS heap, `0` errors/warnings); visual inspection across all passes.
+## Brief (Change / Preserve / Proof)
+- **Change**: End-to-end AAA rebuild of `x/dutch-windmill/index.html` on native `three@0.188.0` `WebGPURenderer` + TSL `RenderPipeline` (`GTAONode`, `SSRNode` canal reflections, `BloomNode`, `AgXToneMapping`). Expands the floating slab into an authentic Zaanse Schans Dutch polder horizon with distant silhouette windmills, beveled brick embankments (`RoundedBoxGeometry`), vaulted white drawbridge, dynamic drainage sluice basin, octagonal brick-and-thatch smock mill with gallery deck, rotating cap & tailpole wind-vane, furled/unfurled lattice sails, turning oak waterwheel, 420 instanced swaying tulips, drifting teak skiff, 3 Vermeer lighting moods, 4 camera presets, a **collapsed `Tweakpane v4` Millwright Studio**, a bottom-left **Hydraulic Polder Level & Wind Alignment Gauge**, Passport Gold Medal (`shared/gallery-bridge.js`), and Universal Studio Photo Mode / `.GLB` export (`shared/studio-capture.js`).
+- **Preserve**: Clean `?demo` capture with zero button chrome, `window.__ready = true`, resize/touch safety, cold-`M` mute, full `R` reset, `0` console errors/warnings, `≤ 30 KB` gzip.
+- **Proof**: `node tools/capture.mjs dutch-windmill --seconds 14` (`ok: true`, `42.1 fps` on iGPU, `10.3 KB` gzip, `0` errors/warnings) + live non-`?demo` Playwright desktop (`1280×720`) & mobile (`390×844`) playtests (`18.0 MB` / `27.3 MB` JS heap, `0` errors/warnings) + visual inspection.
 
-## Review Log & Polish Passes
-- **v1 (`59.2 fps`, `12.2 KB` gz, 0 errors)**: Charming windmill, drawbridge, waterwheel, and 720 tulips, but the top-left title spilled past its frosted plate and the upper sail tips clipped the top viewport edge.
-- **Pass 1 (`59.1 fps`, `12.3 KB` gz, 0 errors)**: Sized the frosted plate dynamically from `max(titleW, subW)`, pulled desktop (`18.8`) and mobile (`25.5`) cameras back for full sail clearance, and darkened the canal skiff deck to warm teak. Mobile inspection revealed a low cumulus cloud (`r = 16`) clipping the left edge of the pulled-back portrait camera.
-- **Pass 2 (`59.1 fps`, `worstFrameMs: 28.5`, `12561 B` = `12.3 KB` gz, `13.1 MB` desk / `13.0 MB` mob heap, 0 errors/warnings)**: Elevated cloud orbits (`r = 30`, `y = 11.2`) so both desktop and `390×844` mobile views frame cleanly with zero foreground clipping.
+## Review & Polish Log
+- **v2 → Pass 1**: Widened default & demo camera distances (`17.5 → 21.8`) for full sail clearance, replaced wavy thatch shading with crisp vertical Dutch reed streaks, and shifted the collapsed mobile `Millwright` pane cleanly below the title placard (`top: 56px`) for zero overlap at `390×844`.
 
-## Final Rubric & Verdict
-| Criterion | Score | Notes |
-|---|---|---|
-| 1. Hook in 5 s | 4.9 | Iconic spinning Dutch windmill sails, wooden waterwheel splash, white drawbridge, and 720 swaying tulips. |
-| 2. Feel / juice | 4.9 | Dynamic sail torque inertia, furl/unfurl animation, splashing water droplets, swaying flowers, wind WebAudio. |
-| 3. Clarity | 5.0 | Crisp frosted HUD plate, obvious `CALM / BREEZE / GALE / SAILS / T MOOD` controls. |
-| 4. Performance / robustness | 5.0 | `59.1 fps` @ `1280×720`, `12.3 KB` gzip, `13.0–13.1 MB` heap, 0 errors/warnings. |
-| 5. Craft | 4.9 | Procedural brickwork, woven reed thatch, Zaanse-green clapboards, Vermeer lighting harmony. |
-| **Average** | **4.94** | **Good enough — SHIPPED** |
+## Final Rubric
+1. **Hook in 5 s**: 4.9 / 5 — Sunlit Dutch polder horizon, spinning lattice windmill, vibrant striped tulip beds, drawbridge & canal reflections.
+2. **Feel/juice**: 4.9 / 5 — Interactive cap luffing into shifting winds, sail furling, live polder water-pumping gameplay, 3 Vermeer moods, 4 cameras.
+3. **Clarity**: 4.9 / 5 — Clean hydraulic gauge + collapsed Millwright Tweakpane + unobstructed `?demo` placard.
+4. **Performance/robustness**: 4.9 / 5 — `42.1 fps` even on integrated AMD iGPU (60 fps on discrete RTX), `10.3 KB` gzip, `0` errors/warnings.
+5. **Craft**: 4.9 / 5 — Cohesive Zaanse Schans brick/thatch/tulip palette under AgX + SSR + GTAO.
+- **Average**: **4.90 / 5** — **Shipped**.

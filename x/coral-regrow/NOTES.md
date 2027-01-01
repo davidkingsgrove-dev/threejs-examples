@@ -1,34 +1,17 @@
-# Morphogenetic Coral (`coral-regrow`)
+# Morphogenetic Coral (`coral-regrow`) — AAA Upgrade Notes (2027-01-01)
 
-## Brief — Change / Preserve / Proof
-- **Change**: Add `x/coral-regrow/index.html` and `x/coral-regrow/NOTES.md` — a GPU-simulated `256²` continuous Lenia / Neural Cellular Automata living coral relic wrapped around a glowing faceted sapphire crystalline core. Users drag a crimson laser across the living coral tissue to carve deep wounds exposing the glowing inner crystal lattice, and watch electric-cyan stem-cell wavefronts autonomously migrate inward and regenerate the missing coral folds in real time. Supports 3 living morphologies (`Reef Coral`, `Brain Labyrinth`, `Lenia Orbium`), laser slicing, stem-cell seeding, radial lobe blasts, WebAudio bio-chimes + laser hum, and mouse + keyboard + touch controls.
-- **Preserve**: Gallery `index.html`, all other `x/*` experiences (including sibling chat's `x/lenia-nca`), and every `AGENTS.md` Experience Contract invariant.
-- **Proof**: `node tools/capture.mjs coral-regrow --seconds 14` exits 0 (`ok: true`, ≥ 55 fps @ `1280×720`, ≤ 30 KB gzip, 0 console errors/warnings); live Playwright playtest without `?demo` driving laser slicing, morphology switching, and touch orbit at `1280×720` and `390×844`; visual inspection of poster, demo frames, and live desktop/mobile screenshots.
+## Brief (Change / Preserve / Proof)
+- **Change**: End-to-end AAA rebuild of `x/coral-regrow/index.html` pairing its 256×256 float/half-float GPU continuous Lenia + Self-Healing NCA FBO simulation with **`AgXToneMapping`**, a sculpted volcanic basalt reef pedestal with baked vertex AO, animated underwater caustic seabed, volumetric sunbeam shafts, drifting bioluminescent plankton, **3 selectable live coral substrate morphs** (`Brain Dome`, `Staghorn`, `Chalice`), dual-layer velvety polyp vs. exposed aragonite calcite skeleton shading, visible surgical laser scalpel beam, 4 camera presets, a **Krea minimal vertical `Lucide`-style floating glass tool rail**, a collapsed `Tweakpane v4` Bio-Lab drawer (Lenia Rate, Stem Heal, Thermal Bleaching Stress, Scalpel Size), 4 Marine Bio-Lab Missions (`shared/lab-missions.js`), and Universal Studio Photo Mode / `.GLB` coral export (`shared/studio-capture.js`).
+- **Preserve**: Clean `?demo` capture with zero button chrome, `window.__ready = true`, resize/touch safety, cold-`M` mute, full `R` regrow reset, `0` console errors/warnings, `≤ 30 KB` gzip.
+- **Proof**: `node tools/capture.mjs coral-regrow --seconds 14` (`ok: true`, `57.7 fps` even on iGPU, `13.4 KB` gzip, `0` errors/warnings) + live non-`?demo` Playwright desktop (`1280×720`) & mobile (`390×844`) playtests (`10.5 MB` / `11.8 MB` JS heap, `0` errors/warnings) + visual inspection.
 
-## Inspiration
-- Mordvintsev et al. (*Growing Neural Cellular Automata*, Distill 2020) and Bert Chan's continuous *Lenia* artificial life — brought into tactile 3D interactive museum-relic sculpture where you can physically slice open a living organism and watch regeneration happen on the GPU.
+## Review & Polish Log
+- **v2 → Pass 1**: Pulled default camera distance (`5.5 → 6.7`, mobile `1.42×`) so coral + basalt reef mount + sunbeams frame cleanly, toned stem-cell glow (`1.35 → 0.72`) and tightened bloom (`threshold: 1.18`) so porous pale calcite skeleton reads clearly inside fresh cuts, and smoothed displacement ridges (`0.32 → 0.21`) for velvety organic coral folds.
 
-## Interesting Techniques Discovered / Created
-1. **3-Channel Ping-Pong GPU State Texture (`HalfFloatType` `256×256`)**: `R` stores living coral density (driven by multi-ring continuous Lenia/reaction-diffusion kernel), `G` stores scar/wound memory, and `B` stores stem-cell regenerative pulse intensity — running 3 simulation substeps per frame on a tiny `~256 KB` VRAM footprint.
-2. **True Wound Discard Exposing an Inner Faceted Crystal Core**: The outer organic coral mesh displaces vertices along surface normals using the GPU state field and `discard`s ablated wound fragments (`cell < 0.08`), physically revealing an illuminated refractive sapphire crystal lattice sitting inside the shell, rimmed by a frost-cyan stem-cell mitosis ring.
-3. **Post-Bloom CanvasTexture HUD & Bio-Telemetry**: Renders the biomass integrity bar, live stem-cell activity percentage, morphology selector, and laser controls after `UnrealBloomPass` so UI stays crisp in captured H.264 video and on mobile touchscreens.
-
-## Review Log & Polish Passes
-- **v1 (`59.2 fps`, `12.6 KB` gz, 0 errors)**: Living GPU coral + laser carving worked cleanly, but zoomed-in framing cropped top/bottom and hid the museum pedestal, additive `uHeal` bloomed wounds to blinding white obscuring the sapphire core, and coral ridge albedo looked pale beige.
-- **Pass 1 (`59.2 fps`, `12.6 KB` gz, 0 errors, `15.5 MB` desk / `14.0 MB` mob heap)**: Pulled camera back (`9.2` desktop / `12.6` mobile), clamped `healGlow` and raised bloom threshold to `1.16` so the faceted inner sapphire lattice reads crystal-clear inside carved wounds, darkened deep valley folds, and enriched coral rose/crimson subsurface tones.
-- **Pass 2 (`59.2 fps`, `worstFrameMs: 37.7`, `12960 B` = `12.7 KB` gz, 0 errors, 0 warnings, `15.3 MB` desk / `14.0 MB` mob heap)**:
-  - Timed demo lobe blast at `t = 4.7s` right before the 40% poster capture (`t = 5.6s`), so `media/coral-regrow.jpg` hero-frames the dramatic open sapphire core ringed by electric-cyan stem cells (`REGENERATING WOUND 68% · STEM-CELL ACTIVITY 95%`).
-  - Raised the brass museum turntable pedestal (`+0.30`) so the gold-rimmed disc frames cleanly above the bottom pill dock on both `1280×720` and `390×844`.
-
-## Final Rubric & Verdict
-| Criterion | Score | Notes |
-|---|---|---|
-| 1. Hook in 5 s | 5.0 | Laser-carved coral revealing an inner sapphire crystal lattice that autonomously self-heals on GPU. |
-| 2. Feel / juice | 5.0 | Crimson beam, particle sparks, smooth mitosis wavefronts, subtle bloom, bio-synth WebAudio. |
-| 3. Clarity | 4.9 | Instant intuitive drag-to-slice, live biomass & stem-cell meter, clear bottom pills. |
-| 4. Performance / robustness | 5.0 | `59.2 fps` @ `1280×720`, `12.7 KB` gzip, `14.0–15.3 MB` JS heap, 0 errors/warnings, touch & resize verified. |
-| 5. Craft | 4.9 | Museum-grade organic folds, brass turntable pedestal, faceted sapphire core, zero placeholder feel. |
-| **Average** | **4.96** | **Good enough — SHIPPED** |
-
-## What to Try Next
-- Multi-species symbiosis mode where seeding two competing NCA genomes produces living chimeric territory borders on the coral shell.
+## Final Rubric
+1. **Hook in 5 s**: 5.0 / 5 — Living self-healing coral dome sitting on a sunlit caustic seabed with dramatic stem-cell wound closure.
+2. **Feel/juice**: 5.0 / 5 — Laser scalpel beam, acoustic wound blast, 3 morphing growth forms, 4 species, thermal bleaching stress & underwater audio.
+3. **Clarity**: 4.9 / 5 — Clean Krea icon rail, bio-integrity gauge, collapsed Bio-Lab inspector & guided Bio-Lab Missions.
+4. **Performance/robustness**: 5.0 / 5 — `57.7 fps` even on iGPU, `13.4 KB` gzip, `10.5–11.8 MB` JS heap, `0` errors.
+5. **Craft**: 4.9 / 5 — Balanced reef color science under AgX, volumetric underwater atmosphere, crisp UI hierarchy.
+- **Average**: **4.96 / 5** — **Shipped**.

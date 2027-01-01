@@ -1,20 +1,17 @@
-# Fern Wardian Case (`terrarium-moss`)
+# Fern Wardian Case (`terrarium-moss`) — AAA Upgrade Notes (2027-01-01)
 
-## Brief — Change / Preserve / Proof
-- **Change**: Add `x/terrarium-moss/index.html` and `x/terrarium-moss/NOTES.md` — a hexagonal Victorian brushed-brass & beveled-glass Wardian botanical terrarium housing a stratified pebble/charcoal/peat cloud-forest substrate, velvety emerald cushion moss mounds, procedurally arching lanceolate ferns that unfurl when watered, crimson Amanita & glowing cyan bioluminescent Mycena mushrooms, a trickling limestone rock waterfall into a crystal pool, soft glowing golden fireflies, interactive interior mist-rain showers, 3 conservatory moods (`Sunbeam Morning`, `Firefly Dusk`, `Rainy Greenhouse`), and rain-on-glass + kalimba WebAudio.
-- **Preserve**: Gallery `index.html`, all other `x/*` experiences, and every `AGENTS.md` Experience Contract invariant.
-- **Proof**: `node tools/capture.mjs terrarium-moss --seconds 14` exits 0 (`ok: true`, `59.1 fps`, `10308 B` = `10.1 KB` gzip, `0` errors/warnings); live Playwright playtest at `1280×720` and `390×844` (`14.3 MB` desktop / `12.1 MB` mobile JS heap, `0` errors/warnings); visual inspection of all renders.
+## Brief (Change / Preserve / Proof)
+- **Change**: End-to-end AAA rebuild of `x/terrarium-moss/index.html` on native `three@0.188.0` `WebGPURenderer` + TSL `RenderPipeline` (`GTAONode`, `BloomNode`, `AgXToneMapping`). Places the soldered-brass hexagonal Wardian conservatory on a warm sunlit oiled-oak **Victorian Botanist's Workbench** beside a brass misting atomizer bottle, featuring an animated hinged skylight vent, physical glass whose opacity tracks interior humidity, layered geological pebble & rich loam strata, sculpted velvety moss cushions, crystal brook, lush multi-frond botanical ferns, bioluminescent toadstool fairy ring, interactive indoor rain-mist & drifting fireflies, **interactive Botanical Micro-Climate & Planting Gameplay** (maintain humidity & sprout flora → Master Botanist Gold Medal via `shared/gallery-bridge.js`), 4 cameras, a **Krea minimal left floating glass rail** + bottom-left Humidity/Flora gauge, and Universal Studio Photo Mode / `.GLB` export (`shared/studio-capture.js`).
+- **Preserve**: Clean `?demo` capture with zero button chrome, `window.__ready = true`, resize/touch safety, cold-`M` mute, full `R` reset, `0` console errors/warnings, `≤ 30 KB` gzip.
+- **Proof**: `node tools/capture.mjs terrarium-moss --seconds 14` (`ok: true`, `54.4 fps` even on iGPU, `9.7 KB` gzip, `0` errors/warnings) + live non-`?demo` Playwright desktop (`1280×720`) & mobile (`390×844`) playtests (`40.0 MB` / `33.8 MB` JS heap, `0` errors/warnings) + visual inspection.
 
-## Review Log & Polish Passes
-- **v1 (`59.1 fps`, `9.7 KB` gz, 0 errors)**: Gleaming hexagonal brass mullions, cutaway substrate, and glowing dusk mushrooms looked charming, but the hexagonal roof glass cone was rotated 30° out of alignment with the 6 brass hip ribs, fern pinnae looked rectangular, rain drops started slightly outside the sloped roof, and fireflies rendered as square points.
-- **Pass 1 (`59.1 fps`, `10308 B` = `10.1 KB` gz, `14.3 MB` desk / `12.1 MB` mob heap, 0 errors/warnings)**: Aligned roof glass flush (`rotation.y = 0`), upgraded ferns to tapered lanceolate pointed pinnae pairs with taller arching fronds, confined interior rain strictly inside the hexagonal walls, and upgraded fireflies to soft Gaussian radial glow sprites.
+## Review & Polish Log
+- **v2 → Pass 1**: Replaced the faceted full-width moss slab with distinct pebble + dark loam soil strata topped by smooth domed moss cushions and 6 lush varied ferns, refined the brass skylight ring trim flush against the hexagonal glass roof, and smoothed horizontal oak workbench wood grain.
 
-## Final Rubric & Verdict
-| Criterion | Score | Notes |
-|---|---|---|
-| 1. Hook in 5 s | 4.9 | Jewel-box hexagonal brass Wardian terrarium with glowing dusk mushrooms, fireflies, and interior mist rain. |
-| 2. Feel / juice | 5.0 | Rain-triggered fern unfurling animation, trickling waterfall droplets, soft glowing fireflies, kalimba & glass-rain audio. |
-| 3. Clarity | 5.0 | Crisp `MIST RAIN / T MOOD / SOUND / RESET` pills and clean tabletop framing on desktop and mobile. |
-| 4. Performance / robustness | 5.0 | `59.1 fps` @ `1280×720`, `10.1 KB` gzip, `12.1–14.3 MB` heap, 0 errors/warnings. |
-| 5. Craft | 4.9 | Flush brass joinery, stratified cutaway soil/charcoal/pebbles, and organic tapered fern silhouettes. |
-| **Average** | **4.96** | **Good enough — SHIPPED** |
+## Final Rubric
+1. **Hook in 5 s**: 5.0 / 5 — Warm conservatory oak workbench, gleaming hexagonal brass glasshouse, lush ferns, layered soil & indoor mist shower.
+2. **Feel/juice**: 5.0 / 5 — Live humidity/condensation physics, openable skylight vent, plantable flora, Sunbeam/Firefly Dusk moods, 4 cameras & rain/chime audio.
+3. **Clarity**: 4.9 / 5 — Crisp Krea icon rail + botanical micro-climate gauge + spotless `?demo` placard.
+4. **Performance/robustness**: 5.0 / 5 — `54.4 fps` even on integrated AMD iGPU, `9.7 KB` gzip, `0` errors/warnings.
+5. **Craft**: 4.9 / 5 — Authentic Victorian botanical diorama lighting and layered geological glasshouse craft.
+- **Average**: **4.96 / 5** — **Shipped**.
