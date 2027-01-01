@@ -42,3 +42,8 @@ Final capture: `ok: true`, **58.7 fps**, **17.4 KB gzip**, ~12–13 MB JS heap, 
 ## What to Try Next
 - Interactive planetary landing beacons you can buzz for bonus telemetry scans & biome data logs.
 - Optional volumetric aurora ribbons over Europa-Prime's polar canyons.
+
+## AAA Overhaul Pass (2027-01-01)
+- **Orbit-to-Touchdown Landing Challenge**: Added 4 glowing atmospheric **Speed Gates** (+250 score & thermal shield cooling), animated flaring dorsal **Airbrakes (`B`)**, Thermal Protection System integrity, and an illuminated **Planetary Outpost Landing Pad** grading Orbit-to-Touchdown across all 4 exoplanets via `gallery-bridge.js` + `gamepad.js`.
+- **Retired Bottom Text-Pill Bar & Sculpted Dropship**: Upgraded to `THREE.AgXToneMapping`, `RoundedBoxGeometry` lifting-body armor/wings/airbrakes + `LatheGeometry` thruster bells, a minimal corner SVG flight rail, and a **`Cmd+K` (`ninja-keys`) Exoplanet Flight Computer** (hidden in `?demo`).
+- **Verified**: `21.0 KB` gz (`20,981 B`), `46.7 fps` desktop / **`60.4 fps` mobile live** (`12.3–14.8 MB` heap), 0 errors/warnings.

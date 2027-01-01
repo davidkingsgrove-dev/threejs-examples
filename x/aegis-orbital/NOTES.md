@@ -48,3 +48,8 @@ Final capture: `ok: true`, **59.2 fps**, `worstFrameMs: 27.0`, **22.3 KB gzip**,
 ## What to Try Next
 - Multi-target drag-sweep railgun lock-on brackets drawn directly in the post-bloom HUD.
 - Boss Dreadnought wave with destructible shield generators orbiting the bastion.
+
+## AAA Overhaul Pass (2027-01-01)
+- **Retired Bottom Text-Pill Bar**: Replaced canvas bottom chips with a compact corner SVG Command Rail, Hold-`Tab` **SVG Radial Command Wheel**, and a collapsible **Orbital Foundry Upgrade Drawer** (spend Scrap Credits on Railgun Array Lv1–4, Hex Capacitor, AI Wing +4 up to 44 interceptors, and EMP Reactor).
+- **Photorealistic Bastion + Boss Dreadnought**: Sculpted `LatheGeometry` command spire + chamfered `RoundedBoxGeometry` buttresses/spokes/ribs/turrets, `THREE.AgXToneMapping`, half-res bloom, and Wave 2+ **Void Dreadnought** capital boss cruiser; wired `gallery-bridge.js` medals & `gamepad.js`.
+- **Verified**: `27.8 KB` gz (`27,827 B`), `49.7 fps` capture / **`60.4 fps` desktop & `55.2 fps` mobile live** (`11.2–11.5 MB` heap), 0 errors/warnings; polished mobile top-right telemetry fit and re-verified visually.

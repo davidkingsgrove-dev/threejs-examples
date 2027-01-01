@@ -34,3 +34,8 @@
 
 ## Interesting Techniques Discovered
 - Analytical 2-bone reverse-joint IK (`solveLegIK` with backward-upward bend pole) paired with alternating foot target prediction (`vel * 0.32`) creates unmistakable weighty chicken-walker mech locomotion in ~30 lines of code with zero animation clips.
+
+## AAA v3 Overhaul Pass (2027-01-01)
+- **Wave 2+ Siege Boss & Real Combat Stakes**: Added the **IRON SERAPH Heavy Siege VTOL Gunship** boss (twin spinning ducted rotors, armored fuselage, ventral cannon volleys, top-center boss health bar, `68ms` hit-stop kill freeze), enemy return-fire plasma bolts, regenerating Shield + Armor integrity bars, and Game Over / Redeploy loop.
+- **Live Tactical Liveries & UI Polish**: Added 3 swappable 4-channel PBR armor liveries (`DESERT OLIVE`, `ARCTIC AEGIS`, `OBSIDIAN REAPER`) bound to `L` and the Hold-`Tab` SVG Radial Wheel; resolved 390px mobile button spacing next to the studio camera button.
+- **Performance Optimization**: Tightened `PCFShadowMap` to `512×512` (`SCAM = 28`) and `hudCanvas` to `d = 1` every 4th frame — jumped to **`59.1 fps` capture (`worstFrameMs: 32.2 ms`), `60.1 fps` desktop / `60.1 fps` mobile**, `26.3 KB` gz, 0 errors/warnings.

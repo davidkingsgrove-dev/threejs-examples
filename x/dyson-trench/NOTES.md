@@ -44,3 +44,9 @@ Final capture: `ok: true`, **59.1 fps**, `worstFrameMs: 26.9`, **19.1 KB gzip**,
 ## What to Try Next
 - Boss Core Trench Chamber transition every 1,000 m with closing blast doors and multi-stage generator shielding.
 - Optional wingman AI formation flanking your starfighter.
+
+## AAA Overhaul Pass (2027-01-01)
+- **Retired Bottom Text-Pill Bar**: Replaced legacy canvas chips with a **Live 3D-Preview Launch Studio** (4 starfighter liveries + Chase/Nose camera selector) + a minimal auto-dimming corner SVG flight rail (cleanly hidden in `?demo`).
+- **Photorealism & Performance Craft**: Upgraded to `THREE.AgXToneMapping`, chamfered `RoundedBoxGeometry` trench bridges/buttresses & fighter armor, `LatheGeometry` sculpted vectoring afterburner nozzles, half-res bloom, and throttled `d = 1` HUD updates.
+- **Expanded Gameplay Loop**: Added **Grazing Near-Miss Multiplier (`×2 → ×16`)** when skimming laser gates/bridges and **Core Overdrive EMP Nova (`Q`)** shockwave sphere vaporizing enemies/bolts, while preserving `gallery-bridge.js`, `daily-seed.js` PB ghost/mutators, and `gamepad.js`.
+- **Verified**: `24.9 KB` gz (`24,861 B`), `52.5 fps` desktop / `59.9 fps` mobile live (`10.8–11.1 MB` heap), 0 errors/warnings; visually inspected poster, review frames, and desktop/mobile live shots.

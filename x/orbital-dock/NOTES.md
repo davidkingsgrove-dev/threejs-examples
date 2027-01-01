@@ -37,3 +37,8 @@
 ## Interesting Techniques Discovered
 - Setting `UnrealBloomPass` threshold slightly above `1.0` (`1.04`) with ACES tone mapping cleanly separates specular sunlit white spacecraft hulls from genuinely emissive beacons/thrusters without muddying contrast.
 - Transitioning out of nose COAS Dock-Cam into an exterior orbital wide shot right before hard-capture turns a close-up bulkhead into an unmistakable cinematic docking payoff.
+
+## AAA Overhaul Pass (2027-01-01)
+- **4-Mission Orbital Rendezvous Campaign & Wings Grading**: Retired bottom canvas pills in favor of authentic SpaceX Dragon telemetry corners + minimal corner SVG flight deck + collapsible 4-Mission Campaign card (*01 ISS Nominal*, *02 Nightside Eclipse* with dynamic Nose Floodlights, *03 Interstellar 0.72 rad/s Spin*, *04 Off-Axis Drift Recovery*) graded 0–1000 → Bronze–Platinum Astronaut Wings persisted via `gallery-bridge.js` (`reportScore` + `reportMissions`) + full dual-stick `gamepad.js` 6-DOF RCS.
+- **Sculpted Craft & AgX**: Upgraded to `THREE.AgXToneMapping`, `LatheGeometry` gumdrop-cone Crew Dragon capsule & thruster bells, and chamfered `RoundedBoxGeometry` Endurance habitat pods/petals/RCS quads.
+- **Verified**: `14.8 KB` gz (`14,824 B`), **`60.5 fps` desktop / `60.0 fps` mobile live** (`10.0–12.8 MB` heap), 0 errors/warnings.
