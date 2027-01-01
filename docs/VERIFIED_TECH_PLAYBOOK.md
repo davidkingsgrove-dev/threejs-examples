@@ -63,6 +63,16 @@ Before copying snippets from older tutorials or guides, watch out for these **fo
 4. **TRAP — `SSSNode` is Screen-Space *Shadows* (Contact Shadows), NOT Subsurface Scattering!**
    - `three/addons/tsl/display/SSSNode.js` (`sss(depthNode, camera, mainLight)`) implements Bend Studio **Screen-Space Contact Shadows** (`<= 1 m`) to ground fine details (gears, rivets, foliage, hands) where shadow maps peter out. Soften with `boxBlur(sssPass.r, { size: 2, separation: 1 })`.
    - Also note: **`three@0.188.0` removed legacy WebGL passes** (`GTAOPass`, `SSAOPass`, `SAOPass`, `SSRPass`, `TAAPass`) — use `THREE.RenderPipeline` + TSL display nodes instead.
+5. **TRAP — `three@0.188.0` Deprecations & Renderer Warnings (Caught Live in `x/race-the-rain`):**
+   - `THREE.PCFSoftShadowMap` was removed → use `THREE.PCFShadowMap` (`0` warnings).
+   - `directionToColor()` / `colorToDirection()` are deprecated → use `packNormalToRGB()` / `unpackRGBToNormal()`.
+   - Passing `{ powerPreference: 'high-performance' }` to `new THREE.WebGPURenderer()` logs a Windows Chrome warning → omit `powerPreference`.
+   - Never rebuild `PMREMGenerator.fromScene()` mid-gameplay; bake one high-contrast structured studio/sky cubemap at boot and animate directional/hemisphere/fog uniforms dynamically.
+6. **TRAP — Full-Res `SSRNode` Cost, Hard `step()` Cutoffs & UI/Input Gotchas (Caught Live in `x/race-the-rain`):**
+   - Full-res `SSRNode` with `binaryRefine: true` halves FPS on integrated GPUs and reflects transparent spray/smoke billboards as rectangular artifacts. **Best practice:** default to 60fps analytical TSL wet reflections (puddle mask + Fresnel sky bounce + `smoothstep`-feathered light pools — never hard `step()` cutoffs!) and expose half-res `SSRNode` (`refl.resolutionScale = 0.5; binaryRefine: false`) as an optional `Ultra WebGPU SSR` toggle in Settings/Garage.
+   - `shared/audio-react.js` option to hide its floating `SYNC AUDIO` pill is **`pill: false`** (not `mountPill: false`).
+   - Always call `document.activeElement?.blur?.()` when launching gameplay from a menu button and `e.preventDefault()` on `Space` / `Arrow*` while playing — otherwise pressing `Space` to boost/jump re-clicks the hidden focused Launch button!
+   - **Never set single-letter `hotkey` fields on `<ninja-keys>` items that you already handle in `window.addEventListener('keydown')`:** `ninja-keys` attaches global `tinykeys` listeners automatically, so `'P'` / `'M'` / `'C'` double-fires and immediately undoes toggles (put the hint in `title`, e.g. `'Photo Studio (P)'`, and omit `hotkey`).
 
 ---
 
@@ -170,7 +180,7 @@ Use `InstancedMesh` / `BatchedMesh` for 500–5,000 rivets, hex bolts, louvers, 
 Verified live in headless RTX Chrome (`0` console errors, `WebGPUBackend`):
 ```js
 import * as THREE from 'three/webgpu';
-import { pass, mrt, output, diffuseColor, normalView, directionToColor, colorToDirection,
+import { pass, mrt, output, diffuseColor, normalView, packNormalToRGB, unpackRGBToNormal,
          metalness, roughness, velocity, vec2, sample } from 'three/tsl';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -181,6 +191,8 @@ const renderer = new THREE.WebGPURenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.toneMapping = THREE.AgXToneMapping;
 renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 await renderer.init(); // WebGPU on Chrome/RTX, auto-fallback WebGL2 elsewhere
 
 const pipeline = new THREE.RenderPipeline(renderer);
@@ -188,7 +200,7 @@ const scenePass = pass(scene, camera);
 scenePass.setMRT(mrt({
   output,
   diffuseColor,
-  normal: directionToColor(normalView),
+  normal: packNormalToRGB(normalView),
   metalrough: vec2(metalness, roughness),
   velocity,
 }));
@@ -196,7 +208,7 @@ scenePass.setMRT(mrt({
 const scColor = scenePass.getTextureNode('output');
 const scDepth = scenePass.getTextureNode('depth');
 const scDiff  = scenePass.getTextureNode('diffuseColor');
-const scNorm  = sample(uv => colorToDirection(scenePass.getTextureNode('normal').sample(uv)));
+const scNorm  = sample(uv => unpackRGBToNormal(scenePass.getTextureNode('normal').sample(uv)));
 const scMR    = scenePass.getTextureNode('metalrough');
 const scVel   = scenePass.getTextureNode('velocity');
 
@@ -236,3 +248,27 @@ pipeline.outputNode = traa(beauty, scDepth, scVel, camera);
 6. **`procedural-splat-bonsai` (Code-Generated 3D Gaussian Splat Garden)** — Synthesize `GaussianSplat` primitives purely in math (0 external files!) for velvety moss, mist & backlit blossoms over a `three-subdivide` rock basin (`Tweakpane v4` collapsed drawer).
 7. **`rain-gp-circuit` (22-Car Rain GP Telemetry)** — Inspired by `takepole.tech`: spline-lofted open-wheel racers kicking up `SoftParticles` spray over `SSRNode` wet tarmac under volumetric clouds with WebAudio multi-harmonic engine synth & minimal cockpit HUD.
 8. **`clustered-night-market` (128-Lantern Rain Market)** — `ClusteredLighting` powering 128+ dynamic swaying lanterns & neon stalls at 60 fps, `three-bvh-csg` carved shopfronts, Interior Mapping upper windows, `OITPassNode` rain/steam & `@pmndrs/uikit` 3D street signs.
+
+---
+
+## 7. AAA Full-Experience Checklist (Reference Implementation: `x/race-the-rain`, 2027-01-01)
+
+To move beyond single-screen tech demos into complete, replayable browser experiences comparable to top `r/threejs` & `r/WebGames` showcases (*Project Endurance*, *Slow Roads*, *PolyTrack*, *takepole.tech*) and our own flagship `x/prism-gate`, every flagship experience should satisfy this end-to-end checklist while staying `<= 30 KB` gzip:
+
+1. **Live 3D-Preview Main Menu & Customiser (No Dead Splash Screens):**
+   - Boot directly into the live 3D scene with an orbiting showcase camera framing the hero cleanly next to a glass panel (desktop left rail; mobile bottom sheet with shifted vertical camera target so the hero sits cleanly in the upper viewport).
+   - Offer real-time visual customisation (silhouette/geometry variants via `LoftGeometry` / parametric builders, metallic liveries/palettes, lighting/weather arcs, quality mode) persisted in `localStorage` and shareable via `#s=` URL hash.
+   - In `?demo` mode, bypass the menu cleanly and launch straight into a cinematic autopilot/showcase run with zero cluttered UI.
+2. **Full Platform `shared/*` Ecosystem Integration:**
+   - `shared/gallery-bridge.js` (`recordVisit`, `reportScore`, `showToast`) — Passport medals & gallery best scores.
+   - `shared/daily-seed.js` (`getDailySeed`, `isDailyUrl`, `mulberry32`, `recordDailyRun`, `copyDailyShare`, `createGhostRecorder`) — deterministic Daily Challenge mode, PB Ghost replay, streaks & shareable result card.
+   - `shared/gamepad.js` (`createGamepad`) — full controller support alongside mouse/keyboard + dedicated mobile touch controls (`390×844` verified).
+   - `shared/studio-capture.js` (`capturePng`, `export3D`, `copyShareUrl`, `decodeStateHash`) — dedicated Photo Studio (`P`) with free orbit, PNG snapshot, live `.glb` 3D hero export & spec URL sharing.
+   - `shared/audio-react.js` (`connectAudioReact({ experienceId, pill: false })`) — optional Audio Stage visual reactivity.
+3. **Complete Game Loop, Progression & Tactile Juice:**
+   - Multiple distinct modes (e.g., `Endurance GP` vs rivals, `Time Attack` vs PB Ghost, `Daily Storm` deterministic circuit).
+   - Risk-reward core mechanic (e.g., Apex Clipping + Slipstream Drafting recharging ERS boost; wet-grip slip physics; bump sparks; split-sector live deltas; countdown drama & medal finish modal).
+   - Multiple cameras (`Chase`, `Cockpit/Hood`, `Broadcast`, `Photo Studio`), multi-layer procedural WebAudio synth (`M` mute), instant zero-reload restart (`R`), and `⌘K` (`ninja-keys`) + `Lucide` floating icon rail.
+4. **Two-Pass Self-Review Verification (Before Shipping):**
+   - Run `node tools/capture.mjs <id>` (`0` errors, `0` warnings, `<= 30 KB` gzip) AND visually inspect `media/<id>.jpg` + all 4 `tmp/review/<id>_*.jpg` frames.
+   - Run a real interactive Playwright playtest (without `?demo`) driving actual menu tabs, customiser swaps, gameplay controls, camera/photo modes, and mobile `390×844` touch pads — visually inspect every screenshot before shipping.
