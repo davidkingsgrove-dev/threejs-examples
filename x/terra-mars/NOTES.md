@@ -36,3 +36,9 @@
 ## Interesting Techniques Discovered
 - Analytical tangent-space normal perturbation (`getElev(sp + T*eps)`) on a procedural sphere yields crisp planetary canyon relief with zero texture memory and zero `dFdx/dFdy` blockiness.
 - Soft-edge Fresnel-attenuated volumetric cone shaders (`pow(abs(dot(N, V)), 1.75)`) transform simple cylinder beams into convincing space-mirror sunbeams.
+
+
+## AAA Planetary Engineering Overhaul (2027-01-01)
+- **Bio-Survey Satellites & Coupled Climate Telemetry**: Retired legacy bottom canvas pill bar → left vertical planetary engineering SVG icon rail (`Comet Strike`, `Soletta Mirror` with badge, `Seed Biosphere`, `Auto-Terraform`, `Mute`, `Reset`), top-right live **Atmospheric Pressure (`0.6→101 kPa`) & Colony Population (`0→120M`)** SVG curve card, 3D orbiting Bio-Survey Satellites sweeping emerald LIDAR cones across Mars, `mountLabMissions` (5 planetary stages), and `mountStudioToolbar` (`#s=` shareable terraformed planet).
+- **Craft & Performance**: `THREE.AgXToneMapping`, half-res `UnrealBloomPass`, `d=1` HUD/3f.
+- **Verified**: `13.9 KB` gzip, **`56.1 fps`** capture / **`60.4 fps`** desktop / **`54.0 fps`** mobile, **`9.1 MB`** heap, **0 errors, 0 warnings**, visually verified desktop & mobile.

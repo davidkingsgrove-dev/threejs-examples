@@ -33,3 +33,9 @@
 ## Interesting Techniques Discovered
 - Keeping `InstancedMesh` base material color strictly `0xffffff` prevents multiplicative color muddying whenever using `setColorAt()` across metallic palettes.
 - Packed typed arrays (`satR`, `satAng`, `satSpd`, `satInc`, `satNode`, `satDeploy`) animate 4,000 launching + orbiting Dyson mirrors with zero per-frame garbage collection (~11.6 MB JS heap).
+
+
+## AAA Megastructure Overhaul (2027-01-01)
+- **Krea Icon Rail, Kardashev Milestones & CME Shielding**: Retired legacy bottom canvas pill bar → right vertical `Lucide` SVG icon rail + collapsible Engineering Sheet showing 4 unlockable Kardashev milestones (`Collector Ring`, `Auto-Foundry`, `Stellar Siphon`, `Nicoll-Dyson Polar Beam`), interactive **CME Solar Storm Mirror Feathering (`S`)** with incoming storm warnings & 3× surge energy harvests, `mountLabMissions`, and `mountStudioToolbar`.
+- **Craft & Performance**: `THREE.AgXToneMapping`, half-res `UnrealBloomPass`, `LatheGeometry` collector funnel dishes, `RoundedBoxGeometry` receiver arms & mass-driver rails, `d=1` HUD/3f.
+- **Verified**: `13.8 KB` gzip, **`58.7 fps`** capture (`worstFrameMs: 27.6`), **`59.9 fps`** mobile, `11.1 MB` heap, **0 errors, 0 warnings**, visually verified desktop & mobile.

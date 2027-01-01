@@ -39,3 +39,9 @@ Final capture: `ok: true`, **58.5 fps**, **13.7 KB gzip**, ~11–12 MB JS heap, 
 ## What to Try Next
 - Shareable URL-encoded 5×5 DNA presets (`?dna=...`) so users can exchange newly mutated synthetic alien ecologies.
 - Optional "Predator Virus" injector tool that temporarily rewires one species' synaptic threshold.
+
+
+## AAA Synthetic Containment Overhaul (2027-01-01)
+- **Tweakpane v4 Workbench, Attractor/Repulsor Brush & Firing-Rate Sparkline**: Retired legacy bottom canvas pill bar → top-right collapsible **`Tweakpane v4` Biome Workbench** + toggleable HTML **5×5 Cybernetic DNA Matrix** popover, live **Neural Firing Rate (Hz)** telemetry sparkline, interactive **3D Nutrient Attractor vs Quarantine Repulsor Brush (`B`)**, `mountLabMissions`, and `mountStudioToolbar` (`#s=` shareable 5×5 DNA genome).
+- **Craft & Performance**: `THREE.AgXToneMapping`, half-res `UnrealBloomPass`, beveled `RoundedBoxGeometry` containment cathedral pylons, `d=1` HUD/3f.
+- **Verified**: `15.7 KB` gzip, **`57.0 fps`** desktop, `10.9 MB` heap, **0 errors, 0 warnings**, visually verified desktop & `390×844` mobile.

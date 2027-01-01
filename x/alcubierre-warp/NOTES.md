@@ -14,3 +14,9 @@
 
 ## Final Rubric Scores
 Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **5** · Craft **5** → **avg 5.0, shipped**.
+
+
+## AAA Sci-Fi Lab Overhaul (2027-01-01)
+- **Metric Workbench & Star Destinations**: Retired legacy bottom canvas pill bar → collapsible top-right **`Tweakpane v4` Metric Workbench** with live sliders for Alcubierre Bubble Radius `R`, Wall Thickness `σ`, and Warp Velocity `0.2c–10c`, plus 5 real nearby star destinations (Proxima Centauri → Trappist-1) with live relativistic ETA calculation, `mountLabMissions` (4 warp-physics challenges), `gallery-bridge.js` (`reportScore`), `audio-react.js`, and `studio-capture.js`.
+- **Craft & Performance**: Upgraded to `THREE.AgXToneMapping`, half-res `UnrealBloomPass`, `LatheGeometry` IXS-Enterprise hull + `RoundedBoxGeometry` pylons/nodes, `d=1` HUD throttled every 3rd frame.
+- **Verified**: `18.8 KB` gzip, **`59.0 fps`** capture (`worstFrameMs: 26.3`), `52.1 fps` desktop, `14.2 MB` heap, **0 errors, 0 warnings**, visually verified desktop & `390×844` mobile.

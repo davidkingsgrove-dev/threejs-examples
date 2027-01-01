@@ -9,12 +9,16 @@
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{width:100%;height:100%;overflow:hidden;background:#02030a;touch-action:none;user-select:none;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
 canvas{display:block;width:100%;height:100%}
+#tp-dock{position:fixed;top:max(106px,calc(env(safe-area-inset-top,14px) + 92px));right:max(14px,env(safe-area-inset-right,14px));z-index:26;width:248px;max-width:calc(100vw - 28px)}
+.tp-dfwv{width:100%!important;--tp-base-background-color:rgba(7,12,26,.88);--tp-button-background-color:rgba(30,118,176,.48);--tp-button-foreground-color:#eef8ff;--tp-container-background-color:rgba(16,28,52,.55);--tp-input-background-color:rgba(14,24,46,.85);--tp-label-foreground-color:#a8c8e6;--tp-monitor-foreground-color:#5eeeff}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
 <body>
+<div id="tp-dock"></div>
 <script type="module">
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -22,6 +26,9 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { connectAudioReact } from '../../shared/audio-react.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+import { mountLabMissions } from '../../shared/lab-missions.js';
+import { reportScore } from '../../shared/gallery-bridge.js';
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.has('demo');
@@ -36,12 +43,16 @@ let bestScore = 0;
 try { bestScore = Math.max(0, parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0); } catch {}
 function saveBest(s) {
   if (!DEMO && s > bestScore) { bestScore = s; try { localStorage.setItem(BEST_KEY, String(bestScore)); } catch {} }
+  if (!DEMO && s > 0) {
+    const medal = s >= 12000 ? 'platinum' : s >= 6500 ? 'gold' : s >= 3000 ? 'silver' : s >= 1000 ? 'bronze' : null;
+    reportScore('alcubierre-warp', { score: Math.max(s, bestScore), label: `${s} pts · ${state.maxWarp.toFixed(1)}c`, medal });
+  }
 }
 
-// --- Renderer & Post-Processing ---
+// --- Renderer & Post-Processing (AgX Filmic Tone Mapping + Half-Res Bloom) ---
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.04;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.08;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 let curDpr = Math.min(devicePixelRatio || 1, matchMedia('(pointer:coarse)').matches ? 1.5 : 2);
 renderer.setPixelRatio(curDpr);
@@ -54,12 +65,12 @@ scene.background = new THREE.Color(0x02030a);
 const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.3, 600);
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.62;
+scene.environmentIntensity = 0.65;
 pmrem.dispose();
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.38, 0.05, 0.88);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth >> 1, innerHeight >> 1), 0.34, 0.05, 0.90);
 if (bloomPass.bloomFactors) bloomPass.bloomFactors = [1.0, 0.56, 0.24, 0.09, 0.03];
 composer.addPass(bloomPass);
 
@@ -115,7 +126,7 @@ let hudTex = null;
 const hudMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false });
 hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
 function resizeHud() {
-  const d = Math.min(devicePixelRatio || 1, 2);
+  const d = 1;
   hudCanvas.width = Math.max(1, Math.floor(innerWidth * d));
   hudCanvas.height = Math.max(1, Math.floor(innerHeight * d));
   hudCtx.setTransform(d, 0, 0, d, 0, 0);
@@ -185,19 +196,20 @@ const metricMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
   uniforms: {
     uTime: { value: 0 }, uWarp: { value: 0.5 }, uScroll: { value: 0 }, uShow: { value: 1.0 }, uPulse: { value: 0.0 },
+    uRadius: { value: 8.4 }, uSigma: { value: 0.48 },
     uShipX: { value: 0.0 }, uAudioSub: { value: 0.0 }, uAudioPulse: { value: 0.0 }, uBeatWave: { value: 0.0 },
     uAnoms: { value: anomUniforms }
   },
   vertexShader: `
-    uniform float uTime, uWarp, uPulse, uShipX, uAudioSub, uAudioPulse, uBeatWave;
+    uniform float uTime, uWarp, uPulse, uRadius, uSigma, uShipX, uAudioSub, uAudioPulse, uBeatWave;
     uniform vec4 uAnoms[${MAX_ANOM_U}];
     varying vec3 vP; varying float vTheta, vRad, vWell;
     void main(){
       vec3 p = position;
       vec2 rel = vec2(p.x - uShipX, p.z);
       float r = length(rel);
-      float R = 8.4;
-      float sigma = 0.48;
+      float R = uRadius;
+      float sigma = uSigma;
       float s1 = 1.0 / cosh(sigma * (r + R));
       float s2 = 1.0 / cosh(sigma * (r - R));
       float df = (s2 * s2 - s1 * s1);
@@ -262,26 +274,28 @@ const coilCyan  = new THREE.MeshStandardMaterial({ color: 0x28d6ff, emissive: 0x
 const coilAmber = new THREE.MeshStandardMaterial({ color: 0xffa638, emissive: 0xff6e18, emissiveIntensity: 1.15, roughness: 0.2 });
 
 {
-  const bow = new THREE.Mesh(new THREE.ConeGeometry(1.02, 6.4, 16), hullWhite);
-  bow.rotation.x = -Math.PI * 0.5; bow.scale.set(1.15, 1.0, 0.58); bow.position.z = -3.4; shipGroup.add(bow);
-  const mid = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 0.94, 6.2, 16), hullWhite);
-  mid.rotation.x = Math.PI * 0.5; mid.scale.set(1.12, 1.0, 0.60); mid.position.z = 1.6; shipGroup.add(mid);
+  // Sculpted LatheGeometry IXS-Enterprise aerodynamic starship fuselage + beveled RoundedBox pylons!
+  const hullPts = [
+    new THREE.Vector2(0.01, -6.6), new THREE.Vector2(0.32, -5.2), new THREE.Vector2(0.76, -3.2),
+    new THREE.Vector2(1.06, -0.6), new THREE.Vector2(1.04, 2.8), new THREE.Vector2(0.92, 4.7),
+    new THREE.Vector2(0.48, 7.1), new THREE.Vector2(0.01, 7.2)
+  ];
+  const hullGeo = new THREE.LatheGeometry(hullPts, 24); hullGeo.rotateX(Math.PI * 0.5); hullGeo.scale(1.14, 0.62, 1.0);
+  shipGroup.add(new THREE.Mesh(hullGeo, hullWhite));
   for (let k = 0; k < 3; k++) {
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.10, 8, 24), hullDark);
-    band.scale.set(1.12, 0.62, 1.0); band.position.z = -0.8 + k * 2.1; shipGroup.add(band);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.98, 0.11, 8, 28), hullDark);
+    band.scale.set(1.14, 0.64, 1.0); band.position.z = -0.8 + k * 2.1; shipGroup.add(band);
   }
-  const stern = new THREE.Mesh(new THREE.CylinderGeometry(0.94, 0.48, 2.8, 12), hullDark);
-  stern.rotation.x = Math.PI * 0.5; stern.position.z = 5.8; shipGroup.add(stern);
-  const spine = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.34, 8.4), hullDark);
+  const spine = new THREE.Mesh(new RoundedBoxGeometry(0.52, 0.36, 8.4, 1, 0.08), hullDark);
   spine.position.set(0, 0.58, 0.2); shipGroup.add(spine);
   const bridge = new THREE.Mesh(new THREE.SphereGeometry(0.56, 14, 10), coilCyan);
   bridge.scale.set(0.92, 0.38, 1.55); bridge.position.set(0, 0.68, -2.0); shipGroup.add(bridge);
   const aftGlow = new THREE.Mesh(new THREE.SphereGeometry(0.44, 12, 10), coilAmber);
-  aftGlow.position.set(0, 0, 7.1); shipGroup.add(aftGlow);
+  aftGlow.position.set(0, 0, 7.15); shipGroup.add(aftGlow);
 
   for (let i = 0; i < 4; i++) {
     const a = i * Math.PI * 0.5 + Math.PI * 0.25;
-    const py = new THREE.Mesh(new THREE.BoxGeometry(0.20, 4.7, 3.2), hullDark);
+    const py = new THREE.Mesh(new RoundedBoxGeometry(0.24, 4.7, 3.2, 1, 0.06), hullDark);
     py.position.set(Math.cos(a) * 2.55, Math.sin(a) * 2.55, 1.15);
     py.rotation.z = a + Math.PI * 0.5;
     shipGroup.add(py);
@@ -331,7 +345,7 @@ const RING_N = 4, ANOM_N = 6;
 const stabRings = [];
 const ringOuterGeo = new THREE.TorusGeometry(4.55, 0.20, 10, 40);
 const ringInnerGeo = new THREE.TorusGeometry(3.85, 0.065, 8, 36);
-const ringNodeGeo = new THREE.BoxGeometry(0.42, 0.95, 0.55);
+const ringNodeGeo = new RoundedBoxGeometry(0.44, 0.96, 0.56, 1, 0.07);
 
 for (let i = 0; i < RING_N; i++) {
   const g = new THREE.Group();
@@ -457,11 +471,19 @@ function playSfx(kind, combo = 1) {
   }
 }
 
-// --- Simulation State & Course Spawning ---
+// --- Simulation State, Real Star Destinations & Relativistic Workbench ---
+const STARS = [
+  { name: 'PROXIMA CENTAURI', ly: 4.24, tint: 0.25 },
+  { name: 'ALPHA CENTAURI A', ly: 4.37, tint: 0.45 },
+  { name: 'BARNARD STAR', ly: 5.96, tint: 0.12 },
+  { name: 'SIRIUS BINARY', ly: 8.60, tint: 0.78 },
+  { name: 'TRAPPIST-1 SYSTEM', ly: 40.7, tint: 0.62 }
+];
 const CAM_NAMES = ['CHASE', 'HERO', 'METRIC', 'BOW'];
 const state = {
-  mode: 'challenge', // 'challenge' | 'cruise'
+  mode: 'challenge', starIdx: 0,
   warpFactor: 4.5, targetWarp: 4.5, maxWarp: 4.5,
+  bubbleR: 8.4, wallSigma: 0.48, deflectedTotal: 0,
   showMetric: true, camMode: 0, pulse: 0, pulseCd: 0, scroll: 0,
   shipX: 0, shipY: 0, tgtX: 0, tgtY: 0, roll: 0, pitch: 0,
   integrity: 100, invuln: 0, hitFlash: 0, shake: 0, collapsed: false,
@@ -541,6 +563,7 @@ function triggerCollapsePulse() {
     }
   }
   if (deflected > 0) {
+    state.deflectedTotal += deflected;
     playSfx('deflect');
     showBanner(`FOLD PULSE  ·  ${deflected} ANOMAL${deflected > 1 ? 'IES' : 'Y'} DEFLECTED`);
   } else {
@@ -565,6 +588,62 @@ const keys = {};
 let hudButtons = [], ptrDown = false, px = 0, py = 0, hoverActive = false;
 
 resetRun(false);
+
+{
+  const st = decodeStateHash();
+  if (st && typeof st === 'object') {
+    if (st.mode === 'cruise' || st.mode === 'challenge') {
+      state.mode = st.mode;
+      courseGroup.visible = (state.mode === 'challenge');
+    }
+    if (Number.isFinite(st.warp)) state.warpFactor = state.targetWarp = clamp(st.warp, 0.8, 10.0);
+    if (Number.isInteger(st.cam)) state.camMode = ((st.cam % CAM_NAMES.length) + CAM_NAMES.length) % CAM_NAMES.length;
+  }
+}
+mountStudioToolbar({
+  id: 'alcubierre-warp',
+  renderer,
+  camera,
+  position: 'bottom-right',
+  getShareState: () => ({ mode: state.mode, warp: +state.targetWarp.toFixed(1), cam: state.camMode, R: +state.bubbleR.toFixed(1), sig: +state.wallSigma.toFixed(2), seed: BASE_SEED }),
+});
+
+// --- Collapsible Tweakpane v4 Relativistic Workbench + Lab Missions (Zero Bottom Pills!) ---
+if (!DEMO) {
+  import('https://cdn.jsdelivr.net/npm/tweakpane@4/dist/tweakpane.min.js').then(({ Pane }) => {
+    const pane = new Pane({ container: document.getElementById('tp-dock'), title: 'Metric Workbench', expanded: false });
+    pane.addBinding(state, 'targetWarp', { label: 'Warp (c)', min: 0.8, max: 10.0, step: 0.1 });
+    pane.addBinding(state, 'bubbleR', { label: 'Bubble R', min: 5.5, max: 11.5, step: 0.1 });
+    pane.addBinding(state, 'wallSigma', { label: 'Wall Sigma σ', min: 0.22, max: 0.95, step: 0.02 });
+    const destOpts = {}; STARS.forEach((s, i) => { destOpts[`${s.name} (${s.ly} ly)`] = i; });
+    pane.addBinding(state, 'starIdx', { label: 'Destination', options: destOpts }).on('change', () => {
+      state.pulse = Math.max(state.pulse, 0.72);
+      showBanner(`COURSE LOCKED  ·  ${STARS[state.starIdx].name} (${STARS[state.starIdx].ly} LY)`);
+    });
+    pane.addBinding(state, 'showMetric', { label: 'Metric Grid' });
+    pane.addBinding(state, 'camMode', { label: 'Camera', options: { Chase: 0, Hero: 1, Metric: 2, Bow: 3 } });
+    pane.addButton({ title: '⚡ Fold Pulse (Space)' }).on('click', () => { initAudio(); triggerCollapsePulse(); });
+    pane.addButton({ title: '⇄ Switch Challenge / Cruise' }).on('click', () => { initAudio(); toggleMode(); });
+    pane.addButton({ title: '↺ Reset Corridor (R)' }).on('click', () => { initAudio(); resetRun(true); });
+  }).catch(() => {});
+
+  mountLabMissions({
+    id: 'alcubierre-warp',
+    title: 'Relativity Warp Lab',
+    position: 'bottom-left',
+    missions: [
+      { id: 'ftl', title: '1. Superluminal 6c', goal: 'Accelerate warp metric to ≥ 6.0c', hint: 'Thread stabilizer rings or dial Warp (c) in Metric Workbench', check: () => state.warpFactor >= 6.0 },
+      { id: 'pinch', title: '2. Steep Wall Pinch', goal: 'Tune Wall Thickness σ ≥ 0.75', hint: 'Open Metric Workbench (top-right) and raise Wall Sigma σ', check: () => state.wallSigma >= 0.75 },
+      { id: 'rings3', title: '3. Exotic Resonance', goal: 'Thread 3 Stabilizer Rings in one run', hint: 'Steer with mouse/WASD through glowing cyan stabilizer rings', check: () => state.ringsCleared >= 3 },
+      { id: 'deflect', title: '4. Shear Deflection', goal: 'Deflect an anomaly with a Fold Pulse', hint: 'Press Space when a gravity well or Hawking shear is ahead', check: () => state.deflectedTotal >= 1 }
+    ],
+    getTelemetry: () => ({
+      warpC: +state.warpFactor.toFixed(2), bubbleR: +state.bubbleR.toFixed(2), wallSigma: +state.wallSigma.toFixed(2),
+      exoticEnergyMJ: +(state.warpFactor * state.warpFactor * state.bubbleR * state.wallSigma * 0.42).toFixed(1),
+      starDest: STARS[state.starIdx].name, ringsCleared: state.ringsCleared
+    })
+  });
+}
 
 function handleHudClick(x, y) {
   for (const b of hudButtons) {
@@ -622,6 +701,7 @@ window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
 window.addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+  bloomPass.setSize(innerWidth >> 1, innerHeight >> 1);
   lensPass.uniforms.uAspect.value = innerWidth / innerHeight;
   resizeHud();
 });
@@ -885,9 +965,11 @@ function stepSim(dt, t) {
   lensPass.uniforms.uAudio.value = aOn ? (ar.pulse * 0.55 + ar.bass * 0.25) : 0;
 
   nebMat.uniforms.uTime.value = t; nebMat.uniforms.uWarp.value = wNorm;
-  nebMat.uniforms.uAudio.value = aOn ? ar.energy : 0; nebMat.uniforms.uCentroid.value = aOn ? ar.centroid : 0.4;
+  nebMat.uniforms.uAudio.value = aOn ? ar.energy : 0; nebMat.uniforms.uCentroid.value = aOn ? ar.centroid : STARS[state.starIdx].tint;
 
   metricMat.uniforms.uTime.value = t; metricMat.uniforms.uWarp.value = wNorm;
+  metricMat.uniforms.uRadius.value = state.bubbleR; metricMat.uniforms.uSigma.value = state.wallSigma;
+  warpBubble.scale.set(0.95 * (state.bubbleR / 8.4), 0.95 * (state.bubbleR / 8.4), 1.28 * (state.bubbleR / 8.4));
   metricMat.uniforms.uScroll.value = state.scroll; metricMat.uniforms.uShow.value = state.showMetric ? 1.0 : 0.0;
   metricMat.uniforms.uPulse.value = state.pulse; metricMat.uniforms.uShipX.value = state.shipX;
   metricMat.uniforms.uAudioSub.value = aOn ? ar.sub : 0;
@@ -955,7 +1037,8 @@ function drawHud(fpsNow) {
   hudCtx.fillText(mobile ? 'ALCUBIERRE' : 'A L C U B I E R R E', pad, pad);
   hudCtx.fillStyle = state.mode === 'challenge' ? 'rgba(110,235,255,0.90)' : 'rgba(255,186,102,0.88)';
   hudCtx.font = `600 ${mobile ? 9 : 10.5}px ui-monospace,Consolas,monospace`;
-  hudCtx.fillText(state.mode === 'challenge' ? `WARP CHALLENGE · BEST ${bestScore}` : 'FREE-CRUISE · IXS RING DRIVE', pad, pad + (mobile ? 20 : 26));
+  const dst = STARS[state.starIdx], etaDays = Math.max(1, Math.round((dst.ly / Math.max(state.warpFactor, 0.5)) * 365));
+  hudCtx.fillText(mobile ? `${dst.name} · ETA ${etaDays}D` : `${dst.name} (${dst.ly} LY · ETA ${etaDays}D) · BEST ${bestScore}`, pad, pad + (mobile ? 20 : 26));
 
   const barY = pad + (mobile ? 34 : 43), barW = mobile ? 132 : 196;
   hudCtx.fillStyle = 'rgba(255,255,255,0.12)'; hudCtx.fillRect(pad, barY, barW, 4);
@@ -1033,61 +1116,20 @@ function drawHud(fpsNow) {
     hudButtons.push({ x: bx, y: by, w: bw, h: bh, action: () => resetRun(true) });
   }
 
-  // Interactive Controls Dock (hidden cleanly in ?demo!)
-  if (!DEMO) {
-    const pulseLbl = state.pulseCd > 0.1 && state.mode === 'challenge' ? `PULSE ${state.pulseCd.toFixed(1)}s` : 'FOLD PULSE';
-    const chips = [
-      { label: state.mode === 'challenge' ? 'CHALLENGE' : 'CRUISE', active: state.mode === 'challenge', action: toggleMode },
-      { label: pulseLbl, accent: state.pulseCd <= 0.1, action: triggerCollapsePulse },
-      { label: state.showMetric ? 'METRIC' : 'GRID OFF', active: state.showMetric, action: () => { state.showMetric = !state.showMetric; } },
-      { label: `CAM ${CAM_NAMES[state.camMode]}`, active: false, action: () => { state.camMode = (state.camMode + 1) % CAM_NAMES.length; } },
-      { label: muted ? 'MUTED' : 'SOUND', active: !muted && !!audioCtx && !aOn, action: () => { muted = !muted; if (masterGain) masterGain.gain.value = (muted || audioReact.isActive()) ? 0 : 0.24; } },
-      { label: 'RESET', active: false, action: () => resetRun(true) }
-    ];
-    const fontSz = mobile ? 9.6 : 10.8;
-    hudCtx.font = `600 ${fontSz}px ui-monospace,Consolas,monospace`;
-    const chH = mobile ? 34 : 32, gap = mobile ? 6 : 7;
-    const drawChip = (x, y, cw, ch, c) => {
-      hudCtx.fillStyle = c.active ? 'rgba(22,126,190,0.62)' : (c.accent ? 'rgba(28,152,198,0.54)' : 'rgba(6,13,26,0.78)');
-      hudCtx.strokeStyle = c.active ? '#64eeff' : (c.accent ? '#8ff4ff' : 'rgba(110,198,255,0.36)');
-      hudCtx.lineWidth = c.active || c.accent ? 1.4 : 1;
-      hudCtx.beginPath(); hudCtx.roundRect(x, y, cw, ch, 8); hudCtx.fill(); hudCtx.stroke();
-      hudCtx.fillStyle = '#f0faff'; hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'middle';
-      hudCtx.fillText(c.label, x + cw * 0.5, y + ch * 0.5 + 0.5);
-      hudButtons.push({ x, y, w: cw, h: ch, action: c.action });
-    };
-    const widths = chips.map(c => hudCtx.measureText(c.label).width + (mobile ? 18 : 20));
-    const totW = widths.reduce((a, b) => a + b, 0) + gap * (chips.length - 1);
-    const cy = h - pad - chH;
-    let hintY = cy - 10;
-    if (totW > w - 20) {
-      const r1 = chips.slice(0, 3), r2 = chips.slice(3);
-      [r1, r2].forEach((row, rIdx) => {
-        const rw = row.map(c => hudCtx.measureText(c.label).width + 18);
-        const rt = rw.reduce((a, b) => a + b, 0) + gap * (row.length - 1);
-        let rx = (w - rt) * 0.5, ry = cy - (1 - rIdx) * (chH + 6);
-        row.forEach((c, i) => { drawChip(rx, ry, rw[i], chH, c); rx += rw[i] + gap; });
-      });
-      hintY = cy - chH - 14;
-    } else {
-      let cx = (w - totW) * 0.5;
-      chips.forEach((c, i) => { drawChip(cx, cy, widths[i], chH, c); cx += widths[i] + gap; });
-    }
-
-    if (state.hintAlpha > 0.02 && !state.collapsed) {
-      hudCtx.save(); hudCtx.globalAlpha = state.hintAlpha * 0.90;
-      hudCtx.shadowColor = 'rgba(0,4,12,0.95)'; hudCtx.shadowBlur = 6;
-      hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'bottom';
-      hudCtx.fillStyle = '#dceeff'; hudCtx.font = `500 ${mobile ? 9.6 : 11.4}px system-ui,-apple-system,Segoe UI,sans-serif`;
-      hudCtx.fillText(mobile ? 'Drag to steer through Cyan Rings · Dodge Gravity Wells · Tap Fold Pulse' : 'Mouse/WASD steer through Stabilizer Rings · Dodge Gravity Wells · Space Fold Pulse · F Cruise · C Cam · M Mute · R Reset', w * 0.5, hintY);
-      hudCtx.restore();
-    }
+  // Clean Unobtrusive Controls Hint (All controls live in collapsible Tweakpane v4 Metric Workbench — Zero Bottom Pills!)
+  if (!DEMO && state.hintAlpha > 0.02 && !state.collapsed) {
+    hudCtx.save(); hudCtx.globalAlpha = state.hintAlpha * 0.88;
+    hudCtx.shadowColor = 'rgba(0,4,12,0.95)'; hudCtx.shadowBlur = 6;
+    hudCtx.textAlign = 'center'; hudCtx.textBaseline = 'bottom';
+    hudCtx.fillStyle = '#dceeff'; hudCtx.font = `500 ${mobile ? 9.4 : 11}px system-ui,-apple-system,Segoe UI,sans-serif`;
+    hudCtx.fillText(mobile ? 'Drag to steer through Stabilizer Rings · Open Metric Workbench (top-right)' : 'Mouse/WASD steer through Stabilizer Rings · Space Fold Pulse · Open Metric Workbench (top-right) · F Cruise · C Cam · R Reset', w * 0.5, h - pad - (mobile ? 56 : 6));
+    hudCtx.restore();
   }
   hudTex.needsUpdate = true;
 }
 
 renderer.compile(scene, camera);
-let lastT = performance.now(), startT = lastT, fpsSmooth = 60, lowFrames = 0, readyFired = false;
+let lastT = performance.now(), startT = lastT, fpsSmooth = 60, lowFrames = 0, frameIdx = 0, readyFired = false;
 function animate(now) {
   requestAnimationFrame(animate);
   const dt = Math.min((now - lastT) * 0.001, 0.05); lastT = now;
@@ -1097,8 +1139,10 @@ function animate(now) {
 
   stepSim(dt, t);
   composer.render();
-  drawHud(fpsSmooth);
-  renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    if ((frameIdx++ % 3) === 0) drawHud(fpsSmooth);
+    renderer.autoClear = false; renderer.clearDepth(); renderer.render(hudScene, hudCam); renderer.autoClear = true;
+  }
   if (!readyFired) { readyFired = true; window.__ready = true; }
 }
 requestAnimationFrame(animate);

@@ -32,3 +32,9 @@
 
 ## Interesting Techniques Discovered
 - Keeping additive plasma shader output balanced (`0.58` intensity, `0.98` bloom threshold) preserves rich royal-violet/cyan helical flux filaments inside a glowing volumetric torus without collapsing into a flat white core.
+
+
+## AAA WebGPU + TSL Overhaul (2027-01-01)
+- **Native WebGPU + TSL Migration**: Rebuilt on `THREE.WebGPURenderer` + `three/tsl` `RenderPipeline` (`GTAONode` at `0.5` res + `BloomNode` + `THREE.AgXToneMapping`), structured Reactor-Hall PMREM IBL, pure TSL helical confinement plasma shader + TSL reactor deck conduits, beveled `ExtrudeGeometry` D-coils, `RoundedBoxGeometry` busbars & cryo ports, and 820 slender instanced helical D-T ion filaments.
+- **Teenage Engineering / Dieter Rams Hardware UI**: Retired legacy bottom canvas pill bar → top-left telemetry placard with live SVG Q-factor sparkline + collapsible bottom-left **`ITER-04 CONSOLE`** featuring 3 custom SVG knurled rotary dials (`B-FIELD 8–16 T`, `RF HEAT 10–120 MW`, `D-T FUEL 20–100%`) driving real coupled beta-stress ELM kink physics, plus `mountLabMissions` (4 Fusion Ignition milestones), `audio-react.js`, and `studio-capture.js` (`#s=` shareable reactor state).
+- **Verified**: `12.4 KB` gzip, live **`60.5 fps` desktop / `60.3 fps` mobile**, `20.2 MB` heap, **0 errors, 0 warnings**, clean mobile & desktop layout verified visually.
