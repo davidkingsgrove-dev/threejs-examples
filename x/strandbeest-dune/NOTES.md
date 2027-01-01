@@ -50,3 +50,14 @@
 
 ## What to Try Next
 - Optional compressed-air PET-bottle "wind stomach" logic (Theo Jansen's shoreline surf-sensor tube that reverses a valve pin when touching water so the Strandbeest automatically retreats up-dune from rising tide).
+
+---
+
+## v2 AAA Upgrade & Self-Review (2027-01-01)
+- **AAA Kinetic & Genetic Engineering Studio Expansion**:
+  - **AgX Coastal Realism**: Upgraded to `THREE.AgXToneMapping` with wet shoreline specular surf-film, saltating wind-sand particle streaks, 3 Coastal Moods (*Golden Scheveningen*, *Amber Storm Sunset*, *Noctiluca Bioluminescent Night*), and 3 *Animaris* Species (*Ordis*, *Umerus*, *Percipiere*).
+  - **Live 11-Bar Jansen Gene Perturbation Lab**: Interactive sliders perturbing Theo Jansen's sacred linkage ratios (`a`, `c`, `e`, `j`, `m`) in real time, dynamically recomputing the 72-point 3D `TubeGeometry` D-locus foot trajectory, stride flatness efficiency, and live chassis kinematics, with one-click *Restore 13 Holy Numbers*.
+  - **UI Archetype & Ecosystem Bridges**: Replaced the legacy 2D canvas bottom-pill dock with a collapsible `Tweakpane v4` *Animaris Wind & Gene Lab* inspector (`>= 93%` unobstructed viewport; hidden in `?demo`), wired `recordVisit('strandbeest-dune')`, 4 auto-verified `mountLabMissions`, and `mountStudioToolbar` (`#s=` shareable custom gene links + `.GLB`/`.STL` 3D sculpture export).
+- **v2 Verification & Final Metrics**:
+  - `node tools/capture.mjs strandbeest-dune --seconds 14` → `ok: true`, **`59.0 fps`** (`worstFrameMs: 28.3 ms`), **`28.9 KB`** (`htmlGzip: 29556`), `0` console errors, `0` warnings.
+  - Interactive Playwright playtest at `1280×720` desktop and `390×844` (`dpr: 2`) mobile verified live gene perturbation, D-locus tube updates, Gale Gust (`G`), Species/Mood presets, Lab Missions, and clean collapsed mobile Tweakpane (`5.0 / 5` across all rubric dimensions).

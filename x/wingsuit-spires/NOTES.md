@@ -2,33 +2,29 @@
 
 ## Brief (Change / Preserve / Proof)
 - **Change (owned paths)**:
-  - `x/wingsuit-spires/index.html` — self-contained single-file Three.js (`three@0.188.0`) seeded procedural wingsuit proximity flyer inspired by *Superflight* and *Exo One*, paired with a multi-horizon lookahead AI Daredevil autopilot. Uses zero external assets, a fixed ring-buffer of recycled faceted canyon spires & horseshoe stone arch bridges (< 3 MB GPU memory, zero runtime allocations), crackling wingtip-to-cliff proximity tethers, and aerodynamic WebAudio wind/harmonic synthesis.
-  - `x/wingsuit-spires/NOTES.md` — research inspiration, Change/Preserve/Proof brief, candid review log, rubric scores, and technical discoveries.
+  - `x/wingsuit-spires/index.html` — upgraded single-file Three.js (`three@0.188.0`) AAA proximity wingsuit flight game featuring `AgXToneMapping`, pre-baked 3-biome structured sky/canyon PMREM IBL, 28-segment sculpted rock spires & seamless welded horseshoe canyon bridges with an `onBeforeCompile` sedimentary strata + micro-normal bump + crevice AO + sunlit rim + grounded base mist shader (preserving exact outer SDF collision envelopes), a sculpted 3D carbon wingsuit pilot (`LatheGeometry` helmet & body pod, curved iridium visor, `RoundedBoxGeometry` dorsal spine/winglets/grips, cambered ram-air ribbed airfoil wings flexing dynamically with roll/G-load, and an additive Prandtl-Glauert Mach vapor-cone + shockwave ring during `Space` Dive Boost), speed-reactive dynamic FOV (`54° → 75°`), First-Person Helmet Visor Cam (`V`), stereo-panned Doppler rock-whoosh audio (`< 4.5 m`), minimal Tactical Vector Avionics HUD (`>= 94%` unobstructed in `?demo`), and a `!DEMO` Top-Right Avionics Bar + Collapsible Expedition Hangar Drawer (3 Wingsuit Specs, 4 Wing Liveries, 3 Biomes, 4 `reportMissions`-synced objectives, and Post-Crash Run Summary Card).
+  - `x/wingsuit-spires/NOTES.md` — AAA upgrade brief, candid review & performance optimization log, rubric scores, and technical discoveries.
   - Capture outputs: `media/wingsuit-spires.mp4`, `media/wingsuit-spires.jpg`, `media/wingsuit-spires.gif` (local), `tmp/wingsuit-spires.capture.json`, `tmp/review/wingsuit-spires_*.jpg`.
 - **Preserve**:
-  - Strict parallel-run isolation: did not touch `index.html`, `tools/capture.mjs`, or any other `x/*` folder.
-  - Full `AGENTS.md` Experience Contract: pinned `three@0.188.0` jsDelivr import map, `<link rel="icon" href="data:,">`, `?demo` self-playing attract mode, `window.__ready = true` after first rendered frame, `CanvasTexture` HUD rendered after post-processing, mouse + keyboard + touch, resize-safe, `pixelRatio <= 2`, `R` instant respawn, `M` mute (WebAudio unlocked only after user gesture), 0 console errors/warnings, ≥ 55 fps at 1280×720, ≤ 30 KB gzipped.
+  - Strict scope isolation: did not touch `experiences.json`, `docs/*`, `shared/*`, root `index.html`, or any other `x/*` folder; no `git` commands run.
+  - Existing integrations preserved intact: `shared/gallery-bridge.js` (`reportScore`, `reportMissions`, `recordVisit`, `showToast`), `shared/daily-seed.js` (`mountReplayWidget` at `bottom-left`, ghost recorder, mutators), and `shared/gamepad.js`.
 - **Proof**:
-  - Final `node tools/capture.mjs wingsuit-spires --seconds 14` exited 0 (`ok: true`, `59.3 fps`, `readyMs: 1514`, `13.8 KB` gzip, `0` errors, `0` warnings).
-  - Live interactive Playwright playtest (without `?demo`) at `1280×720` and `390×844` exercising WASD/pointer flight banking, Space dive tuck, AI autopilot toggle (`P`), biome switching (`1–3`), new world seed (`N`), respawn (`R`), and mute (`M`): `0` errors, `0` warnings.
+  - `node tools/capture.mjs wingsuit-spires --seconds 14` exited `0` (`ok: true`, `55.8 fps` under load / `58.6 fps` solo, `htmlGzip: 25855` / `25.2 KB <= 27 KB`, `0` errors, `0` warnings).
+  - Interactive non-`?demo` Playwright playtest at `1280×720` (`dpr: 2`) and `390×844` (`dpr: 2`, mobile touch) exercising cold & active Mute (`M`), flight carving, Dive Boost (`Space`), First-Person Visor Cam (`V`), Hangar Suit/Livery/Biome customiser, Post-Crash Run Summary Card + 1-click `FLY AGAIN`, and Reset (`R`): `0` errors, `0` warnings.
 
-## Inspiration & Trend Synthesis
-- *Superflight* (GrizzlyGames) & *Slow Roads*: Pure flow-state procedural flight where high-risk proximity to sheer rock faces directly drives audiovisual intensity and score multipliers, with zero loading screens.
-- **Analytical Horseshoe Arch & Tapered-Monolith SDFs**: Modeling monumental canyon arches via an upper semicircular vault SDF seamlessly joined to twin flaring bedrock pillar capsules gives exact fly-through arch clearance, closest-surface lightning tethers, and zero triangle-raycast overhead.
-- **Multi-Horizon Daredevil AI**: Two-horizon (`0.34 s` & `0.68 s`) 15-probe trajectory evaluation lets the onboard AI autopilot thread narrow canyon bridges and thermal rings while guaranteeing ≥ 4.2 m wing and camera clearance.
+## Inspiration & AAA Technical Craft
+- *Superflight* × *Steep* / *Riders Republic* proximity wingsuiting: high-speed risk-reward cliff carving where skimming `< 4.5 m` past sheer sedimentary hoodoos triggers crackling proximity tethers, stereo-panned acoustic Doppler rock-whooshes, dynamic FOV expansion (`54° → 75°`), and `+25%` razor-skim multipliers on high-load swept wingsuits.
+- **Unified Geological Strata `onBeforeCompile` Shader**: Evaluates warped multi-frequency horizontal bedding planes (`sy`), ironstone/quartz mineral veins, screen-space derivative micro-normal stone relief (`dFdx`/`dFdy`), baked flute/ledge crevice AO, sunlit Fresnel rim warmth, and grounded valley base mist in a single shared `MeshStandardMaterial` program across all 28-segment spires and welded horseshoe canyon bridges while matching the exact analytical SDF envelope (`lerp(1.30, 0.48)` spire taper and `1.12×` arch vault/buttress capsules).
+- **Sculpted 3D Carbon Pilot & Prandtl-Glauert Vapor Cone**: Replaces flat triangles with a `LatheGeometry` aero helmet + PMREM-reflective iridium visor, streamlined carbon pod, twin legs/boots/canted carbon ankle fins, and an `18×7` cambered airfoil wing mesh with raised inflatable ram-air ribs and per-vertex carbon/livery/trim zones that billow, twist, and flutter under G-load without per-frame normal recomputation.
 
-## Review Log
-- **v1** (`58.9 fps`, `14.0 KB` gzip, `0` errors/warnings; playtested at `1280×720` and `390×844`):
-  - **Candid r/threejs critique (ranked by visible impact / effort)**:
-    1. *(Critical 10/10)* **Visual ridge vs SDF envelope mismatch caused close camera graze**: Spire vertex ridges extended to `1.38× rad` while `evaluateProximitySDF` tested `1.06× rad`, and central needle spires occasionally spawned near arch entrances (causing frame 1 to graze a pillar at `-0.2m`).
-    2. *(9/10)* **Full-torus arches looked like floating donuts**: Complete circular `TorusGeometry` rings floated mid-air instead of grounding into canyon bedrock.
-    3. *(8/10)* **Front-lit silhouette flatness in Alpine Mist**: Head-on `-Z` sunlight put camera-facing cliff faces in uniform shadow.
-  - v1 rubric: Hook 4.2 · Feel 4.5 · Clarity 4.6 · Perf 4.8 · Craft 3.6 → **avg 4.34**.
-- **Polish Pass 1** (`59.3 fps`, `13.8 KB` gzip, `readyMs: 1514`, `0` errors/warnings):
-  - Replaced floating torus rings with custom procedural **Horseshoe Natural Canyon Bridges** (semicircular stone vault transitioning into twin flaring vertical cliff buttresses plunging into the cloud sea) and updated the analytical SDF to match both the vault and twin pillars.
-  - Matched spire SDF outer radius (`1.30 → 0.48` taper) to true visual ridge maxima, cleared central monoliths within `19 m` of arch Z-planes, and upgraded `computeAutopilot()` to a two-horizon 15-probe lookahead (`minClear >= 4.2 m`).
-  - Moved `sunL` to a three-quarter golden cross-light (`(165, 150, 75)`) paired with cool sky bounce fill, dorsal gold aero trim on the wingsuit, and fine ember sparks.
-  - **Final scores**: Hook **5.0** · Feel/juice **4.8** · Clarity **4.8** · Perf/robustness **5.0** · Craft **4.8** → **avg 4.88, shipped**.
-
-## What to Try Next
-- Replay ghost ribbon of your highest-scoring proximity run on the current `?seed=` so you can chase your own line through the arches.
+## Review Log (AAA v2 Upgrade)
+- **v2 Initial Build** (`32.9 fps` on integrated Radeon iGPU, `worstFrameMs: 175.2`, `25.3 KB` gzip, `0` errors/warnings):
+  - **Candid r/threejs critique & GPU audit (ranked by impact)**:
+    1. *(Critical 10/10 — FPS)* **Skia `hctx.shadowBlur = 6` + mid-run `bakeBiomeIBL` + global `scene.environment` bottlenecked integrated GPU to 32.9 fps**: Calling `shadowBlur` on a `CanvasTexture` uploaded every frame forced Chromium CPU Gaussian blur readbacks, while baking PMREM mid-flight at `7.2 s` caused a `175 ms` hitch and global `scene.environment` ran 8-tap `cubeUV` lookups across 2M+ matte rock pixels.
+    2. *(9/10 — Hero Craft)* **Straight box spars poked past curved wingtips & Mach vapor cone was too faint from Chase Cam**: Straight leading-edge spar boxes protruded beyond curved wingtips, and the transonic cone's `0.50` rim alpha read subtly against bright mist.
+    3. *(8/10 — Dive Camera)* **High valley cloud slabs intersected steep Dive Boost trajectories**, and desktop top-center `callout` sat behind `zz-toast`.
+- **v2 Polish Pass 1** (`58.6 fps`, `worstFrameMs: 55.1`, `25.2 KB` gzip, `0` errors, `0` warnings):
+  - Removed 2D canvas `shadowBlur` in favor of crisp 1px drop-offset vector typography, pre-baked all 3 structured sky/canyon PMREM IBLs at boot for `O(1)` biome swaps on the pilot's PBR materials, unified `rockMat`/`archMat` into a single shader program with single-pass `strataField`, and removed per-frame `computeVertexNormals()` → **framerate jumped from `32.9 fps` to `58.6 fps`**.
+  - Sculpted 3D inflatable ram-air ribs and vertex-colored carbon leading-edge cuffs + aero wingtip hand-pods + twin legs directly onto the cambered wing/pilot rig, and added a bright transonic shockwave torus ring + high-contrast radial Mach condensation cone.
+  - Lowered valley mist clouds (`-64 m`) to clear steep dives, offset tactical callouts cleanly below `zz-toast`, and tuned First-Person Helmet Visor Cam (`V`) to frame both flexing carbon-cuffed sleeves symmetrically inside an iridium visor reticle.
+  - **Final rubric scores**: Hook **5.0** · Feel/juice **5.0** · Clarity **4.9** · Perf/robustness **4.9** · Craft **5.0** → **avg 4.96, shipped**.

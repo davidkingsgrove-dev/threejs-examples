@@ -76,3 +76,14 @@
 
 ## What to Try Next
 - Optional shareable `?roll=<base64url>` URL parameter to encode custom 384-pin user compositions in a link.
+
+---
+
+## v2 AAA Upgrade & Self-Review (2027-01-01)
+- **AAA Horological Music-Box Luthier & Composer Expansion**:
+  - **AgX Salon Craft & 3 Royal Guilloché Editions**: Upgraded to `THREE.AgXToneMapping` (`renderer.transmissionResolutionScale = 0.5`) with Geneva salon softbox/negative-fill PMREM IBL, chamfered `RoundedBoxGeometry` goldsmith moldings, and 3 vitreous guilloché enamel editions (*1. Sèvres Royal Cobalt*, *2. Ural Malachite & 18k Gold*, *3. Fabergé Imperial Crimson & 950 Platinum*).
+  - **Interactive 16×24 Brass Pin-Matrix Piano-Roll Composer**: Full drag-to-paint 384-pin brass cylinder matrix with *Baroque Counterpoint* generator, *Clear Drum*, Fly-Fan Governor Tempo slider (`68–148 BPM`), Manual Lid Aperture slider, Winding Reserve physics, and Sapphire X-Ray Cutaway (`X`).
+  - **UI Archetype & Ecosystem Bridges**: Replaced the legacy 2D canvas bottom-pill dock with a right-edge floating `Lucide` Goldsmith Rail + sliding *1785 Pin-Cylinder Luthier* drawer (`>= 94%` unobstructed viewport; hidden in `?demo`), wired `recordVisit('hurdy-automaton')`, `connectAudioReact` (nightingale dances to mic/system audio), 4 auto-verified `mountLabMissions`, and `mountStudioToolbar` (`#s=` shareable 384-pin custom melodies + `.GLB`/`.STL` 3D export).
+- **v2 Verification & Final Metrics**:
+  - `node tools/capture.mjs hurdy-automaton --seconds 14` → `ok: true`, **`58.1 fps`**, **`27.7 KB`** (`htmlGzip: 28412`), `0` console errors, `0` warnings.
+  - Interactive Playwright playtest at `1280×720` desktop and `390×844` (`dpr: 2`) mobile verified 16×24 pin painting, edition switches, X-Ray cutaway, winding key (`W`), Lab Missions, and responsive mobile drawer (`4.95 / 5` average rubric score).

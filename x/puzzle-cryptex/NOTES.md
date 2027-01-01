@@ -51,3 +51,15 @@
 
 ## What to Try Next
 - Add a fifth secret drawer underneath the base plinth that unlocks when solving 3 consecutive seeded boxes without using `HINT`, or support dragging individual idler gears freely between multiple candidate ratio pins.
+
+---
+
+## v2 AAA Upgrade & Self-Review (2027-01-01)
+- **AAA Mechanical & Campaign Expansion**:
+  - **AgX Filmic Color & Chamfered Craft**: Upgraded renderer to `THREE.AgXToneMapping` (`renderer.transmissionResolutionScale = 0.5`) with candlelit Kunstkammer softbox/negative-fill PMREM IBL and chamfered `RoundedBoxGeometry` mahogany chest moldings, pilasters, and ivory dovetails.
+  - **3-Vault Escalating Campaign + Daily Paradox**: *Vault I — Novice Seal*, *Vault II — Coupled Differential* (inner and middle astrolabe rings mechanically cross-linked), and *Vault III — Daily Paradox* (`dailySeed('puzzle-cryptex')` global daily cipher), scored against Par moves with Explorer Passport medals (`gallery-bridge.js`).
+  - **Occult Aether UV Monocle (`L`) & 2-Tier Whisper Hints**: Toggleable ultraviolet phosphor monocle overlay revealing hidden celestial alignment glyphs across the brass rings and emerald perspective rune, plus non-spoiler *Whisper Hint* → *Auto-Step* progression.
+  - **UI Archetype & Ecosystem Bridges**: Replaced the legacy 2D canvas bottom-pill bar with a left-edge floating `Lucide` Curio Rail + sliding *Vault & Grimoire* popover (`>= 94%` unobstructed viewport; hidden in `?demo`), wired `mountStudioToolbar` (Photo Mode `P`, `.GLB`/`.STL` 3D export, `#s=` shareable vault states).
+- **v2 Verification & Final Metrics**:
+  - `node tools/capture.mjs puzzle-cryptex --seconds 14` → `ok: true`, **`58.7 fps`**, **`29.2 KB`** (`htmlGzip: 29885`), `0` console errors, `0` warnings.
+  - Interactive Playwright playtest at `1280×720` desktop and `390×844` (`dpr: 2`) mobile verified UV Monocle (`L`), Vault switching, coupled ring solving, whisper hints, and responsive Curio Rail (`5.0 / 5` across all rubric dimensions).
