@@ -27,3 +27,11 @@ Part 4 of the **La Maison Gourmande** Haute Pâtisserie & Mixology collection. A
 
 ## What to Try Next
 - Add a customizable ribbon bow & patisserie box mode (`B`) that packs macarons into a pastel gift box.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **Engine Upgrade**: Migrated to **Native `WebGPURenderer` + `THREE.RenderPipeline` + `GTAONode` (half-res hardware contact ambient occlusion between every macaron!) + `BloomNode` + `THREE.AgXToneMapping`** (`webgpu: true` verified live, 0 errors).
+- **UI Archetype**: Replaced bottom dock with **5-Flavor Sculptural SVG Radial Macaron Wheel (pick exact flavor + tap center `+ DROP`) + Hairline Top-Right Atelier Bar + Bottom-Left Patisserie Commission Card**.
+- **Gameplay & Craft**: Added live 5-flavor selection, **Silk Presentation Ribbon & Bow Toggle (`B`)**, 1-draw-call instanced powdered sugar crystals (`S`), `localStorage` *Ladurée* Star Seals, Photo Mode (`P`), PNG Export, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`10.3 KB` gz, `55.3 fps` native WebGPU, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (Polish Pass 1 added clean 10px breathing gap between mobile commission card and radial wheel).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

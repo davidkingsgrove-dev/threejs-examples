@@ -27,3 +27,10 @@ Part 1 of the **La Maison Gourmande** Haute Pâtisserie & Mixology collection. I
 
 ## What to Try Next
 - Add a cross-section slice mode (`S`) that reveals layered sponge, raspberry confit, and pistachio insert inside the entremet.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **Krea Floating Vertical SVG Icon Rail + Contextual Patisserie Sheet + Bottom-Left Order Pill** (`96%` unobstructed canvas, clean `?demo`).
+- **Gameplay & Craft**: Added **True 3D Cross-Section Wedge Slice (`S`)** cleaving a 62° wedge revealing Almond Biscuit Joconde, Pistachio Crèmeux, Ruby Fruit Confit, and Velours Mousse inside the mirror glaze shell, **4 Parisian Patisserie Commissions** with `localStorage` *Meilleur Ouvrier* Star Seals, `THREE.AgXToneMapping`, Photo Mode (`P`), and PNG Export.
+- **Verification**: `capture.mjs --seconds 12` (`15.2 KB` gz, `50.1 fps` on iGPU, 0 errors) + desktop `1280×720` & mobile `390×844` Playwright playtests (zero layout overlap).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

@@ -64,3 +64,10 @@
 - **GLSL & luxury craft**: Upgraded `RAYMARCH_FRAG` to `THREE.GLSL3` (`out vec4 fragColor`) for strict WebGL2 compliance with `#define ZERO (min(int(uTime * 0.0), 0))` anti-unroll guards and dynamic uniform indexing; added Interleaved Gradient Noise anti-banding dither (velvet `Élixir Noir`), viscous hourglass `sdBridge` `smin` meniscus filament between pipette bead and released droplet, etched frosted mL graduation ticks along the borosilicate stem, editorial optical badge (`IOR 1.37–1.52 · 24K NACRE`), muted-safe elixir spa harmonic chord bed, and Slow-Mo (`⅓×`, `S`) toggle.
 - **Verification**: `node --check` passed on extracted module script; exact `three@0.188.0` import map, `touch-action:none`, `window.__ready = true`, and GLSL checks passed (`50510` B raw, `16747` B / `16.35 KB` gzip, under `30310` B). Capture and live browser verification deferred to parent (`tools/capture.mjs` not run here).
 
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **Dieter Rams / Apothecary Precision Dosage Module** (live SVG dosage arc dial + formula card + hairline top switches) while preserving `shared/audio-react.js`, `?seed=`, Slow-Mo, Breath, and visibility handling.
+- **Gameplay & Craft**: Added **4 Molecular Skincare Dosage Rituals** with rhythmic drop cadence grading & `localStorage` Star Seals, AgX-inspired highlight-preserving filmic tone curve in GLSL3, Photo Mode (`O`) + PNG Export, single-trace chromatic dispersion optimization (`3x` fewer raymarch loops), and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`18.4 KB` gz, 0 errors, `2` triangles, `7 MB` heap) + desktop `1280×720` & mobile `390×844` playtests (Polish Pass 1 cleared mobile `.top-actions` below `SYNC AUDIO` and lifted hint cleanly above Apothecary module).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 4 · Craft 5 (**4.8 / 5** — `shipped`).

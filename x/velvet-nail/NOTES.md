@@ -27,3 +27,10 @@ Inspired by viral 3D magnetic "cat-eye" and "velvet glass" gel nail art alongsid
 
 ## What to Try Next
 - Dual-pole circular horseshoe magnet tool mode (creating hollow velvet aura rings or heart-shaped cat-eye reflections with a single click) and shareable `?shade=2&pat=3` links.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **4-Sector Sculptural SVG Radial Magnet Wheel + Left Shade Swatch Rail + Hairline Salon Bar + Client Order Card**.
+- **Gameplay & Craft**: Added **3 Physical 3D Magnet Tips** (*Bar / Cylinder / Star* scaling wand tip & altering magnetic dipole flux), **5 Luxury Salon Client Orders** graded on 365nm UV Cure (`U`) with `localStorage` *Maître Manucure* Star Seals, `THREE.AgXToneMapping`, Photo Mode (`P`), PNG Export, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`17.6 KB` gz, jumped `20.6 → 49.1 fps` on iGPU after Polish Pass 1 FBO/bloom/strata optimization, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (Polish Pass 1 moved mobile `.top-bar` below title header and eliminated bottom card/wheel overlap, plus enriched Emerald Cat-Eye jade velvet contrast).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

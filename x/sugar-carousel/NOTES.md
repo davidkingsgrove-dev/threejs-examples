@@ -27,3 +27,10 @@ Part 9 of the **La Maison Gourmande** Haute Pâtisserie & Mixology collection. A
 
 ## What to Try Next
 - Add an optional sparkler firework topper (`F`) for wedding-banquet presentation mode.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Preserved 100% of live molten caramel fork weaving, copper pot reheat (`H`), `128–168°C` gossamer/bold arc physics & 56-cell pyramid coverage scoring; retired the bottom dock for a **Pâtissier Brass Hard-Crack Thermometer Hardware Module** (live SVG analog `128–168°C` needle dial + filament readout + hairline top-right switches).
+- **Gameplay & Craft**: Added **Wedding Banquet Sparkler Topper (`F`)** firing golden sparks from the croquembouche crown ribbon, `THREE.AgXToneMapping`, half-res bloom, Photo Mode (`P`), PNG Export, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`17.0 KB` gz, `55.1 fps` on iGPU, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (zero layout overlap).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

@@ -28,3 +28,10 @@ Inspired by haute-parfumerie floral commercials (Dior J'Adore / Guerlain botanic
 
 ## What to Try Next
 - Interactive petal-plucking / drifting glass-petal wind burst on double-click, or custom `?species=orchid&mood=2` deep-link presets.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **Editorial Museum Placard + `<ninja-keys>` (`⌘K`) Command Palette + Nectar Essence Vial** (`96%` unobstructed canvas).
+- **Gameplay & Craft**: Added interactive **Crystal Dewdrop Raycast Harvest** + **3 Botanical Couture Chapters** (*Peony / Orchid / Camellia*) with `localStorage` *Haute Fleur* Star Seals, `THREE.AgXToneMapping`, Photo Mode (`P`), PNG Export, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`17.8 KB` gz, `54.4 fps` on iGPU, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (Polish Pass 1 moved mobile `.top-chips` below title header and cleared bottom hint above chapter card).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

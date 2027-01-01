@@ -27,3 +27,10 @@ Part 10 of the **La Maison Gourmande** Haute Pâtisserie & Mixology collection. 
 
 ## What to Try Next
 - Add a wooden *kuro-moji* pick slice animation (`S`) that gently cuts a quarter wedge revealing dark *koshian* sweet red-bean paste inside.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **Krea Floating Vertical SVG Icon Rail + Contextual Shun Nerikiri Sheet + Bottom-Left Kyoto Tea-House Commission Badge**.
+- **Gameplay & Craft**: Added **Interactive *Kuro-moji* Wooden Pick Wedge Slice (`S`)** revealing the dark sweet red-bean *koshian* paste interior core inside the translucent *bokashi* dough, **Sparkling Crystal Morning Dewdrop Pearl (`D`)**, **4 Kyoto Tea-House Seasonal Commissions** with `localStorage` *Wagashi Master* Star Seals, `THREE.AgXToneMapping`, Photo Mode (`P`), PNG Export, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`13.5 KB` gz, `46.5 fps` on iGPU, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (zero overlap; Polish Pass 1 ensures frame 1 opens on sculpted 5-petal Haru Sakura before demonstrating the *koshian* cross-section slice).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

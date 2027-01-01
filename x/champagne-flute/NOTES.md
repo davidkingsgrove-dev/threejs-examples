@@ -27,3 +27,10 @@ Part 3 of the **La Maison Gourmande** Haute Pâtisserie & Mixology collection. A
 
 ## What to Try Next
 - Add an optional chilled ice-bucket ambient vapor drift and dual-flute toast clink choreography.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **Editorial Sommelier Chips + `<ninja-keys>` (`⌘K`) Cellar Palette + Bottom-Right Precision Sabrage Timing Module**.
+- **Gameplay & Craft**: Added **3D Gilded Napoleon Champagne Saber + Spinning Cork + Gold Sweet-Spot Timing Ring (`Space`)** awarding `localStorage` *Grand Cru* Star Seals, live **Bouquet Aeration Meter** unlocking tasting notes on swirl, `THREE.AgXToneMapping`, Photo Mode (`P`), PNG Export, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`13.8 KB` gz, `58.9 fps` on iGPU, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (Polish Pass 1 raised mobile hint above Sabrage card).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

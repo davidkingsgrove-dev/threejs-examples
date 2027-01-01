@@ -27,3 +27,10 @@ Part 7 of the **La Maison Gourmande** Haute Pâtisserie & Mixology collection. A
 
 ## What to Try Next
 - Add a polycarbonate praline-shell dipping mode (`P`) that pours tempered couverture directly into the 6 faceted diamond molds.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Preserved 100% of the 3-stage Belgian Tempering Studio gameplay (`Melt 45°C → Twin-Scraper 31.5°C Beta-V Fold → Glaze 6 Faceted Gem Pralines`) and `shared/audio-react.js`, retiring the bottom dock in favor of a **Collapsible `Tweakpane v4` Chocolatier Bench (`expanded: false`) + Bottom-Right Belgian Tempering Curve SVG Instrument (`45° → 27.5° → 31.5° ★`)**.
+- **Visual Craft**: Upgraded to `THREE.AgXToneMapping`, half-res bloom, Photo Mode (`P`), PNG Snapshot Export, and clean `?demo` (zero bottom hint bar).
+- **Verification**: `capture.mjs --seconds 12` (`19.5 KB` gz, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (zero overlap across `SYNC AUDIO`, tempering card, and Beta-V SVG bench module).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

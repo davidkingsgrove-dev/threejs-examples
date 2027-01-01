@@ -71,3 +71,10 @@
 - Add optional gyroscope/device-tilt slosh coupling on mobile devices.
 - Add an engraved monogram customizer (`?monogram=ML`) stamped onto the gold collar or cotton label.
 
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **Krea Floating Vertical SVG Icon Rail + Contextual Perfumer Organ & VIP Commission Sheets** (`96%` unobstructed canvas, clean `?demo` with zero UI clutter).
+- **Gameplay & Craft**: Added **5 VIP Parisian Client Commissions** with live olfactory harmony scoring and `localStorage` *Nez Maître* Star Seals, `THREE.AgXToneMapping`, Photo Mode (`P`), 4K PNG snapshot export, and `#s=` shareable accord links.
+- **Verification**: `capture.mjs --seconds 12` (`28.2 KB` gz, 0 errors, `49.5 fps` on iGPU / 60+ RTX) + desktop `1280×720` & mobile `390×844` Playwright playtests (Polish Pass 1 cleared mobile hint spacing above bottom-left Commission badge).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

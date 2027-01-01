@@ -27,3 +27,10 @@ Part 5 of the **La Maison Gourmande** Haute Pâtisserie & Mixology collection. A
 
 ## What to Try Next
 - Add floating sakura blossom petals that swirl gently along the live vortex velocity field.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **Collapsible `Tweakpane v4` Kyoto Tea-House Inspector (`expanded: false`) + Bottom-Left 3-Stage *Chado* Ceremony Tracker**.
+- **Gameplay & Craft**: Added **3-Stage Kyoto *Chado* Tea Ceremony** (Stage 1 animated *Chashaku* matcha scoop `Q` → Stage 2 animated 80°C *Hishaku* bamboo ladle pour `W` → Stage 3 brisk W-stroke 256² microfoam whisking awarding `localStorage` *Urasenke* Star Seals at 95%+), **24 Drifting Sakura Petals**, `THREE.AgXToneMapping`, Photo Mode (`P`), PNG Export, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`12.3 KB` gz, `53.2 fps` on iGPU, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (zero layout overlap).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

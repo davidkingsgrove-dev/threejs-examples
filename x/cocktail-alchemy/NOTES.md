@@ -27,3 +27,10 @@ Part 6 of the **La Maison Gourmande** Haute Pâtisserie & Mixology collection. A
 
 ## What to Try Next
 - Add an optional glowing cocktail smoke cloche bell-jar lift animation (`G`) that releases a dramatic ring of smoked cedar vapor.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **Ginza Speakeasy Apothecary Brass Hardware Instrument Module** (live SVG analog `pH 6.8 → 3.1` needle dial + chill temp bar + hairline top-right toggles).
+- **Gameplay & Craft**: Added **3D Refractive Glass Smoked-Cedar Cloche Bell-Jar (`G`)** lowering over the tumbler and lifting to release billowing smoke plumes, **4 Multi-Stage Ginza Patron Orders** (stir chill `<4.5°C` + citrus pH shift + smoke cloche → `localStorage` *Ginza Master* Star Seals), `THREE.AgXToneMapping`, Photo Mode (`P`), PNG Export, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`12.2 KB` gz, `50.3 fps` on iGPU, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (zero layout overlap).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

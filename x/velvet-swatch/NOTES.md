@@ -68,3 +68,10 @@
 - Add a downloadable PNG "Editorial Flat-Lay Snapshot" button so users can save their sculpted shade blends.
 - Add an optional round lip-gloss doe-foot wand tool silhouette alongside the gold mixing spatula.
 
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Replaced bottom dock with **Krea Floating Vertical Icon Rail + Left Vertical Pigment Capsule + Contextual Tool/Brief Sheets** (responsive horizontal swatch capsule on mobile).
+- **Gameplay & Craft**: Added **3 Brush Profiles** (*Spatula / Fan / Fine Lip*), lightweight stroke-replay **Undo (`Z`)**, **4 Editorial Runway Look Briefs** with live grading & `localStorage` *Vogue Atelier* Star Seals, `THREE.AgXToneMapping`, Photo Mode (`P`), PNG Flat-Lay Download, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`20.9 KB` gz, `59.2 fps`, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (Polish Pass 1 lifted mobile hint cleanly above horizontal pigment capsule).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).

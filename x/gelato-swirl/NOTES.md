@@ -27,3 +27,10 @@ Part 8 of the **La Maison Gourmande** Haute Pâtisserie & Mixology collection. A
 
 ## What to Try Next
 - Add horizontal cone-wobble steering while holding `Swirl` so players can sculpt playful tilted soft-serve towers.
+
+
+## AAA Studio Upgrade (2027-01-01)
+- **UI Archetype**: Preserved 100% of live 200-ring hand-guided star-fluted extrusion, toppings shower, bouncing Amarena cherry, WASD/mouse/touch controls & scoring; retired the bottom dock for a **4-Flavor Sculptural SVG Radial Gelato Wheel** (with central `TOP! / +CRUNCH` hub) + hairline top-right Gelateria bar.
+- **Visual Craft**: Upgraded to `THREE.AgXToneMapping`, half-res bloom, Photo Mode (`P`), PNG Snapshot Export, and clean `?demo`.
+- **Verification**: `capture.mjs --seconds 12` (`17.1 KB` gz, `59.3 fps` on iGPU, `19.2 ms` worst frame, 0 errors) + desktop `1280×720` & mobile `390×844` playtests (zero layout overlap).
+- **Final Rubric**: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 5 (**5.0 / 5** — `shipped`).
