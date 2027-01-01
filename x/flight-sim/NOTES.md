@@ -70,3 +70,44 @@
 - Add optional **biplane vs. sleek composite glider** aircraft toggle (`G`) with higher thermal glide efficiency and longer swept wings.
 - Add **procedural alpine villages / suspension bridges** spanning narrow valley river bends for optional daredevil under-bridge bonus points.
 - Add a **Time Trial / Daily Seed Ghost Biplane** using the existing `?seed=` PRNG.
+
+---
+
+## AAA Upgrade Pass (2027-01-01)
+
+### Change / Preserve / Proof Brief
+- **Change**: Upgraded `x/flight-sim/index.html` to a full AAA Pilotwings / Superflight alpine aviation showcase with a Live 3D-Preview Hangar Menu (`data-aaa-play="1"`), 4 replayable flight modes, 3 live-swappable sculpted `LoftGeometry` / `RoundedBoxGeometry` / `LatheGeometry` aircraft, Aviation Pitch-Ladder Cockpit HUD + Hold-`Tab` / corner-icon SVG Radial Cam & Weather Wheel (zero bottom pill bars), Pause & Medal Debrief flow synced to `zz_passport_v1`, `AgXToneMapping`, structured alpine sky PMREM IBL, aircraft self-shadowing (`PCFShadowMap`), 45ms hitstop + dual sonic golden ripples, aircraft-specific layered WebAudio, and HTML5 Gamepad flight stick + throttle.
+- **Preserve**: Bit-identical analytic JS/GLSL ridged-wave alpine terrain & glacial lakes, halo-free cumulus cloud fly-throughs, helical thermals, camera-safe ring shatter, `?demo` zero-gate autopilot trailer, `hudTex.dispose()` on resize, `M` mute, `R` full clean restart, desktop & portrait `390×844` touch support, zero edits outside `x/flight-sim/`.
+- **Proof**:
+  - `node tools/capture.mjs flight-sim` → `ok: true`, `errors: []`, `warnings: []`, `htmlGzip: 37547` (`36.7 KB`), `fps: 42.4` (AMD Radeon integrated GPU under concurrent wave load).
+  - `node aaa_play_check.mjs flight-sim` → `ok: true`, `hasMenu: true`, `mobOverflow: false`, `errors: []`.
+  - Visually inspected `media/flight-sim.jpg`, `tmp/review/flight-sim_2.jpg`, `tmp/review/flight-sim_4.jpg`, `_menu.jpg`, `_desk.jpg`, and `_mob.jpg` across initial build + 2 polish passes.
+
+### Before → After AAA Improvements
+- **UI Archetype (Non-Pill)**: Retired all old canvas rounded text-pill bars (`1/2/3`, `R`, `M`, `BOOST ⚡`) and replaced them with:
+  - **Live 3D-Preview Hangar Menu**: Left-docked translucent aviation glass panel (compact bottom sheet on `390×844` mobile) framing a live front-3/4 orbit of your cruising sculpted aircraft above alpine valleys and snow-capped peaks. Includes `LAUNCH FLIGHT` (`data-aaa-play="1"`), 4 Modes (**Sky-Ring Slalom** 90s, **Canyon Time-Attack** 12-Gate Sprint, **Free Alpine Soar**, **Daily Wind Seed** deterministic `YYYY-MM-DD` with crosswinds + clipboard Flight Card), 3 live-swappable aircraft with Speed/Agility/Lift telemetry bars, and 3 HDR Skies.
+  - **Tactical Aviation Pitch-Ladder HUD**: Diegetic artificial-horizon pitch ladder with wide hero-clear center zone, top-center heading compass tape with next-ring caret, curved Airspeed (KT), Altitude (M) & integrated lower Thrust arc gauges, top-left hairline telemetry bracket, and top-right 3-icon `Lucide` rail.
+  - **Hold-`Tab` / Corner-Icon SVG Radial Cam & Weather Wheel**: 8-wedge radial selector for `Chase`, `Cockpit`, `Cinematic` cams, `Noon` / `Sunset` / `Dawn` HDR skies, `Photo Snap` PNG download, and `Hangar`.
+  - **Pause (`Esc`/`P`) & Flight Debrief Medal Summary**: Metallic SVG aviation wings awarding **Bronze → Platinum** synced to `localStorage` (`vibe_flight_aaa_v1` + `zz_passport_v1` + `zerozero.passport.v1` `postMessage`).
+- **Geometry & Lighting Craft**:
+  - Replaced all raw `BoxGeometry` primitives on hero aircraft with mathematically outward-verified `LoftGeometry` fuselages, NACA 2412 cambered airfoil wings/stabilizers, teardrop bubble canopies, and aerodynamic wheel spats; `RoundedBoxGeometry` beveled struts, engine cylinders, scoops, and control surfaces; `LatheGeometry` milled brass/chrome spinners & cowls; and custom radial-blur spinning propeller disc shaders across **3 distinct aircraft** (**Crimson Biplane**, **Alabaster Sailplane**, **Twin-Boom Racer**).
+  - Upgraded renderer to **`THREE.AgXToneMapping`**, custom structured alpine sky PMREM IBL (sun softbox, deep zenith, dark negative-fill ridge band, turquoise valley bounce), tight `512×512` `PCFShadowMap` aircraft self-shadowing, and `threshold: 1.18` tight `HalfFloatType` HDR bloom.
+  - Upgraded glacial lake water to a **2-triangle per-pixel analytic shoreline shader** evaluating `terrainH(vWPos.xz)` directly per fragment for infinite-resolution curved alpine shorelines.
+- **Camera, Juice, Audio & Controls**:
+  - Spring-arm chase camera with dynamic **`58° → 82°` boost-FOV widening**, wing-bank roll, and terrain-aware camera surface clearance; Cockpit nose-over-cowl camera; sweeping Cinematic wingman camera.
+  - **45ms hitstop** + dual 3D concentric shockwaves + screen-space refractive **Sonic Golden Ripple** distortion on ring chains.
+  - Aircraft-specific layered WebAudio (biplane 3-blade chopper AM prop, sailplane laminar whisper sustainer, twin-boom detuned harmonic twin + turbo whine) + wind rush + 3-note ascending pentatonic ring arpeggio.
+  - Inline HTML5 Gamepad API flight stick + trigger throttle/airbrake support alongside keyboard, mouse/touch drag stick, and circular mobile `BOOST` ring.
+
+### Polish Iterations
+- **Initial AAA Build** (`44.0 KB` gz, `47.9 fps`, `ok: true`): Opening clouds spawned directly across Hangar & mobile launch; bright PMREM + high clearcoat washed crimson fuselage pale pink and clipped wing highlights into bloom; wide contrails entered bottom corners; gzipped size exceeded `38 KB` ceiling.
+- **Polish Pass 1** (`36.5 KB` gz, `ok: true`): Relocated opening cloud corridor to flank valley ridges; tuned PMREM + deep crimson lacquer + `bloomPass.threshold = 1.18`; added world-space near-camera fade on silk contrails; widened pitch-ladder clear-zone around hero plane; compacted code cleanly under `38 KB` gz. Visual check caught lagging front-orbit Hangar camera clipping the plane off the right edge and a coarse `68×68` water quad shoreline edge in `_4.jpg`.
+- **Polish Pass 2** (`36.7 KB` gz, `42.4 fps` on AMD integrated GPU, `ok: true`, `play_check: ok`): Locked Hangar front-3/4 orbit directly to the live cruising aircraft frame (zero forward-speed lag!) right over alpine peaks & pines; upgraded `waterMesh` to a 2-triangle per-pixel analytic shoreline shader + camera-XZ terrain clearance. All 6 screenshots (`media/flight-sim.jpg`, `_2.jpg`, `_4.jpg`, `_menu.jpg`, `_desk.jpg`, `_mob.jpg`) verified crisp and studio-grade.
+
+### Final AAA Rubric Scores
+- **Hook in 5 s**: **5 / 5** — Instant front-3/4 live-cruising Hangar showcase in normal mode and thrilling cloud-gap + 3-ring golden sonic-ripple dive in `?demo`.
+- **Feel / Juice**: **5 / 5** — Dynamic `58°→82°` boost FOV, 45ms hitstop + dual sonic golden ripples, camera-safe ring shatters, distinct flight physics & audio across 3 sculpted aircraft, and gamepad stick+throttle.
+- **Clarity**: **5 / 5** — Unobstructed Aviation Pitch-Ladder Cockpit HUD, compass tape, curved KT/ALT/Thrust arcs, 8-wedge Hold-`Tab` Radial Wheel, and crisp 4-mode Hangar with zero bottom pill bars.
+- **Performance / Robustness**: **4.5 / 5** — Zero console/page/request errors across `?demo`, desktop, and `390×844` mobile (`mobOverflow: false`), `36.7 KB` gzipped, 2-triangle pixel-accurate lake shader & `512×512` self-shadows (`42.4 fps` under integrated AMD Radeon concurrent capture load).
+- **Craft**: **5 / 5** — True `LoftGeometry` NACA airfoils & fuselages, `RoundedBoxGeometry` bevels, radial-blur props, `AgXToneMapping`, structured alpine PMREM IBL, and pixel-perfect turquoise glacial lake shorelines.
+- **Average**: **4.9 / 5.0** — **SHIPPED (AAA)**.
