@@ -45,5 +45,15 @@ Sister experience to [`missile-tunnel`](../missile-tunnel/) keeping the same pur
 - **Zero-FBO Planar Mirror World (`scale.y = -1`) + Explicit Transparent RenderOrder + Fresnel TSL Travertine Floor**: By enforcing `y >= 0` on all gameplay geometry (`BLADE_Y = 2.15 > W_HALF = 1.44`, monoliths seated on `y = 0`), mirroring opaque + `renderOrder=1` transparent trails underneath a `renderOrder=2` Fresnel translucent stone-glass plane gives 100% artifact-free live reflections of monoliths, blade, corkscrew ribbons, shockwaves, and bouncing shards at 59 fps with zero extra render targets.
 - **TSL Golden Dissolve Wipe Plane Behind Chase Hero (`step(positionWorld.z, 0.95)`)**: Completely eliminates 3rd-person chase-camera wall occlusion in high-speed monolith runners without moving the camera inside the blade, adding a sleek architectural golden scanline dissolve as each cleared monolith vanishes behind you.
 
+## Main Menu & Live Customisation Studio Update (2027-01-01)
+- **Live 3D-Preview Main Menu**: Replaced the centered idle modal with a frosted editorial atelier panel (left-docked on desktop, bottom-docked on `390×844` mobile) paired with a smooth 3/4 hero showcase camera orbit framing the hovering blade, its live mirror reflection, and an atmospheric preview monolith — swooping seamlessly into chase view on launch. Clicking the blade on the menu playfully rolls it `45°`.
+- **Play & Customise Tabs (`localStorage`-persisted)**:
+  - **Game Modes**: `Classic` (1.0× speed, 5 shields), `Zen Flow` (0.82× speed, wider cutouts, 7 shields), `Hyper` (1.22× speed, tighter slots, 3 shields), plus Start Level `1–9` and Atmosphere (`Auto` / `Ivory` / `Rose` / `Dusk` / `Night`).
+  - **4 Sculpted Beveled Blade Silhouettes** (live swappable with clean geometry disposal, all matching `W_HALF = 1.44` hitbox & live mirror twin): `Delta Prism`, `Katana Dart`, `Halo Ring`, `Twin Fork`.
+  - **5 Hull Finishes**: `Porcelain Ivory`, `Obsidian Carbon`, `Brushed Champagne`, `Cobalt Ceramic`, `Rose Pearl`.
+  - **6 Trim & Gate Accents** (uniformly recoloring blade trim, monolith cutout bevels, TSL runway rails & floor lock-on pool, shockwave rings, shatter shards, aligned ribbons, HUD & CSS controls): `Sunlit Gold`, `Emerald Jade`, `Electric Cyan`, `Signal Crimson`, `Royal Violet`, `Pure Platinum`.
+  - **3 Ribbon Trail Styles** (`Silk`, `Aurora`, `Hairline`), toggles for `Angle Protractor`, `Camera Roll Bank`, and `Sound FX`, plus `Reset Style`, `MAIN MENU` buttons on Pause/Game Over, a corner menu icon, and `⌘K` actions.
+- **Verification**: `?demo` capture `ok: true`, `errors: []`, `warnings: []`, `26.2 KB` gzip (`26,843 B`), desktop `1280×720` & mobile `390×844` Playwright tests confirmed live previews, reload persistence, custom Zen Flow L3 launch, Pause → Main Menu round-trip, and Reset Style (`errors: []`).
+
 ## What to Try Next
 - Optional `?seed=` endless daily gauntlet leaderboard and continuous free-roll (analog 15°/smooth-scroll) expert mode via `⌘K`.
