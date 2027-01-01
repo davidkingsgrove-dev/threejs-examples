@@ -32,3 +32,9 @@
 
 ## Interesting Techniques Discovered
 - Computing topographic elevation contours (`fract(vW.y * 0.85)`) and world-space grid lines strictly behind the expanding radial LIDAR wavefront (`uScanR - dist`) creates a crisp AAA 3D scanner effect inside a single surface fragment shader with zero post-pass depth buffers.
+
+
+## AAA Artemis South-Pole Survey Overhaul (2027-01-01)
+- **Bearing Compass Ribbon, Radial Wheel & Core-Drill Campaign**: Retired legacy bottom canvas pill bar → top-center **Artemis Bearing Compass Ribbon** (with gold anomaly pips + cyan Base Lander pip) + right vertical SVG Instrument Rail + **Hold-`Tab` 6-Sector SVG Radial Wheel**, wired to `gamepad.js`, `mountLabMissions`, `mountStudioToolbar`, and `gallery-bridge.js` (`reportScore`). Added **Solar Battery** management (sunlit ridge recharge vs crater shadow drain), **Animated Laser Core-Sample Drill (`E`)**, and an illuminated `LatheGeometry` **Artemis South-Pole Base Lander** sample deposit pad!
+- **Craft & Performance**: Chamfered `RoundedBoxGeometry` gold-MLI chassis, twin rocker arms & monoliths, `512×512` Apollo directional `PCFShadowMap`, `THREE.AgXToneMapping`, half-res bloom, and `d=1` HUD/3f.
+- **Verified**: `16.8 KB` gzip, **`53.9 fps`** capture / **`60.4 fps` desktop / `60.1 fps` mobile**, `14.1–14.7 MB` heap, **0 errors, 0 warnings**, visually verified desktop & `390×844` mobile.

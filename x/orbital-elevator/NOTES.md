@@ -32,3 +32,9 @@
 
 ## Interesting Techniques Discovered
 - Combining a stationary hero climber with scrolling UV tether braiding, downward-passing waystation rings, and an exponentially receding Earth sphere conveys a convincing 36,000 km ascent with zero floating-point precision jitter.
+
+
+## AAA Aerospace Overhaul (2027-01-01)
+- **Vertical Altitude Gauge & Kármán Orbital Debris Challenge**: Retired legacy bottom canvas pill bar → left vertical **`0 → 36,000 KM` Aerospace Altitude Gauge** (`15K`, `100K`, `LEO`, `GEO`) + right minimal SVG Flight Rail + `mountLabMissions` (4 ascent milestones) + `mountStudioToolbar` + `gallery-bridge.js` (`reportScore`). Added incoming **Kármán Orbital Debris Belt** shards cleared by firing the **Magnetic Deflector Pulse (`Space`)** with expanding cyan shield-ring bursts!
+- **Craft & Performance**: Sculpted `LatheGeometry` aerodynamic climber fairing, chamfered `RoundedBoxGeometry` window mullions & photovoltaic wings, `THREE.AgXToneMapping`, half-res bloom, and `d=1` HUD/3f.
+- **Verified**: `13.6 KB` gzip, **`58.7 fps`** capture (`worstFrameMs: 32`) / **`60.0 fps` desktop / `60.5 fps` mobile**, `9.5–12.0 MB` heap, **0 errors, 0 warnings**, visually verified desktop & `390×844` mobile.

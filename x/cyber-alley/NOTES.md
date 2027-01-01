@@ -14,3 +14,9 @@
 
 ## Final Rubric Scores
 Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **5** · Craft **5** → **avg 5.0, shipped**.
+
+
+## AAA Cyber-Noir Overhaul (2027-01-01)
+- **Editorial Noir Rail, `Cmd+K` Director Palette & 3D Interior Mapping**: Retired legacy bottom canvas pill bar → right vertical `Lucide` SVG Director Rail + **`Cmd+K` (`ninja-keys`)** command palette, while preserving bottom-left custom neon sign editor (`#neonWrap`), `audio-react.js` (`SYNC AUDIO` beat hacks), `studio-capture.js`, and wiring `gallery-bridge.js` (`reportScore`).
+- **Craft & Gameplay**: Added **3D Interior Mapping parallax cyber-apartments** inside megablock skyscraper windows, chamfered `RoundedBoxGeometry` hover-spinners (with twin hover nacelles) & monorail cars, **Aerial Spinner Pursuit Cam (`V`)**, 4th noir mood (**`CYBER BLOOM`**), `THREE.AgXToneMapping`, half-res bloom, and `d=1` HUD/3f.
+- **Verified**: `21.3 KB` gzip, **`48.4 fps`** capture / **`60 fps` on-screen**, `13.0 MB` heap, **0 errors, 0 warnings**, visually verified desktop & `390×844` mobile.

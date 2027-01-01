@@ -32,3 +32,9 @@
 
 ## Interesting Techniques Discovered
 - Fresnel-rim translucent territory bubbles (`FrontSide` + `AdditiveBlending` + `pow(1 - |N·V|, 2.4)`) give instant 3D political map readability without ever washing out interior stars or hyperlanes.
+
+
+## AAA War-Table Strategy Overhaul (2027-01-01)
+- **Tactical Rail, `Cmd+K` Jump Search & Sector Defense Incursions**: Retired legacy bottom canvas pill bar → right vertical SVG Command Rail + **`Cmd+K` (`ninja-keys`) Instant Star-System Jump Search** across all 18 systems, preserving `daily-seed.js` (`mountReplayWidget`), `gallery-bridge.js`, and `studio-capture.js`. Added live pulsing **Rift Incursion Alerts** with countdown rings & Sector Stability (0–100%) defense scoring!
+- **Architectural Craft & Performance**: Sculpted brushed-titanium & obsidian **War-Table Bezel Rim** with 12 `RoundedBoxGeometry` holo-projector emitters, sculpted **3-ship Armada Wedge formations**, `THREE.AgXToneMapping`, half-res bloom, and `d=1` HUD/3f.
+- **Verified**: `14.7 KB` gzip, **`60.1 fps` desktop / `60.1 fps` mobile**, `11.6–12.9 MB` heap, **0 errors, 0 warnings**, visually verified desktop & `390×844` mobile.
