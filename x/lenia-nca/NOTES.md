@@ -1,57 +1,62 @@
-# Self-Healing Coral (`lenia-nca`) — Notes
+# Self-Healing Coral (`lenia-nca`) — AAA Deep-Sea Cellular Morphogenesis Lab
 
 ## Brief (Change / Preserve / Proof)
-- **Change**: Single-file Three.js experience `x/lenia-nca/index.html` (+ this `NOTES.md`).
-  Real-time 256×256 WebGL2 GPU Continuous **Lenia + Self-Healing Neural Cellular Automata (NCA)** living marine-coral sculpture rendered as a **220×220 Shirley-Chiu squircle-to-disk 3D displaced bioluminescent relief** over a sculpted dark volcanic basalt pedestal floating in deep sunlit ocean water with volumetric light rays, rising plankton/bubble motes, dappled ocean caustics, and 3D wound-spark bursts.
-  - **4 Living Morphologies (`1–4` keys or HUD pills)**:
-    1. **Brain Coral (`1`)** — genuine self-organizing dual-ring bistable Lenia-Turing coral labyrinth (`K_exc - K_inh` + homeostatic dome envelope) that seals deep surgical slashes with glowing electric-cyan stem fronts (`∂state/∂t > 0`) and organically weaves new meanders across bare volcanic basalt.
-    2. **Orbium Gliders (`2`)** — authentic Bert Chan 6-ring exponential-kernel continuous Lenia (`R=13`, $K(r)=\exp(4 - 1/(r(1-r)))$, $G(u;\mu=0.15,\sigma=0.0154)$, $\Delta t=0.1$) seeded from the official 20×20 `Orbium` (`O2u`) pattern texture: 7 translucent jewel solitons gliding, curving, interacting, splitting, and launchable in any drag direction via `SEED`.
-    3. **Anemone Mandala (`3`)** — 8-fold radial symmetry-guided self-regenerating sea anemone whose severed petals bud glowing electric-cyan frontiers and regrow in 3D.
-    4. **Mycelial Reef (`4`)** — branching bioluminescent emerald-teal & orchid-violet neural-coral hyphae with traveling synaptic light waves that sprout seeking filaments across sliced gaps.
-  - **Interactions**: Left-drag `SLICE` surgical scalpel (with cyan beam reticle & 3D spark fountain), `SEED` / `Shift+drag` stem-cell & Orbium glider spawner, right-drag / `ORBIT` / 2-finger smooth damped 3D orbit & zoom, `Space` / `PULSE` expanding regenerative nutrient wave, `R` regrow fresh, `M` mute procedural bioluminescent marine WebAudio (deep oceanic pad + crystalline hydro-slice chirp + healing-flux-modulated shimmer harmonics).
-  - **In-Canvas HUD**: Crisp `CanvasTexture` quad rendered post-`OutputPass` (`toneMapped: false`), showing spaced-caps title, live **Tissue Integrity %** & **Active Healing Flux** meters, clickable pills, and fading controls hint, responsive down to `390×844` mobile portrait.
-  - Owned paths: `x/lenia-nca/index.html`, `x/lenia-nca/NOTES.md`.
-- **Preserve**: Gallery (`index.html`), `experiences.json`, `docs/*`, `tools/*`, all other `x/*` experiences, and full Experience Contract musts preserved untouched.
+- **Change**: Elevated `x/lenia-nca/index.html` (+ this `NOTES.md`) into a full AAA **Deep-Sea Cellular Morphogenesis Lab & Living Bioluminescent Reef Sanctuary** built 100% in code:
+  - **Dual 256×256 WebGL2 GPU Ping-Pong Simulation**:
+    - Primary `stateA/B` (`RGBA16F`): living tissue biomass (`R`), Lenia-Turing ridge morphogen / Orbium wake (`G`), active golden-amber & electric-cyan stem-cell healing front `∂state/∂t > 0` (`B`), and tissue maturity (`A`).
+    - Auxiliary `auxA/B` (`RGBA16F`): impermeable sculpted **Obsidian Barrier** walls (`R`), diffusing bioluminescent **Nutrient Bloom** plankton (`G`), incandescent **Crimson Laser Cauterization** ember heat (`B`), and radial **Harmonic Resonance** wave energy (`A`).
+  - **5 Living Morphologies (`1–5` keys or `GENETICS LAB` dropdown)**:
+    1. **Brain Coral (`1`)** — multi-ring bistable Lenia-Turing coral labyrinth with coral-peach polyps, velvety violet-plum ridges, and wet-mucus Fresnel clearcoat glints.
+    2. **Orbium Gliders (`2`)** — authentic Bert Chan 6-ring exponential-kernel continuous Lenia (`R=13`, $K(r)=\exp(4 - 1/(r(1-r)))$, $\mu=0.15, \sigma=0.0154$) seeded from the official 20×20 `Orbium` (`O2u`) pattern texture, curving organically around painted Obsidian Barriers.
+    3. **Sea Anemone (`3`)** — 8-fold radial symmetry-guided scalloped sea-anemone flower with swaying translucent magenta-coral & saffron petal ribs.
+    4. **Mycelial Web (`4`)** — branching bioluminescent emerald-teal & electric orchid-violet neural-coral hyphae with traveling synaptic pulses.
+    5. **Mitosis Reef (`5`)** — dividing cellular coral polyp clusters that bud, pinch, and colonize organically around wounds and volcanic barriers.
+  - **5 Direct-Manipulation Bio-Tools + Live Genetics Lab**:
+    - **Laser Scalpel (`X`)**: carves molten crimson-cauterized trenches down to dark wet volcanic basalt while luminous golden-amber & electric-cyan stem-cell fronts rush in to rebuild the exact cellular pattern.
+    - **Spore Pipette (`S`)**: drops living rotated **Orbium glider solitons** & budding coral-polyp rosettes that swim and fuse with the colony.
+    - **Nutrient Bloom (`N`)**: sprays diffusing aquamarine bioluminescent plankton mist boosting local Lenia growth, polyp plumpness, and radiance.
+    - **Obsidian Barrier (`B`)**: paints extruded glossy faceted dark volcanic walls directly onto the reef, physically routing, splitting, and deflecting Lenia waves and gliders (+ `Clear Obsidian Barriers` action).
+    - **Harmonic Pulse (`Space`)**: emits a radial 3D morphogenetic crest wave across the entire colony accelerating repair and resonance.
+    - **Live Lenia Genetics Lab**: real-time sliders for **Growth Center `μ`**, **Growth Width `σ`**, **Sim Speed**, and **Relief**, plus **Photo Snapshot (`P`)** clean PNG export, **Regrow Colony (`R`)**, and **Deep-Sea Synthesized WebAudio (`M`)** with tool-specific underwater foley (laser sizzle, crystalline spore chime, plankton mist wash, obsidian clack, harmonic chord swell).
+  - **Photorealistic Abyssal Reef Craft & `THREE.AgXToneMapping`**:
+    - Switched to **`THREE.AgXToneMapping`** with true linear-HDR dark-field color science preserving velvety saturation across crimson cauterization, golden-amber stem cells, electric-cyan rims, coral-peach polyps, and violet reef valleys.
+    - Seated the 160×160 Shirley-Chiu squircle-to-disk living coral atop a **multi-terrace sculpted volcanic basalt reef table** with baked vertex crevice AO, 58 seated instanced beveled columnar basalt rim outcrops (1 draw call), organic dual-rotated ocean caustics, animated **overhead pelagic caustic sunbeam shafts**, and 500 drifting translucent marine snow / plankton bokeh motes.
+  - **AAA Canvas-First UI Archetype (Zero Bottom Pills, Zero Top-Right Pill Row)**:
+    - **Left-edge frosted `Lucide` 5-Tool Bio-Rail** (`lucide@0.469.0`) with slide-out shortcut tooltips.
+    - **Collapsible top-right `Tweakpane v4` + `Essentials` Genetics Lab** (`expanded: false` by default → **93.5% unobstructed viewport** on load) with live `Integrity`, `Heal Flux`, and `FPS` sparklines.
+    - **`?demo` Mode**: hides all HTML controls (`body.demo .ui-shell, body.demo .tp-wrap { display: none !important; }`) and renders only a refined editorial title + Reef Integrity hairline bar into the post-bloom canvas HUD; opens immediately at `t=0.20s` with a glowing crimson laser slice regenerating live, followed by Nutrient Bloom, cross-slice hero poster (`t=5.6s`), Orbium Gliders, Sea Anemone, and Mycelial Web within 14s.
+  - Owned paths ONLY: `x/lenia-nca/index.html`, `x/lenia-nca/NOTES.md`.
+- **Preserve**: Gallery (`index.html`), `experiences.json`, `docs/*`, `tools/*`, `shared/*`, and all other `x/*` experiences untouched; full Experience Contract maintained (`three@0.188.0`, `<link rel="icon" href="data:,">`, `window.__ready = true`, `THREE.PCFShadowMap`, `performance.now()`, constant lights, `renderer.compile(scene, camera)`).
 - **Proof**:
-  - `node tools/capture.mjs lenia-nca --seconds 14`: `ok: true`, **58.7 fps** at `1280×720`, `worstFrameMs: 95.0` (during species switch pre-warm), `htmlGzip: 24835` (**24.3 KB**, ≤ 28 KB cap), `errors: []`, `warnings: []`.
-  - Live interactive Playwright playtest (without `?demo`) driving real mouse drag slicing, visible regeneration, `PULSE`, `SEED`, all 4 species (`1–4`), right-drag orbit, wheel zoom, `M` mute, and `R` reset:
-    - Desktop `1280×720`: **60.7 fps**, `worstMs: 21.8 ms`, `errors: []`, `warnings: []`.
-    - Mobile portrait `390×844` (touch drag slice + 2-row pill dock): **61.6 fps**, `worstMs: 17.8 ms`, `errors: []`, `warnings: []`.
-  - Visual inspection of `media/lenia-nca.jpg`, all 4 `tmp/review/lenia-nca_*.jpg` frames, and all 7 live desktop/mobile screenshots across v1, Polish Pass 1, and Polish Pass 2.
+  - `node tools/capture.mjs lenia-nca --seconds 14`: `ok: true`, **`50.6 fps`** at full native `1280×720` (on integrated AMD Radeon Graphics during simultaneous 10 Mbps VP9 encoding), `worstFrameMs: 69.0`, `readyMs: 1922`, **`htmlGzip: 28990` (28.3 KB, ≤ 30.0 KB)**, **`errors: []`**, **`warnings: []`**.
+  - Real interactive non-`?demo` Playwright playtest (`aaa_lenia_playtest.mjs`, `channel: 'chrome'`):
+    - **Desktop `1280×720`**: **`60.4 fps`**, `worstMs: 17.4 ms`, `clearViewportPct: 93.5%`, `tpCollapsedH: 26 px`, `tpExpandedH: 466 px`, `railIcons: 9`, `hasBottomPillBar: false`, Laser Scalpel cut (`INTEGRITY 88%`), Obsidian Barrier routing, Spore Pipette, Nutrient Bloom, Harmonic Pulse, `μ` slider live mutation, all 5 species, `M` mute, `R` regrow, **`errors: []`**, **`warnings: []`**.
+    - **Mobile `390×844`**: **`60.3 fps`**, `worstMs: 17.3 ms`, `tpCollapsedH: 26 px`, `railW: 42 px`, zero header overlap, touch-drag slicing verified, **`errors: []`**, **`warnings: []`**.
+  - Visual inspection via `read_file` of `media/lenia-nca.jpg`, all 4 `tmp/review/lenia-nca_*.jpg` frames, and live desktop/mobile/species screenshots across v1, Polish Pass 1, Polish Pass 2, and final micro-polish.
 
-## Inspiration & Research Pattern
-- Bert Wang-Chak Chan, *Lenia: Biology of Artificial Life* (Complex Systems 2019) — continuous spatial-temporal cellular automata, exponential ring kernels, and the `Orbium` (`O2u`) gliding soliton.
-- Mordvintsev et al., Distill.pub *Growing Neural Cellular Automata* (2020) — local neighborhood perception and homeostatic self-healing morphogenesis.
-- Deep-sea macro bioluminescent coral photography (translucent subsurface scattering over dark volcanic basalt).
-
-## Review Log
-- **v1** (`58.9 fps`, `24.1 KB gz`, 0 errors, 1 HLSL warning `X4000: f_stampOrb`; live `60.7` desktop / `60.9` mobile):
-  Core GPU ping-pong simulation, 220×220 squircle disk mesh (zero sawtooth edges), live mouse slicing, and responsive HUD worked on first run, but visual inspection exposed 6 major issues:
-  1. Severe over-exposure & bloom whiteout (`ACESFilmic` desaturating pastel peach coral + blinding solid-white healing/Orbium center blobs).
-  2. Brain Coral `morph` field drifted upward to `~1.0` after 1.5s, flattening labyrinth canyons into a pale pancake.
-  3. 10 closely packed Orbiums collided immediately and rose into overly tall spiky white peaks (`0.68` height vs `0.38` width).
-  4. Basalt caustics looked like thick neon blue noodles, and plinth crags peeked past the circular rim.
-  5. HLSL `X4000` uninitialized-return warning in `stampOrb`.
-  6. Idle hover reticle ring lingered brightly after mouse-up.
-  Scores: Hook 3 · Feel 4 · Clarity 4 · Perf 5 · Craft 2 → **avg 3.6**.
-- **Polish Pass 1** (`58.9 fps`, `24.3 KB gz`, 0 errors, 0 warnings; live `60.2` desktop / `61.5` mobile):
-  Calibrated dark-field jewel HDR palettes (`exposure: 0.96`, bloom `strength: 0.20, threshold: 0.98`), switched Brain Coral & Mycelial Reef to a permanently stable bistable Mexican-Hat Turing-Lenia PDE (`inV - outV` + duty-cycle conservation + cubic double-well), spaced 7 authentic Orbiums cleanly with sleek `0.38`-unit dome height, refined high-frequency ocean caustics, tapered plinth crags smoothly to zero at top rim, fixed `stampOrb` warning (`warnings: []`), and dimmed/faded the hover reticle cleanly.
-  Remaining issues caught on inspection: (1) strong bistability (`4.6`) created overly steep vertical wall cliffs with stretched vertical color stripes on Brain Coral & Mycelial Reef; (2) `PULSE` added uniform `heal` glow to mature rims right before the `t=5.6s` poster; (3) Mycelial Reef palette echoed Brain Coral's warm gold instead of its own distinct bioluminescent identity; (4) Orbium `sigma = 0.017` allowed colliding solitons to erupt slightly too eagerly.
-  Scores: Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 4 → **avg 4.8**.
-- **Polish Pass 2** (`58.7 fps`, `24.3 KB gz`, 0 errors, 0 warnings; live `60.7` desktop / `61.6` mobile):
-  Softened Turing-Lenia diffusion & bistability (`mix(morph, inV, 0.28)`, `bi * 2.55`) and upgraded vertex smoothing to a **9-tap organic Gaussian filter** with curved dome profile (`pow(morph, 0.76)`) — eliminating 100% of vertical wall striping so every Brain Coral & Mycelial fold looks fleshy and tactile; restricted `PULSE` heal amplification strictly to wounded cells (`deficit > 0.07`) and refined saturated electric-cyan healing seams so the `media/lenia-nca.jpg` poster has zero white blowout; gave Mycelial Reef a distinct **emerald-teal & electric orchid-violet** neural-hyphae palette; tightened Orbium growth width to `sigma = 0.0154` with a harmonious 7-soliton carousel that glides cleanly and spawns dramatic emergent Lenia coral gardens on collision!
-  Result: museum-grade macro marine craft across all 4 species and both viewports.
+## Review Log (AAA Elevation)
+- **AAA v1** (`36.9 fps` iGPU capture, `worstFrameMs: 167.4`, `htmlGzip: 34185`, 0 errors/warnings):
+  Dual 256² ping-pong solver, 5 Bio-Tools, 5 species, Lucide left rail, and collapsed Tweakpane v4 Genetics Lab worked with zero errors, but visual inspection exposed 5 major defects:
+  1. sRGB-magnitude colors fed into linear `AgXToneMapping` washed coral crests to milky beige/ivory and basalt to pale slate-grey.
+  2. Axis-aligned `sin(x)+sin(y)` seabed caustics rendered an artificial cyan checkerboard grid.
+  3. Outer instanced rocks floated detached past the basalt table edge.
+  4. Wasted shadow map pass (`keyLight.castShadow = true` on 96,800-tri custom-shader mesh) + 14 vertex texture fetches capped iGPU capture at `36.9 fps`.
+  5. Uncompressed verbosity pushed `htmlGzip` to `33.4 KB` (> 30 KB cap).
+- **AAA Polish Pass 1** (`46.7 fps`, `worstFrameMs: 130.1`, `htmlGzip: 29334` = 28.6 KB, 0 errors/warnings):
+  Converted all palettes to true deep-sea linear HDR for `AgXToneMapping` (rich velvety coral-peach, royal violet ridges, molten crimson cauterization, liquid golden-amber stem cells, dark obsidian basalt), seated all instanced basalt rocks cleanly into the stepped reef collar, disabled wasted custom-shader shadow pass, and deduplicated GLSL helpers cleanly under 30 KB gz.
+  Inspection caught 3 remaining defects: (1) reducing Orbium from 6 rings to 5 rings shifted the `R=13` integral out of `mu±sigma`, starving the gliders in frame 3; (2) 9-tap Voronoi caustics looked like stiff honeycomb polygons and cost ~8 ms/frame; (3) Nutrient Bloom mist + Harmonic Pulse right before `t=5.6s` fogged the poster in cyan haze.
+- **AAA Polish Pass 2 + Surgical Micro-Polish** (`50.6 fps` iGPU capture / **`60.4 fps` desktop live** / **`60.3 fps` mobile live**, `worstFrameMs: 69.0` capture / `17.4 ms` live, **`htmlGzip: 28990` = 28.3 KB**, 0 errors/warnings):
+  Restored exact 6-ring Bert Chan Orbium quadrature (`R=13`) with non-colliding lanes, replaced the 9-tap Voronoi loop with a blazing-fast loop-free dual-rotated organic caustic interference function, elevated pelagic sunbeam shaft visibility, refined Nutrient Bloom into crisp aquamarine bioluminescent sparkles, timed the hero crimson laser cross-slice right into the `t=5.6s` poster (`media/lenia-nca.jpg`), widened Tweakpane cleanly to single-line labels (`280px`), added CSS `:has(.tp-rotv-expanded)` mobile width expansion (`154px` collapsed → `248px` expanded) eliminating top-bar title collision on `390×844`, and smoothed Mitosis Reef dome elevation.
 
 ## Final Rubric Scores
-Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **5** · Craft **5** → **avg 5.0, shipped**.
-Final capture (`14s`): `ok: true`, **58.7 fps** at `1280×720`, `worstFrameMs: 95.0`, **24.3 KB gzip** (`24,835 B`), `0` errors, `0` warnings.
-Live playtest: Desktop `1280×720` **60.7 fps** (`worstMs: 21.8 ms`, 0 errors/warnings); Mobile `390×844` **61.6 fps** (`worstMs: 17.8 ms`, 0 errors/warnings).
+- **Hook in 5 s**: **5 / 5** — opens at `t=0.2s` with an incandescent crimson laser carving through velvety coral-peach & violet Brain Coral while golden-amber & electric-cyan stem cells surge inward over a dark volcanic basalt seamount beneath pelagic caustic sunbeams.
+- **Feel / juice**: **5 / 5** — 5 tactile Bio-Tools with surface-hugging 3D cursor rings, focused tool beams, color-coded particle fountains, 3D Harmonic Pulse waves, and distinct procedural underwater WebAudio foley per tool.
+- **Clarity**: **5 / 5** — ultra-clean canvas-first Krea-style Lucide left Bio-Rail with keyboard shortcut tooltips + collapsed-by-default Tweakpane v4 Genetics Lab (**93.5% unobstructed viewport**) + zero-clutter `?demo` editorial HUD.
+- **Performance / robustness**: **5 / 5** — `60.4 fps` live desktop (`17.4 ms` worst) and `60.3 fps` live mobile `390×844` (`17.3 ms` worst), `50.6 fps` during simultaneous 10 Mbps VP9 iGPU capture, `28.3 KB` gzip (`<= 30 KB`), `0` console errors, `0` warnings.
+- **Craft**: **5 / 5** — museum-grade `AgXToneMapping` linear HDR color science, wet-mucus Fresnel clearcoat glints, sculpted stepped volcanic basalt reef table with baked crevice AO & seated basalt outcrops, live Obsidian Barrier PDE routing, and 5 genuinely distinct Lenia/morphogenesis species.
+- **Overall Average**: **5.0 / 5.0** — AAA Ready.
 
 ## Interesting Techniques Discovered / Created
-- **6-Ring Isotropic Polar Quadrature for Authentic Bert Chan Lenia**: Sampling $K(r)=\exp(4 - 1/(r(1-r)))$ across 6 area-weighted concentric bilinear rings (`116` fetches vs `729` brute-force taps at $R=13$) matches the continuous 2D Lenia integral accurately enough to sustain genuine `Orbium` (`O2u`, $\mu=0.15,\sigma=0.0154$) solitons gliding smoothly at arbitrary angles with zero lattice locking and 60 fps WebGL2 throughput.
-- **Shirley-Chiu Squircle-to-Disk 220×220 Mesh + 9-Tap Vertex Gaussian**: Mapping a `220×220` plane smoothly onto a circular disk keeps 100% of triangles inside the reef rim (zero corner `discard` jaggedness), while pre-filtering vertex displacement with a 9-tap Gaussian eliminates diagonal-triangle sawtooth artifacts along steep coral trenches while preserving razor-sharp 256² finite-difference fragment normals and corallite micro-pores.
-- **Zero-Stall 48×48 CPU Integrity & Healing-Flux Mirror**: Mirroring cut segments and local margin proliferation on a lightweight 48×48 JS grid powers live `INTEGRITY %`, `HEALING FLUX` HUD bars, and healing-modulated WebAudio shimmer harmonics with 0 ms `gl.readPixels` stall.
-
-## What to Try Next
-- Add a real-time **Lenia $(\mu, \sigma)$ Phase-Space Pad** letting users morph live between `Orbium`, `Geminium`, and `Hydrogeminium` continuous lifeforms.
-- Add a **Transplant Brush** to graft live cells from Brain Coral onto Anemone Mandala and watch chimeric self-healing colonies compete.
+- **Dual-Buffer GPU Lenia + Auxiliary Environment Field**: Pairing the primary `256²` Lenia state (`life, morph, heal, maturity`) with a second `256²` auxiliary environment buffer (`obsidianBarrier, nutrientBloom, cauterizeHeat, harmonicResonance`) enables genuine obstacle-aware convolution normalization (living meanders and Bert Chan `Orbium` solitons physically route and split around painted obsidian walls), temporary laser cauterization thermal delay before stem-cell colonization, and diffusing nutrient plumes at 60 fps.
+- **True Linear HDR Color Calibration for `THREE.AgXToneMapping`**: Because `ShaderMaterial` + `EffectComposer` + `OutputPass(AgXToneMapping)` applies filmic highlight rolloff and linear-to-sRGB gamma, calibrating abyssal basalt (`0.002–0.008` linear) and high-chroma coral/violet/crimson/gold emitters (`0.006–1.58` linear with near-zero complementary channel bleed) achieves rich velvet macro photography with zero pastel whiteout.
+- **Loop-Free Dual-Rotated Organic Ocean Caustics**: Replacing a 9-tap Voronoi cell loop across 4 full-screen shaders with domain-warped interference layers rotated at `37°` and `113°` eliminated both geometric polygon artifacts and ~8 ms/frame fragment overhead on integrated GPUs.
