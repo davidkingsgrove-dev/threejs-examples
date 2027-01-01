@@ -1,67 +1,58 @@
 # Living Zen Bonsai (`bonsai-garden`) — Notes
 
 ## Brief (Change / Preserve / Proof)
-- **Change**: New single-file Three.js experience `x/bonsai-garden/index.html` (+ this `NOTES.md`).
-  Procedural interactive Japanese Maple bonsai nestled in a kiln-glazed Shigaraki stoneware basin on a Hinoki cedar display plinth inside an enclosed Kyoto *tokonoma* alcove with translucent backlit Washi Shoji sliding doors, raked Karesansui Zen gravel tray, and water-worn Kyoto Kurama *suiseki* viewing stones.
-  Runs a live botanical node-tree generator with **Murray's pipe-model tapering**, smooth Cubic Hermite parallel-transport trunk/branches, flared surface roots (*nebari*), furrowed mossy bark, and **4,000+ single-draw-call GPU-instanced crossed-sprig Momiji maple clusters** with pad-level ambient occlusion, vertex wind sway, and backlit Ghibli subsurface translucency. Users can **PRUNE** living branches with shears (releasing fluttering showers of cut leaves), **WATER** (`W`) with 160 sparkling cascade droplets to sprout fresh unfurling buds & lateral shoots around pruned stubs, **WIRE-BEND** (`B`) the sculptural windswept lean, and switch **4 Seasons** (`1` Spring Sakura, `2` Summer Jade, `3` Autumn Crimson Momiji, `4` Winter Frost with moonlight Shoji + warm interior room lantern contrast), accompanied by WebAudio wind-chime ambience, metallic shears *snip*, and sparkling water pour (`M` mute, `R` fresh seed).
+- **Change**: Single-file Three.js experience `x/bonsai-garden/index.html` (+ this `NOTES.md`).
+  Upgraded into an interactive **Kyoto *tokonoma* sanctuary** featuring a kiln-glazed Tokoname ceramic basin on a Hinoki cedar tray with **live raked Karesansui Shirakawa gravel**, *suiseki* viewing stones, backlit translucent Washi kumiko *shoji* sliding doors with diagonal sunbeams and swaying exterior bamboo shadows, a procedural *ensō* *kakemono* calligraphy scroll, woven *igusa* tatami mats with *heri* borders, and a flickering *andon* paper lantern.
+  Runs a live botanical generator with **Murray's pipe-model tapering**, smooth Cubic Hermite parallel-transport trunk/branches, flared surface *nebari* roots, copper wire spiral coils, pruned bark calluses, **3 distinct botanical species** (*Momiji* Japanese Red Maple, *Shidare* Weeping Sakura, *Kuromatsu* Ancient Black Pine) × **4 Kyoto seasons** (Spring Blossom, Summer Jade, Autumn Crimson, Winter Frost), and **3,400-capacity GPU-instanced foliage** with pad-level AO, wind sway, frost dusting, and backlit subsurface translucency.
+  Interactive Krea/Runway-style **Lucide icon rail** + collapsible Sanctuary popover (`97.8%` unobstructed desktop viewport on load) drives 4 direct 3D artisan tools (**Brass Watering Can `W`** with 180 sparkling droplets & unfurling buds, **Ikebana Shears `P`** with branch hover highlight & leaf showers, **Copper Wire `B`** with elastic 3D branch bending, **Bamboo Rake `K`** with live height/normal-mapped gravel strokes & concentric ripple sweep `C`), plus **Kyoto Postcard PNG capture (`O`)**, `localStorage` persistence, Bonsai Harmony score, and procedural koto/chime/gravel/water WebAudio (`M` mute, `N` new seed, `R` reset).
   Owned paths: `x/bonsai-garden/index.html`, `x/bonsai-garden/NOTES.md`.
-- **Preserve**: Gallery, other experiences (including all concurrent WIPs), tools, and experience contract musts preserved (`three@0.188.0`, `?demo`, `window.__ready = true`, mouse/keyboard/touch, resize-safe, `M` mute, `R` reset, 0 errors/warnings, ≥ 55 fps at 1280×720, ≤ 30 KB gzip).
+- **Preserve**: Gallery, other experiences, tools, and experience contract musts preserved (`three@0.188.0`, `?demo`, `window.__ready = true`, mouse/keyboard/touch, resize-safe, `M` mute, `R` reset, 0 errors/warnings, ≥ 55 fps at 1280×720, ≤ 30 KB gzip).
 - **Proof**:
-  1. `node tools/capture.mjs bonsai-garden --seconds 12` exits 0 (`ok: true`, 0 errors/warnings, ≥ 55 fps, ≤ 30 KB gzip).
-  2. Live Playwright playtest (without `?demo`) at desktop `1280×720` and mobile portrait `390×844` exercising watering regrowth (`W`), season switching (`1–4`), orbit drag, mute, and reset.
-  3. Visual inspection of `media/bonsai-garden.jpg`, all 4 `tmp/review/bonsai-garden_*.jpg` frames, and live desktop/mobile screenshots across v1 + 2 polish passes.
+  1. `node tools/capture.mjs bonsai-garden --seconds 14` exits 0 (`ok: true`, 0 errors/warnings, ≥ 55 fps, `htmlGzip <= 30720`).
+  2. Live Playwright playtest (`aaa_bonsai_playtest.mjs`, without `?demo`) at desktop `1280×720` and mobile portrait `390×844` exercising Water (`W`), Prune (`P`), Wire (`B`), Rake (`K`), Sanctuary species/season switches, Reset (`R`), Mute (`M`), and layout bounds.
+  3. Visual inspection of `media/bonsai-garden.jpg`, all 4 `tmp/review/bonsai-garden_1..4.jpg` frames, and live desktop/mobile screenshots.
 
 ## Inspiration & Research Pattern
-- Cozy procedural botanical worlds (*Tiny Glade* / Studio Ghibli backlit foliage / Murray-law L-system bonsai sculpture) rendered completely procedurally in ~22.5 KB gzip with zero external models or textures.
+- Cozy procedural botanical diorama (*Tiny Glade* / Studio Ghibli backlit foliage / Murray-law L-system bonsai sculpture / Karesansui Zen rock garden) built 100% procedurally in `< 30 KB` gzip with zero external models, textures, or audio files.
 
 ## Review Log
 
-### v1 Capture + Live Playtest (desktop 1280×720 & mobile 390×844)
-- **Metrics**: Capture `ok: true`, `59.0 fps`, `htmlGzip: 17424` (`17.0 KB`), 0 errors, 0 warnings. Live playtest: desktop `61.1 fps`, mobile `61.2 fps`, 0 errors/warnings.
-- **Candid r/threejs Critique**:
-  1. *Crown cropped on 16:9 desktop*: Camera was too close (`camDist = 9.4`) and trunk too tall, chopping off the top crown pad.
-  2. *Polygonal seams at trunk bends & hidden nebari*: Straight per-segment cylinders (`RAD_SEGS = 7`) left angular cracks where segments joined, and surface roots sat buried below the moss mound (`y = 0.92` vs moss crest `1.23`).
-  3. *Blotchy camo moss & flat ceramic pot*: Low-frequency 2-octave noise looked speckled; ceramic basin lacked kiln glaze variation and had boxy cube feet.
-  4. *Distracting flat orange falling leaves*: Unshaded `MeshBasicMaterial` leaves looked like large orange paper cutouts in the foreground.
-  5. *Left wall cut off into black void*: Orbiting left revealed empty dark background past the back Shoji plane.
-  6. *Sparse foliage pads*: Single flat leaf shapes (~1,440 instances) lacked classic Japanese horizontal *tamamono* cloud-pad density and internal shadow depth.
+### v1 → Polish Passes 1–2 (Initial Ship)
+- Built Murray-law Cubic Hermite bonsai skeleton with parallel-transport frames, crossed-sprig Momiji foliage with pad-AO and translucent backlighting, enclosed Tokonoma alcove, flush velvet moss inside kiln-glazed stoneware, indexed `SphereGeometry` Kurama stones, and warm-lantern-vs-moonlight Winter Frost lighting (`22.5 KB` gzip, `58.9 fps` capture, 0 errors/warnings).
 
-### Polish Pass 1 Capture + Live Playtest
-- **Fixes Applied**:
-  - Rebuilt wood mesh with **Cubic Hermite splines + parallel-transport frames** (`RAD_SEGS = 10, RINGS = 6`), subtle organic bark fluting, inward branch seat overlaps, flared *nebari* collar, and compact museum-grade Moyogi horizontal cloud-pad proportions.
-  - Upgraded to **4,800-capacity crossed 2-leaf cupped Momiji sprigs** with per-pad ambient occlusion (`padAO`), deep shadow cores, sunlit tips, and backlit translucent SSS.
-  - Built an **enclosed Kyoto Tokonoma alcove** (full back Washi Shoji sliding doors with swaying exterior garden shadows, clay-plaster side walls, Hinoki timber posts & lintel, woven *igusa* tatami seam, and floating golden sun motes).
-  - Upgraded the ceramic basin with kiln-drip indigo-celadon glaze, toasted stoneware rim, tucked curved feet, velvety 4-octave FBM moss + Fresnel sheen, 160 sparkling water droplets, and warm-lantern-vs-moonlight Winter Frost lighting.
-- **Metrics**: Capture `ok: true`, `59.1 fps`, `htmlGzip: 22700` (`22.2 KB`), 0 errors, 0 warnings. Live playtest: desktop `60.8 fps`, mobile `61.1 fps`, 0 errors/warnings.
-- **Remaining micro-issues noticed on Pass 1 high-res inspection**:
-  1. Thin crescent gap between moss edge and inner ceramic basin wall (`phiLength = 0.36π` ended short of the pot lip).
-  2. Non-indexed `IcosahedronGeometry` made *suiseki* viewing stones render with flat-shaded polygonal triangles.
-  3. Bright neon-green cone tufts looked spiky against the velvet moss.
-  4. Lower *nebari* tips needed steeper root anchor angle (`-0.45`) and Spring Sakura bloom tightened (`0.18`, threshold `1.04`) for crisp rose shadow depth.
+### AAA Quality Upgrade Pass
+- **Upgrades Delivered**:
+  - **Architectural Kyoto Tokonoma**: Procedural kumiko lattice shoji doors with swaying exterior bamboo shadow shader, single-pass multi-shaft diagonal sunbeam plane (eliminating multi-layer alpha overdraw), woven tatami floor with *heri* borders, procedural *ensō* calligraphy *kakemono* scroll, and flickering *andon* shoji floor lamp with radial halo.
+  - **3 Species × 4 Seasons**: Custom procedural leaf/blossom/needle cluster geometries and bark PBR sets (plate-bark Black Pine, lenticel Weeping Sakura, furrowed Momiji Maple) smoothly transitioning across Spring, Summer, Autumn, and snowy Winter Frost.
+  - **Direct 3D Artisan Tools & Live Karesansui Gravel**: Interactive 192×132 Shirakawa gravel height/normal field raked by a 3D bamboo rake (plus phase-interpolated Zen concentric ripple generator), 3D brass watering can with 180-droplet pour cascade, animated Ikebana shears with branch hover highlight & pruned bark calluses, and 3D helical copper wire coils around bent limbs.
+  - **UI Diversity (Krea/Runway Minimal Rail + Popover)**: Replaced legacy bottom text-pill bar with a left frosted-glass `Lucide` icon rail, top-right 3-icon utility cluster, and collapsible Sanctuary popover (`97.8%` viewport unobstructed on load), plus clean canvas-rendered `?demo` title card (`body.demo` hides HTML shell).
+  - **AgX + Static-Unless-Dirty PCF Shadow Map**: `AgXToneMapping`, structured PMREM IBL, and dirty-flagged 1024² PCF shadows keep desktop/mobile locked at 60 fps.
 
-### Polish Pass 2 (Final) Capture + Live Playtest
-- **Fixes Applied**:
-  - Widened `mossGeo` (`r = 1.80, phiLength = 0.49π`) for a 100% flush fit into the ceramic pot lip; replaced cone tufts with 140 low rounded Kyoto moss cushions; added 28 fallen seasonal leaves/petals resting naturally on the moss and raked sand.
-  - Switched all viewing & *ishitsuki* stones to indexed `SphereGeometry(1.0, 32, 24)` with smooth water-worn rock displacement.
-  - Grounded trunk base (`y = 0.96`) and *nebari* root ends firmly into the moss dome, tightened bloom (`0.18`, threshold `1.04`), and deepened Spring Sakura & Autumn Momiji shadow cores.
-- **Final Metrics**:
-  - Capture (`node tools/capture.mjs bonsai-garden --seconds 12`): `ok: true`, **58.9 fps**, `htmlGzip: 23046` (**22.5 KB**), `errors: []`, `warnings: []`.
-  - Live Playtest (desktop `1280×720` & mobile `390×844`, without `?demo`): `ok: true`, desktop **60.7 fps**, mobile **61.3 fps**, 0 errors/warnings.
-  - Visual inspection confirmed across `media/bonsai-garden.jpg`, `tmp/review/bonsai-garden_1..4.jpg`, and desktop/mobile live playtest screenshots.
+### Final Polish Pass (Mobile Toast/Header + Size Compaction)
+- **Issues Fixed**:
+  1. **Mobile Toast Overlap (`390×844`)**: Anchored `.toast` to `bottom: max(18px, calc(18px + var(--sab)))` with `max-width: calc(100vw - 32px)` and centered wrapping so toasts (`Watered · Fresh buds unfurling`) sit cleanly over the lower tatami mat and never collide with the top title or top-right icon cluster.
+  2. **Mobile Header Typography**: Tightened `@media (max-width: 680px)` `.tw` (`max-width: calc(100vw - 154px)`), `.tw h1`, and `.tsub` tracking/line-height with `.thint { display: none }` so `LIVING ZEN BONSAI` + species/season subtitle sit crisply inside the dark upper cedar bar with zero clipping or overlap.
+  3. **Gzip Compaction (`31,752 B` → `29,437 B`)**: Safely stripped comments, redundant HTML/CSS indentation, and non-semantic JS whitespace while keeping 100% of visuals, geometry, shaders, audio, and interactions intact (`-2,315 B` gzip, `28.7 KB` total).
+- **Verified Final Metrics**:
+  - **Capture** (`node tools/capture.mjs bonsai-garden --seconds 14`): `ok: true`, **`55.7 fps`**, `worstFrameMs: 45.3`, `bytes: 82761`, `htmlGzip: 29437` (**`28.7 KB`**), `errors: []`, `warnings: []`.
+  - **Live Playtest** (`aaa_bonsai_playtest.mjs`, without `?demo`): `ok: true`, `errors: []`, `warnings: []`:
+    - Desktop `1280×720`: **`60.5 fps`** (`worstMs: 18.7`), `97.8%` unobstructed viewport (`popHidden: true`, `railSvgs: 5`, `topSvgs: 3`), limbs `65 → 71` (water) `→ 12` (prune), popover/species/season/wire/rake/reset/mute all verified.
+    - Mobile `390×844`: **`60.0 fps`** (`worstMs: 17.5`), `popRightOk: true`, `popBottomOk: true`, `railInside: true`, zero header/toast overlap confirmed in `aaa_bonsai_mobile.png`.
+  - **Visual Inspection**: Confirmed crisp framing, lighting, and UI across `media/bonsai-garden.jpg`, `tmp/review/bonsai-garden_1..4.jpg`, `aaa_bonsai_desktop.png`, and `aaa_bonsai_mobile.png`.
 
 ## Final Rubric Scores
-1. **Hook in 5 s**: **5 / 5** — Warm backlit Shoji doors, flared gnarled Moyogi trunk, plush *tamamono* foliage clouds, raked Karesansui gravel, and live watering/seasonal transformation read instantly as a miniature Kyoto sanctuary.
-2. **Feel / Juice**: **5 / 5** — Sparkling 160-droplet watering cascade, unfurling new shoots with golden bud pulse, snipping branches with leaf showers, elastic wire-bending, swaying sun motes, and WebAudio wind-chime / shears / water SFX.
-3. **Clarity**: **5 / 5** — Instant crisp HUD controls (`WATER · GROW`, `PRUNE SHEARS`, `WIRE BEND`, `SPRING / SUMMER / AUTUMN / WINTER`, `AUDIO`, `NEW BONSAI`) with keyboard shortcuts and hover highlight on branches in prune mode.
-4. **Performance / Robustness**: **5 / 5** — 58.9 fps capture, 60.7–61.3 fps live desktop/mobile, 22.5 KB gzip, 0 console errors/warnings, responsive mobile portrait framing with pinch zoom and touch controls.
-5. **Craft**: **5 / 5** — Zero-seam Cubic Hermite wood geometry, crossed-sprig cupped Momiji foliage with pad-AO and translucent backlighting, flush velvet moss inside kiln-glazed stoneware, smooth water-worn Kurama stones, and warm-lantern-vs-moonlight Winter Frost lighting.
+1. **Hook in 5 s**: **5 / 5** — Golden-hour Kyoto *tokonoma*, backlit kumiko *shoji* sunbeams, *kakemono* scroll, *andon* lantern, raked Karesansui gravel, flared gnarled bonsai with plush cloud pads, and live watering/species/season showcase read unmistakably in the first 2 seconds.
+2. **Feel / Juice**: **5 / 5** — 3D brass watering can with 180 sparkling droplets & unfurling buds, animated Ikebana shears with leaf showers & bark calluses, helical copper wire coils with spring-damped 3D bending, live normal-mapped bamboo gravel raking, drifting petals, flickering lantern, and procedural koto/chime/gravel/water WebAudio.
+3. **Clarity**: **5 / 5** — Clean Krea-style `Lucide` icon rail (`97.8%` open viewport), crisp hover tooltips, collapsible Sanctuary popover with Harmony telemetry, clear bottom-centered feedback toasts, and unobstructed mobile portrait layout.
+4. **Performance / Robustness**: **5 / 5** — `55.7 fps` (`45.3 ms` worst) during 14s VP9 capture, `60.5 fps` desktop / `60.0 fps` mobile live, `28.7 KB` gzip (`29,437 B`), `0` console errors, `0` warnings, adaptive pixel-ratio safeguard, `localStorage` persistence, and responsive touch/pinch controls.
+5. **Craft**: **5 / 5** — Zero-seam parallel-transport Cubic Hermite wood, 3 species × 4 seasons custom leaf/blossom/needle shaders with pad-AO & backlit SSS, procedural PBR textures (hinoki, plaster, tatami, kiln glaze, bark, stone), phase-interpolated Karesansui gravel ripples, and `AgXToneMapping` + PMREM IBL.
 - **Average**: **5.0 / 5** — Status: **`shipped`**.
 
 ## Interesting Techniques Discovered / Created
-- **Parallel-Transport Cubic Hermite Bonsai Skeleton**: Evaluating continuous Cubic Hermite curves per node with parent-aligned tangents, parallel-transport normal frames (eliminating twist around 3D S-bends), inward seat overlaps, and Murray's pipe-model tapering ($r_{\text{parent}}^{2.32} = \sum r_{\text{child}}^{2.32}$) yields organic, crack-free ancient bark in a single merged draw call that still supports instant interactive pruning and elastic wire-bending.
-- **Crossed-Sprig Cupped Leaf Instances with Pad-AO**: Pairing two curved 5-lobe Momiji maple leaves per instance and encoding each leaf's radial/vertical cloud-pad depth (`padAO`) lets 4,000+ leaves shade with velvety deep crimson/rose interiors and luminous backlit edges without expensive shadow maps.
-- **Indexed vs. Non-Indexed Procedural Rocks**: Switching rock displacement from `IcosahedronGeometry` (non-indexed → flat normals) to indexed `SphereGeometry` immediately eliminates harsh polygonal facets on water-worn *suiseki* stones.
-- **Warm Interior vs. Cool Moonlight Winter Contrast**: Pairing cool cobalt Shoji moonlight with a warm amber interior room fill (`fillCol`) transforms Winter Frost from flat grey-blue into a cozy Japanese snow-evening diorama.
+- **Parallel-Transport Cubic Hermite Bonsai Skeleton**: Evaluating continuous Cubic Hermite curves per node with parent-aligned tangents, parallel-transport normal frames (eliminating twist around 3D S-bends), inward seat overlaps, helical copper wire wrapping along the exact spline frame, and Murray's pipe-model tapering ($r_{\text{parent}}^{2.32} = \sum r_{\text{child}}^{2.32}$) yields organic, crack-free ancient bark in a single merged draw call while supporting live pruning and elastic wire-bending.
+- **Phase-Interpolated Karesansui Gravel Waves**: Interpolating wave *phase* rather than wave *height* between straight parallel strokes, pot rings, and *suiseki* stone halos preserves uniform crest amplitude everywhere with zero flat destructive-interference nodes, while live bamboo rake strokes update only the dirty sub-rectangle of the 192×132 color/normal `DataTexture`s and displaced vertices.
+- **Single-Pass Multi-Shaft Shoji Sunbeam Plane**: Rendering multiple diagonal sunbeam shafts in one analytical shader plane eliminates 5× additive alpha overdraw while preserving golden Kyoto atmosphere at 60 fps.
+- **Crossed-Sprig Multi-Species Instanced Foliage with Pad-AO & Depth Masking**: Sharing a single `InstancedMesh` buffer across custom Momiji maple, 5-petal Weeping Sakura blossom, and 12-needle Black Pine geometries with a synchronized `customDepthMaterial` gives accurate canopy shadows, seasonal density thinning, frost dusting, and backlit SSS at minimal draw-call cost.
 
 ## What to Try Next
-- Optional bonsai *jin* / *shari* weathered deadwood carving brush or miniature koi pond edge outside an open *engawa* veranda.
+- Optional *jin* / *shari* weathered deadwood carving brush or miniature koi pond outside an open *engawa* veranda.
