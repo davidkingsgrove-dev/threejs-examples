@@ -85,11 +85,32 @@ import {
   smoothstep, mix, clamp, fract, min
 } from 'three/tsl';
 import { connectAudioReact } from '../../shared/audio-react.js';
+import { reportScore, showToast } from '../../shared/gallery-bridge.js';
+import { getDailySeed, isDailyUrl, mulberry32, recordDailyRun, createGhostRecorder, mountReplayWidget } from '../../shared/daily-seed.js';
+import { createGamepad } from '../../shared/gamepad.js';
 
 const QS = new URLSearchParams(location.search);
 const DEMO = QS.has('demo');
 const IS_TOUCH = matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints > 0;
 const BEST_KEY = 'missile-tunnel-best-v1';
+
+// ── Wave 4A: Daily Seed, Mutators, PB Ghost & Gamepad ────────────────────────
+let dailyMode = !DEMO && isDailyUrl();
+let activeMutators = new Set();
+let mutMult = 1;
+let ghostEnabled = true;
+const ghostRec = createGhostRecorder('missile-tunnel', { sampleHz: 12, maxFrames: 1600 });
+const gp = createGamepad();
+const ghostSample = { x: 0, y: 0, z: 0, r: 0, active: false };
+let runGlyphs = [];
+let lastRunSummary = { score: 0, level: 1, cleared: 0, medal: null, grid: '' };
+function computeMissileMedal(score, cleared) {
+  if (score >= 6000 || cleared >= 60) return 'platinum';
+  if (score >= 3500 || cleared >= 35) return 'gold';
+  if (score >= 1800 || cleared >= 18) return 'silver';
+  if (score >= 700 || cleared >= 7) return 'bronze';
+  return null;
+}
 
 // ── Seeded PRNG (shareable ?seed=) ───────────────────────────────────────────
 let seedVal = (QS.get('seed') ? [...QS.get('seed')].reduce((a, c) => (Math.imul(a, 31) + c.charCodeAt(0)) | 0, 2166136261) : (DEMO ? 200611 : (Date.now() ^ 0x5f3759df))) >>> 0;
@@ -119,15 +140,17 @@ function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 function levelConfig(lv) {
   const n = Math.max(1, lv | 0);
   // Crisp unmistakable acceleration on every completed level (L1 -> L9 + Endless L10+)
-  const speed = n <= 9
+  const baseSpd = n <= 9
     ? [22, 28, 34, 41, 48, 56, 64, 72, 81][n - 1]
     : Math.min(126, 81 + (n - 9) * 7.0);
+  const speed = baseSpd * (!auto && activeMutators.has('hyper') ? 1.35 : 1.0);
   const spacing = n <= 9
     ? [18.5, 19.2, 20.0, 20.8, 21.6, 22.4, 23.2, 24.0, 24.8][n - 1]
     : 25.5;
   const count = DEMO ? 7 : (n <= 2 ? 10 : n <= 5 ? 12 : n <= 8 ? 14 : 16);
-  const rotBase = n === 1 ? 0 : n === 2 ? 0.52 : Math.min(2.25, 0.52 + (n - 2) * 0.22);
-  const rotProb = n === 1 ? 0 : n === 2 ? 0.65 : n === 3 ? 0.78 : Math.min(0.95, 0.78 + (n - 3) * 0.04);
+  const cyclone = !auto && activeMutators.has('spin');
+  const rotBase = cyclone ? Math.min(2.6, 0.95 + (n - 1) * 0.25) : (n === 1 ? 0 : n === 2 ? 0.52 : Math.min(2.25, 0.52 + (n - 2) * 0.22));
+  const rotProb = cyclone ? 0.95 : (n === 1 ? 0 : n === 2 ? 0.65 : n === 3 ? 0.78 : Math.min(0.95, 0.78 + (n - 3) * 0.04));
   const tightness = clamp01((n - 1) / 9);
   const pool = n === 1
     ? ['circleHole', 'half', 'triangleHole', 'squareHole', 'slit', 'centerCore']
@@ -248,6 +271,20 @@ const capMesh = new THREE.Mesh(
 );
 capMesh.position.z = -TUNNEL_LEN + 9.0;
 scene.add(capMesh);
+
+// ── Translucent Glowing Golden Wireframe PB Ghost Missile Dart ───────────────
+const ghostGroup = new THREE.Group();
+{
+  const gWire = new THREE.MeshBasicNodeMaterial({ color: 0xf59e0b, wireframe: true, transparent: true, opacity: 0.72, depthWrite: false });
+  const gFill = new THREE.MeshBasicNodeMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.24, side: THREE.DoubleSide, depthWrite: false });
+  const nose = new THREE.ConeGeometry(0.24, 1.15, 6);
+  nose.rotateX(-Math.PI / 2);
+  ghostGroup.add(new THREE.Mesh(nose, gFill), new THREE.Mesh(nose, gWire));
+  const ring = new THREE.TorusGeometry(0.36, 0.025, 6, 24);
+  ghostGroup.add(new THREE.Mesh(ring, gWire));
+}
+ghostGroup.visible = false;
+scene.add(ghostGroup);
 
 // ── Crisp Speed Wind-Streaks Along Tunnel Perimeter ──────────────────────────
 const STREAK_N = 40;
@@ -776,6 +813,8 @@ const state = {
   clearedInLevel: 0,
   spawnedInLevel: 0,
   totalCleared: 0,
+  score: 0,
+  runTime: 0,
   streak: 0,
   grooveCombo: 0,
   grooveBonus: 0,
@@ -874,12 +913,18 @@ function queueBarrierWave(initialAhead = false, firstZOverride = null) {
 
 function startRun(startLv = state.startLevel, isAuto = false) {
   auto = isAuto;
-  state.startLevel = Math.max(1, Math.min(9, startLv | 0));
-  rng = makeRng(auto ? 200611 : ((seedVal + state.startLevel * 977) >>> 0));
+  state.startLevel = Math.max(1, Math.min(9, (dailyMode && !isAuto ? 1 : startLv) | 0));
+  rng = auto ? makeRng(200611) : (dailyMode ? mulberry32(getDailySeed('missile-tunnel')) : makeRng(((seedVal + state.startLevel * 977) >>> 0)));
   clearBarriers();
   lastSafeHint = { x: 0, y: 0 };
-  state.missiles = MAX_MISSILES;
+  state.missiles = (!auto && activeMutators.has('onehit')) ? 1 : MAX_MISSILES;
   state.totalCleared = 0;
+  state.score = 0;
+  state.runTime = 0;
+  state.scroll = 0;
+  runGlyphs = [];
+  ghostRec.reset();
+  ghostGroup.visible = false;
   state.streak = 0;
   state.grooveCombo = 0;
   state.grooveBonus = 0;
@@ -1063,8 +1108,9 @@ let dragOrigin = null;
 function mapPointerToTunnel(clientX, clientY) {
   const minDim = Math.min(innerWidth, innerHeight);
   const scale = minDim * 0.42;
-  const nx = (clientX - innerWidth * 0.5) / scale;
-  const ny = -(clientY - innerHeight * 0.5) / scale;
+  const mir = (!auto && activeMutators.has('mirror')) ? -1 : 1;
+  const nx = ((clientX - innerWidth * 0.5) / scale) * mir;
+  const ny = (-(clientY - innerHeight * 0.5) / scale) * mir;
   return clampToTunnel(nx * MAX_R, ny * MAX_R);
 }
 
@@ -1074,8 +1120,9 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     if (activePointerId !== e.pointerId || !dragOrigin) return;
     const minDim = Math.min(innerWidth, innerHeight);
     const scale = minDim * 0.34;
-    const dx = (e.clientX - dragOrigin.x) / scale * MAX_R;
-    const dy = -(e.clientY - dragOrigin.y) / scale * MAX_R;
+    const mir = activeMutators.has('mirror') ? -1 : 1;
+    const dx = ((e.clientX - dragOrigin.x) / scale * MAX_R) * mir;
+    const dy = (-(e.clientY - dragOrigin.y) / scale * MAX_R) * mir;
     const [cx, cy] = clampToTunnel(dragOrigin.tx + dx, dragOrigin.ty + dy);
     state.tx = cx; state.ty = cy;
     return;
@@ -1373,9 +1420,30 @@ function drawHud() {
 }
 
 // ── Main Simulation Loop ─────────────────────────────────────────────────────
+function finalizeMissileRun() {
+  if (auto) return;
+  const sc = Math.round(state.score);
+  const medal = computeMissileMedal(sc, state.totalCleared);
+  const grid = runGlyphs.slice(-24).join('');
+  if (sc >= lastRunSummary.score) {
+    lastRunSummary = { score: sc, level: state.level, cleared: state.totalCleared, medal, grid };
+  }
+  const label = `${sc.toLocaleString()} pts · L${state.level}`;
+  const newGhost = ghostRec.finish(sc);
+  if (dailyMode) {
+    const res = recordDailyRun('missile-tunnel', { score: sc, label, medal });
+    showToast(res.isPB ? `Daily PB: ${label}!` : `Daily run logged: ${label}`, medal ? 'gold' : 'ok');
+    replayWidget?.refresh?.();
+  } else if (sc > 0) {
+    reportScore('missile-tunnel', { score: sc, label, medal });
+    if (newGhost) showToast(`New PB Ghost saved (${label})`, 'gold');
+  }
+}
+
 function handleCrash() {
   sfxCrash();
   spawnShatter(state.px, state.py);
+  runGlyphs.push('🟥');
   state.flash = 1.0;
   state.shake = 0.45;
   state.hitstop = 0.085;
@@ -1385,6 +1453,7 @@ function handleCrash() {
 
   if (state.missiles <= 0) {
     saveBest();
+    finalizeMissileRun();
     state.mode = 'gameover';
     clearBarriers();
     updateGateUI();
@@ -1445,6 +1514,18 @@ function tick(now) {
     keyLight.intensity = 1.38;
   }
 
+  gp.poll();
+  if (gp.connected && !auto) {
+    if (state.mode === 'title' || state.mode === 'gameover') {
+      if (gp.pressed('a') || gp.pressed('start')) { resumeAudio(); startRun(state.startLevel, false); }
+    } else if (state.mode === 'paused') {
+      if (gp.pressed('a') || gp.pressed('start')) { state.mode = 'playing'; updateGateUI(); updateRailUI(); }
+    } else if (state.mode === 'playing') {
+      if (gp.pressed('start') || gp.pressed('b')) togglePause();
+      if (gp.pressed('select')) { resumeAudio(); startRun(state.startLevel, false); }
+    }
+  }
+
   const active = (state.mode === 'playing' || auto);
   let dt = rawDt;
 
@@ -1462,17 +1543,24 @@ function tick(now) {
 
       state.speed += (state.targetSpeed - state.speed) * Math.min(1, dt * 3.4);
       state.scroll += state.speed * dt;
+      state.runTime += dt;
       uScroll.value = state.scroll;
 
       if (auto) {
         updateAutopilot(dt);
       } else {
         const kSpd = 8.0;
-        if (keys.l || keys.r || keys.u || keys.d) {
-          let kx = (keys.r ? 1 : 0) - (keys.l ? 1 : 0);
-          let ky = (keys.u ? 1 : 0) - (keys.d ? 1 : 0);
-          const kl = Math.hypot(kx, ky) || 1;
-          const [cx, cy] = clampToTunnel(state.tx + (kx / kl) * kSpd * dt, state.ty + (ky / kl) * kSpd * dt);
+        const mir = activeMutators.has('mirror') ? -1 : 1;
+        let kx = (keys.r ? 1 : 0) - (keys.l ? 1 : 0);
+        let ky = (keys.u ? 1 : 0) - (keys.d ? 1 : 0);
+        if (gp.connected) {
+          const glx = Math.abs(gp.lx) > 0.05 ? gp.lx : gp.dpadX;
+          const gly = Math.abs(gp.ly) > 0.05 ? -gp.ly : -gp.dpadY;
+          if (Math.abs(glx) > 0.05 || Math.abs(gly) > 0.05) { kx = glx; ky = gly; }
+        }
+        if (kx !== 0 || ky !== 0) {
+          const kl = Math.max(1, Math.hypot(kx, ky));
+          const [cx, cy] = clampToTunnel(state.tx + (kx / kl) * mir * kSpd * dt, state.ty + (ky / kl) * mir * kSpd * dt);
           state.tx = cx; state.ty = cy;
         }
       }
@@ -1533,17 +1621,27 @@ function tick(now) {
             if (isGroove) {
               state.grooveCombo++;
               state.streak++;
-              const bonus = 100 * Math.min(8, state.grooveCombo);
+              const bonus = Math.round(100 * Math.min(8, state.grooveCombo) * mutMult);
               state.grooveBonus += bonus;
+              state.score += Math.round(100 * mutMult) + bonus;
+              runGlyphs.push('🟨');
               state.grooveFlash = 1.0;
               state.grooveBannerTimer = 0.95;
               state.grooveBannerSub = `+${bonus} · ${state.grooveCombo}× COMBO`;
+            } else {
+              state.score += Math.round(100 * mutMult);
+              runGlyphs.push('🟩');
             }
             sfxPass(state.clearedInLevel - 1, cx / MAX_R, isGroove);
             saveBest();
 
             if (b.isLevelLast) {
               sfxLevelUp();
+              runGlyphs.push('⭐');
+              if (!auto) {
+                const med = computeMissileMedal(state.score, state.totalCleared);
+                reportScore('missile-tunnel', { score: Math.round(state.score), label: `${Math.round(state.score).toLocaleString()} pts · L${state.level}`, medal: med });
+              }
               const nextLv = state.level + 1;
               setupLevel(nextLv, true);
               updateRailUI();
@@ -1562,8 +1660,26 @@ function tick(now) {
       }
 
       if (!crashed) queueBarrierWave(false);
+
+      if (!auto) {
+        ghostRec.record(state.runTime, state.px, state.py, state.scroll, -state.vx * 0.03);
+        if (ghostEnabled && ghostRec.hasGhost()) {
+          ghostRec.sample(state.runTime, ghostSample);
+          const relZ = -(ghostSample.z - state.scroll) - 2.8;
+          if (ghostSample.active && relZ < -0.6 && relZ > -80) {
+            ghostGroup.visible = true;
+            ghostGroup.position.set(ghostSample.x, ghostSample.y, relZ);
+            ghostGroup.rotation.z = ghostSample.r;
+          } else {
+            ghostGroup.visible = false;
+          }
+        } else {
+          ghostGroup.visible = false;
+        }
+      }
     }
   } else {
+    ghostGroup.visible = false;
     if (actx && windGain) windGain.gain.setTargetAtTime(0, actx.currentTime, 0.08);
   }
 
@@ -1668,8 +1784,50 @@ window.__missileState = () => ({
   barriers: barriers.slice(0, 3).map(b => ({ type: b.type, z: +b.z.toFixed(2), rot: +b.rot.toFixed(2), rotSpeed: +b.rotSpeed.toFixed(2) })),
 });
 
+const replayWidget = mountReplayWidget({
+  id: 'missile-tunnel',
+  title: 'Missile Tunnel',
+  position: 'bottom-left',
+  dailyActive: dailyMode,
+  ghostAvailable: true,
+  ghostEnabled,
+  mutators: [
+    { id: 'hyper', label: '⚡ Mach 1.35×', mult: 1.4, desc: '35% faster tunnel speed' },
+    { id: 'mirror', label: '🪞 Mirror Controls', mult: 1.35, desc: 'Inverted X & Y steering' },
+    { id: 'onehit', label: '💀 One Missile', mult: 1.6, desc: 'Sudden death — 1 life' },
+    { id: 'spin', label: '🌀 Cyclone Spin', mult: 1.3, desc: 'Spinning barriers from Level 1' },
+  ],
+  onToggleDaily: (on) => {
+    dailyMode = on;
+    if (state.mode === 'playing') startRun(1, false);
+  },
+  onMutatorsChange: (set, mult) => {
+    activeMutators = set;
+    mutMult = mult;
+    if (state.mode === 'playing') startRun(state.startLevel, false);
+  },
+  onToggleGhost: (on) => {
+    ghostEnabled = on;
+    if (!on) ghostGroup.visible = false;
+  },
+  getSharePayload: () => {
+    const sc = Math.max(Math.round(state.score), lastRunSummary.score);
+    const lv = Math.max(state.level, lastRunSummary.level);
+    const clr = Math.max(state.totalCleared, lastRunSummary.cleared);
+    const medal = computeMissileMedal(sc, clr);
+    const muts = activeMutators.size ? ` · Mutators: ${[...activeMutators].join('+')} (${mutMult}×)` : '';
+    const grid = (runGlyphs.length ? runGlyphs : [...lastRunSummary.grid]).slice(-20).join('');
+    return {
+      scoreLabel: `${sc.toLocaleString()} pts · LVL ${lv}`,
+      medal,
+      detail: `Barriers cleared: ${clr}${muts}`,
+      grid: grid || '🟩🟩🟩',
+    };
+  },
+});
+
 if (DEMO) startRun(1, true);
-else { mountInteractiveUI(); updateGateUI(); }
+else { mountInteractiveUI(); if (dailyMode) startRun(1, false); else updateGateUI(); }
 requestAnimationFrame(tick);
 </script>
 </body>

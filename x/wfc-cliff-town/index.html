@@ -8,6 +8,7 @@
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#1e4a84;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 canvas{display:block;width:100%;height:100%;cursor:pointer}
+@media(max-width:640px){.zz-st[data-pos="bottom-right"]{bottom:72px!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -19,6 +20,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+import { showToast } from '../../shared/gallery-bridge.js';
 
 const qs = new URLSearchParams(location.search);
 const DEMO = qs.has('demo');
@@ -1725,6 +1728,7 @@ renderer.domElement.addEventListener('wheel', e => {
 }, { passive: false });
 
 addEventListener('keydown', e => {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   demoActive = false;
   keys[e.code] = true;
   if (e.code === 'Digit1') { initAudio(); setMood(0); }
@@ -1732,7 +1736,7 @@ addEventListener('keydown', e => {
   else if (e.code === 'Digit3') { initAudio(); setMood(2); }
   else if (e.code === 'Digit4') { initAudio(); setMood(3); }
   else if (e.code === 'KeyB') { activeTool = 'build'; hudDirty = true; }
-  else if (e.code === 'KeyP') { activeTool = 'path'; hudDirty = true; }
+  else if (e.code === 'KeyV') { activeTool = 'path'; hudDirty = true; }
   else if (e.code === 'KeyG') { activeTool = 'garden'; hudDirty = true; }
   else if (e.code === 'KeyE' || e.code === 'Backspace') { activeTool = 'erase'; hudDirty = true; }
   else if (e.code === 'KeyT') { initAudio(); setMood(moodIdx + 1); }
@@ -2056,9 +2060,11 @@ renderer.setAnimationLoop(() => {
   skyUniforms.uTime.value = oceanUniforms.uTime.value = foliageUniforms.uTime.value = simTime;
 
   composer.render();
-  drawHUD(now, firstFrame);
-  renderer.clearDepth();
-  renderer.render(hudScene, hudCam);
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    drawHUD(now, firstFrame);
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
+  }
 
   if (firstFrame) { firstFrame = false; window.__ready = true; }
 
@@ -2068,6 +2074,122 @@ renderer.setAnimationLoop(() => {
     fpsAcc = fpsCount = 0;
   }
 });
+
+// ---------- Wave 4B: 3D-Printable Island Export (.glb/.stl), Shareable Town #s= & Display Cabinet ----------
+function renderNowSync() {
+  composer.render();
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
+  }
+}
+
+function encodeTownTiles() {
+  let out = '';
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i];
+    const v = (t.groundHeight & 3) | ((t.floors & 7) << 2) | ((t.colorIdx & 7) << 5) | (t.isPath ? 256 : 0) | (t.isGarden ? 512 : 0);
+    out += v.toString(36).padStart(2, '0');
+  }
+  return out;
+}
+
+function getTownState() {
+  return { s: curSeed, m: moodIdx, g: encodeTownTiles() };
+}
+
+function applyTownState(st) {
+  if (!st || typeof st.g !== 'string' || st.g.length < GRID * GRID * 2) return;
+  demoActive = false;
+  if (Number.isFinite(st.s)) curSeed = st.s;
+  setRng(curSeed);
+  tiles = [];
+  for (let i = 0; i < GRID * GRID; i++) {
+    const v = parseInt(st.g.slice(i * 2, i * 2 + 2), 36) || 0;
+    tiles.push({
+      groundHeight: v & 3,
+      floors: clamp((v >> 2) & 7, 0, 4),
+      colorIdx: clamp((v >> 5) & 7, 0, STUCCO_COLS.length - 1),
+      isPath: !!(v & 256),
+      isGarden: !!(v & 512)
+    });
+  }
+  if (Number.isFinite(st.m)) setMood(st.m);
+  undoStack = [];
+  tileAnims.forEach(a => { a.age = 1.0; a.items.length = 0; });
+  bakeDepthMap();
+  placeBoatsInCove();
+  rebuildTown();
+}
+
+function buildExportIsland() {
+  const grp = new THREE.Group();
+  grp.name = `TerracottaTide_Seed${curSeed}`;
+  const m4 = new THREE.Matrix4(), nM = new THREE.Matrix3(), vP = new THREE.Vector3(), vN = new THREE.Vector3(), cTmp = new THREE.Color();
+
+  for (const [key, p] of pools.entries()) {
+    if (p.n <= 0) continue;
+    const baseG = p.mesh.geometry.index ? p.mesh.geometry.toNonIndexed() : p.mesh.geometry;
+    const bPos = baseG.attributes.position, bNrm = baseG.attributes.normal;
+    const vc = bPos.count;
+    const pos = new Float32Array(p.n * vc * 3);
+    const nrm = new Float32Array(p.n * vc * 3);
+    const col = new Float32Array(p.n * vc * 3);
+    let ptr = 0;
+    for (let i = 0; i < p.n; i++) {
+      p.mesh.getMatrixAt(i, m4);
+      nM.getNormalMatrix(m4);
+      if (p.mesh.instanceColor) p.mesh.getColorAt(i, cTmp); else cTmp.setHex(0xffffff);
+      for (let v = 0; v < vc; v++) {
+        vP.fromBufferAttribute(bPos, v).applyMatrix4(m4);
+        pos[ptr] = vP.x; pos[ptr + 1] = vP.y; pos[ptr + 2] = vP.z;
+        if (bNrm) {
+          vN.fromBufferAttribute(bNrm, v).applyMatrix3(nM).normalize();
+          nrm[ptr] = vN.x; nrm[ptr + 1] = vN.y; nrm[ptr + 2] = vN.z;
+        }
+        col[ptr] = cTmp.r; col[ptr + 1] = cTmp.g; col[ptr + 2] = cTmp.b;
+        ptr += 3;
+      }
+    }
+    const mg = new THREE.BufferGeometry();
+    mg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    mg.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    mg.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const srcM = p.mesh.material;
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, vertexColors: true,
+      roughness: typeof srcM.roughness === 'number' ? srcM.roughness : 0.80,
+      metalness: typeof srcM.metalness === 'number' ? srcM.metalness : 0.04
+    });
+    const mesh = new THREE.Mesh(mg, mat);
+    mesh.name = key;
+    grp.add(mesh);
+    if (baseG !== p.mesh.geometry) baseG.dispose();
+  }
+  for (let i = 0; i < boats.length; i++) {
+    const bClone = boats[i].g.clone(true);
+    bClone.name = `Sailboat_${i + 1}`;
+    grp.add(bClone);
+  }
+  return grp;
+}
+
+if (!DEMO) {
+  const hashState = decodeStateHash();
+  if (hashState) applyTownState(hashState);
+  mountStudioToolbar({
+    id: 'wfc-cliff-town',
+    renderer,
+    camera,
+    renderNow: renderNowSync,
+    getExportObject: buildExportIsland,
+    getShareState: getTownState,
+    getCabinetState: () => { renderNowSync(); return getTownState(); },
+    onLoadCabinet: st => { pushUndo(); applyTownState(st); },
+    getCabinetName: () => `Isle #${curSeed} · ${cottageCount}c`,
+    position: 'bottom-right'
+  });
+}
 </script>
 </body>
 </html>

@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Splat Bonsai</title><link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#131119;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif}
+[hidden]{display:none !important}
+canvas{display:block;width:100%;height:100%;cursor:grab}
+canvas.grab{cursor:grabbing}
+.placard{position:fixed;top:24px;left:28px;z-index:10;pointer-events:none;color:#f6f1eb;text-shadow:0 2px 18px rgba(0,0,0,.72)}
+.placard h1{margin:0;font-family:Georgia,"Times New Roman",serif;font-weight:500;font-size:25px;letter-spacing:.10em;line-height:1.05}
+.placard .rule{width:34px;height:1px;background:rgba(246,241,235,.52);margin:8px 0 6px}
+.placard .meta{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;letter-spacing:.15em;text-transform:uppercase;color:rgba(249,192,212,.95)}
+.tp-wrap{position:fixed;top:22px;right:24px;z-index:20;width:246px;pointer-events:auto}
+.tp-dfwv{--tp-base-background-color:rgba(18,16,24,.82);--tp-base-border-radius:10px;--tp-container-background-color:rgba(255,255,255,.06);--tp-container-foreground-color:#f2ebe6;--tp-button-background-color:rgba(236,136,170,.88);--tp-button-foreground-color:#170d12;--tp-input-background-color:rgba(255,255,255,.09);--tp-input-foreground-color:#f7f1ec;--tp-label-foreground-color:rgba(240,232,228,.82);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid rgba(255,228,238,.20);box-shadow:0 12px 32px rgba(0,0,0,.42)}
+.hint{position:fixed;left:28px;bottom:22px;z-index:10;pointer-events:none;font-size:11px;color:rgba(242,236,232,.72);text-shadow:0 1px 10px rgba(0,0,0,.72);transition:opacity 1.2s ease}
+.hint.fade{opacity:0}
+@media(max-width:560px){
+  .placard{top:14px;left:16px}.placard h1{font-size:19px}.placard .meta{font-size:8px}
+  .tp-wrap{top:14px;right:14px;width:186px}
+  .hint{left:14px;bottom:18px;right:64px;font-size:9px}
+}
+</style>
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+  "three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+  "three/tsl":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.tsl.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+}}</script>
+</head><body>
+<div class="placard">
+  <h1>SPLAT BONSAI</h1>
+  <div class="rule"></div>
+  <div class="meta" id="meta-line">22,000 Procedural 3D Gaussians · Spring Sakura</div>
+</div>
+<div class="tp-wrap" id="tp-wrap" hidden></div>
+<div class="hint" id="hint" hidden>Drag to orbit · Scroll to zoom · 1–4 season · V splat view · P photo &amp; GLB/STL · R reset · M mute</div>
+<script type="module">
+import * as THREE from 'three/webgpu';
+import {
+  positionLocal, normalWorld, color, mix, sin, cos, smoothstep, float, uniform, clamp
+} from 'three/tsl';
+import { GaussianSplat } from 'three/addons/objects/GaussianSplat.js';
+import { createGaussianSplatGeometry, writeCovariance, writeColorBytes } from 'three/addons/utils/GaussianSplatUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import '../../shared/gallery-bridge.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 777;
+let rng = seedVal | 0;
+const R = () => { rng = rng + 0x6D2B79F5 | 0; let t = Math.imul(rng ^ rng >>> 15, 1 | rng); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const PI = Math.PI, TAU = PI * 2, clampJ = (v, a, b) => v < a ? a : v > b ? b : v, lerp = (a, b, t) => a + (b - a) * t;
+
+const SEASONS = [
+  {
+    name: 'Spring Sakura', bg: 0x16141e, fog: 0x1c1826,
+    deep: [0x8c2452, 0xa83668, 0x721c44],
+    mid:  [0xf08ab0, 0xf8a6c4, 0xd85c8c, 0xffbdd4],
+    tip:  [0xffeef4, 0xffd6e6, 0xffc4da],
+    moss: [0x3b6e32, 0x568c40, 0x2a5226], petal: 0xffbad2,
+    sun: 0xffe8da, acc: 'rgba(249,192,212,.95)', skyTop: 0x1a1728, skyHor: 0x2c2234
+  },
+  {
+    name: 'Autumn Momiji', bg: 0x15100d, fog: 0x1d1410,
+    deep: [0x7c1814, 0x992418, 0x631410],
+    mid:  [0xd94420, 0xea6a22, 0xc42c1c, 0xf2962e],
+    tip:  [0xffc654, 0xffa638, 0xffe07d],
+    moss: [0x4c682b, 0x668034, 0x344a1e], petal: 0xee6224,
+    sun: 0xffdca8, acc: 'rgba(248,172,102,.95)', skyTop: 0x1c1412, skyHor: 0x362318
+  },
+  {
+    name: 'Jade Pine', bg: 0x0d1516, fog: 0x121d1f,
+    deep: [0x153b25, 0x1d4b30, 0x102e1d],
+    mid:  [0x2b6e42, 0x3e8750, 0x255e38, 0x529b58],
+    tip:  [0x86c474, 0xa2d688, 0x6cb064],
+    moss: [0x346436, 0x4d8244, 0x224426], petal: 0x7cb86e,
+    sun: 0xfff0d8, acc: 'rgba(136,216,178,.95)', skyTop: 0x0f1a1c, skyHor: 0x1f3132
+  },
+  {
+    name: 'Winter Frost', bg: 0x0d121c, fog: 0x131b2a,
+    deep: [0x425670, 0x536b88, 0x35465c],
+    mid:  [0x9ab4d2, 0xb8cde4, 0x7e9aba, 0xcadcf0],
+    tip:  [0xf4f8ff, 0xe4eefb, 0xd8e8fa],
+    moss: [0x3b5856, 0x54726e, 0x2a4040], petal: 0xeaf2ff,
+    sun: 0xe4f0ff, acc: 'rgba(182,212,248,.95)', skyTop: 0x0f1626, skyHor: 0x223048
+  }
+];
+const VIEW_MODES = ['Hybrid', 'Splats Only', 'Micro-Dots'];
+const params = {
+  season: 'Spring Sakura',
+  viewMode: 'Hybrid',
+  wind: 1.0,
+  lightAngle: 0.28,
+  petals: true,
+  muted: false
+};
+let palIdx = 0, viewMode = 0, tpPane = null;
+
+const savedHash = decodeStateHash();
+if (savedHash && typeof savedHash === 'object') {
+  if (typeof savedHash.palIdx === 'number') { palIdx = clampJ(savedHash.palIdx | 0, 0, SEASONS.length - 1); params.season = SEASONS[palIdx].name; }
+  if (typeof savedHash.viewMode === 'number') { viewMode = clampJ(savedHash.viewMode | 0, 0, 2); params.viewMode = VIEW_MODES[viewMode]; }
+  if (typeof savedHash.wind === 'number') params.wind = clampJ(savedHash.wind, 0, 2.5);
+  if (typeof savedHash.lightAngle === 'number') params.lightAngle = clampJ(savedHash.lightAngle, 0, 1);
+}
+
+// ---------- Native WebGPU Renderer
+const renderer = new THREE.WebGPURenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, window.matchMedia?.('(pointer:coarse)').matches ? 1.5 : 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+await renderer.init();
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(SEASONS[palIdx].bg);
+scene.fog = new THREE.FogExp2(SEASONS[palIdx].fog, 0.034);
+const camera = new THREE.PerspectiveCamera(36, innerWidth / Math.max(1, innerHeight), 0.15, 65);
+
+// Warm Tokonoma Alcove Gradient Backdrop Dome
+const uSkyTop = uniform(new THREE.Color(SEASONS[palIdx].skyTop));
+const uSkyHor = uniform(new THREE.Color(SEASONS[palIdx].skyHor));
+{
+  const domeMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false });
+  const h = clamp(positionLocal.y.div(26.0).add(0.18), 0.0, 1.0);
+  domeMat.colorNode = mix(uSkyHor, uSkyTop, smoothstep(0.0, 0.72, h));
+  scene.add(new THREE.Mesh(new THREE.SphereGeometry(28, 24, 16), domeMat));
+}
+
+// Structured Tokonoma Studio PMREM (soft shoji key + dark negative fill + warm rim)
+{
+  const pmrem = new THREE.PMREMGenerator(renderer), es = new THREE.Scene();
+  es.add(new THREE.Mesh(new THREE.SphereGeometry(16, 18, 12), new THREE.MeshBasicMaterial({ color: 0x11121a, side: THREE.BackSide })));
+  const c1 = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff1de).multiplyScalar(4.0), side: THREE.DoubleSide }));
+  c1.position.set(6, 8, 5); c1.lookAt(0, 0, 0); es.add(c1);
+  const c2 = new THREE.Mesh(new THREE.PlaneGeometry(8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(0x7ca2dc).multiplyScalar(2.4), side: THREE.DoubleSide }));
+  c2.position.set(-8, 4, -5); c2.lookAt(0, 0, 0); es.add(c2);
+  const c3 = new THREE.Mesh(new THREE.PlaneGeometry(6, 4), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffbfa4).multiplyScalar(2.0), side: THREE.DoubleSide }));
+  c3.position.set(0, 5, -9); c3.lookAt(0, 0, 0); es.add(c3);
+  scene.environment = pmrem.fromScene(es, 0.035).texture;
+}
+
+const sunL = new THREE.DirectionalLight(SEASONS[palIdx].sun, 3.1);
+sunL.position.set(5.5, 8.2, 4.2); sunL.castShadow = true;
+sunL.shadow.mapSize.set(1024, 1024); sunL.shadow.camera.left = -4.5; sunL.shadow.camera.right = 4.5;
+sunL.shadow.camera.top = 5.5; sunL.shadow.camera.bottom = -2.5; sunL.shadow.normalBias = 0.025; scene.add(sunL);
+const rimL = new THREE.DirectionalLight(0xffd0df, 1.35); rimL.position.set(-5.5, 4.5, -5.5); scene.add(rimL);
+scene.add(new THREE.HemisphereLight(0xaab8d8, 0x241a16, 0.78));
+const lanternL = new THREE.PointLight(0xffb858, 3.2, 4.5, 1.8); lanternL.position.set(1.38, 0.56, 0.44); scene.add(lanternL);
+
+// ---------- Exportable Bonsai Solid Assembly (Glazed Tokoname Ceramic Pot + Rosewood Stand + Hillock + Trunk)
+const solidGroup = new THREE.Group(); scene.add(solidGroup);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(36, 48), new THREE.MeshStandardNodeMaterial({ color: 0x121117, roughness: 0.72, metalness: 0.14 }));
+floor.rotation.x = -PI / 2; floor.position.y = -0.82; floor.receiveShadow = true; scene.add(floor);
+
+// Helper: Hillock elevation inside the oval ceramic pot
+function hillY(x, z) {
+  const n = Math.exp(-((x + 0.52) ** 2 * 1.15 + (z - 0.08) ** 2 * 1.35)) * 0.34
+    + Math.exp(-((x - 0.85) ** 2 * 1.6 + (z + 0.22) ** 2 * 1.8)) * 0.18
+    + Math.sin(x * 2.4 + z * 1.9) * 0.035;
+  const edge = Math.hypot(x / 1.82, z / 1.28);
+  return 0.03 + n * clampJ(1.0 - Math.max(0, edge - 0.55) * 1.75, 0, 1);
+}
+
+{
+  // Glazed Tokoname Ceramic Material (kiln-speckled iron-russet stoneware with glossy ceramic clearcoat!)
+  const glazeMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.28, metalness: 0.12, clearcoat: 0.82, clearcoatRoughness: 0.14 });
+  const gp = positionLocal;
+  const kiln = sin(gp.x.mul(14.0).add(gp.z.mul(11.0))).mul(cos(gp.y.mul(19.0).sub(gp.x.mul(9.0)))).mul(0.5).add(0.5);
+  const rimFade = smoothstep(-0.46, 0.02, gp.y);
+  glazeMat.colorNode = mix(color(0x281c1a), mix(color(0x4b302a), color(0x6e483c), kiln.mul(0.65)), rimFade);
+
+  // Sculpted Oval Tokoname Flared Ceramic Bonsai Pot with Rolled Chamfered Rim!
+  const potProf = [
+    [0.01, -0.52], [0.78, -0.52], [0.84, -0.46], [0.92, -0.34],
+    [0.98, -0.14], [0.96, -0.05], [1.06, -0.02], [1.08, 0.04],
+    [1.04, 0.08], [0.94, 0.07], [0.90, 0.02], [0.86, -0.06]
+  ];
+  const segU = 64, pPos = [], pIdx = [];
+  for (let i = 0; i < potProf.length; i++) {
+    const [rad, py] = potProf[i];
+    for (let j = 0; j <= segU; j++) {
+      const th = (j / segU) * TAU;
+      // Soft superellipse oval plan (width 2.08, depth 1.46)
+      const c = Math.cos(th), s = Math.sin(th);
+      const sx = Math.sign(c) * Math.pow(Math.abs(c), 0.86) * 2.06 * rad;
+      const sz = Math.sign(s) * Math.pow(Math.abs(s), 0.86) * 1.44 * rad;
+      pPos.push(sx, py, sz);
+    }
+  }
+  const st = segU + 1;
+  for (let i = 0; i < potProf.length - 1; i++) for (let j = 0; j < segU; j++) {
+    const a = i * st + j; pIdx.push(a, a + st + 1, a + 1, a, a + st, a + st + 1);
+  }
+  const potGeo = new THREE.BufferGeometry();
+  potGeo.setAttribute('position', new THREE.Float32BufferAttribute(pPos, 3));
+  potGeo.setIndex(pIdx); potGeo.computeVertexNormals();
+  // Weld seam normals cleanly at j=0 and j=segU so glazed rim has zero seam crease
+  const pn = potGeo.attributes.normal;
+  for (let i = 0; i < potProf.length; i++) {
+    const a = i * st, b = i * st + segU;
+    const nx = pn.getX(a) + pn.getX(b), ny = pn.getY(a) + pn.getY(b), nz = pn.getZ(a) + pn.getZ(b);
+    const l = Math.hypot(nx, ny, nz) || 1;
+    pn.setXYZ(a, nx / l, ny / l, nz / l); pn.setXYZ(b, nx / l, ny / l, nz / l);
+  }
+  const potMesh = new THREE.Mesh(potGeo, glazeMat);
+  potMesh.castShadow = true; potMesh.receiveShadow = true; solidGroup.add(potMesh);
+
+  // 4 sculpted ceramic cloud feet under the pot
+  for (const [fx, fz] of [[-1.32,-0.82],[1.32,-0.82],[-1.32,0.82],[1.32,0.82]]) {
+    const ft = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.14, 0.34, 2, 0.045), glazeMat);
+    ft.position.set(fx, -0.56, fz); ft.castShadow = true; ft.receiveShadow = true; solidGroup.add(ft);
+  }
+
+  // Dark lacquered rosewood Tokonoma display stand (kaita)
+  const woodMat = new THREE.MeshPhysicalNodeMaterial({ color: 0x201512, roughness: 0.24, metalness: 0.08, clearcoat: 0.72, clearcoatRoughness: 0.18 });
+  const kaitaTop = new THREE.Mesh(new RoundedBoxGeometry(4.95, 0.11, 3.55, 3, 0.035), woodMat);
+  kaitaTop.position.y = -0.66; kaitaTop.castShadow = true; kaitaTop.receiveShadow = true; solidGroup.add(kaitaTop);
+  for (const [lx, lz] of [[-2.18,-1.48],[2.18,-1.48],[-2.18,1.48],[2.18,1.48]]) {
+    const leg = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.16, 0.24, 2, 0.03), woodMat);
+    leg.position.set(lx, -0.76, lz); leg.castShadow = true; solidGroup.add(leg);
+  }
+
+  // Sculpted 3D Mossy Soil Hillock Mesh inside the Tokoname pot (flush to inner ceramic lip!)
+  const hGeo = new THREE.PlaneGeometry(3.86, 2.70, 34, 26); hGeo.rotateX(-PI / 2);
+  const hp = hGeo.attributes.position;
+  for (let i = 0; i < hp.count; i++) {
+    let x = hp.getX(i), z = hp.getZ(i);
+    const rr = Math.hypot(x / 1.92, z / 1.34);
+    if (rr > 1.0) { x /= rr; z /= rr; hp.setX(i, x); hp.setZ(i, z); }
+    hp.setY(i, hillY(x, z) - 0.03);
+  }
+  hGeo.computeVertexNormals();
+  const hillMat = new THREE.MeshStandardNodeMaterial({ color: 0x263820, roughness: 0.94 });
+  const hill = new THREE.Mesh(hGeo, hillMat); hill.receiveShadow = true; solidGroup.add(hill);
+
+  // 3 Sculpted Smooth River-Worn Dark-Granite Suiseki Viewing Stones nestled into the mossy hillock
+  const rockMat = new THREE.MeshPhysicalNodeMaterial({ color: 0x3b4047, roughness: 0.72, metalness: 0.08 });
+  for (const [rx, rz, sx, sy, sz, rot] of [[-1.18, 0.45, 0.34, 0.22, 0.26, 0.4], [0.46, -0.58, 0.38, 0.26, 0.28, -0.6], [0.92, 0.56, 0.22, 0.14, 0.18, 1.1]]) {
+    const rGeo = new THREE.SphereGeometry(1, 24, 18);
+    const rp = rGeo.attributes.position;
+    for (let i = 0; i < rp.count; i++) {
+      const vx = rp.getX(i), vy = rp.getY(i), vz = rp.getZ(i);
+      const d = 1 + 0.16 * Math.sin(vx * 3.8 + rot) * Math.cos(vy * 3.4) + 0.09 * Math.cos(vz * 4.6 + vx * 2.1);
+      rp.setXYZ(i, vx * sx * d, vy * sy * d, vz * sz * d);
+    }
+    rGeo.computeVertexNormals();
+    const rk = new THREE.Mesh(rGeo, rockMat);
+    rk.position.set(rx, hillY(rx, rz) + sy * 0.35, rz); rk.rotation.y = rot;
+    rk.castShadow = true; rk.receiveShadow = true; solidGroup.add(rk);
+  }
+
+  // Miniature Yukimi carved granite lantern on right mossy shoulder
+  const lanMat = new THREE.MeshStandardNodeMaterial({ color: 0x62666b, roughness: 0.88 });
+  const lg = new THREE.Group(); lg.position.set(1.38, hillY(1.38, 0.44), 0.44); solidGroup.add(lg);
+  const b1 = new THREE.Mesh(new RoundedBoxGeometry(0.30, 0.08, 0.30, 1, 0.02), lanMat); b1.position.y = 0.04; lg.add(b1);
+  const b2 = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.085, 0.22, 8), lanMat); b2.position.y = 0.18; lg.add(b2);
+  const flm = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), new THREE.MeshBasicNodeMaterial({ color: 0xffd584 })); flm.position.y = 0.34; lg.add(flm);
+  const rf = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.13, 6), lanMat); rf.position.y = 0.45; lg.add(rf);
+}
+
+// ---------- Gnarled Tapered Moyogi Bonsai Trunk, Nebari Roots & Multi-Tier Branching Skeleton!
+const canopyClusters = [];
+{
+  // Procedural furrowed aged bark material in TSL (with subtle lichen/moss tint on upper faces!)
+  const barkMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.88, metalness: 0.02 });
+  const bp = positionLocal;
+  const fur = sin(bp.x.mul(18.0).add(sin(bp.y.mul(6.0)).mul(1.8)).add(bp.z.mul(18.0))).mul(0.5).add(0.5);
+  const grain = cos(bp.y.mul(24.0).add(bp.x.mul(15.0))).mul(0.5).add(0.5);
+  const barkCol = mix(color(0x2a1c14), color(0x634836), fur.mul(0.68).add(grain.mul(0.32)));
+  const lichen = smoothstep(0.52, 0.88, normalWorld.y).mul(fur).mul(0.24);
+  barkMat.colorNode = mix(barkCol, color(0x526b44), lichen);
+
+  const addLimb = (pts, r0, r1, segs = 16, rings = 10, fluteAmp = 0.14) => {
+    const c = new THREE.CatmullRomCurve3(pts), f = c.computeFrenetFrames(segs, false);
+    const pos = [], nrm = [], idx = [];
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs, p = c.getPointAt(t), N = f.normals[i], B = f.binormals[i];
+      const baseFlare = Math.exp(-t * 5.0) * 0.24 * (r0 > 0.24 ? 1 : 0);
+      const r = lerp(r0, r1, Math.pow(t, 0.78)) * (1 + baseFlare);
+      for (let j = 0; j <= rings; j++) {
+        const th = (j / rings) * TAU, fl = 1 + fluteAmp * Math.sin(th * 5 + t * 7.5) + 0.05 * Math.cos(th * 9 - t * 6);
+        const ca = Math.cos(th), sa = Math.sin(th);
+        pos.push(p.x + (N.x * ca + B.x * sa) * r * fl, p.y + (N.y * ca + B.y * sa) * r * fl, p.z + (N.z * ca + B.z * sa) * r * fl);
+        nrm.push(N.x * ca + B.x * sa, N.y * ca + B.y * sa, N.z * ca + B.z * sa);
+      }
+    }
+    const r1c = rings + 1;
+    for (let i = 0; i < segs; i++) for (let j = 0; j < rings; j++) {
+      const a = i * r1c + j; idx.push(a, a + r1c + 1, a + 1, a, a + r1c, a + r1c + 1);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    g.setIndex(idx); g.computeVertexNormals();
+    const m = new THREE.Mesh(g, barkMat); m.castShadow = true; m.receiveShadow = true; solidGroup.add(m);
+    return c;
+  };
+
+  // Dramatic gnarled Japanese moyogi S-curve trunk rising from mossy hillock
+  addLimb([
+    new THREE.Vector3(-0.56, 0.14, 0.08),
+    new THREE.Vector3(-0.42, 0.72, 0.24),
+    new THREE.Vector3(0.28, 1.38, -0.14),
+    new THREE.Vector3(-0.24, 2.08, 0.08),
+    new THREE.Vector3(0.06, 2.74, -0.04)
+  ], 0.34, 0.095, 26, 13, 0.15);
+
+  // 6 surface nebari root flares gripping into the sculpted mossy hillock
+  const rootDirs = [
+    [-1.26, 0.44, 0.16], [-1.18, -0.48, 0.15], [-0.42, 0.74, 0.14],
+    [0.14, 0.52, 0.13], [0.06, -0.56, 0.13], [-0.84, 0.04, 0.14]
+  ];
+  for (const [rx, rz, r0] of rootDirs) {
+    const mx = lerp(-0.56, rx, 0.52), mz = lerp(0.08, rz, 0.52);
+    addLimb([
+      new THREE.Vector3(-0.56, 0.38, 0.08),
+      new THREE.Vector3(mx, hillY(mx, mz) + 0.12, mz),
+      new THREE.Vector3(rx, hillY(rx, rz) - 0.02, rz)
+    ], r0, 0.035, 10, 8, 0.12);
+  }
+
+  // Hierarchical asymmetrical boughs -> secondary twigs -> 32 organic 3D blossom cloud sub-clusters!
+  const boughs = [
+    // Primary lower-left sweeping counterweight bough (rich 3D asymmetrical cluster group)
+    { a: [-0.34, 0.96, 0.18], mid: [-1.04, 1.18, 0.32], b: [-1.62, 1.34, 0.38], r: 0.13, subs: [
+      { d: [-0.34, 0.20, 0.18], rx: 0.46, ry: 0.34, rz: 0.42 },
+      { d: [ 0.18, 0.28, 0.34], rx: 0.44, ry: 0.32, rz: 0.38 },
+      { d: [-0.08, 0.24,-0.32], rx: 0.42, ry: 0.30, rz: 0.38 },
+      { d: [ 0.42, 0.16,-0.08], rx: 0.40, ry: 0.28, rz: 0.36 },
+      { d: [-0.28, 0.38,-0.04], rx: 0.38, ry: 0.32, rz: 0.34 },
+    ]},
+    // Primary mid-right sweeping drama bough
+    { a: [0.22, 1.38, -0.10], mid: [0.94, 1.56, -0.22], b: [1.56, 1.72, -0.16], r: 0.125, subs: [
+      { d: [ 0.36, 0.18,-0.12], rx: 0.48, ry: 0.36, rz: 0.44 },
+      { d: [-0.14, 0.30, 0.34], rx: 0.45, ry: 0.34, rz: 0.40 },
+      { d: [ 0.16, 0.26,-0.38], rx: 0.44, ry: 0.32, rz: 0.40 },
+      { d: [-0.42, 0.20,-0.06], rx: 0.40, ry: 0.28, rz: 0.36 },
+      { d: [ 0.14, 0.42, 0.08], rx: 0.40, ry: 0.34, rz: 0.38 },
+    ]},
+    // Rear depth bough (adds gorgeous 3D volume when orbiting!)
+    { a: [0.06, 1.66, -0.06], mid: [-0.28, 1.92, -0.68], b: [-0.48, 2.08, -1.16], r: 0.095, subs: [
+      { d: [-0.22, 0.24,-0.18], rx: 0.44, ry: 0.34, rz: 0.40 },
+      { d: [ 0.30, 0.26,-0.10], rx: 0.42, ry: 0.32, rz: 0.38 },
+      { d: [ 0.02, 0.36, 0.20], rx: 0.38, ry: 0.30, rz: 0.36 },
+    ]},
+    // Upper-left sculpted accent bough
+    { a: [-0.18, 2.02, 0.06], mid: [-0.74, 2.26, 0.04], b: [-1.18, 2.38, -0.14], r: 0.092, subs: [
+      { d: [-0.26, 0.22, 0.16], rx: 0.44, ry: 0.34, rz: 0.40 },
+      { d: [ 0.18, 0.30,-0.22], rx: 0.42, ry: 0.32, rz: 0.38 },
+      { d: [-0.04, 0.36, 0.02], rx: 0.38, ry: 0.30, rz: 0.34 },
+    ]},
+    // Upper-right sunlit shoulder bough
+    { a: [-0.08, 2.24, 0.04], mid: [0.46, 2.44, 0.36], b: [0.94, 2.54, 0.50], r: 0.088, subs: [
+      { d: [ 0.24, 0.20, 0.18], rx: 0.42, ry: 0.32, rz: 0.38 },
+      { d: [-0.16, 0.28, 0.22], rx: 0.38, ry: 0.30, rz: 0.36 },
+      { d: [ 0.14, 0.34,-0.18], rx: 0.38, ry: 0.30, rz: 0.36 },
+    ]},
+    // Asymmetrical vaulted apex crown (organic multi-dome cloud top!)
+    { a: [-0.02, 2.54, -0.02], mid: [0.04, 2.86, -0.04], b: [0.12, 3.12, -0.02], r: 0.085, subs: [
+      { d: [ 0.00, 0.24, 0.00], rx: 0.54, ry: 0.42, rz: 0.48 },
+      { d: [-0.46, 0.08, 0.16], rx: 0.44, ry: 0.34, rz: 0.40 },
+      { d: [ 0.46, 0.06,-0.14], rx: 0.46, ry: 0.34, rz: 0.42 },
+      { d: [ 0.12, 0.10, 0.40], rx: 0.40, ry: 0.30, rz: 0.38 },
+      { d: [-0.16, 0.12,-0.38], rx: 0.42, ry: 0.32, rz: 0.38 },
+      { d: [ 0.22, 0.38, 0.06], rx: 0.38, ry: 0.32, rz: 0.36 },
+    ]},
+  ];
+
+  for (const bg of boughs) {
+    addLimb([new THREE.Vector3(...bg.a), new THREE.Vector3(...bg.mid), new THREE.Vector3(...bg.b)], bg.r, bg.r * 0.28, 12, 8, 0.10);
+    for (const s of bg.subs) {
+      const tip = [bg.b[0] + s.d[0], bg.b[1] + s.d[1], bg.b[2] + s.d[2]];
+      addLimb([new THREE.Vector3(...bg.b), new THREE.Vector3(lerp(bg.b[0], tip[0], 0.55), lerp(bg.b[1], tip[1], 0.52), lerp(bg.b[2], tip[2], 0.55)), new THREE.Vector3(...tip)], bg.r * 0.32, 0.016, 6, 5, 0.06);
+      canopyClusters.push({ x: tip[0], y: tip[1] + 0.06, z: tip[2], rx: s.rx, ry: s.ry, rz: s.rz });
+    }
+  }
+}
+
+// ---------- Organic Multi-Cluster 3D Gaussian Splat Generator (22,000 procedural splats!)
+let splatMesh = null;
+const SPLAT_N = 22000;
+const tmpQ = new THREE.Quaternion(), tmpE = new THREE.Euler(), tmpC = new THREE.Color();
+
+function buildProceduralSplats() {
+  if (splatMesh) { scene.remove(splatMesh); splatMesh.geometry.dispose(); splatMesh = null; }
+  const S = SEASONS[palIdx];
+  const centers = new Float32Array(SPLAT_N * 3);
+  const covariances = new Float32Array(SPLAT_N * 6);
+  const colors = new Uint8ClampedArray(SPLAT_N * 4);
+  rng = seedVal | 0;
+
+  const scaleMul = viewMode === 2 ? 0.17 : 1.0;
+  const sunA = params.lightAngle * TAU;
+  const lx = Math.cos(sunA), ly = 0.72, lz = Math.sin(sunA);
+  let k = 0;
+
+  const writeSplat = (x, y, z, sx, sy, sz, qx, qy, qz, qw, hex, bright, alpha) => {
+    if (k >= SPLAT_N) return;
+    centers[k * 3] = x; centers[k * 3 + 1] = y; centers[k * 3 + 2] = z;
+    writeCovariance(covariances, k * 6, sx * scaleMul, sy * scaleMul, sz * scaleMul, qx, qy, qz, qw);
+    tmpC.setHex(hex).multiplyScalar(bright);
+    writeColorBytes(colors, k * 4, Math.min(255, tmpC.r * 255), Math.min(255, tmpC.g * 255), Math.min(255, tmpC.b * 255), Math.min(255, alpha * 255));
+    k++;
+  };
+
+  // 1. Organic 3D Multi-Lobed Cloud-Pruned Blossom Canopy (17,900 splats across 25 asymmetrical 3D ellipsoids!)
+  for (let i = 0; i < 17900; i++) {
+    const cl = canopyClusters[i % canopyClusters.length];
+    // True 3D spherical-shell biased sampling (plump organic clusters, NOT flat pancakes!)
+    const u = R() * 2 - 1, th = R() * TAU;
+    const s = Math.sqrt(Math.max(0, 1 - u * u));
+    const dx = s * Math.cos(th), dy = u, dz = s * Math.sin(th);
+    // Subtle multi-lobe organic surface bumpiness
+    const lobe = 0.84 + 0.24 * Math.sin(th * 3 + cl.x * 4) * Math.cos(dy * 2.5 + cl.z * 3);
+    const rad = Math.pow(R(), 0.42) * lobe;
+    // Slight natural gravity sag underneath, airy round dome above
+    const yShape = dy > 0 ? dy * 1.12 : dy * 0.72;
+    const ox = dx * rad * cl.rx, oy = yShape * rad * cl.ry, oz = dz * rad * cl.rz;
+    const px = cl.x + ox, py = cl.y + oy, pz = cl.z + oz;
+
+    tmpE.set((R() - 0.5) * 1.8, R() * TAU, (R() - 0.5) * 1.8); tmpQ.setFromEuler(tmpE);
+
+    // Rich directional lighting + crown height + translucent backlit sakura rim!
+    const sunDot = dx * lx + dy * ly + dz * lz;
+    const crownLift = clampJ((py - 1.0) / 2.6, 0, 1);
+    const outerShell = clampJ(rad * 1.15, 0, 1);
+    const lum = clampJ(0.36 + (dy * 0.34 + 0.22) + sunDot * 0.24 + outerShell * 0.12 + crownLift * 0.10 + (R() - 0.5) * 0.18, 0.24, 1.14);
+
+    let hex;
+    if (lum < 0.58) hex = S.deep[(R() * S.deep.length) | 0];
+    else if (lum > 0.96 && outerShell > 0.72 && dy > 0.22 && R() < 0.42) hex = S.tip[(R() * S.tip.length) | 0];
+    else hex = S.mid[(R() * S.mid.length) | 0];
+
+    // Crisp individual blossom-tuft ellipsoids (vivid petal texture, never cotton-candy flat!)
+    const szBase = lerp(0.036, 0.022, outerShell) + R() * 0.022;
+    writeSplat(px, py, pz, szBase, szBase * (0.42 + R() * 0.36), szBase * (0.78 + R() * 0.32), tmpQ.x, tmpQ.y, tmpQ.z, tmpQ.w, hex, lum, viewMode === 2 ? 0.96 : 0.78 + R() * 0.20);
+  }
+
+  // 2. Plush Velvety Moss Carpet hugging the 3D sculpted hillock out to ceramic rim (3,950 splats!)
+  for (let i = 0; i < 3950; i++) {
+    const a = R() * TAU, rr = Math.pow(R(), 0.52);
+    const c = Math.cos(a), sn = Math.sin(a);
+    const px = Math.sign(c) * Math.pow(Math.abs(c), 0.88) * 1.84 * rr;
+    const pz = Math.sign(sn) * Math.pow(Math.abs(sn), 0.88) * 1.28 * rr;
+    if (Math.hypot(px - 1.38, pz - 0.44) < 0.22) continue; // clear around stone lantern
+    const hy = hillY(px, pz);
+    const py = hy + 0.015 + R() * 0.055;
+    tmpE.set((R() - 0.5) * 0.55, R() * TAU, (R() - 0.5) * 0.55); tmpQ.setFromEuler(tmpE);
+    const hex = S.moss[(R() * S.moss.length) | 0];
+    const mossShade = clampJ(0.45 + hy * 1.55 + (R() - 0.5) * 0.22, 0.32, 1.08);
+    writeSplat(px, py, pz, 0.032 + R() * 0.038, 0.014 + R() * 0.018, 0.032 + R() * 0.038, tmpQ.x, tmpQ.y, tmpQ.z, tmpQ.w, hex, mossShade, viewMode === 2 ? 0.95 : 0.78 + R() * 0.18);
+  }
+
+  // 3. Soft Lantern Glow Halo + Scattered Fallen Petals resting on the moss (150 splats)
+  for (let i = 0; i < 32; i++) {
+    tmpQ.identity();
+    writeSplat(1.38 + (R() - 0.5) * 0.22, hillY(1.38, 0.44) + 0.34 + (R() - 0.5) * 0.16, 0.44 + (R() - 0.5) * 0.22, 0.055 + R() * 0.06, 0.055 + R() * 0.05, 0.055 + R() * 0.06, 0, 0, 0, 1, 0xffbe56, 1.15, 0.038);
+  }
+  for (let i = 0; i < 118; i++) {
+    const a = R() * TAU, rr = Math.pow(R(), 0.55);
+    const px = Math.cos(a) * 1.55 * rr, pz = Math.sin(a) * 1.08 * rr;
+    tmpE.set((R() - 0.5) * 0.25, R() * TAU, (R() - 0.5) * 0.25); tmpQ.setFromEuler(tmpE);
+    writeSplat(px, hillY(px, pz) + 0.065, pz, 0.022 + R() * 0.014, 0.006, 0.016 + R() * 0.012, tmpQ.x, tmpQ.y, tmpQ.z, tmpQ.w, S.mid[(R() * S.mid.length) | 0], 1.02, 0.82);
+  }
+
+  const sGeo = createGaussianSplatGeometry(centers, covariances, colors);
+  splatMesh = new GaussianSplat(sGeo, { antialiased: false, filterSize: 0.22 });
+  scene.add(splatMesh);
+
+  solidGroup.visible = viewMode !== 1;
+  scene.background.setHex(S.bg); scene.fog.color.setHex(S.fog);
+  uSkyTop.value.setHex(S.skyTop); uSkyHor.value.setHex(S.skyHor);
+  sunL.color.setHex(S.sun);
+  petalMat.color.setHex(S.petal);
+  const ml = document.getElementById('meta-line');
+  ml.textContent = `22,000 Procedural 3D Gaussians · ${S.name}${viewMode ? ' · ' + VIEW_MODES[viewMode] : ''}`;
+  ml.style.color = S.acc;
+}
+
+// ---------- Animated Drifting Curved 3D Falling Petals (1 draw call!)
+const PETAL_N = 160;
+const petalGeo = (() => {
+  const g = new THREE.BufferGeometry();
+  const p = [0,0,0, -0.026,0.006,0.024, 0.026,0.006,0.024, -0.022,0.004,0.056, 0.022,0.004,0.056, 0,-0.006,0.072];
+  g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+  g.setIndex([0,2,1, 1,2,4, 1,4,3, 3,4,5]); g.computeVertexNormals(); return g;
+})();
+const petalMat = new THREE.MeshStandardNodeMaterial({ color: SEASONS[palIdx].petal, roughness: 0.45, side: THREE.DoubleSide });
+petalMat.emissiveNode = color(SEASONS[palIdx].petal).mul(0.22);
+const petalMesh = new THREE.InstancedMesh(petalGeo, petalMat, PETAL_N);
+const petalData = Array.from({ length: PETAL_N }, () => {
+  const cl = canopyClusters[(R() * canopyClusters.length) | 0];
+  return { x: cl.x + (R() - 0.5) * 1.4, y: -0.5 + R() * 3.8, z: cl.z + (R() - 0.5) * 1.4, spd: 0.24 + R() * 0.34, ph: R() * TAU, sc: 0.75 + R() * 0.65 };
+});
+scene.add(petalMesh);
+const dum = new THREE.Object3D();
+
+function updateSunPos() {
+  const a = params.lightAngle * TAU;
+  sunL.position.set(Math.cos(a) * 7.2, 8.0, Math.sin(a) * 7.2);
+}
+updateSunPos();
+buildProceduralSplats();
+
+// ---------- Ambient Audio (gesture-gated)
+let actx = null, mg = null, audOn = false;
+function startAudio() {
+  if (audOn) return;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)(); mg = actx.createGain(); mg.gain.value = params.muted ? 0 : 0.14; mg.connect(actx.destination);
+    const o = actx.createOscillator(), g = actx.createGain(); o.type = 'sine'; o.frequency.value = 174.6; g.gain.value = 0.22; o.connect(g); g.connect(mg); o.start(); audOn = true;
+  } catch {}
+}
+
+// ---------- Export Helper (Clean Standard Materials clone of Pot + Trunk + Branches + Rocks + Stand for .GLB / .STL!)
+function buildBonsaiExport() {
+  const grp = new THREE.Group(); grp.name = 'SplatBonsaiPotAndTrunk';
+  const stdMat = new THREE.MeshStandardMaterial({ color: 0x6b4e3c, roughness: 0.75, metalness: 0.08 });
+  solidGroup.updateMatrixWorld(true);
+  solidGroup.traverse(obj => {
+    if (obj.isMesh && obj.geometry) {
+      const m = new THREE.Mesh(obj.geometry.clone(), stdMat);
+      m.applyMatrix4(obj.matrixWorld);
+      grp.add(m);
+    }
+  });
+  return grp;
+}
+
+// ---------- Orbit Camera Rig (generous gallery breathing room around crown & stand!)
+const cam = { az: 0.38, el: 0.19, dist: 9.8, tAz: 0.38, tEl: 0.19, tDist: 9.8 };
+const resetCam = () => { const a = innerWidth / Math.max(1, innerHeight); cam.tAz = 0.38; cam.tEl = 0.19; cam.tDist = a < 1 ? clampJ(9.8 * (1.28 / Math.max(a, 0.46)) * 0.76, 9.8, 17.5) : 9.8; };
+resetCam();
+if (savedHash?.cam) {
+  cam.tAz = +savedHash.cam.az || 0.38;
+  cam.tEl = clampJ(+savedHash.cam.el || 0.20, -0.08, 0.85);
+  cam.tDist = clampJ(+savedHash.cam.dist || 8.6, 3.6, 15);
+}
+cam.az = cam.tAz; cam.el = cam.tEl; cam.dist = cam.tDist;
+
+// ---------- Collapsed Tweakpane v4 Seasonal Studio Drawer + Studio Toolbar (Hidden in ?demo!)
+const tpWrap = document.getElementById('tp-wrap'), hint = document.getElementById('hint');
+function applySeasonByIdx(i) {
+  palIdx = (i + SEASONS.length) % SEASONS.length;
+  params.season = SEASONS[palIdx].name;
+  buildProceduralSplats();
+  tpPane?.refresh();
+}
+if (!DEMO) {
+  tpWrap.hidden = false; hint.hidden = false;
+  import('https://cdn.jsdelivr.net/npm/tweakpane@4/+esm').then(({ Pane }) => {
+    tpPane = new Pane({ container: tpWrap, title: 'Bonsai Studio', expanded: false });
+    tpPane.addBinding(params, 'season', { options: Object.fromEntries(SEASONS.map(s => [s.name, s.name])) }).on('change', e => {
+      const i = SEASONS.findIndex(s => s.name === e.value); if (i >= 0) applySeasonByIdx(i);
+    });
+    tpPane.addBinding(params, 'viewMode', { label: 'splatView', options: Object.fromEntries(VIEW_MODES.map(v => [v, v])) }).on('change', e => {
+      viewMode = Math.max(0, VIEW_MODES.indexOf(e.value)); buildProceduralSplats();
+    });
+    tpPane.addBinding(params, 'wind', { min: 0, max: 2.5, step: 0.05 });
+    tpPane.addBinding(params, 'lightAngle', { label: 'sunLight', min: 0, max: 1, step: 0.02 }).on('change', () => { updateSunPos(); buildProceduralSplats(); });
+    tpPane.addBinding(params, 'petals').on('change', e => { petalMesh.visible = e.value; });
+    tpPane.addBinding(params, 'muted').on('change', e => { if (mg) mg.gain.value = e.value ? 0 : 0.14; });
+    tpPane.addButton({ title: 'Reset View (R)' }).on('click', () => resetCam());
+  }).catch(() => {});
+
+  const getState = () => ({ palIdx, viewMode, wind: +params.wind.toFixed(2), lightAngle: +params.lightAngle.toFixed(2), cam: { az: +cam.tAz.toFixed(3), el: +cam.tEl.toFixed(3), dist: +cam.tDist.toFixed(2) } });
+  mountStudioToolbar({
+    id: 'splat-bonsai',
+    renderer,
+    camera,
+    renderNow: () => renderer.render(scene, camera),
+    getExportObject: buildBonsaiExport,
+    getShareState: getState,
+    getCabinetState: getState,
+    getCabinetName: () => SEASONS[palIdx].name,
+    onLoadCabinet: st => {
+      if (typeof st.palIdx === 'number') applySeasonByIdx(st.palIdx);
+      if (typeof st.wind === 'number') params.wind = st.wind;
+      if (typeof st.lightAngle === 'number') { params.lightAngle = st.lightAngle; updateSunPos(); buildProceduralSplats(); }
+      tpPane?.refresh();
+    }
+  });
+}
+
+let dragging = false, pinch = 0; const ptrs = new Map();
+renderer.domElement.addEventListener('pointerdown', e => {
+  startAudio(); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); return; }
+  dragging = true; renderer.domElement.classList.add('grab'); renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y); if (pinch > 0) cam.tDist = clampJ(cam.tDist * (pinch / Math.max(d, 1)), 3.6, 15); pinch = d; return; }
+  if (dragging && prev) { cam.tAz -= (e.clientX - prev.x) * 0.006; cam.tEl = clampJ(cam.tEl + (e.clientY - prev.y) * 0.005, -0.08, 0.85); }
+});
+renderer.domElement.addEventListener('pointerup', e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = 0; dragging = false; renderer.domElement.classList.remove('grab'); });
+renderer.domElement.addEventListener('wheel', e => { cam.tDist = clampJ(cam.tDist * (1 + e.deltaY * 0.0009), 3.6, 15); }, { passive: true });
+window.addEventListener('keydown', e => {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k >= '1' && k <= '4') applySeasonByIdx(+k - 1);
+  else if (k === 'v') { viewMode = (viewMode + 1) % 3; params.viewMode = VIEW_MODES[viewMode]; buildProceduralSplats(); tpPane?.refresh(); }
+  else if (k === 'r') resetCam();
+  else if (k === 'm') { params.muted = !params.muted; if (mg) mg.gain.value = params.muted ? 0 : 0.14; tpPane?.refresh(); }
+});
+window.addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / Math.max(1, innerHeight); camera.updateProjectionMatrix(); });
+
+let lastT = performance.now(), realT = 0, frames = 0;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastT) / 1000, 0.05); lastT = now; realT += dt; frames++;
+  if (!DEMO && realT > 8.5) hint.classList.add('fade');
+  if (DEMO) {
+    cam.tAz = 0.30 + realT * 0.24; cam.tEl = 0.18 + Math.sin(realT * 0.30) * 0.08;
+    // Keep Spring Sakura luminous through the 40% poster (~4.8s), then cycle Autumn Momiji & Winter Frost
+    if (realT > 6.2 && palIdx === 0) applySeasonByIdx(1);
+    if (realT > 9.4 && palIdx === 1) applySeasonByIdx(3);
+  }
+  cam.az = lerp(cam.az, cam.tAz, Math.min(1, dt * 6)); cam.el = lerp(cam.el, cam.tEl, Math.min(1, dt * 6)); cam.dist = lerp(cam.dist, cam.tDist, Math.min(1, dt * 6));
+  camera.position.set(Math.sin(cam.az) * Math.cos(cam.el) * cam.dist, Math.sin(cam.el) * cam.dist + 1.44, Math.cos(cam.az) * Math.cos(cam.el) * cam.dist);
+  camera.lookAt(0, 1.44, 0);
+
+  if (splatMesh) {
+    splatMesh.rotation.z = Math.sin(realT * 1.15) * 0.011 * params.wind;
+    splatMesh.rotation.x = Math.cos(realT * 0.85) * 0.006 * params.wind;
+  }
+  if (petalMesh.visible) {
+    for (let i = 0; i < PETAL_N; i++) {
+      const p = petalData[i];
+      p.y -= p.spd * (0.65 + 0.35 * params.wind) * dt;
+      p.x += (Math.sin(realT * 1.4 + p.ph) * 0.28 + 0.18 * params.wind) * dt;
+      p.z += Math.cos(realT * 1.1 + p.ph) * 0.18 * dt;
+      if (p.y < -0.78 || Math.abs(p.x) > 3.6) {
+        const cl = canopyClusters[(i * 7 + frames) % canopyClusters.length];
+        p.x = cl.x + (R() - 0.5) * cl.rx * 1.6;
+        p.y = cl.y + (R() - 0.3) * cl.ry * 1.4;
+        p.z = cl.z + (R() - 0.5) * cl.rz * 1.6;
+      }
+      dum.position.set(p.x, p.y, p.z);
+      dum.rotation.set(realT * 1.6 + p.ph, realT * 1.2 + p.ph, Math.sin(realT * 2.2 + p.ph));
+      dum.scale.setScalar(p.sc);
+      dum.updateMatrix(); petalMesh.setMatrixAt(i, dum.matrix);
+    }
+    petalMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  renderer.render(scene, camera);
+  if (frames === 1) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body></html>

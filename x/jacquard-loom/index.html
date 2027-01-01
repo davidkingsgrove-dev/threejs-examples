@@ -13,6 +13,7 @@ canvas.grabbing{cursor:grabbing}
 #saT,#saB{position:fixed;left:0;width:1px;pointer-events:none;visibility:hidden}
 #saT{top:0;height:env(safe-area-inset-top,0px)}
 #saB{bottom:0;height:env(safe-area-inset-bottom,0px)}
+@media(max-width:680px){.zz-st[data-pos="bottom-right"]{bottom:104px!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -24,6 +25,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+import { showToast } from '../../shared/gallery-bridge.js';
 
 const qs = new URLSearchParams(location.search);
 const DEMO = qs.has('demo'), SEED_STR = qs.get('seed') || 'LYON1804';
@@ -103,7 +106,8 @@ function writeTapestryRow(rowNum, bits, palIdx) {
   }
   weaveTex.needsUpdate = true;
 }
-function loadPattern(idx, silent = false) {
+function loadPattern(idx, silent = false, recordUndo = false) {
+  if (recordUndo) pushCardUndo();
   state.patternIdx = ((idx % PATTERNS.length) + PATTERNS.length) % PATTERNS.length;
   state.cardRow = 0;
   if (state.patternIdx === 2) {
@@ -895,6 +899,60 @@ function drawHUD(elapsed) {
 }
 
 // ---------- 10) Controls, Pointer, Touch, Pinch-Zoom & Resize ----------
+let jlUI = null;
+const cardUndoStack = [], cardRedoStack = [];
+function encodeCardRows() {
+  const out = [];
+  for (let r = 0; r < CARD_H; r++) {
+    let bits = 0;
+    for (let c = 0; c < CARD_W; c++) if (cardGrid[r][c]) bits |= (1 << c);
+    out.push(bits.toString(16));
+  }
+  return out.join(',');
+}
+function decodeCardRows(str) {
+  const parts = String(str || '').split(',');
+  for (let r = 0; r < CARD_H; r++) {
+    const bits = parseInt(parts[r] || '0', 16) || 0;
+    for (let c = 0; c < CARD_W; c++) cardGrid[r][c] = (bits >> c) & 1;
+  }
+}
+function pushCardUndo() {
+  cardUndoStack.push({ g: encodeCardRows(), p: state.patternIdx });
+  if (cardUndoStack.length > 40) cardUndoStack.shift();
+  cardRedoStack.length = 0;
+}
+function undoCard() {
+  if (!cardUndoStack.length) { showToast('Nothing to undo', 'info'); return; }
+  cardRedoStack.push({ g: encodeCardRows(), p: state.patternIdx });
+  const s = cardUndoStack.pop();
+  state.patternIdx = s.p; decodeCardRows(s.g);
+  computeNextRowBits(false); updateCardBeltTexture(); hudDirty = true;
+  showToast('Undid punchcard edit', 'info');
+}
+function redoCard() {
+  if (!cardRedoStack.length) { showToast('Nothing to redo', 'info'); return; }
+  cardUndoStack.push({ g: encodeCardRows(), p: state.patternIdx });
+  const s = cardRedoStack.pop();
+  state.patternIdx = s.p; decodeCardRows(s.g);
+  computeNextRowBits(false); updateCardBeltTexture(); hudDirty = true;
+  showToast('Redid punchcard edit', 'info');
+}
+function setCustomSilkColor(kind, hexStr) {
+  const col = new THREE.Color(hexStr);
+  const pal = PALETTES[state.paletteIdx];
+  if (kind === 'weft') {
+    pal.weft = col.getHex();
+    pal.swatch = '#' + col.getHexString();
+    pal.hudCol = '#' + col.clone().lerp(new THREE.Color(0xffffff), 0.2).getHexString();
+    silkUniforms.uWeftPal.value[state.paletteIdx].copy(col);
+  } else {
+    pal.warp = col.getHex();
+    silkUniforms.uWarpPal.value[state.paletteIdx].copy(col);
+  }
+  applyPaletteMaterials();
+  hudDirty = true;
+}
 function applyPaletteMaterials() {
   const pal = PALETTES[state.paletteIdx];
   silkUniforms.uCurPal.value = state.paletteIdx;
@@ -902,12 +960,17 @@ function applyPaletteMaterials() {
   bobbinMat.color.setHex(pal.weft); bobbinMat.emissive.setHex(pal.weft);
   liveWeftMat.color.setHex(pal.weft); liveWeftMat.emissive.setHex(pal.weft);
   spU.uCol.value.setHex(pal.weft);
+  if (jlUI) {
+    jlUI.weftInp.value = '#' + new THREE.Color(pal.weft).getHexString();
+    jlUI.warpInp.value = '#' + new THREE.Color(pal.warp).getHexString();
+  }
 }
 function cyclePalette(silent = false) { state.paletteIdx = (state.paletteIdx + 1) % PALETTES.length; applyPaletteMaterials(); hudDirty = true; if (!silent) popToast(`SILK PALETTE · ${PALETTES[state.paletteIdx].id}`); }
 function cycleSpeed(silent = false) { state.speedIdx = (state.speedIdx + 1) % SPEEDS.length; hudDirty = true; if (!silent) popToast(`LOOM SPEED · ${SPEEDS[state.speedIdx]}×`); }
 function toggleWeave() { state.weaving = !state.weaving; hudDirty = true; popToast(state.weaving ? 'LOOM WEAVING' : 'LOOM PAUSED'); }
-function resetCloth() { loadPattern(state.patternIdx, true); preweaveRows(8); applyPaletteMaterials(); hudDirty = true; popToast(`CLOTH RESET · ${PATTERNS[state.patternIdx].id}`); }
+function resetCloth() { pushCardUndo(); loadPattern(state.patternIdx, true); preweaveRows(8); applyPaletteMaterials(); hudDirty = true; popToast(`CLOTH RESET · ${PATTERNS[state.patternIdx].id}`); }
 function toggleCardHole(c, r) {
+  pushCardUndo();
   cardGrid[r][c] ^= 1; state.cardEdits++;
   if (state.patternIdx === 2) { caRow[(24 + c) & 63] ^= 1; activeBits.set(caRow); hookBits[c] = caRow[(24 + c) & 63]; }
   else if (r === state.cardRow) { hookBits[c] = cardGrid[r][c]; for (let i = 0; i < COLS; i++) if ((i & 15) === c) activeBits[i] = cardGrid[r][c]; }
@@ -925,8 +988,8 @@ function runAction(id) {
   if (id === 'mute') { toggleMute(); return; }
   if (!state.muted) ensureAudio();
   if (id === 'weave') toggleWeave();
-  else if (id[0] === 'p' && id.length === 2) loadPattern(+id[1]);
-  else if (id === 'patCycle') loadPattern(state.patternIdx + 1);
+  else if (id[0] === 'p' && id.length === 2) loadPattern(+id[1], false, true);
+  else if (id === 'patCycle') loadPattern(state.patternIdx + 1, false, true);
   else if (id === 'silk') cyclePalette();
   else if (id === 'speed') cycleSpeed();
   else if (id === 'reset') resetCloth();
@@ -936,7 +999,7 @@ function runAction(id) {
 const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), ptrs = new Map();
 let dragId = null, dragging = false, movedPx = 0, lastX = 0, lastY = 0, pinchDist = 0, pinchMid = { x: 0, y: 0 };
 addEventListener('pointerdown', e => {
-  if (DEMO) return; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (DEMO || e.target !== renderer.domElement) return; ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (ptrs.size === 2) { dragging = false; dragId = null; const [a, b] = [...ptrs.values()]; pinchDist = hypot(a.x - b.x, a.y - b.y); pinchMid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 }; return; }
   if (ptrs.size > 2) return;
   const bId = hitButton(e.clientX, e.clientY); if (bId) { runAction(bId); return; }
@@ -954,7 +1017,7 @@ addEventListener('pointermove', e => {
   if (dragging && e.pointerId === dragId) {
     const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY; movedPx += hypot(dx, dy);
     if (movedPx > 5) { renderer.domElement.classList.add('grabbing'); state.userDragged = true; state.tYaw -= dx * 0.0062; state.tPitch = clamp(state.tPitch + dy * 0.0050, 0.08, 1.24); }
-  } else if (!COARSE) {
+  } else if (!COARSE && e.target === renderer.domElement) {
     const bId = hitButton(e.clientX, e.clientY), hc = hitCardCell(e.clientX, e.clientY), prev = state.hoverCell;
     state.hoverCell = hc; if (prev?.c !== hc?.c || prev?.r !== hc?.r) hudDirty = true;
     renderer.domElement.classList.toggle('ptr', !!(bId || hc));
@@ -975,14 +1038,17 @@ function endPtr(e) {
   }
 }
 addEventListener('pointerup', endPtr); addEventListener('pointercancel', endPtr);
-addEventListener('wheel', e => { if (DEMO) return; e.preventDefault(); state.userDragged = true; state.tDist = clamp(state.tDist + e.deltaY * 0.0036, 3.6, 16.0); }, { passive: false });
+addEventListener('wheel', e => { if (DEMO || e.target !== renderer.domElement) return; e.preventDefault(); state.userDragged = true; state.tDist = clamp(state.tDist + e.deltaY * 0.0036, 3.6, 16.0); }, { passive: false });
 addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('keydown', e => {
-  if (DEMO) return; const k = e.key.toLowerCase();
+  if (DEMO || (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName))) return;
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) redoCard(); else undoCard(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); redoCard(); return; }
   if (k === 'm') { toggleMute(); return; }
   if (!state.muted) ensureAudio();
   if (k === ' ') { e.preventDefault(); toggleWeave(); }
-  else if (k >= '1' && k <= '4') loadPattern(+k - 1);
+  else if (k >= '1' && k <= '4') loadPattern(+k - 1, false, true);
   else if (k === 'c') cyclePalette();
   else if (k === 's') cycleSpeed();
   else if (k === 'r') resetCloth();
@@ -1182,6 +1248,74 @@ window.__metrics = () => ({
   jsHeapMB: performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null
 });
 
+function renderNowSync() {
+  renderer.clear(); composer.render();
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    renderer.clearDepth(); renderer.render(hudScene, hudCam);
+  }
+}
+function getLoomState() {
+  const pal = PALETTES[state.paletteIdx];
+  return { g: encodeCardRows(), p: state.patternIdx, pal: state.paletteIdx, w: pal.warp, f: pal.weft };
+}
+function applyLoomState(st) {
+  if (!st || typeof st.g !== 'string') return;
+  if (Number.isFinite(st.pal)) state.paletteIdx = clamp(st.pal, 0, PALETTES.length - 1);
+  if (Number.isFinite(st.p)) state.patternIdx = clamp(st.p, 0, PATTERNS.length - 1);
+  if (Number.isFinite(st.w)) setCustomSilkColor('warp', '#' + (st.w >>> 0).toString(16).padStart(6, '0'));
+  if (Number.isFinite(st.f)) setCustomSilkColor('weft', '#' + (st.f >>> 0).toString(16).padStart(6, '0'));
+  decodeCardRows(st.g);
+  preweaveRows(28);
+  applyPaletteMaterials();
+  updateCardBeltTexture();
+  hudDirty = true;
+}
+function mountLoomAtelierUI() {
+  if (DEMO) return;
+  const st = document.createElement('style');
+  st.textContent = `.jl-bar{position:fixed;top:106px;left:20px;z-index:42;display:flex;gap:5px;align-items:center;flex-wrap:wrap;font:600 10px/1 ui-monospace,Consolas,monospace;color:#f6e6c4;user-select:none}
+    @media(max-width:680px){.jl-bar{top:94px;left:12px}}
+    .jl-chip{appearance:none;border:1px solid rgba(232,190,104,.34);background:rgba(18,11,7,.82);color:#fae4b6;padding:5px 9px;border-radius:999px;cursor:pointer;backdrop-filter:blur(12px);display:inline-flex;align-items:center;gap:5px;font:600 10px/1 ui-monospace,Consolas,monospace;box-shadow:0 6px 16px rgba(0,0,0,.45)}
+    .jl-chip:hover{border-color:#f6ca64;background:rgba(48,30,14,.92)}
+    .jl-sw{width:14px;height:14px;border:0;padding:0;background:none;cursor:pointer;border-radius:50%;overflow:hidden}`;
+  document.head.appendChild(st);
+  const root = document.createElement('div'); root.className = 'jl-bar';
+  ['pointerdown', 'pointermove', 'pointerup', 'wheel'].forEach(ev => root.addEventListener(ev, e => e.stopPropagation()));
+  const bUndo = document.createElement('button'); bUndo.type = 'button'; bUndo.className = 'jl-chip'; bUndo.textContent = '↶ Undo'; bUndo.title = 'Ctrl+Z'; bUndo.onclick = undoCard;
+  const bRedo = document.createElement('button'); bRedo.type = 'button'; bRedo.className = 'jl-chip'; bRedo.textContent = '↷ Redo'; bRedo.title = 'Ctrl+Y'; bRedo.onclick = redoCard;
+  const mkPick = (label, kind, initHex) => {
+    const lbl = document.createElement('label'); lbl.className = 'jl-chip'; lbl.title = `Customize ${label} silk thread color`;
+    const inp = document.createElement('input'); inp.type = 'color'; inp.className = 'jl-sw'; inp.value = initHex;
+    inp.addEventListener('input', () => setCustomSilkColor(kind, inp.value));
+    const sp = document.createElement('span'); sp.textContent = label;
+    lbl.append(inp, sp);
+    return { lbl, inp };
+  };
+  const pal = PALETTES[state.paletteIdx];
+  const weftP = mkPick('Weft', 'weft', '#' + new THREE.Color(pal.weft).getHexString());
+  const warpP = mkPick('Warp', 'warp', '#' + new THREE.Color(pal.warp).getHexString());
+  root.append(bUndo, bRedo, weftP.lbl, warpP.lbl);
+  document.body.appendChild(root);
+  jlUI = { weftInp: weftP.inp, warpInp: warpP.inp };
+}
+
+if (!DEMO) {
+  mountLoomAtelierUI();
+  const hashState = decodeStateHash();
+  if (hashState) applyLoomState(hashState);
+  mountStudioToolbar({
+    id: 'jacquard-loom',
+    renderer,
+    camera,
+    renderNow: renderNowSync,
+    getShareState: getLoomState,
+    getCabinetState: () => { renderNowSync(); return getLoomState(); },
+    onLoadCabinet: st => { pushCardUndo(); applyLoomState(st); },
+    getCabinetName: () => `${PATTERNS[state.patternIdx].short} · ${PALETTES[state.paletteIdx].short}`,
+    position: 'bottom-right'
+  });
+}
+
 renderer.compile(scene, camera);
 renderer.setAnimationLoop(() => {
   const now = performance.now(), rawDt = (now - lastNow) * 0.001; lastNow = now;
@@ -1189,8 +1323,10 @@ renderer.setAnimationLoop(() => {
   update(dt);
   renderer.info.reset(); renderer.clear(); composer.render();
   sceneCalls = renderer.info.render.calls; sceneTriangles = renderer.info.render.triangles;
-  if (hudDirty || elapsed - lastHudDraw > 0.14) drawHUD(elapsed);
-  renderer.clearDepth(); renderer.render(hudScene, hudCam);
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    if (hudDirty || elapsed - lastHudDraw > 0.14) drawHUD(elapsed);
+    renderer.clearDepth(); renderer.render(hudScene, hudCam);
+  }
   if (firstFrame) { firstFrame = false; window.__ready = true; }
   fAcc += rawDt; if (++fCnt >= 120) { if (fAcc / fCnt > 1 / 46 && PR > 1) { PR = max(1, PR - 0.25); handleResize(); } fAcc = fCnt = 0; }
 });

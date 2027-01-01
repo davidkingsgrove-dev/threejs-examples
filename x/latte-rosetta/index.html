@@ -27,6 +27,7 @@
     .dock{bottom:10px;gap:5px;width:calc(100vw - 16px)}
     .row{border-radius:18px;padding:4px 6px;gap:3.5px}
     .btn{padding:6px 7.5px;font-size:9px;letter-spacing:.03em}
+    .zz-st[data-pos="bottom-right"]{bottom:104px!important}
   }
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
@@ -35,6 +36,7 @@
 <div class="ui" aria-label="Barista Rosette Latte Art Controls">
   <div class="top-actions">
     <button id="btnTool" class="pill active" type="button" title="Toggle Milk Pour vs Barista Etching Stylus (E)">Pour Milk</button>
+    <button id="btnUndo" class="pill" type="button" title="Undo last pour stroke (Ctrl+Z)">Undo</button>
     <button id="btnClear" class="pill" type="button" title="Pull fresh espresso crema shot (C)">Fresh Shot</button>
     <button id="btnMute" class="pill" type="button" title="Toggle café audio (M)">Sound</button>
     <button id="btnReset" class="pill" type="button" title="Reset Rosetta pour (R)">Reset</button>
@@ -60,6 +62,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mountStudioToolbar } from '../../shared/studio-capture.js';
+import { reportScore, showToast } from '../../shared/gallery-bridge.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 if (DEMO) document.body.classList.add('demo');
@@ -94,8 +98,8 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'hi
 let PR = Math.min(devicePixelRatio, 2);
 renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
-renderer.toneMapping = THREE.NeutralToneMapping;
-renderer.toneMappingExposure = 1.04;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.05;
 renderer.autoClear = false;
 document.body.appendChild(renderer.domElement);
 
@@ -258,6 +262,43 @@ const advectMat = new THREE.ShaderMaterial({
 });
 const simMesh = new THREE.Mesh(simQuad, clearMat);
 simScene.add(simMesh);
+
+// GPU Blit material + 6-slot Undo FBO ring & 96x96 Readback FBO (for Cabinet saves & Barista symmetry grading!)
+const copyMat = new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false,
+  uniforms: { uSrc: { value: null } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `precision highp float; varying vec2 vUv; uniform sampler2D uSrc; void main(){ gl_FragColor = texture2D(uSrc, vUv); }`
+});
+const UNDO_MAX = 6;
+const undoSlots = Array.from({ length: UNDO_MAX }, () => new THREE.WebGLRenderTarget(FBO_RES, FBO_RES, fboOpts));
+let undoHead = 0, undoCount = 0, usedEtchOnCup = false, handPouredOnCup = false;
+const snapRT = new THREE.WebGLRenderTarget(96, 96, fboOpts);
+const snapBuf = new Uint8Array(96 * 96 * 4);
+
+function blitTex(srcTex, dstRT) {
+  copyMat.uniforms.uSrc.value = srcTex;
+  simMesh.material = copyMat;
+  renderer.setRenderTarget(dstRT);
+  renderer.render(simScene, simCam);
+  renderer.setRenderTarget(null);
+}
+function pushPourUndo() {
+  blitTex(rtA.texture, undoSlots[undoHead]);
+  undoHead = (undoHead + 1) % UNDO_MAX;
+  undoCount = Math.min(UNDO_MAX, undoCount + 1);
+}
+function undoLastPour() {
+  if (undoCount <= 0) { showToast('Nothing to undo yet', 'info'); return; }
+  state.autoTimer = -1;
+  undoHead = (undoHead + UNDO_MAX - 1) % UNDO_MAX;
+  undoCount--;
+  blitTex(undoSlots[undoHead].texture, rtA);
+  blitTex(undoSlots[undoHead].texture, rtB);
+  latteUniforms.uTex.value = rtA.texture;
+  playCafeChime(392);
+  showToast('Undid last pour stroke', 'info');
+}
 
 function resetEspresso(artSeed = -1) {
   clearMat.uniforms.uArtSeed.value = artSeed;
@@ -428,7 +469,7 @@ const hudCanvas = document.createElement('canvas');
 const hudCtx = hudCanvas.getContext('2d');
 const hudTex = new THREE.CanvasTexture(hudCanvas); hudTex.colorSpace = THREE.SRGBColorSpace;
 const hudScene = new THREE.Scene(), hudCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false })));
+hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })));
 
 let hudW = 0, hudH = 0, hudDirty = true, lastHintA = -1;
 function drawHud(hintAlpha) {
@@ -480,6 +521,7 @@ function playCafeChime(f = 523.25) {
 const drinkBtns = [...document.querySelectorAll('#drinkBar [data-dr]')];
 const artBtns = [...document.querySelectorAll('#artBar [data-art]')];
 const btnTool = document.getElementById('btnTool');
+const btnUndo = document.getElementById('btnUndo');
 const btnClear = document.getElementById('btnClear');
 const btnAuto = document.getElementById('btnAuto');
 const btnMute = document.getElementById('btnMute');
@@ -502,12 +544,13 @@ function startAutoPour(artIdx, silent = false) {
 }
 
 drinkBtns.forEach(b => b.addEventListener('click', () => applyDrink(+b.dataset.dr)));
-artBtns.forEach(b => b.addEventListener('click', () => startAutoPour(+b.dataset.art)));
-btnAuto.addEventListener('click', () => startAutoPour(state.artIdx));
+artBtns.forEach(b => b.addEventListener('click', () => { pushPourUndo(); startAutoPour(+b.dataset.art); }));
+btnAuto.addEventListener('click', () => { pushPourUndo(); startAutoPour(state.artIdx); });
 btnTool.addEventListener('click', () => { state.etchMode = !state.etchMode; btnTool.textContent = state.etchMode ? 'Etch Stylus' : 'Pour Milk'; btnTool.classList.toggle('active', !state.etchMode); hudDirty = true; });
-btnClear.addEventListener('click', () => { state.autoTimer = -1; resetEspresso(); playCafeChime(392); });
+btnUndo.addEventListener('click', () => undoLastPour());
+btnClear.addEventListener('click', () => { pushPourUndo(); usedEtchOnCup = false; handPouredOnCup = false; state.autoTimer = -1; resetEspresso(); playCafeChime(392); });
 btnMute.addEventListener('click', () => { state.muted = !state.muted; btnMute.textContent = state.muted ? 'Muted' : 'Sound'; btnMute.classList.toggle('active', state.muted); });
-btnReset.addEventListener('click', () => { state.autoTimer = -1; applyDrink(0, true); state.artIdx = 0; artBtns.forEach((b, i) => b.classList.toggle('active', i === 0)); seedInstantArt(0); state.hintTimer = 6; hudDirty = true; });
+btnReset.addEventListener('click', () => { pushPourUndo(); usedEtchOnCup = false; handPouredOnCup = false; state.autoTimer = -1; applyDrink(0, true); state.artIdx = 0; artBtns.forEach((b, i) => b.classList.toggle('active', i === 0)); seedInstantArt(0); state.hintTimer = 6; hudDirty = true; });
 
 // Direct Cup UV Raycasting for Interactive Pouring & Etching!
 const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -524,6 +567,9 @@ renderer.domElement.addEventListener('pointerdown', e => {
   renderer.domElement.setPointerCapture(e.pointerId);
   const h = hitCup(e.clientX, e.clientY);
   if (h) {
+    pushPourUndo();
+    handPouredOnCup = true;
+    if (state.etchMode) usedEtchOnCup = true;
     state.autoTimer = -1;
     state.pouring = true;
     state.prevUV.copy(h.uv);
@@ -551,9 +597,10 @@ renderer.domElement.addEventListener('pointermove', e => {
 renderer.domElement.addEventListener('pointerup', () => { state.pouring = false; state.pitcherTarget.set(1.65, 1.45, 0.35); state.pitcherTargetTilt = 0.20; });
 
 window.addEventListener('keydown', e => {
-  if (DEMO) return;
+  if (DEMO || (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName))) return;
   const k = e.key.toLowerCase();
-  if (k === ' ') { e.preventDefault(); startAutoPour((state.artIdx + 1) % ARTS.length); }
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); undoLastPour(); return; }
+  if (k === ' ') { e.preventDefault(); pushPourUndo(); startAutoPour((state.artIdx + 1) % ARTS.length); }
   else if (k === 'e') btnTool.click();
   else if (k === 'c') btnClear.click();
   else if (k >= '1' && k <= '4') applyDrink(+k - 1);
@@ -682,12 +729,14 @@ function animate(now) {
   composer.render();
 
   if (state.hintTimer > 0) state.hintTimer = Math.max(0, state.hintTimer - dt);
-  const hintA = DEMO ? 0.85 : smooth(0, 1.8, state.hintTimer);
-  if (hudDirty || Math.abs(hintA - lastHintA) > 0.015) {
-    drawHud(hintA); hudDirty = false; lastHintA = hintA;
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    const hintA = DEMO ? 0.85 : smooth(0, 1.8, state.hintTimer);
+    if (hudDirty || Math.abs(hintA - lastHintA) > 0.015) {
+      drawHud(hintA); hudDirty = false; lastHintA = hintA;
+    }
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
   }
-  renderer.clearDepth();
-  renderer.render(hudScene, hudCam);
 
   if (firstFrame) {
     firstFrame = false;
@@ -699,6 +748,168 @@ function animate(now) {
     });
   }
 }
+
+// ---------- Wave 4B: Display Cabinet (Save/Load Poured Cups), Barista Order Tickets & Studio Toolbar ----------
+function renderNowSync() {
+  renderer.clear();
+  composer.render();
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
+  }
+}
+
+function sampleCupMetrics() {
+  blitTex(rtA.texture, snapRT);
+  renderer.readRenderTargetPixels(snapRT, 0, 0, 96, 96, snapBuf);
+  let totalPx = 0, foamPx = 0, symDiff = 0, symCount = 0;
+  for (let y = 0; y < 96; y++) {
+    const ny = (y / 95) * 2 - 1;
+    for (let x = 0; x < 96; x++) {
+      const nx = (x / 95) * 2 - 1;
+      if (nx * nx + ny * ny > 0.78) continue;
+      totalPx++;
+      const m = snapBuf[(y * 96 + x) * 4] / 255;
+      if (m > 0.30) foamPx++;
+      if (x < 48) {
+        const mR = snapBuf[(y * 96 + (95 - x)) * 4] / 255;
+        if (m > 0.14 || mR > 0.14) { symDiff += Math.abs(m - mR); symCount++; }
+      }
+    }
+  }
+  const coverage = totalPx ? Math.round((foamPx / totalPx) * 100) : 0;
+  const symmetry = symCount > 16 ? Math.round(clamp(1 - symDiff / symCount, 0, 1) * 100) : 0;
+  return { coverage, symmetry };
+}
+
+function captureCupDataUrl() {
+  blitTex(rtA.texture, snapRT);
+  renderer.readRenderTargetPixels(snapRT, 0, 0, 96, 96, snapBuf);
+  const c = document.createElement('canvas'); c.width = c.height = 96;
+  const g = c.getContext('2d'), img = g.createImageData(96, 96);
+  for (let y = 0; y < 96; y++) {
+    const srcY = 95 - y;
+    for (let x = 0; x < 96; x++) {
+      const si = (srcY * 96 + x) * 4, di = (y * 96 + x) * 4;
+      img.data[di] = snapBuf[si]; img.data[di + 1] = snapBuf[si + 1]; img.data[di + 2] = snapBuf[si + 2]; img.data[di + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return c.toDataURL('image/png');
+}
+
+function restoreCupFromCabinet(st) {
+  if (!st) return;
+  pushPourUndo();
+  state.autoTimer = -1;
+  if (Number.isFinite(st.d)) applyDrink(st.d, true);
+  if (Number.isFinite(st.a)) { state.artIdx = clamp(st.a, 0, ARTS.length - 1); artBtns.forEach((b, i) => b.classList.toggle('active', i === state.artIdx)); }
+  if (typeof st.img === 'string' && st.img.startsWith('data:image')) {
+    const im = new Image();
+    im.onload = () => {
+      const tex = new THREE.CanvasTexture(im);
+      tex.minFilter = tex.magFilter = THREE.LinearFilter;
+      blitTex(tex, rtA); blitTex(tex, rtB);
+      latteUniforms.uTex.value = rtA.texture;
+      tex.dispose();
+    };
+    im.src = st.img;
+  }
+  hudDirty = true;
+}
+
+const TICKETS = [
+  { id: 0, title: 'Order #01 · Café Rosetta', drink: 0, minCov: 18, maxCov: 68, minSym: 68, desc: 'Single-Origin Espresso with balanced foam (18–68%) & ≥ 68% symmetry' },
+  { id: 1, title: 'Order #02 · Kyoto Matcha', drink: 1, minCov: 18, maxCov: 70, minSym: 66, desc: 'Uji Matcha Latte with crisp oat-milk microfoam & ≥ 66% symmetry' },
+  { id: 2, title: 'Order #03 · Velvet Mocha', drink: 2, minCov: 15, maxCov: 72, minSym: 60, needEtch: true, desc: 'Velvet Mocha finished with an Etching Stylus (E) flourish' },
+  { id: 3, title: 'Order #04 · Rose Velvet Chai', drink: 3, minCov: 20, maxCov: 72, minSym: 65, desc: 'Blush Rose Chai poured cleanly with ≥ 20% foam & ≥ 65% symmetry' }
+];
+let tkIdx = 0, tkOpen = false, tkDone = new Set(), tkLastGrade = '', tkUI = null;
+try { const s = JSON.parse(localStorage.getItem('zz_comm_latte') || '[]'); if (Array.isArray(s)) s.forEach(i => tkDone.add(i)); } catch {}
+
+function gradeCurrentCup() {
+  const tk = TICKETS[tkIdx];
+  const { coverage, symmetry } = sampleCupMetrics();
+  const drinkOk = state.drinkIdx === tk.drink;
+  const covOk = coverage >= tk.minCov && coverage <= tk.maxCov;
+  const symOk = symmetry >= tk.minSym;
+  const etchOk = !tk.needEtch || usedEtchOnCup;
+  const checks = [drinkOk, covOk, symOk, etchOk];
+  const passed = checks.filter(Boolean).length;
+  const score = Math.round((drinkOk ? 25 : 0) + (covOk ? 25 : Math.max(0, 25 - Math.abs(coverage - 40) * 0.6)) + clamp(symmetry / 100, 0, 1) * 40 + (etchOk ? 10 : 0));
+  const stars = passed === 4 && score >= 82 ? 3 : passed >= 3 ? 2 : 1;
+  tkLastGrade = `${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} ${score}pts · Foam ${coverage}% · Sym ${symmetry}%`;
+  if (drinkOk && covOk && symOk && etchOk) {
+    tkDone.add(tkIdx);
+    try { localStorage.setItem('zz_comm_latte', JSON.stringify([...tkDone])); } catch {}
+    const n = tkDone.size, medal = n >= 4 ? 'platinum' : n >= 3 ? 'gold' : n >= 2 ? 'silver' : 'bronze';
+    reportScore('latte-rosetta', { score: Math.max(score, n * 100), label: `${n}★ Barista · ${score}pts`, medal });
+    playCafeChime(659.25);
+    showToast(`☕ Served! ${tkLastGrade}`, 'gold');
+  } else {
+    const why = !drinkOk ? `Switch drink to ${DRINKS[tk.drink].name}` : !etchOk ? 'Add an Etch Stylus (E) stroke' : !covOk ? `Aim for ${tk.minCov}–${tk.maxCov}% foam (got ${coverage}%)` : `Boost symmetry to ${tk.minSym}%+ (got ${symmetry}%)`;
+    showToast(`${tkLastGrade} — ${why}`, 'info');
+  }
+  renderTicketUI();
+}
+
+function mountBaristaTickets() {
+  if (DEMO) return;
+  const css = document.createElement('style');
+  css.textContent = `.lr-c{position:fixed;top:82px;left:28px;z-index:42;font:600 11px/1.3 system-ui,Segoe UI,sans-serif;color:#2b1e16;user-select:none}
+    @media(max-width:640px){.lr-c{top:106px;left:14px}}
+    .lr-btn{appearance:none;border:1px solid rgba(130,96,70,.32);background:rgba(255,250,244,.86);color:#261c16;padding:6px 11px;border-radius:999px;cursor:pointer;backdrop-filter:blur(12px);font:600 10.5px/1 system-ui,sans-serif;box-shadow:0 6px 18px rgba(34,20,10,.16)}
+    .lr-btn:hover{background:#fffdf8;border-color:#8c522c}
+    .lr-card{margin-top:6px;width:254px;padding:11px 13px;border-radius:12px;border:1px solid rgba(130,96,70,.34);background:rgba(255,250,243,.95);backdrop-filter:blur(14px);box-shadow:0 14px 32px rgba(34,20,10,.26);display:none;flex-direction:column;gap:6px;color:#2a1d15}
+    .lr-card[data-open="1"]{display:flex}
+    .lr-ttl{font:700 11.5px/1.2 ui-monospace,Consolas,monospace;color:#7a401c;display:flex;justify-content:space-between}
+    .lr-desc{font:400 11px/1.35 system-ui,sans-serif;color:#4a392d}
+    .lr-grade{font:600 10.5px/1.3 ui-monospace,Consolas,monospace;color:#8c4a1e;background:rgba(140,82,44,.10);padding:5px 7px;border-radius:7px}
+    .lr-act{display:flex;gap:6px;justify-content:space-between;margin-top:2px}
+    .lr-serve{appearance:none;border:0;background:linear-gradient(135deg,#9e5e32,#6a3818);color:#fffdf8;padding:6px 10px;border-radius:8px;cursor:pointer;font:600 10.5px/1 system-ui,sans-serif}
+    .lr-next{appearance:none;border:1px solid rgba(130,96,70,.35);background:transparent;color:#3a281c;padding:6px 9px;border-radius:8px;cursor:pointer;font:600 10px/1 system-ui,sans-serif}`;
+  document.head.appendChild(css);
+  const root = document.createElement('div'); root.className = 'lr-c';
+  ['pointerdown', 'pointermove', 'pointerup', 'wheel'].forEach(ev => root.addEventListener(ev, e => e.stopPropagation()));
+  const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'lr-btn';
+  const card = document.createElement('div'); card.className = 'lr-card'; card.dataset.open = '0';
+  btn.onclick = () => { tkOpen = !tkOpen; card.dataset.open = tkOpen ? '1' : '0'; renderTicketUI(); };
+  root.append(btn, card); document.body.appendChild(root);
+  tkUI = { btn, card };
+  renderTicketUI();
+}
+
+function renderTicketUI() {
+  if (!tkUI) return;
+  const tk = TICKETS[tkIdx], done = tkDone.has(tkIdx);
+  const stars = '★'.repeat(tkDone.size) + '☆'.repeat(TICKETS.length - tkDone.size);
+  tkUI.btn.textContent = `🧾 Order Ticket ${tkIdx + 1}/${TICKETS.length} · ${stars}`;
+  if (!tkOpen) return;
+  tkUI.card.innerHTML = `<div class="lr-ttl"><span>${tk.title}</span><span>${done ? '✓ SERVED' : 'TICKET'}</span></div>
+    <div class="lr-desc">${tk.desc}</div>
+    ${tkLastGrade ? `<div class="lr-grade">${tkLastGrade}</div>` : ''}
+    <div class="lr-act">
+      <button type="button" class="lr-serve" id="lrServe">☕ Serve & Grade</button>
+      <button type="button" class="lr-next" id="lrNext">Next →</button>
+    </div>`;
+  tkUI.card.querySelector('#lrServe').onclick = gradeCurrentCup;
+  tkUI.card.querySelector('#lrNext').onclick = () => { tkIdx = (tkIdx + 1) % TICKETS.length; tkLastGrade = ''; renderTicketUI(); };
+}
+
+if (!DEMO) {
+  mountBaristaTickets();
+  mountStudioToolbar({
+    id: 'latte-rosetta',
+    renderer,
+    camera,
+    renderNow: renderNowSync,
+    getCabinetState: () => { renderNowSync(); return { d: state.drinkIdx, a: state.artIdx, img: captureCupDataUrl() }; },
+    onLoadCabinet: st => restoreCupFromCabinet(st),
+    getCabinetName: () => `${DRINKS[state.drinkIdx].name.split(' ')[0]} ${ARTS[state.artIdx]}`,
+    position: 'bottom-right'
+  });
+}
+
 requestAnimationFrame(animate);
 </script>
 </body>

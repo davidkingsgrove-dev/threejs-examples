@@ -12,6 +12,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
 canvas.sculpt{cursor:ns-resize}
 canvas.ui{cursor:pointer}
 canvas.drag{cursor:grabbing}
+@media(max-width:680px){.zz-st[data-pos="bottom-right"]{bottom:92px!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -23,6 +24,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+import { reportScore, showToast } from '../../shared/gallery-bridge.js';
 const DEMO = new URLSearchParams(location.search).has('demo');
 let autoDemo = DEMO;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -49,7 +52,8 @@ const PRMAX = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
 let PR = PRMAX, ups = 0;
 renderer.setPixelRatio(PR);
 renderer.setSize(innerWidth, innerHeight);
-renderer.toneMapping = THREE.NoToneMapping;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 0.90;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.autoClear = false;
 document.body.appendChild(renderer.domElement);
@@ -68,6 +72,7 @@ composer.setSize(innerWidth, innerHeight);
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.20, 1.16);
 composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
 const gradePass = new ShaderPass({
   uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
   vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.0,1.0);}`,
@@ -78,19 +83,18 @@ const gradePass = new ShaderPass({
     varying vec2 vUv;
     float hash12(vec2 p){vec3 p3=fract(vec3(p.xyx)*0.1031);p3+=dot(p3,p3.yzx+33.33);return fract((p3.x+p3.y)*p3.z);}
     void main(){
-      vec3 c = max(texture2D(tDiffuse, vUv).rgb, vec3(0.0));
-      c = clamp((c * (2.51 * c + 0.025)) / (c * (2.43 * c + 0.62) + 0.15), 0.0, 1.0);
+      vec3 c = clamp(texture2D(tDiffuse, vUv).rgb, 0.0, 1.0);
+      c = pow(c, vec3(1.34));
       float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = mix(vec3(lum), c, 1.10);
+      c = mix(vec3(lum), c, 1.24);
       vec2 d = vUv - 0.5;
-      c *= clamp(1.0 - dot(d, d) * 0.56, 0.56, 1.0);
+      c *= clamp(1.0 - dot(d, d) * 0.56, 0.52, 1.0);
       float g = (hash12(gl_FragCoord.xy + fract(uTime) * 97.3) - 0.5) * 0.007;
       gl_FragColor = vec4(clamp(c + g, 0.0, 1.0) * uFade, 1.0);
     }
   `
 });
 composer.addPass(gradePass);
-composer.addPass(new OutputPass());
 const FURNACE_WORLD = new V3(-3.32, 0.24, -1.92);
 scene.add(new THREE.HemisphereLight(0x3a4d6e, 0x1a0d09, 0.42));
 const skylight = new THREE.DirectionalLight(0x9ec4ef, 1.15);
@@ -1072,6 +1076,7 @@ renderer.domElement.addEventListener('wheel', e => {
   targetDist = clamp(targetDist * (1 + e.deltaY * 0.001), 3.2, 10.5);
 }, { passive: false });
 addEventListener('keydown', e => {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const k = e.key.toLowerCase();
   if (k === ' ') { e.preventDefault(); autoDemo = false; initAudio(); isBlowing = true; coolMode = gradCool = false; }
   else if (k === 't') { autoDemo = false; initAudio(); isTwisting = true; }
@@ -1297,11 +1302,208 @@ function animate(now) {
   camera.lookAt(camTarget);
   renderer.clear();
   composer.render();
-  drawHud(elapsed);
-  renderer.clearDepth();
-  renderer.render(hudScene, hudCam);
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    drawHud(elapsed);
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
+  }
+  if (!DEMO) checkVenetianCommission(elapsed);
   if (!readySet) { readySet = true; window.__ready = true; }
 }
+
+// ---------- Wave 4B: 3D Export (.glb/.stl), Share #s=, Display Cabinet & Venetian Commissions ----------
+function renderNowSync() {
+  renderer.clear();
+  composer.render();
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
+  }
+}
+
+function getVesselState() {
+  return {
+    r: Array.from(rArr, v => +v.toFixed(3)),
+    l: +parisonLen.toFixed(3),
+    tw: +twistArr[STATIONS - 1].toFixed(2),
+    rf: Array.from(ruffleArr, v => +v.toFixed(3)),
+    c: caneIdx,
+    t: Math.round(avgTemp)
+  };
+}
+
+function applyVesselState(st) {
+  if (!st || !Array.isArray(st.r) || st.r.length < 8) return;
+  autoDemo = false; reheatTimer = 0; coolMode = gradCool = false; gatherPop = 1.0;
+  parisonLen = clamp(+st.l || 1.48, 1.02, 2.32);
+  const twMax = Number.isFinite(st.tw) ? st.tw : 1.45;
+  const baseT = clamp(+st.t || 360, 325, 1130);
+  for (let i = 0; i < STATIONS; i++) {
+    const u = i / (STATIONS - 1);
+    const si = Math.min(st.r.length - 1, Math.round(u * (st.r.length - 1)));
+    rArr[i] = clamp(+st.r[si] || 0.25, 0.002, 0.84);
+    xPos[i] = -u * parisonLen;
+    twistArr[i] = u * twMax;
+    ruffleArr[i] = Array.isArray(st.rf) ? clamp(+st.rf[si] || 0, 0, 0.1) : 0;
+    tempArr[i] = baseT;
+    sagArr[i] = 0;
+  }
+  if (baseT < 500) coolMode = true;
+  if (Number.isFinite(st.c)) setCaneStyle(st.c);
+  rebuildParisonGeometry(pipeAngle);
+}
+
+function buildExportMurano() {
+  const segR = 56, rings = STATIONS, cols = segR + 1;
+  const pos = [], idx = [];
+  // Build watertight upright blown glass vessel (outer shell + bottom base -> rim -> inner wall)
+  const prof = [];
+  for (let i = rings - 1; i >= 0; i--) {
+    const u = i / (rings - 1);
+    prof.push({ y: (1 - u) * parisonLen, r: Math.max(i === rings - 1 ? 0 : 0.02, rArr[i]), ruf: ruffleArr[i], tw: twistArr[i] });
+  }
+  // Rim lip & hollow interior back down to punt base
+  const rimR = Math.max(0.06, rArr[0]), rimT = Math.min(0.045, rimR * 0.35);
+  prof.push({ y: parisonLen + 0.015, r: Math.max(0.02, rimR - rimT * 0.5), ruf: 0, tw: 0 });
+  for (let i = 0; i < rings - 3; i += 2) {
+    const u = i / (rings - 1);
+    const ir = Math.max(0.015, rArr[i] - Math.min(0.055, thArr[i] * 0.35));
+    prof.push({ y: Math.max(0.06, (1 - u) * parisonLen - 0.03), r: ir, ruf: ruffleArr[i] * 0.5, tw: twistArr[i] });
+  }
+  prof.push({ y: 0.06, r: 0, ruf: 0, tw: 0 });
+  for (let i = 0; i < prof.length; i++) {
+    const p = prof[i];
+    for (let j = 0; j < cols; j++) {
+      const a = (j / segR) * Math.PI * 2;
+      const rr = p.ruf > 0.001 ? p.r * (1 + p.ruf * Math.cos(a * 6 + p.tw * 2)) : p.r;
+      pos.push(Math.cos(a) * rr, p.y, Math.sin(a) * rr);
+    }
+  }
+  for (let i = 0; i < prof.length - 1; i++) {
+    for (let j = 0; j < segR; j++) {
+      const a = i * cols + j, b = a + 1, c = (i + 1) * cols + j, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const c = CANES[caneIdx];
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(...c.c1).lerp(new THREE.Color(...c.c2), 0.35),
+    roughness: 0.12, metalness: 0.08, clearcoat: 1.0, clearcoatRoughness: 0.06,
+    transmission: 0.55, ior: 1.52, thickness: 0.4
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = `Murano_${c.label}`;
+  return mesh;
+}
+
+const V_ORDERS = [
+  { title: 'Venezia Amphora', desc: 'Inflate a Venezia bulb (R ≥ 0.54), add spiral twist, & anneal to Crystal (< 480°C)',
+    steps: () => [
+      { ok: caneIdx === 0, txt: 'Select Venezia blue/gold canes (1)' },
+      { ok: maxRad >= 0.54 && twistArr[STATIONS - 1] >= 2.2, txt: `Blow & twist (R ${maxRad.toFixed(2)}, tw ${twistArr[STATIONS - 1].toFixed(1)})` },
+      { ok: avgTemp < 480, txt: `Cool to Crystal (${Math.round(avgTemp)}°C < 480°C)` }
+    ]
+  },
+  { title: 'Rubino Spire Flute', desc: 'Draw a slender Rubino vessel (Len ≥ 1.62) & anneal to Crystal',
+    steps: () => [
+      { ok: caneIdx === 1, txt: 'Select Rubino crimson canes (2)' },
+      { ok: parisonLen >= 1.62, txt: `Stretch length (${parisonLen.toFixed(2)} ≥ 1.62)` },
+      { ok: avgTemp < 480, txt: `Cool to Crystal (${Math.round(avgTemp)}°C < 480°C)` }
+    ]
+  },
+  { title: 'Smeraldo Chalice', desc: 'Blow a wide Smeraldo goblet (R ≥ 0.58) & cool to Crystal',
+    steps: () => [
+      { ok: caneIdx === 2, txt: 'Select Smeraldo emerald canes (3)' },
+      { ok: maxRad >= 0.58, txt: `Inflate goblet belly (R ${maxRad.toFixed(2)} ≥ 0.58)` },
+      { ok: avgTemp < 480, txt: `Cool to Crystal (${Math.round(avgTemp)}°C < 480°C)` }
+    ]
+  },
+  { title: 'Aurora Opal Twist', desc: 'Spin an iridescent Aurora cane twist (≥ 3.6 rad) & anneal',
+    steps: () => [
+      { ok: caneIdx === 3, txt: 'Select Aurora opalescent canes (4)' },
+      { ok: twistArr[STATIONS - 1] >= 3.6, txt: `Spiral cane twist (${twistArr[STATIONS - 1].toFixed(1)} ≥ 3.6)` },
+      { ok: avgTemp < 480, txt: `Cool to Crystal (${Math.round(avgTemp)}°C < 480°C)` }
+    ]
+  }
+];
+let vOrdIdx = 0, vOrdOpen = false, vOrdDone = new Set(), vOrdTick = -1, vOrdUI = null;
+try { const s = JSON.parse(localStorage.getItem('zz_comm_murano') || '[]'); if (Array.isArray(s)) s.forEach(i => vOrdDone.add(i)); } catch {}
+
+function mountVenetianUI() {
+  if (DEMO) return;
+  const st = document.createElement('style');
+  st.textContent = `.mf-c{position:fixed;top:76px;left:24px;z-index:42;font:600 11px/1.3 system-ui,Segoe UI,sans-serif;color:#f8eee2;user-select:none}
+    @media(max-width:680px){.mf-c{top:62px;left:12px}}
+    .mf-btn{appearance:none;border:1px solid rgba(255,196,132,.36);background:rgba(10,7,12,.78);color:#fde8cc;padding:6px 11px;border-radius:999px;cursor:pointer;backdrop-filter:blur(12px);font:600 10.5px/1 ui-monospace,Consolas,monospace;box-shadow:0 6px 18px rgba(0,0,0,.48)}
+    .mf-btn:hover{border-color:#ffbe6b;background:rgba(28,16,14,.92)}
+    .mf-card{margin-top:6px;width:252px;padding:10px 12px;border-radius:12px;border:1px solid rgba(255,196,132,.3);background:rgba(9,6,11,.92);backdrop-filter:blur(14px);box-shadow:0 14px 32px rgba(0,0,0,.66);display:none;flex-direction:column;gap:6px}
+    .mf-card[data-open="1"]{display:flex}
+    .mf-ttl{font:700 11px/1.2 ui-monospace,Consolas,monospace;color:#ffbe6b;display:flex;justify-content:space-between}
+    .mf-desc{font:400 11px/1.35 system-ui,sans-serif;color:#e0d0c2}
+    .mf-st{font:500 10.5px/1.3 system-ui,sans-serif;color:#c2b2a4;display:flex;gap:6px;align-items:center}
+    .mf-st[data-ok="1"]{color:#7ff0c2}
+    .mf-act{display:flex;justify-content:space-between;align-items:center;margin-top:2px}
+    .mf-mini{appearance:none;border:1px solid rgba(255,196,132,.32);background:rgba(255,255,255,.06);color:#fce8d0;padding:4px 8px;border-radius:7px;cursor:pointer;font:600 10px/1 ui-monospace,Consolas,monospace}`;
+  document.head.appendChild(st);
+  const root = document.createElement('div'); root.className = 'mf-c';
+  ['pointerdown', 'pointermove', 'pointerup', 'wheel'].forEach(ev => root.addEventListener(ev, e => e.stopPropagation()));
+  const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'mf-btn';
+  const card = document.createElement('div'); card.className = 'mf-card'; card.dataset.open = '0';
+  btn.onclick = () => { vOrdOpen = !vOrdOpen; card.dataset.open = vOrdOpen ? '1' : '0'; renderVenetianUI(); };
+  root.append(btn, card); document.body.appendChild(root);
+  vOrdUI = { btn, card };
+  renderVenetianUI();
+}
+
+function renderVenetianUI() {
+  if (!vOrdUI) return;
+  const o = V_ORDERS[vOrdIdx], steps = o.steps(), done = vOrdDone.has(vOrdIdx);
+  const stars = '★'.repeat(vOrdDone.size) + '☆'.repeat(V_ORDERS.length - vOrdDone.size);
+  vOrdUI.btn.textContent = `🔥 Venetian Order ${vOrdIdx + 1}/${V_ORDERS.length} · ${stars}`;
+  if (!vOrdOpen) return;
+  vOrdUI.card.innerHTML = `<div class="mf-ttl"><span>${o.title}</span><span>${done ? '✓ SEALED' : 'OPEN'}</span></div>
+    <div class="mf-desc">${o.desc}</div>
+    ${steps.map(s => `<div class="mf-st" data-ok="${s.ok ? 1 : 0}"><span>${s.ok ? '✓' : '○'}</span><span>${s.txt}</span></div>`).join('')}
+    <div class="mf-act"><span style="color:#e5b578;font-size:10px">${vOrdDone.size}/${V_ORDERS.length} Commissions</span><button type="button" class="mf-mini" id="mfNext">Next Order →</button></div>`;
+  vOrdUI.card.querySelector('#mfNext').onclick = () => { vOrdIdx = (vOrdIdx + 1) % V_ORDERS.length; renderVenetianUI(); };
+}
+
+function checkVenetianCommission(elapsed) {
+  if (!vOrdUI || elapsed - vOrdTick < 0.25) return;
+  vOrdTick = elapsed;
+  const o = V_ORDERS[vOrdIdx], steps = o.steps();
+  if (!vOrdDone.has(vOrdIdx) && steps.every(s => s.ok)) {
+    vOrdDone.add(vOrdIdx);
+    try { localStorage.setItem('zz_comm_murano', JSON.stringify([...vOrdDone])); } catch {}
+    const n = vOrdDone.size, medal = n >= 4 ? 'platinum' : n >= 3 ? 'gold' : n >= 2 ? 'silver' : 'bronze';
+    reportScore('murano-furnace', { score: n * 100, label: `${n}★ Maestro Vessel${n > 1 ? 's' : ''}`, medal });
+    showToast(`★ Venetian Patron Order Complete: ${o.title}!`, 'gold');
+  }
+  if (vOrdOpen || !vOrdUI.btn.textContent) renderVenetianUI();
+}
+
+if (!DEMO) {
+  const hashState = decodeStateHash();
+  if (hashState) applyVesselState(hashState);
+  mountVenetianUI();
+  mountStudioToolbar({
+    id: 'murano-furnace',
+    renderer,
+    camera,
+    renderNow: renderNowSync,
+    getExportObject: buildExportMurano,
+    getShareState: getVesselState,
+    getCabinetState: () => { renderNowSync(); return getVesselState(); },
+    onLoadCabinet: st => applyVesselState(st),
+    getCabinetName: () => `${CANES[caneIdx].label} ${tempState(avgTemp)}`,
+    position: 'bottom-right'
+  });
+}
+
 requestAnimationFrame(animate);
 </script>
 </body>

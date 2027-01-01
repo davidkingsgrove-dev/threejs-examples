@@ -8,6 +8,9 @@
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#07080c;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.zz-ar{top:48px!important;right:16px!important;z-index:65!important}
+.zz-ar>.zz-ar-btn{position:absolute;right:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;padding:0;min-height:0;border:0;overflow:hidden}
+body.zz-photo-mode .te-deck{display:none!important}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -19,8 +22,11 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { connectAudioReact } from '../../shared/audio-react.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+import { showToast, recordVisit, reportScore } from '../../shared/gallery-bridge.js';
+import { createGamepad } from '../../shared/gamepad.js';
 
 // ---------- Seeded PRNG & Math ----------
 const qs = new URLSearchParams(location.search);
@@ -44,27 +50,183 @@ const COLS = 48, ROWS = 28, COUNT = COLS * ROWS;
 const PITCH = 0.24, R_DISC = 0.106, H_DISC = 0.014;
 const BOARD_W = COLS * PITCH, BOARD_H = ROWS * PITCH;
 const HALF_W = (COLS - 1) * PITCH * 0.5, HALF_H = (ROWS - 1) * PITCH * 0.5;
-const MODES = ['FLUID WAKE', 'FLIP-CLOCK', 'FLIP-LIFE', 'CHLADNI MANDALA'];
-let modeIdx = 0, inverted = 0;
+const MODES = ['FLUID WAKE', 'FLIP-CLOCK', 'FLIP-LIFE', 'CHLADNI MANDALA', 'TEXT MARQUEE', 'PHOTO RELIEF', 'FLIP-BREAKOUT'];
+const FINISH_NAMES = ['24K BRASS & OBSIDIAN', 'BRAUN ORANGE & GRAPHITE', 'STERLING SILVER & COBALT'];
+const FINISH_SHORT = ['24K BRASS', 'BRAUN ORANGE', 'STERLING SILVER'];
+let modeIdx = 0, finishIdx = 0, inverted = 0, frozen = false;
+const gamepad = createGamepad({ deadzone: 0.15 });
+if (!DEMO) recordVisit('flipdot-kinetic');
+let marqueeText = 'GRAND CENTRAL · KINETIC GOLD · ';
+let marqueeScroll = 0, photoContrast = 1.15;
+const photoBits = new Uint8Array(COUNT);
+const photoLum = new Float32Array(COUNT);
+const vuLevels = new Float32Array(COLS);
+const vuPeaks = new Float32Array(COLS);
+const vuPeakHold = new Float32Array(COLS);
 
-// ---------- Renderer, PMREM Gallery Environment & Post-Processing ----------
-const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+// Crisp 5x7 ASCII Bitmap Font for Live Marquee on 48x28 Brass Flip-Discs (rendered 2x tall -> 14 rows!)
+const FONT_5X7 = {
+  ' ': [0,0,0,0,0,0,0], '!': [4,4,4,4,4,0,4], '.': [0,0,0,0,0,6,6], ',': [0,0,0,0,4,4,8],
+  ':': [0,4,4,0,4,4,0], '-': [0,0,0,31,0,0,0], '+': [0,4,4,31,4,4,0], '/': [1,2,2,4,8,8,16],
+  '?': [14,17,2,4,4,0,4], '·': [0,0,0,6,6,0,0], '#': [10,31,10,10,31,10,0], '&': [12,18,20,8,21,18,13],
+  '0': [14,17,19,21,25,17,14], '1': [4,12,4,4,4,4,14], '2': [14,17,1,6,8,16,31], '3': [31,2,4,2,1,17,14],
+  '4': [2,6,10,18,31,2,2], '5': [31,16,30,1,1,17,14], '6': [6,8,16,30,17,17,14], '7': [31,1,2,4,8,8,8],
+  '8': [14,17,17,14,17,17,14], '9': [14,17,17,15,1,2,12],
+  'A': [14,17,17,31,17,17,17], 'B': [30,17,17,30,17,17,30], 'C': [14,17,16,16,16,17,14],
+  'D': [28,18,17,17,17,18,28], 'E': [31,16,16,30,16,16,31], 'F': [31,16,16,30,16,16,16],
+  'G': [14,17,16,23,17,17,15], 'H': [17,17,17,31,17,17,17], 'I': [14,4,4,4,4,4,14],
+  'J': [7,2,2,2,18,18,12], 'K': [17,18,20,24,20,18,17], 'L': [16,16,16,16,16,16,31],
+  'M': [17,27,21,21,17,17,17], 'N': [17,25,21,19,17,17,17], 'O': [14,17,17,17,17,17,14],
+  'P': [30,17,17,30,16,16,16], 'Q': [14,17,17,17,21,18,13], 'R': [30,17,17,30,20,18,17],
+  'S': [15,16,16,14,1,1,30], 'T': [31,4,4,4,4,4,4], 'U': [17,17,17,17,17,17,14],
+  'V': [17,17,17,17,17,10,4], 'W': [17,17,17,21,21,27,17], 'X': [17,17,10,4,10,17,17],
+  'Y': [17,17,10,4,4,4,4], 'Z': [31,1,2,4,8,16,31]
+};
+
+function smoothstepSimple(e0, e1, x) { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); }
+function ditherLuminanceField(lumArr) {
+  const err = new Float32Array(lumArr);
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const i = r * COLS + c;
+      const oldV = clamp(err[i], 0, 1);
+      const newV = oldV >= 0.5 ? 1 : 0;
+      photoBits[i] = newV;
+      const qErr = oldV - newV;
+      if (c + 1 < COLS) err[i + 1] += qErr * (7 / 16);
+      if (r + 1 < ROWS) {
+        if (c > 0) err[i + COLS - 1] += qErr * (3 / 16);
+        err[i + COLS] += qErr * (5 / 16);
+        if (c + 1 < COLS) err[i + COLS + 1] += qErr * (1 / 16);
+      }
+    }
+  }
+}
+
+function seedDefaultPhotoRelief() {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const nx = (c / (COLS - 1)) * 2 - 1, ny = ((ROWS - 1 - r) / (ROWS - 1)) * 2 - 1;
+      const rad = Math.hypot(nx * 1.35, ny), ang = Math.atan2(ny, nx * 1.35);
+      const sun = Math.exp(-rad * rad * 2.8) * 0.95;
+      const rays = (0.5 + 0.5 * Math.cos(ang * 12)) * smoothstepSimple(0.28, 1.1, rad) * 0.72;
+      const arch = Math.exp(-Math.pow(rad - 0.85, 2) * 24) * 0.65;
+      photoLum[r * COLS + c] = clamp((sun + rays * 0.62 + arch) * photoContrast - 0.12, 0, 1);
+    }
+  }
+  ditherLuminanceField(photoLum);
+}
+seedDefaultPhotoRelief();
+
+let lastPhotoImg = null;
+function applyImageToFlipdots(img) {
+  lastPhotoImg = img;
+  const c = document.createElement('canvas'); c.width = COLS; c.height = ROWS;
+  const g = c.getContext('2d');
+  const iw = img.naturalWidth || img.width || COLS, ih = img.naturalHeight || img.height || ROWS;
+  const sc = max(COLS / iw, ROWS / ih);
+  const dw = iw * sc, dh = ih * sc;
+  g.fillStyle = '#000'; g.fillRect(0, 0, COLS, ROWS);
+  g.drawImage(img, (COLS - dw) * 0.5, (ROWS - dh) * 0.5, dw, dh);
+  const d = g.getImageData(0, 0, COLS, ROWS).data;
+  for (let i = 0; i < COUNT; i++) {
+    const lum = (0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2]) / 255;
+    photoLum[i] = clamp((lum - 0.5) * photoContrast + 0.5, 0, 1);
+  }
+  ditherLuminanceField(photoLum);
+  for (let r = 0; r < ROWS; r++) for (let col = 0; col < COLS; col++) {
+    const idx = r * COLS + col;
+    flipDelay[idx] = col * 0.008;
+    zVel[idx] += 0.65;
+  }
+  setMode(5);
+  showToast('Photo dithered to 48×28 brass relief!', 'gold');
+}
+
+function updateMarqueePattern(dt) {
+  const txt = (marqueeText || 'KINETIC WALL ').toUpperCase();
+  const glyphs = [...txt].map(ch => FONT_5X7[ch] || FONT_5X7[' ']);
+  const charW = 12;
+  const totalCols = max(COLS, glyphs.length * charW);
+  marqueeScroll = (marqueeScroll + dt * 15.5) % totalCols;
+  const off = Math.floor(marqueeScroll);
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const i = r * COLS + c;
+      if (r === 2 || r === ROWS - 3) {
+        const dash = ((c + (off >> 1)) % 4) < 2 ? 1 : 0;
+        targetBit[i] = dash;
+        zTarget[i] = dash ? 0.20 : 0.0;
+        continue;
+      }
+      if (r >= 7 && r < 21) {
+        const gr = (r - 7) >> 1;
+        const sc = (c + off) % totalCols;
+        const gi = Math.floor(sc / charW) % glyphs.length;
+        const gx = sc % charW;
+        let lit = 0;
+        if (gx < 10) {
+          const bitCol = gx >> 1;
+          lit = (glyphs[gi][gr] >> (4 - bitCol)) & 1;
+        }
+        targetBit[i] = lit;
+        zTarget[i] = lit ? 0.44 : 0.0;
+      } else {
+        targetBit[i] = 0;
+        zTarget[i] = 0.0;
+      }
+    }
+  }
+}
+
+// ---------- Renderer, Structured Gallery Track-Light PMREM IBL & AgX Post-Processing ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
 const isCoarse = matchMedia('(pointer:coarse)').matches;
 let PR = min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
 renderer.setPixelRatio(PR);
 renderer.setSize(innerWidth, innerHeight);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.98;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.06;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
+function buildStructuredGalleryIBL(ren) {
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color('#040509');
+  const geos = [], mats = [];
+  const addCard = (w, h, col, intensity, px, py, pz, rx = 0, ry = 0, rz = 0) => {
+    const g = new THREE.PlaneGeometry(w, h);
+    const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(intensity), side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(g, m);
+    mesh.position.set(px, py, pz);
+    mesh.rotation.set(rx, ry, rz);
+    envScene.add(mesh);
+    geos.push(g); mats.push(m);
+  };
+  // High-contrast overhead warm halogen museum track-light softbox strips
+  addCard(13, 2.2, '#ffe6bd', 6.8, -5.5, 9.2, 6.5, 0.72, -0.35, 0);
+  addCard(10, 1.6, '#ffd59a', 4.6, 1.5, 10.4, 4.2, 1.05, 0.12, 0);
+  // Raking copper/amber edge accent strip for chamfer catch-lights
+  addCard(3.5, 9.5, '#f29e4c', 3.4, 11.2, -1.8, 3.0, 0, -1.25, 0);
+  // Cool architectural clerestory skylight fill strip
+  addCard(9.0, 4.0, '#74a4f0', 2.5, 7.4, 7.8, 8.2, 0.48, -0.58, 0);
+  // Warm museum walnut/oak floor bounce + deep velvet-black negative-fill baffles
+  addCard(26, 20, '#3a2515', 0.95, 0, -9.5, 2.0, -HALF_PI, 0, 0);
+  addCard(18, 14, '#010103', 0.02, -12.5, -1.0, -2.0, 0, HALF_PI, 0);
+  addCard(22, 14, '#010204', 0.02, 0, 0, -12.0, 0, 0, 0);
+
+  const pm = new THREE.PMREMGenerator(ren);
+  const rt = pm.fromScene(envScene, 0.032);
+  pm.dispose();
+  geos.forEach(g => g.dispose());
+  mats.forEach(m => m.dispose());
+  return rt.texture;
+}
+
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#07080d');
-const pmrem = new THREE.PMREMGenerator(renderer);
-const envRT = pmrem.fromScene(new RoomEnvironment(), 0.045);
-scene.environment = envRT.texture;
-scene.environmentIntensity = 0.58;
-pmrem.dispose();
+scene.environment = buildStructuredGalleryIBL(renderer);
+scene.environmentIntensity = 0.68;
 
 const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.2, 90);
 const composer = new EffectComposer(renderer);
@@ -199,25 +361,25 @@ const walnutMat = new THREE.MeshStandardMaterial({ map: walnutTex, roughness: 0.
 const bronzeMat = new THREE.MeshStandardMaterial({ color: '#9e753d', roughness: 0.36, metalness: 0.88 });
 const darkBronzeMat = new THREE.MeshStandardMaterial({ color: '#3b2c1a', roughness: 0.44, metalness: 0.82 });
 
-// Inner Anodized Antique-Bronze Bezel Rails
+// Inner Anodized Antique-Bronze Bezel Rails (Chamfered RoundedBoxGeometry for crisp specular catch-lights)
 const IN_W = BOARD_W + 0.20, IN_H = BOARD_H + 0.20, BZ_T = 0.11, BZ_D = 0.62;
-const bzTop = new THREE.Mesh(new THREE.BoxGeometry(IN_W + BZ_T * 2, BZ_T, BZ_D), bronzeMat);
+const bzTop = new THREE.Mesh(new RoundedBoxGeometry(IN_W + BZ_T * 2, BZ_T, BZ_D, 3, 0.022), bronzeMat);
 bzTop.position.set(0, IN_H * 0.5 + BZ_T * 0.5, 0.04);
 const bzBot = bzTop.clone(); bzBot.position.y = -bzTop.position.y;
-const bzLeft = new THREE.Mesh(new THREE.BoxGeometry(BZ_T, IN_H, BZ_D), bronzeMat);
+const bzLeft = new THREE.Mesh(new RoundedBoxGeometry(BZ_T, IN_H, BZ_D, 3, 0.022), bronzeMat);
 bzLeft.position.set(-IN_W * 0.5 - BZ_T * 0.5, 0, 0.04);
 const bzRight = bzLeft.clone(); bzRight.position.x = -bzLeft.position.x;
 frameGroup.add(bzTop, bzBot, bzLeft, bzRight);
 
-// Subtle Shadow-Reveal Liner + Outer Brushed Dark Walnut Gallery Cabinet Frame
+// Subtle Shadow-Reveal Liner + Outer Brushed Dark Walnut Gallery Cabinet Frame (Chamfered RoundedBoxGeometry)
 const WL_T = 0.42, WL_D = 0.82, OUT_IN_W = IN_W + BZ_T * 2 + 0.04, OUT_IN_H = IN_H + BZ_T * 2 + 0.04;
-const wlTop = new THREE.Mesh(new THREE.BoxGeometry(OUT_IN_W + WL_T * 2, WL_T, WL_D), walnutMat);
+const wlTop = new THREE.Mesh(new RoundedBoxGeometry(OUT_IN_W + WL_T * 2, WL_T, WL_D, 4, 0.046), walnutMat);
 wlTop.position.set(0, OUT_IN_H * 0.5 + WL_T * 0.5, -0.02);
 const wlBot = wlTop.clone(); wlBot.position.y = -wlTop.position.y;
 const wlMatVert = walnutMat.clone();
 wlMatVert.map = walnutTex.clone(); wlMatVert.map.needsUpdate = true;
 wlMatVert.map.rotation = HALF_PI; wlMatVert.map.repeat.set(3, 1);
-const wlLeft = new THREE.Mesh(new THREE.BoxGeometry(WL_T, OUT_IN_H, WL_D), wlMatVert);
+const wlLeft = new THREE.Mesh(new RoundedBoxGeometry(WL_T, OUT_IN_H, WL_D, 4, 0.046), wlMatVert);
 wlLeft.position.set(-OUT_IN_W * 0.5 - WL_T * 0.5, 0, -0.02);
 const wlRight = wlLeft.clone(); wlRight.position.x = -wlLeft.position.x;
 frameGroup.add(wlTop, wlBot, wlLeft, wlRight);
@@ -225,7 +387,7 @@ frameGroup.add(wlTop, wlBot, wlLeft, wlRight);
 // 4 Brass Cabinet Corner Spline Inlays + Engraved Brass Museum Plaque on Bottom Walnut Rail
 for (const sx of [-1, 1]) {
   for (const sy of [-1, 1]) {
-    const sp = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.028, WL_D + 0.01), bronzeMat);
+    const sp = new THREE.Mesh(new RoundedBoxGeometry(0.185, 0.032, WL_D + 0.012, 2, 0.008), bronzeMat);
     sp.position.set(sx * (OUT_IN_W * 0.5 + WL_T * 0.5), sy * (OUT_IN_H * 0.5 + WL_T * 0.5), -0.02);
     sp.rotation.z = sx * sy * (PI * 0.25);
     frameGroup.add(sp);
@@ -243,9 +405,9 @@ function makePlaqueTexture() {
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-const plaqueMat = new THREE.MeshStandardMaterial({ map: makePlaqueTexture(), roughness: 0.38, metalness: 0.84 });
-const plaque = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.16, 0.03), plaqueMat);
-plaque.position.set(0, -OUT_IN_H * 0.5 - WL_T * 0.5, WL_D * 0.5 - 0.012);
+const plaqueMat = new THREE.MeshStandardMaterial({ map: makePlaqueTexture(), roughness: 0.36, metalness: 0.86 });
+const plaque = new THREE.Mesh(new RoundedBoxGeometry(1.78, 0.165, 0.036, 3, 0.012), plaqueMat);
+plaque.position.set(0, -OUT_IN_H * 0.5 - WL_T * 0.5, WL_D * 0.5 - 0.010);
 frameGroup.add(plaque);
 
 // ---------- Custom Dual-Sided Flip-Disc BufferGeometry (Single Draw Call InstancedMesh!) ----------
@@ -318,13 +480,18 @@ function buildFlipDiscGeometry() {
   return g;
 }
 
-// Custom PBR Material: Satin 24k Champagne-Gold (roughness >= 0.35), Matte Velvet-Obsidian (#0d0f16), Rose-Copper Rim
+// Custom 3-Edition PBR Material:
+// Edition 0: 24K Brushed Brass & Velvet-Obsidian + Rose-Copper Rim
+// Edition 1: Braun Safety-Orange & Matte Graphite + Brushed Titanium Rim
+// Edition 2: Sterling Silver & Prussian Cobalt + Champagne-Brass Rim
+const discUniforms = { uFinish: { value: 0.0 } };
 const discMat = new THREE.MeshStandardMaterial({
   color: '#ffffff',
   roughness: 0.38,
   metalness: 0.92
 });
 discMat.onBeforeCompile = shader => {
+  shader.uniforms.uFinish = discUniforms.uFinish;
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>
       attribute float aPart;
@@ -340,6 +507,7 @@ discMat.onBeforeCompile = shader => {
 
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>
+      uniform float uFinish;
       varying float vPart;
       varying vec2 vDiscUv;
       varying float vSeed;
@@ -347,49 +515,58 @@ discMat.onBeforeCompile = shader => {
     .replace('#include <color_fragment>', `#include <color_fragment>
       float rUv = length(vDiscUv);
       float angUv = atan(vDiscUv.y, vDiscUv.x);
+      float lathe = sin(rUv * 95.0 + vSeed * 6.28) * 0.5 + 0.5;
+      float brush = sin((vDiscUv.x * 0.707 + vDiscUv.y * 0.707) * 130.0 + vSeed * 12.0) * 0.5 + 0.5;
+      float aniso = sin(angUv * 2.0 + 0.8) * 0.5 + 0.5;
+      float grainMix = 0.35 * lathe + 0.35 * brush + 0.30 * aniso;
+      float bossRing = exp(-pow((rUv - 0.26) * 24.0, 2.0));
+      float micro = fract(sin(dot(floor(vDiscUv * 80.0), vec2(12.9898, 78.233)) + vSeed) * 43758.5);
       if (vPart > 1.5) {
-        // Anodized Rose-Copper Perimeter Chamfer Rim
-        vec3 copper = vec3(0.76, 0.37, 0.19) * (0.94 + 0.12 * vSeed);
-        diffuseColor.rgb = copper;
+        vec3 rimCol = uFinish < 0.5
+          ? vec3(0.78, 0.38, 0.20)
+          : (uFinish < 1.5 ? vec3(0.72, 0.75, 0.79) : vec3(0.84, 0.63, 0.27));
+        diffuseColor.rgb = rimCol * (0.94 + 0.12 * vSeed);
       } else if (vPart > 0.5) {
-        // Burnished Satin 24k Champagne-Gold with anisotropic radial/linear brush grain
-        float lathe = sin(rUv * 95.0 + vSeed * 6.28) * 0.5 + 0.5;
-        float brush = sin((vDiscUv.x * 0.707 + vDiscUv.y * 0.707) * 130.0 + vSeed * 12.0) * 0.5 + 0.5;
-        float aniso = sin(angUv * 2.0 + 0.8) * 0.5 + 0.5;
-        vec3 goldA = vec3(0.75, 0.53, 0.19);
-        vec3 goldB = vec3(0.92, 0.70, 0.30);
-        vec3 gold = mix(goldA, goldB, 0.35 * lathe + 0.35 * brush + 0.30 * aniso);
-        gold *= (0.93 + 0.13 * vSeed);
-        // Distinct antique-brass ring around central magnet boss
-        float bossRing = exp(-pow((rUv - 0.26) * 24.0, 2.0));
-        gold *= (1.0 - 0.26 * bossRing);
-        diffuseColor.rgb = gold;
+        vec3 actA, actB;
+        if (uFinish < 0.5) {
+          actA = vec3(0.76, 0.54, 0.19); actB = vec3(0.95, 0.72, 0.31);
+        } else if (uFinish < 1.5) {
+          actA = vec3(0.88, 0.20, 0.025); actB = vec3(1.00, 0.36, 0.075);
+        } else {
+          actA = vec3(0.73, 0.78, 0.86); actB = vec3(0.93, 0.96, 1.00);
+        }
+        vec3 actCol = mix(actA, actB, grainMix) * (0.94 + 0.12 * vSeed);
+        actCol *= (1.0 - 0.25 * bossRing);
+        diffuseColor.rgb = actCol;
       } else {
-        // Deep Matte Velvet-Obsidian (#0d0f16) with fine micro-anodized grain & crisp cool edge definition
-        float micro = fract(sin(dot(floor(vDiscUv * 80.0), vec2(12.9898, 78.233)) + vSeed) * 43758.5);
-        vec3 obs = vec3(0.0065, 0.0080, 0.0140) * (0.88 + 0.24 * micro);
-        obs += vec3(0.0045, 0.0065, 0.0115) * smoothstep(0.70, 0.90, rUv);
-        diffuseColor.rgb = obs;
+        vec3 darkBase, darkRim;
+        if (uFinish < 0.5) {
+          darkBase = vec3(0.0065, 0.0080, 0.0140); darkRim = vec3(0.0045, 0.0065, 0.0115);
+        } else if (uFinish < 1.5) {
+          darkBase = vec3(0.0210, 0.0230, 0.0275); darkRim = vec3(0.0090, 0.0105, 0.0130);
+        } else {
+          darkBase = vec3(0.0055, 0.0165, 0.0460); darkRim = vec3(0.0075, 0.0185, 0.0420);
+        }
+        diffuseColor.rgb = darkBase * (0.88 + 0.24 * micro) + darkRim * smoothstep(0.70, 0.90, rUv);
       }
     `)
     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
       if (vPart > 1.5) {
-        roughnessFactor = 0.33;
+        roughnessFactor = 0.31;
       } else if (vPart > 0.5) {
         float brushR = sin((vDiscUv.x - vDiscUv.y) * 110.0 + vSeed * 9.0) * 0.5 + 0.5;
-        // Strictly >= 0.38 satin gold roughness so waves shimmer richly without pale blowout
-        roughnessFactor = 0.38 + 0.11 * brushR;
+        roughnessFactor = (uFinish > 0.5 && uFinish < 1.5 ? 0.33 : 0.36) + 0.10 * brushR;
       } else {
-        roughnessFactor = 0.84;
+        roughnessFactor = (uFinish > 0.5 && uFinish < 1.5) ? 0.78 : 0.84;
       }
     `)
     .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
       if (vPart > 1.5) {
         metalnessFactor = 0.90;
       } else if (vPart > 0.5) {
-        metalnessFactor = 0.92;
+        metalnessFactor = (uFinish > 0.5 && uFinish < 1.5) ? 0.24 : 0.93;
       } else {
-        metalnessFactor = 0.12;
+        metalnessFactor = (uFinish > 0.5 && uFinish < 1.5) ? 0.18 : 0.14;
       }
     `);
 };
@@ -682,6 +859,241 @@ function stepFlipLife() {
   }
 }
 
+// ---------- Mode 7: Playable FLIP-BREAKOUT Arcade on 1,344 Physical Brass Discs ----------
+const BRK_COLS = [0, 6, 12, 18, 25, 31, 37, 43]; // 8 mirror-symmetric 5-disc brick columns across 48 cols
+const BRK_ROWS = [2, 5, 8, 11, 14];             // 5 tiered 2-row brick courses with 1-disc obsidian mortar channels
+const BRK_TOTAL = BRK_COLS.length * BRK_ROWS.length; // 40 physical 5x2 brass bricks
+const brkBricks = new Uint8Array(BRK_TOTAL);
+const keyHeld = { left: false, right: false };
+let brkPadX = 23.5, brkPadTargetX = 23.5, brkUsePtr = false;
+let brkBallX = 23.5, brkBallY = 22.2, brkBallVX = 7.2, brkBallVY = -18.2, brkSpeed = 19.6;
+let brkScore = 0, brkBestScore = 0, brkReportedScore = 0, brkLives = 3, brkCombo = 0, brkWave = 1;
+let brkBricksLeft = BRK_TOTAL, brkServeTimer = 0;
+try { brkBestScore = max(0, parseInt(localStorage.getItem('fk_brk_best') || '0', 10) || 0); } catch {}
+
+function updateBreakoutPassport(force = false) {
+  if (brkScore > brkBestScore) {
+    brkBestScore = brkScore;
+    try { localStorage.setItem('fk_brk_best', String(brkBestScore)); } catch {}
+  }
+  if (!DEMO && brkScore > 0 && (force || brkScore > brkReportedScore)) {
+    brkReportedScore = brkScore;
+    const medal = brkScore >= 2400 ? 'platinum' : brkScore >= 1200 ? 'gold' : brkScore >= 500 ? 'silver' : brkScore >= 100 ? 'bronze' : undefined;
+    reportScore('flipdot-kinetic', { score: brkScore, label: `${brkScore} PTS`, medal });
+  }
+}
+
+function rackBreakoutBricks(cascade = true) {
+  brkBricks.fill(1);
+  brkBricksLeft = BRK_TOTAL;
+  if (cascade) {
+    for (let br = 0; br < 5; br++) {
+      for (let bc = 0; bc < 8; bc++) {
+        const c0 = BRK_COLS[bc], r0 = BRK_ROWS[br];
+        for (let dr = 0; dr < 2; dr++) for (let dc = 0; dc < 5; dc++) {
+          const idx = (r0 + dr) * COLS + (c0 + dc);
+          flipDelay[idx] = br * 0.032 + bc * 0.012;
+          zVel[idx] += 0.95;
+        }
+      }
+    }
+  }
+}
+
+function serveBreakoutBall(dirSign = 1) {
+  brkBallX = clamp(brkPadX, 5.0, COLS - 6.0);
+  brkBallY = 22.4;
+  brkSpeed = min(26.5, 19.4 + (brkWave - 1) * 1.4);
+  const ang = dirSign * (0.28 + (rand() * 0.16));
+  brkBallVX = sin(ang) * brkSpeed;
+  brkBallVY = -cos(ang) * brkSpeed;
+  brkServeTimer = 0;
+  fireShockwave(brkBallX * PITCH - HALF_W, (ROWS - 1 - brkBallY) * PITCH - HALF_H, 0.72);
+}
+
+function initBreakout(resetScore = true) {
+  if (resetScore) { brkScore = 0; brkLives = 3; brkCombo = 0; brkWave = 1; }
+  brkPadX = brkPadTargetX = 23.5;
+  rackBreakoutBricks(true);
+  serveBreakoutBall(rand() > 0.5 ? 1 : -1);
+}
+
+function stepBreakout(dt) {
+  // Poll HTML5 Gamepad + Keyboard A/D & Arrow steering + Pointer smooth tracking
+  const gp = gamepad.poll();
+  const gpSteer = abs(gp.lx) > 0.05 ? gp.lx : gp.dpadX;
+  const kbSteer = (keyHeld.right ? 1 : 0) - (keyHeld.left ? 1 : 0);
+  const activeSteer = abs(gpSteer) > 0.05 ? gpSteer : kbSteer;
+  const prevPadCol = Math.round(brkPadX);
+  if (activeSteer !== 0) {
+    brkUsePtr = false;
+    brkPadX = clamp(brkPadX + activeSteer * 38.0 * dt, 4.0, COLS - 5.0);
+    brkPadTargetX = brkPadX;
+  } else if (brkUsePtr) {
+    brkPadX = lerp(brkPadX, clamp(brkPadTargetX, 4.0, COLS - 5.0), min(1, dt * 26.0));
+  }
+  const padCol = Math.round(brkPadX);
+  if (padCol !== prevPadCol) {
+    for (let dc = -4; dc <= 4; dc++) {
+      const c = clamp(padCol + dc, 0, COLS - 1);
+      zVel[25 * COLS + c] += 0.35;
+    }
+  }
+  if ((gp.pressed('a') || gp.pressed('start')) && brkServeTimer > 0) {
+    if (brkLives <= 0) initBreakout(true); else serveBreakoutBall(1);
+  }
+
+  if (brkServeTimer > 0) {
+    brkServeTimer -= dt;
+    brkBallX = brkPadX - 0.5;
+    brkBallY = 23.0;
+    if (brkServeTimer <= 0) {
+      if (brkLives <= 0) initBreakout(true);
+      else serveBreakoutBall(brkPadX < 23.5 ? 1 : -1);
+    }
+  } else {
+    // 2x substep continuous collision integration across 48x28 physical brass discs
+    const subDt = dt * 0.5;
+    for (let step = 0; step < 2; step++) {
+      brkBallX += brkBallVX * subDt;
+      brkBallY += brkBallVY * subDt;
+      const bWx = brkBallX * PITCH - HALF_W, bWy = (ROWS - 1 - brkBallY) * PITCH - HALF_H;
+
+      // Left / Right / Top bronze bezel rebounds
+      if (brkBallX < 0.6) {
+        brkBallX = 0.6; brkBallVX = abs(brkBallVX);
+        fireShockwave(bWx, bWy, 0.45); triggerArcadeTone(310, 0.04, 'triangle');
+      } else if (brkBallX > COLS - 2.4) {
+        brkBallX = COLS - 2.4; brkBallVX = -abs(brkBallVX);
+        fireShockwave(bWx, bWy, 0.45); triggerArcadeTone(310, 0.04, 'triangle');
+      }
+      if (brkBallY < 0.7) {
+        brkBallY = 0.7; brkBallVY = abs(brkBallVY);
+        fireShockwave(bWx, bWy, 0.52); triggerArcadeTone(370, 0.045, 'triangle');
+      }
+
+      // 9-disc physical brass paddle deflection at row 25
+      if (brkBallVY > 0 && brkBallY >= 23.55 && brkBallY <= 25.65 && abs((brkBallX + 0.5) - brkPadX) <= 5.35) {
+        brkBallY = 23.50;
+        const hitNorm = clamp(((brkBallX + 0.5) - brkPadX) / 4.8, -0.82, 0.82);
+        const bounceAng = hitNorm * 0.98;
+        brkBallVX = sin(bounceAng) * brkSpeed;
+        brkBallVY = -cos(bounceAng) * brkSpeed;
+        fireShockwave(bWx, bWy, 0.78);
+        triggerArcadeTone(245, 0.065, 'triangle');
+        for (let dc = -4; dc <= 4; dc++) {
+          const c = clamp(padCol + dc, 0, COLS - 1);
+          zVel[25 * COLS + c] += 1.35;
+        }
+      }
+
+      // 8x5 multi-disc brick collisions
+      let hitBrick = false;
+      for (let br = 0; br < 5 && !hitBrick; br++) {
+        const r0 = BRK_ROWS[br];
+        if (brkBallY + 1.45 < r0 || brkBallY - 0.45 > r0 + 1.35) continue;
+        for (let bc = 0; bc < 8; bc++) {
+          const bIdx = br * 8 + bc;
+          if (!brkBricks[bIdx]) continue;
+          const c0 = BRK_COLS[bc];
+          if (brkBallX + 1.45 >= c0 && brkBallX - 0.45 <= c0 + 4.35) {
+            brkBricks[bIdx] = 0;
+            brkBricksLeft--;
+            hitBrick = true;
+            const cx = c0 + 2.0, cy = r0 + 0.5;
+            const ovX = 3.2 - abs((brkBallX + 0.5) - cx);
+            const ovY = 1.75 - abs((brkBallY + 0.5) - cy);
+            if (ovX < ovY) brkBallVX = -brkBallVX; else brkBallVY = -brkBallVY;
+            brkCombo++;
+            brkSpeed = min(29.5, brkSpeed + 0.26);
+            const mag = Math.hypot(brkBallVX, brkBallVY) || 1;
+            brkBallVX = (brkBallVX / mag) * brkSpeed;
+            brkBallVY = (brkBallVY / mag) * brkSpeed;
+            brkScore += (5 - br) * 25 + min(12, brkCombo) * 15;
+            updateBreakoutPassport(false);
+
+            const wx = cx * PITCH - HALF_W, wy = (ROWS - 1 - cy) * PITCH - HALF_H;
+            fireShockwave(wx, wy, 0.95);
+            triggerArcadeTone(420 * Math.pow(1.058, min(16, brkCombo)), 0.08, 'sine');
+            for (let dr = 0; dr < 2; dr++) for (let dc = 0; dc < 5; dc++) {
+              const di = (r0 + dr) * COLS + (c0 + dc);
+              zVel[di] += 2.25; waveVel[di] += 2.4; flipDelay[di] = dc * 0.008;
+            }
+            if (brkBricksLeft <= 0) {
+              brkWave++;
+              brkScore += 500;
+              updateBreakoutPassport(true);
+              showToast(`Wave ${brkWave - 1} Cleared! +500 Bonus`, 'gold');
+              rackBreakoutBricks(true);
+              brkServeTimer = 0.85;
+              fireShockwave(-2.4, 0.4, 1.25); fireShockwave(2.4, 0.4, 1.25);
+            }
+            break;
+          }
+        }
+      }
+
+      // Magnetic wake ripple trailing behind the flying 2x2 brass ball
+      const tc = clamp(Math.round(brkBallX + 0.5), 0, COLS - 1);
+      const tr = clamp(Math.round(brkBallY + 0.5), 0, ROWS - 1);
+      waveVel[tr * COLS + tc] += 22.0 * subDt;
+
+      // Bottom drain check
+      if (brkBallY > ROWS - 0.8) {
+        brkLives--;
+        brkCombo = 0;
+        updateBreakoutPassport(true);
+        triggerArcadeTone(118, 0.16, 'sawtooth');
+        fireShockwave(bWx, -HALF_H + 0.2, 0.9);
+        brkServeTimer = brkLives <= 0 ? 1.8 : 0.75;
+        if (brkLives <= 0) showToast(`Flip-Breakout Score: ${brkScore} PTS`, 'gold');
+        break;
+      }
+    }
+  }
+
+  // Stamp bricks, 9-disc machined paddle, and 2x2 high-relief ball onto targetBit & zTarget
+  targetBit.fill(0);
+  for (let br = 0; br < 5; br++) {
+    const r0 = BRK_ROWS[br], zH = 0.64 - br * 0.042;
+    for (let bc = 0; bc < 8; bc++) {
+      if (!brkBricks[br * 8 + bc]) continue;
+      const c0 = BRK_COLS[bc];
+      for (let dr = 0; dr < 2; dr++) for (let dc = 0; dc < 5; dc++) {
+        const idx = (r0 + dr) * COLS + (c0 + dc);
+        targetBit[idx] = 1;
+        zTarget[idx] = zH;
+      }
+    }
+  }
+  // 9-disc paddle at row 25 + 5-disc carriage base at row 26
+  const pc = Math.round(brkPadX);
+  for (let dc = -4; dc <= 4; dc++) {
+    const c = clamp(pc + dc, 0, COLS - 1);
+    const i25 = 25 * COLS + c;
+    targetBit[i25] = 1;
+    zTarget[i25] = abs(dc) <= 2 ? 0.60 : 0.46;
+    if (abs(dc) <= 2) {
+      const i26 = 26 * COLS + c;
+      targetBit[i26] = 1;
+      zTarget[i26] = 0.28;
+    }
+  }
+  // Remaining ball life pips in top-left/right bezel row 0
+  for (let l = 0; l < max(0, brkLives); l++) {
+    const li = 0 * COLS + (1 + l * 2);
+    targetBit[li] = 1; zTarget[li] = 0.36;
+  }
+  // Glowing 2x2 flipping ball at highest piston elevation (0.76)
+  const bx0 = clamp(Math.floor(brkBallX), 0, COLS - 2);
+  const by0 = clamp(Math.floor(brkBallY), 0, ROWS - 2);
+  for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+    const bi = (by0 + dy) * COLS + (bx0 + dx);
+    targetBit[bi] = 1;
+    zTarget[bi] = 0.76;
+  }
+}
+
 // ---------- Synthesized Electromagnetic Split-Flap / Flip-Dot WebAudio + Shared AudioReact ----------
 let actx = null, masterGain = null, compNode = null, clickBuf = null, muted = false;
 let beatCounter = 0;
@@ -781,6 +1193,21 @@ function triggerFlipClatter(flipCount) {
   }
 }
 
+function triggerArcadeTone(freq = 440, dur = 0.07, type = 'sine') {
+  if (!actx || muted || DEMO) return;
+  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  if (actx.state !== 'running') return;
+  const now = actx.currentTime;
+  const osc = actx.createOscillator(), og = actx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, now);
+  osc.frequency.exponentialRampToValueAtTime(max(48, freq * 0.72), now + dur);
+  og.gain.setValueAtTime(audioReact.isActive() ? 0.04 : 0.11, now);
+  og.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+  osc.connect(og); og.connect(compNode);
+  osc.start(now); osc.stop(now + dur + 0.01);
+}
+
 function openAudioSync() {
   if (audioReact.isHostControlled()) {
     setMode(3);
@@ -790,15 +1217,17 @@ function openAudioSync() {
   if (btn) setTimeout(() => btn.click(), 0);
 }
 
+let syncDeckUI = () => {};
 function toggleMute() {
-  initAudio();
   muted = !muted;
+  if (!muted) initAudio();
   if (masterGain && actx) {
     masterGain.gain.setTargetAtTime(muted ? 0 : (audioReact.isActive() ? 0.14 : 0.52), actx.currentTime, 0.04);
   }
+  syncDeckUI();
 }
 
-// ---------- Crisp Post-Bloom CanvasTexture HUD (Disposed & Recreated on Resize!) ----------
+// ---------- Minimal Museum Placard CanvasTexture HUD (Dirty-Checked via hudStamp ~5x/sec!) ----------
 const hudCanvas = document.createElement('canvas');
 const hudCtx = hudCanvas.getContext('2d');
 let hudTex = new THREE.CanvasTexture(hudCanvas);
@@ -807,7 +1236,7 @@ const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, dep
 const hudScene = new THREE.Scene(), orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 hudScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hudMat));
 
-let hudW = 1280, hudH = 720, hudDpr = 1, uiButtons = [];
+let hudW = 1280, hudH = 720, hudDpr = 1, hudStamp = '';
 function resizeHUD() {
   hudDpr = min(devicePixelRatio || 1, 2); hudW = innerWidth; hudH = innerHeight;
   const nw = max(1, Math.round(hudW * hudDpr)), nh = max(1, Math.round(hudH * hudDpr));
@@ -819,6 +1248,7 @@ function resizeHUD() {
     hudTex.minFilter = THREE.LinearFilter; hudTex.magFilter = THREE.LinearFilter; hudTex.colorSpace = THREE.SRGBColorSpace;
     hudMat.map = hudTex;
     hudMat.needsUpdate = true;
+    hudStamp = '';
   }
 }
 function rrect(ctx, x, y, w, h, r) {
@@ -827,87 +1257,69 @@ function rrect(ctx, x, y, w, h, r) {
 }
 
 let hintAlpha = 1.0, elapsedReal = 0, smoothFlipsPerSec = 0, activeGoldPct = 0;
-function drawHUD() {
+let hudTickAccum = 0, qFlipsHud = 0, qGoldHud = 0;
+function drawHUD(dt = 0.016) {
+  hudTickAccum += dt;
+  if (hudTickAccum >= 0.20) {
+    hudTickAccum = 0;
+    qFlipsHud = Math.round(smoothFlipsPerSec);
+    qGoldHud = activeGoldPct;
+  }
+  const arHud = audioReact.frame(), aOnHud = arHud.active && !DEMO;
+  const qHint = Math.round(hintAlpha * 12);
+  const nextStamp = `${hudW}x${hudH}|${modeIdx}|${finishIdx}|${inverted}|${frozen ? 1 : 0}|${muted ? 1 : 0}|${qFlipsHud}|${qGoldHud}|${brkScore}:${brkBestScore}:${brkLives}:${brkCombo}|${aOnHud ? (arHud.bpm || 1) : 0}|${qHint}`;
+  if (nextStamp === hudStamp) return;
+  hudStamp = nextStamp;
+
   const ctx = hudCtx;
   ctx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
   ctx.clearRect(0, 0, hudW, hudH);
-  const mobile = hudW < 680, pad = mobile ? 14 : 24;
+  const mobile = hudW < 680, pad = mobile ? 12 : 22;
 
-  // Top-left museum title & live electromechanical telemetry with subtle dark glass backing for 100% contrast
+  // Minimal Top-Left Museum Gallery Placard (>= 93% unobstructed 3D viewport!)
   ctx.save();
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  const fpsFlips = Math.round(smoothFlipsPerSec);
-  const arHud = audioReact.frame(), aOnHud = arHud.active && !DEMO;
-  const syncTag = aOnHud ? `  ·  ♫ ${arHud.bpm ? arHud.bpm + ' BPM' : 'SYNC LIVE'}` : '';
-  const subText = `${MODES[modeIdx]}  ·  ${fpsFlips} FLIPS/S  ·  ${activeGoldPct}% GOLD${ inverted ? ' (INV)' : '' }${syncTag}`;
-  ctx.font = `600 ${mobile ? 15.5 : 21}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
-  const titleW = ctx.measureText('K I N E T I C   F L I P - D I S C   W A L L').width;
-  ctx.font = `500 ${mobile ? 9.8 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const syncTag = aOnHud ? ` · ♫ ${arHud.bpm ? arHud.bpm + ' BPM' : 'SYNC'}` : '';
+  const stateTag = `${inverted ? ' · INV' : ''}${frozen ? ' · HOLD' : ''}${muted ? ' · MUTED' : ''}`;
+  const subText = modeIdx === 6
+    ? `FLIP-BREAKOUT  ·  SCORE ${brkScore}  ·  BEST ${brkBestScore}  ·  ${'●'.repeat(max(0, brkLives)) || '○'}${brkCombo > 1 ? '  ·  ' + brkCombo + '×' : ''}${stateTag}`
+    : `${MODES[modeIdx]}  ·  ${FINISH_SHORT[finishIdx]}  ·  ${qFlipsHud} FLIPS/S  ·  ${qGoldHud}% LIT${stateTag}${syncTag}`;
+
+  const titleStr = mobile ? 'KINETIC FLIP-DISC WALL' : 'K I N E T I C   F L I P - D I S C   W A L L';
+  ctx.font = `600 ${mobile ? 13.5 : 19}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  const titleW = ctx.measureText(titleStr).width;
+  ctx.font = `600 ${mobile ? 9.2 : 11}px ui-monospace,SFMono-Regular,Consolas,monospace`;
   const subW = ctx.measureText(subText).width;
-  const cardW = max(titleW, subW) + (mobile ? 22 : 28), cardH = mobile ? 44 : 54;
-  rrect(ctx, pad - 10, pad - 7, cardW, cardH, 12);
-  ctx.fillStyle = 'rgba(7,8,13,0.62)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(178,146,96,0.22)'; ctx.lineWidth = 1; ctx.stroke();
+  const maxCardW = mobile ? hudW - 146 : hudW - 310;
+  const cardW = min(maxCardW, max(titleW, subW) + (mobile ? 18 : 26)), cardH = mobile ? 40 : 50;
 
-  ctx.font = `600 ${mobile ? 15.5 : 21}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
-  ctx.fillStyle = 'rgba(250,240,218,0.97)';
-  ctx.fillText('K I N E T I C   F L I P - D I S C   W A L L', pad + 3, pad);
-  ctx.font = `500 ${mobile ? 9.8 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
-  ctx.fillStyle = 'rgba(224,192,134,0.92)';
-  ctx.fillText(subText, pad + 3, pad + (mobile ? 21 : 27));
-  ctx.restore();
+  rrect(ctx, pad - 8, pad - 6, cardW, cardH, 6);
+  ctx.fillStyle = 'rgba(10,12,17,0.72)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(196,158,98,0.26)'; ctx.lineWidth = 1; ctx.stroke();
+  // Dieter Rams / museum safety-orange accent hairline on left edge of placard
+  ctx.fillStyle = finishIdx === 1 ? '#ff5500' : (finishIdx === 2 ? '#a9c7ff' : '#e0a94f');
+  ctx.fillRect(pad - 8, pad + 2, 2.5, cardH - 16);
 
-  // Auto-wrapping 1-row (desktop) or 2-row (mobile 390px) pill chips
-  const chips = [
-    { id: 'm0', label: mobile ? 'WAKE' : '1 WAKE', active: modeIdx === 0 },
-    { id: 'm1', label: mobile ? 'CLOCK' : '2 CLOCK', active: modeIdx === 1 },
-    { id: 'm2', label: mobile ? 'LIFE' : '3 LIFE', active: modeIdx === 2 },
-    { id: 'm3', label: mobile ? 'MANDALA' : '4 MANDALA', active: modeIdx === 3 },
-    { id: 'pulse', label: mobile ? 'PULSE' : 'SPACE PULSE', active: false },
-    { id: 'inv', label: mobile ? 'INVERT' : 'I INVERT', active: inverted === 1 },
-    { id: 'mic', label: aOnHud ? 'SYNC ON' : 'SYNC', active: aOnHud },
-    { id: 'mute', label: muted ? 'MUTED' : 'SOUND', active: !muted && !!actx },
-    { id: 'reset', label: 'RESET', active: false }
-  ];
-  ctx.save();
-  ctx.font = `600 ${mobile ? 9.2 : 10.8}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
-  const chH = mobile ? 26 : 30, gap = mobile ? 4.5 : 7, pxPad = mobile ? 7.5 : 11.5;
-  uiButtons = [];
-  const drawRow = (row, cy) => {
-    const rW = row.map(c => Math.ceil(ctx.measureText(c.label).width) + pxPad * 2);
-    let cx = (hudW - (rW.reduce((s, w) => s + w, 0) + gap * (row.length - 1))) * 0.5;
-    row.forEach((c, i) => {
-      const w = rW[i];
-      rrect(ctx, cx, cy, w, chH, chH * 0.5);
-      ctx.fillStyle = c.active ? 'rgba(176,124,44,0.88)' : 'rgba(12,13,20,0.82)'; ctx.fill();
-      ctx.strokeStyle = c.active ? 'rgba(255,218,142,0.95)' : 'rgba(178,146,96,0.38)';
-      ctx.lineWidth = 1; ctx.stroke();
-      ctx.fillStyle = c.active ? '#fff9eb' : 'rgba(232,222,204,0.90)';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(c.label, cx + w * 0.5, cy + chH * 0.5 + 0.5);
-      uiButtons.push({ id: c.id, x: cx, y: cy, w, h: chH });
-      cx += w + gap;
-    });
-  };
-  const totalW = chips.reduce((s, c) => s + Math.ceil(ctx.measureText(c.label).width) + pxPad * 2, 0) + gap * (chips.length - 1);
-  if (totalW <= hudW - 20) drawRow(chips, hudH - pad - chH);
-  else {
-    drawRow(chips.slice(0, 4), hudH - pad - chH * 2 - 6);
-    drawRow(chips.slice(4), hudH - pad - chH);
-  }
+  ctx.font = `600 ${mobile ? 13.5 : 19}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+  ctx.fillStyle = 'rgba(250,242,226,0.97)';
+  ctx.fillText(titleStr, pad + 3, pad, cardW - 16);
+  ctx.font = `600 ${mobile ? 9.2 : 11}px ui-monospace,SFMono-Regular,Consolas,monospace`;
+  ctx.fillStyle = finishIdx === 1 ? 'rgba(255,156,104,0.94)' : (finishIdx === 2 ? 'rgba(186,212,255,0.94)' : 'rgba(228,194,132,0.93)');
+  ctx.fillText(subText, pad + 3, pad + (mobile ? 19 : 25), cardW - 16);
 
-  if (hintAlpha > 0.02) {
-    const hintY = (uiButtons[0] ? uiButtons[0].y : hudH - 54) - 16;
-    ctx.font = `400 ${mobile ? 9.8 : 11.5}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const msg = mobile
-      ? 'Sweep wall to flip gold wakes · Tap for shockwave · Drag outside frame to orbit'
-      : 'Sweep discs to carve 24k gold wakes · Click or Space for shockwave · Drag outside frame / right-drag to orbit';
-    const tw = min(hudW - 16, ctx.measureText(msg).width + 22);
-    rrect(ctx, (hudW - tw) * 0.5, hintY - 10, tw, 20, 10);
-    ctx.fillStyle = `rgba(10,11,16,${0.70 * hintAlpha})`; ctx.fill();
-    ctx.fillStyle = `rgba(238,224,196,${0.90 * hintAlpha})`;
-    ctx.fillText(msg, hudW * 0.5, hintY);
+  if (hintAlpha > 0.04) {
+    const hy = pad + cardH + 6;
+    ctx.font = `500 ${mobile ? 9.4 : 10.8}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    const msg = modeIdx === 6
+      ? 'Move cursor/touch, A/D, ←/→ or Gamepad to steer 9-disc brass paddle · Space launches · M mute · R reset'
+      : (mobile
+        ? 'Sweep discs to flip wakes · Tap shockwave · Drag outside frame to orbit'
+        : 'Sweep discs to carve wakes · Click/Space shockwave · 1–7 modes · E finish · M mute · R reset');
+    const tw = min(maxCardW, ctx.measureText(msg).width + 18);
+    rrect(ctx, pad - 8, hy, tw, 20, 5);
+    ctx.fillStyle = `rgba(10,12,17,${(0.66 * hintAlpha).toFixed(2)})`; ctx.fill();
+    ctx.fillStyle = `rgba(236,224,202,${(0.90 * hintAlpha).toFixed(2)})`;
+    ctx.fillText(msg, pad, hy + 4.5, tw - 14);
   }
   ctx.restore();
   hudTex.needsUpdate = true;
@@ -929,18 +1341,39 @@ function fitDist() {
 tgtDist = camDist = fitDist();
 
 function setMode(idx) {
-  modeIdx = idx % 4;
+  modeIdx = ((idx % MODES.length) + MODES.length) % MODES.length;
+  frozen = false;
   if (modeIdx === 1) {
     prevClockSec = -1; prevDigits.fill(-1);
   } else if (modeIdx === 2) {
     seedFlipLife(); lifeAccum = 0;
+  } else if (modeIdx === 6) {
+    for (let i = 0; i < COUNT; i++) paintTimer[i] = 0;
+    tgtAz = -0.06; tgtEl = 0.07; tgtDist = fitDist() * 0.97;
+    initBreakout(true);
+    hintAlpha = max(hintAlpha, 0.95);
+    syncDeckUI();
+    return;
   }
   fireShockwave(0, 0, 0.72);
+  syncDeckUI();
+}
+
+function setFinish(idx) {
+  finishIdx = ((idx % 3) + 3) % 3;
+  discUniforms.uFinish.value = finishIdx;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const i = r * COLS + c;
+      zVel[i] += 0.45 * sin((c + r) * 0.25) + 0.35;
+    }
+  }
+  triggerFlipClatter(24);
+  syncDeckUI();
 }
 
 function toggleInvert() {
   inverted ^= 1;
-  // Diagonal stadium-wave cascade across all 48x28 discs!
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
       const i = r * COLS + c;
@@ -948,10 +1381,33 @@ function toggleInvert() {
       zVel[i] += 0.55;
     }
   }
+  syncDeckUI();
+}
+
+function toggleFreeze() {
+  frozen = !frozen;
+  syncDeckUI();
+}
+
+function clearBoard() {
+  frozen = false;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const i = r * COLS + c;
+      waveCurr[i] = 0; waveVel[i] = 0; zTarget[i] = 0;
+      paintTimer[i] = 0; targetBit[i] = 0; lifeCurr[i] = 0; lifeAge[i] = 0;
+      flipDelay[i] = c * 0.005;
+      zVel[i] += 0.35;
+    }
+  }
+  if (modeIdx === 6) initBreakout(true);
+  triggerFlipClatter(30);
+  syncDeckUI();
 }
 
 function resetSculpture() {
-  inverted = 0;
+  inverted = 0; frozen = false;
+  setFinish(0);
   for (let i = 0; i < COUNT; i++) {
     waveCurr[i] = 0; waveVel[i] = 0; zPos[i] = 0; zVel[i] = 0;
     paintTimer[i] = 0; flipDelay[i] = 0; targetBit[i] = 0;
@@ -959,34 +1415,59 @@ function resetSculpture() {
   tgtAz = -0.26; tgtEl = 0.13; tgtDist = fitDist();
   setMode(0);
   fireShockwave(0, 0, 1.15);
+  syncDeckUI();
 }
 
 function handleChip(id) {
-  initAudio();
+  if (id !== 'mute') { if (!muted) initAudio(); }
   if (id === 'm0') setMode(0);
   else if (id === 'm1') setMode(1);
   else if (id === 'm2') setMode(2);
   else if (id === 'm3') setMode(3);
-  else if (id === 'pulse') fireShockwave(0, 0, 1.15);
+  else if (id === 'm4') setMode(4);
+  else if (id === 'm5') setMode(5);
+  else if (id === 'm6') setMode(6);
+  else if (id === 'f0') setFinish(0);
+  else if (id === 'f1') setFinish(1);
+  else if (id === 'f2') setFinish(2);
+  else if (id === 'pulse') {
+    if (modeIdx === 6) {
+      if (brkLives <= 0) initBreakout(true);
+      else if (brkServeTimer > 0) serveBreakoutBall(1);
+      else fireShockwave(brkPadX * PITCH - HALF_W, -HALF_H + 0.4, 0.85);
+    } else fireShockwave(0, 0, 1.15);
+  }
   else if (id === 'inv') toggleInvert();
+  else if (id === 'freeze') toggleFreeze();
+  else if (id === 'clear') clearBoard();
   else if (id === 'mic') openAudioSync();
   else if (id === 'mute') toggleMute();
   else if (id === 'reset') resetSculpture();
 }
 
-// ---------- Raycasting, Direct Disc Wake Painting & Orbit Controls ----------
+// ---------- Raycasting, Direct Disc Wake Painting, Breakout Paddle & Orbit Controls ----------
 const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
 const wallPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -0.05), hitPt = new THREE.Vector3();
 let lastBrushX = null, lastBrushY = null;
 
-function raycastBoard(clientX, clientY, outPt) {
+function raycastPlane(clientX, clientY, outPt) {
   ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
-  if (!raycaster.ray.intersectPlane(wallPlane, outPt)) return false;
+  return !!raycaster.ray.intersectPlane(wallPlane, outPt);
+}
+
+function raycastBoard(clientX, clientY, outPt) {
+  if (!raycastPlane(clientX, clientY, outPt)) return false;
   return abs(outPt.x) <= BOARD_W * 0.5 + 0.18 && abs(outPt.y) <= BOARD_H * 0.5 + 0.18;
 }
 
+function steerPaddleFromHit(pt) {
+  brkUsePtr = true;
+  brkPadTargetX = clamp((pt.x + HALF_W) / PITCH, 4.0, COLS - 5.0);
+}
+
 function paintWakeAt(wx, wy, vx = 0, vy = 0) {
+  if (frozen && !DEMO) return;
   const speed = clamp(Math.hypot(vx, vy), 0.25, 4.0);
   const rad = 0.48 + min(0.28, speed * 0.08);
   const r2 = rad * rad;
@@ -1007,13 +1488,13 @@ function paintWakeAt(wx, wy, vx = 0, vy = 0) {
   }
 }
 
-let ptrMode = 'none'; // 'paint' | 'orbit'
+let ptrMode = 'none'; // 'paint' | 'paddle' | 'orbit'
 let ptrDown = false, ptrMoved = false, downX = 0, downY = 0, lastX = 0, lastY = 0;
 const activePointers = new Map(); let pinchDist0 = 0;
 
 renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
 renderer.domElement.addEventListener('pointerdown', e => {
-  initAudio();
+  if (!muted) initAudio();
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (activePointers.size === 2) {
     const [a, b] = [...activePointers.values()];
@@ -1022,14 +1503,11 @@ renderer.domElement.addEventListener('pointerdown', e => {
     return;
   }
   ptrDown = true; ptrMoved = false; downX = lastX = e.clientX; downY = lastY = e.clientY;
-  // Hit-test HUD buttons first so dragging on HUD doesn't spin camera
-  for (const b of uiButtons) {
-    if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) {
-      ptrMode = 'ui'; return;
-    }
-  }
   const forceOrbit = e.button === 2 || e.button === 1 || e.shiftKey;
-  if (!forceOrbit && raycastBoard(e.clientX, e.clientY, hitPt)) {
+  if (!forceOrbit && modeIdx === 6 && raycastPlane(e.clientX, e.clientY, hitPt) && hitPt.y <= BOARD_H * 0.5 + 0.35 && abs(hitPt.x) <= BOARD_W * 0.65) {
+    ptrMode = 'paddle';
+    steerPaddleFromHit(hitPt);
+  } else if (!forceOrbit && raycastBoard(e.clientX, e.clientY, hitPt)) {
     ptrMode = 'paint';
     lastBrushX = hitPt.x; lastBrushY = hitPt.y;
     paintWakeAt(hitPt.x, hitPt.y, 0.8, 0.8);
@@ -1039,8 +1517,12 @@ renderer.domElement.addEventListener('pointerdown', e => {
 });
 
 window.addEventListener('pointermove', e => {
-  // Desktop hover wake painting across the 3D flip-disc wall even without holding mouse button!
   if (!ptrDown && e.pointerType === 'mouse' && !DEMO) {
+    if (e.target !== renderer.domElement) { lastBrushX = lastBrushY = null; return; }
+    if (modeIdx === 6) {
+      if (raycastPlane(e.clientX, e.clientY, hitPt) && abs(hitPt.x) <= BOARD_W * 0.72) steerPaddleFromHit(hitPt);
+      return;
+    }
     if (raycastBoard(e.clientX, e.clientY, hitPt)) {
       const vx = lastBrushX === null ? 0.5 : (hitPt.x - lastBrushX) * 8;
       const vy = lastBrushY === null ? 0.5 : (hitPt.y - lastBrushY) * 8;
@@ -1064,7 +1546,9 @@ window.addEventListener('pointermove', e => {
   lastX = e.clientX; lastY = e.clientY;
   if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) ptrMoved = true;
 
-  if (ptrMode === 'paint') {
+  if (ptrMode === 'paddle') {
+    if (raycastPlane(e.clientX, e.clientY, hitPt)) steerPaddleFromHit(hitPt);
+  } else if (ptrMode === 'paint') {
     if (raycastBoard(e.clientX, e.clientY, hitPt)) {
       const vx = lastBrushX === null ? 1.0 : (hitPt.x - lastBrushX) * 10;
       const vy = lastBrushY === null ? 1.0 : (hitPt.y - lastBrushY) * 10;
@@ -1079,14 +1563,10 @@ window.addEventListener('pointermove', e => {
 
 window.addEventListener('pointerup', e => {
   activePointers.delete(e.pointerId);
-  if (ptrDown && !ptrMoved) {
-    let hitBtn = false;
-    for (const b of uiButtons) {
-      if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) {
-        handleChip(b.id); hitBtn = true; break;
-      }
-    }
-    if (!hitBtn && e.button === 0 && raycastBoard(e.clientX, e.clientY, hitPt)) {
+  if (ptrDown && !ptrMoved && e.button === 0) {
+    if (modeIdx === 6) {
+      handleChip('pulse');
+    } else if (!frozen && raycastBoard(e.clientX, e.clientY, hitPt)) {
       fireShockwave(hitPt.x, hitPt.y, 1.25);
     }
   }
@@ -1100,16 +1580,30 @@ renderer.domElement.addEventListener('wheel', e => {
 }, { passive: false });
 
 window.addEventListener('keydown', e => {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const k = e.key.toLowerCase();
+  if (k === 'arrowleft' || k === 'a') { if (k === 'arrowleft') e.preventDefault(); keyHeld.left = true; return; }
+  if (k === 'arrowright' || k === 'd') { if (k === 'arrowright') e.preventDefault(); keyHeld.right = true; return; }
   if (k === '1') handleChip('m0');
   else if (k === '2') handleChip('m1');
   else if (k === '3') handleChip('m2');
   else if (k === '4') handleChip('m3');
+  else if (k === '5') handleChip('m4');
+  else if (k === '6') handleChip('m5');
+  else if (k === '7' || k === 'b') handleChip('m6');
+  else if (k === 'e') { if (!muted) initAudio(); setFinish((finishIdx + 1) % 3); }
+  else if (k === 'f') handleChip('freeze');
+  else if (k === 'c') handleChip('clear');
   else if (k === ' ') { e.preventDefault(); handleChip('pulse'); }
   else if (k === 'i') handleChip('inv');
   else if (k === 'v') handleChip('mic');
   else if (k === 'm') handleChip('mute');
   else if (k === 'r') handleChip('reset');
+});
+window.addEventListener('keyup', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'arrowleft' || k === 'a') keyHeld.left = false;
+  else if (k === 'arrowright' || k === 'd') keyHeld.right = false;
 });
 
 window.addEventListener('resize', () => {
@@ -1203,16 +1697,28 @@ function animate(now) {
     }
   }
 
-  // Shared AudioReact 6-band EQ spectrum interpolation across the 48 columns
+  // Shared AudioReact 48-band spectrum + gravity peak-hold VU equalizer across the 48 columns
   const ar = audioReact.frame();
   const aOn = ar.active && !DEMO;
   const eqBands = aOn ? [ar.sub, ar.bass, ar.lowMid, ar.mid, ar.highMid, ar.treble] : null;
   const sampleEqCol = col => {
     const f = (col / (COLS - 1)) * 5.0;
     const i0 = Math.floor(f), i1 = min(5, i0 + 1);
-    return lerp(eqBands[i0], eqBands[i1], f - i0);
+    const base = lerp(eqBands[i0], eqBands[i1], f - i0);
+    const ripple = 0.86 + 0.14 * sin(col * 0.68 - elapsedReal * (6.2 + ar.centroid * 4.5));
+    return clamp(base * ripple + (ar.pulse * 0.14 * (1 - abs(col / (COLS - 1) - 0.5))), 0, 1);
   };
+  if (aOn) {
+    for (let c = 0; c < COLS; c++) {
+      const target = sampleEqCol(c);
+      vuLevels[c] = lerp(vuLevels[c], target, min(1, dt * (target > vuLevels[c] ? 24 : 9)));
+      if (vuLevels[c] >= vuPeaks[c]) { vuPeaks[c] = vuLevels[c]; vuPeakHold[c] = 0.28; }
+      else if (vuPeakHold[c] > 0) vuPeakHold[c] -= dt;
+      else vuPeaks[c] = max(vuLevels[c], vuPeaks[c] - dt * 0.55);
+    }
+  }
 
+  if (!frozen || DEMO) {
   // ---------- Step 2D Wave-Equation Field & Expanding Shockwaves ----------
   for (let s = 0; s < MAX_SHOCKS; s++) {
     const sh = shocks[s];
@@ -1263,13 +1769,17 @@ function animate(now) {
         }
         let eqLift = 0, eqLit = 0;
         if (aOn) {
-          const bv = sampleEqCol(c);
-          const colWave = bv * (0.86 + 0.14 * sin(c * 0.45 - elapsedReal * 5.2));
-          if (rowNorm <= colWave * 0.88) {
+          const bv = vuLevels[c];
+          const pkRow = Math.round(vuPeaks[c] * 0.90 * (ROWS - 1));
+          const rowFromBot = ROWS - 1 - r;
+          if (rowNorm <= bv * 0.90) {
             eqLit = 1;
-            eqLift = 0.24 + (1.0 - rowNorm / max(0.08, colWave)) * 0.38 * bv + ar.pulse * 0.12;
+            eqLift = 0.22 + (1.0 - rowNorm / max(0.08, bv)) * 0.42 * bv + ar.pulse * 0.14;
+          } else if (rowFromBot === pkRow && vuPeaks[c] > 0.08) {
+            eqLit = 1;
+            eqLift = 0.58;
           } else {
-            eqLift = max(0, (bv - rowNorm) * 0.25);
+            eqLift = max(0, (bv - rowNorm) * 0.22);
           }
         }
         const h = waveCurr[i] * 0.52 + swell + shBoost * 0.60 + eqLift;
@@ -1304,6 +1814,26 @@ function animate(now) {
         zTarget[i] = lifeCurr[i] ? clamp(0.18 + min(lifeAge[i], 12) * 0.042 + eqAdd, 0, 0.76) : (aOn ? eqAdd * 0.25 : 0.0);
       }
     }
+  } else if (modeIdx === 4) {
+    // Mode 5: Custom Live Text Marquee scrolling across 48x28 brass discs!
+    updateMarqueePattern(dt);
+    if (aOn) {
+      for (let i = 0; i < COUNT; i++) if (targetBit[i]) zTarget[i] = clamp(zTarget[i] + ar.pulse * 0.22 + ar.bass * 0.14, 0, 0.76);
+    }
+  } else if (modeIdx === 5) {
+    // Mode 6: Floyd-Steinberg Dithered Photo-to-Flipdot 3D Relief!
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const i = r * COLS + c;
+        const bit = photoBits[i], lum = photoLum[i];
+        targetBit[i] = bit;
+        const eqMod = aOn ? vuLevels[c] * 0.18 + ar.pulse * 0.08 : 0;
+        zTarget[i] = bit ? clamp(0.16 + lum * 0.52 + eqMod, 0, 0.76) : clamp(lum * 0.14 + eqMod * 0.3, 0, 0.35);
+      }
+    }
+  } else if (modeIdx === 6) {
+    // Mode 7: Playable FLIP-BREAKOUT Arcade on 48x28 Physical Brass Discs!
+    stepBreakout(dt);
   } else {
     // Mode 4: Chladni Cymatic Standing-Wave Mandala (+ Live 6-Band AudioReact EQ & Soliton Drive!)
     const aBass = aOn ? (ar.bass * 0.75 + ar.sub * 0.45) : 0;
@@ -1341,14 +1871,14 @@ function animate(now) {
         const band = (d - sh.r) * 1.85;
         const env = sh.amp * Math.exp(-band * band);
         shAdd += env * 0.48;
-        if (env > 0.34) shFlip = 1;
+        if (modeIdx !== 6 && env > 0.34) shFlip = 1;
       }
     }
     if (paintTimer[i] > 0) {
       paintTimer[i] = max(0, paintTimer[i] - dt);
-      if (modeIdx !== 0 && paintTimer[i] > 0.65) targetBit[i] = paintBit[i];
+      if (modeIdx !== 0 && modeIdx !== 6 && paintTimer[i] > 0.65) targetBit[i] = paintBit[i];
     }
-    const desiredZ = clamp(zTarget[i] + waveCurr[i] * (modeIdx === 0 ? 0.35 : 0.48) + shAdd, -0.04, 0.76);
+    const desiredZ = clamp(zTarget[i] + waveCurr[i] * (modeIdx === 0 ? 0.35 : (modeIdx === 6 ? 0.32 : 0.48)) + shAdd, -0.04, 0.78);
 
     // Piston spring-damper Z-relief integration
     const zForce = (desiredZ - zPos[i]) * 145.0 - zVel[i] * 16.5;
@@ -1407,6 +1937,9 @@ function animate(now) {
   if (flipsThisFrame > 0) triggerFlipClatter(flipsThisFrame);
   smoothFlipsPerSec = lerp(smoothFlipsPerSec, flipsThisFrame / max(0.004, dt), min(1, dt * 7.0));
   activeGoldPct = Math.round((goldCount / COUNT) * 100);
+  } else {
+    smoothFlipsPerSec = lerp(smoothFlipsPerSec, 0, min(1, dt * 8.0));
+  }
 
   // ---------- Smooth Raking Camera Orbit + Micro Shockwave Impulse ----------
   camAz = lerp(camAz, tgtAz, min(1, dt * 5.8));
@@ -1425,16 +1958,140 @@ function animate(now) {
   gradePass.uniforms.uTime.value = elapsedReal;
   composer.render();
 
-  drawHUD();
-  const prevAuto = renderer.autoClear;
-  renderer.autoClear = false;
-  renderer.clearDepth();
-  renderer.render(hudScene, orthoCam);
-  renderer.autoClear = prevAuto;
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    drawHUD(dt);
+    const prevAuto = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.clearDepth();
+    renderer.render(hudScene, orthoCam);
+    renderer.autoClear = prevAuto;
+  }
 
   frameCount++;
   if (frameCount === 2) window.__ready = true;
 }
+
+// ---------- Wave 4B: Custom Live Text Marquee, Drag-and-Drop Photo-to-Flipdot & Studio Toolbar ----------
+function renderNowSync() {
+  composer.render();
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    const prevAuto = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.clearDepth();
+    renderer.render(hudScene, orthoCam);
+    renderer.autoClear = prevAuto;
+  }
+}
+
+function getFlipState() {
+  return { m: modeIdx, t: marqueeText.slice(0, 64), inv: inverted, c: +photoContrast.toFixed(2) };
+}
+function applyFlipState(st) {
+  if (!st) return;
+  if (typeof st.t === 'string') { marqueeText = st.t; if (fkUI?.txt) fkUI.txt.value = marqueeText; }
+  if (Number.isFinite(st.inv)) inverted = st.inv ? 1 : 0;
+  if (Number.isFinite(st.c)) { photoContrast = clamp(st.c, 0.6, 2.2); if (fkUI?.con) fkUI.con.value = photoContrast; }
+  if (Number.isFinite(st.m)) setMode(st.m);
+}
+
+let fkUI = null, fkOpen = false;
+function handleDroppedFile(file) {
+  if (!file || !file.type.startsWith('image/')) { showToast('Drop any PNG/JPG/WebP image onto the board!', 'warn'); return; }
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => { applyImageToFlipdots(img); URL.revokeObjectURL(url); };
+  img.onerror = () => { URL.revokeObjectURL(url); showToast('Could not read image file', 'warn'); };
+  img.src = url;
+}
+
+function mountFlipdotStudioUI() {
+  if (DEMO) return;
+  const st = document.createElement('style');
+  st.textContent = `.fk-bar{position:fixed;top:86px;left:24px;z-index:42;font:600 10.5px/1.25 ui-monospace,Consolas,monospace;color:#f6ebd6;user-select:none}
+    @media(max-width:680px){.fk-bar{top:68px;left:14px}}
+    .fk-row{display:flex;gap:5px;flex-wrap:wrap}
+    .fk-btn{appearance:none;border:1px solid rgba(208,168,96,.38);background:rgba(10,11,18,.82);color:#f8e6c2;padding:5.5px 10px;border-radius:999px;cursor:pointer;backdrop-filter:blur(12px);font:600 10px/1 ui-monospace,Consolas,monospace;box-shadow:0 6px 16px rgba(0,0,0,.48)}
+    .fk-btn:hover,.fk-btn[data-act="1"]{border-color:#ffda88;background:rgba(56,38,14,.92);color:#fff9eb}
+    .fk-card{margin-top:6px;width:258px;padding:10px 12px;border-radius:12px;border:1px solid rgba(208,168,96,.34);background:rgba(9,10,17,.94);backdrop-filter:blur(14px);box-shadow:0 14px 32px rgba(0,0,0,.68);display:none;flex-direction:column;gap:8px}
+    .fk-card[data-open="1"]{display:flex}
+    .fk-lbl{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:#d6b984}
+    .fk-inp{width:100%;box-sizing:border-box;padding:6px 8px;border-radius:7px;border:1px solid rgba(208,168,96,.38);background:rgba(255,255,255,.06);color:#fff6e2;font:600 11px/1.2 ui-monospace,Consolas,monospace;outline:none}
+    .fk-inp:focus{border-color:#ffda88}
+    .fk-drop{border:1px dashed rgba(218,178,104,.5);border-radius:8px;padding:8px;text-align:center;color:#e6d4b2;cursor:pointer;background:rgba(255,215,120,.05);font:500 10.5px/1.3 system-ui,sans-serif}
+    .fk-drop:hover{background:rgba(255,215,120,.14);border-color:#ffda88}
+    .fk-sl{display:flex;align-items:center;gap:6px;font-size:10px;color:#d6c29e}
+    .fk-sl input{flex:1;accent-color:#e8b956}
+    .fk-overlay{position:fixed;inset:0;z-index:90;background:rgba(10,12,20,.78);border:3px dashed #f5c96a;display:none;place-items:center;color:#ffebbc;font:700 18px/1.3 ui-monospace,Consolas,monospace;pointer-events:none}
+    .fk-overlay[data-show="1"]{display:grid}`;
+  document.head.appendChild(st);
+  const root = document.createElement('div'); root.className = 'fk-bar';
+  ['pointerdown', 'pointermove', 'pointerup', 'wheel'].forEach(ev => root.addEventListener(ev, e => e.stopPropagation()));
+  const row = document.createElement('div'); row.className = 'fk-row';
+
+  const bToggle = document.createElement('button'); bToggle.type = 'button'; bToggle.className = 'fk-btn'; bToggle.textContent = '🔤 Text & Photo ▾';
+  const bMarq = document.createElement('button'); bMarq.type = 'button'; bMarq.className = 'fk-btn'; bMarq.textContent = '5 MARQUEE'; bMarq.onclick = () => { initAudio(); setMode(4); };
+  const bPhot = document.createElement('button'); bPhot.type = 'button'; bPhot.className = 'fk-btn'; bPhot.textContent = '6 PHOTO'; bPhot.onclick = () => { initAudio(); setMode(5); };
+
+  const card = document.createElement('div'); card.className = 'fk-card'; card.dataset.open = '0';
+  card.innerHTML = `<div class="fk-lbl">Live Marquee Text (48×28)</div>
+    <input class="fk-inp" id="fkTxt" type="text" maxlength="64" placeholder="Type message to flip...">
+    <div class="fk-lbl">Photo-to-Flipdot (Floyd-Steinberg)</div>
+    <div class="fk-drop" id="fkDrop">📷 Drop or Click to Pick Image</div>
+    <input id="fkFile" type="file" accept="image/*" style="display:none">
+    <label class="fk-sl"><span>CONTRAST</span><input id="fkCon" type="range" min="0.6" max="2.2" step="0.05" value="${photoContrast}"></label>`;
+
+  const txt = card.querySelector('#fkTxt'); txt.value = marqueeText;
+  txt.addEventListener('input', () => {
+    marqueeText = txt.value || ' ';
+    if (modeIdx !== 4) setMode(4);
+  });
+  const fileInp = card.querySelector('#fkFile');
+  card.querySelector('#fkDrop').onclick = () => fileInp.click();
+  fileInp.addEventListener('change', () => { const f = fileInp.files?.[0]; fileInp.value = ''; if (f) handleDroppedFile(f); });
+  const con = card.querySelector('#fkCon');
+  con.addEventListener('input', () => {
+    photoContrast = +con.value;
+    if (lastPhotoImg) applyImageToFlipdots(lastPhotoImg);
+    else { seedDefaultPhotoRelief(); if (modeIdx !== 5) setMode(5); }
+  });
+
+  bToggle.onclick = () => { fkOpen = !fkOpen; card.dataset.open = fkOpen ? '1' : '0'; bToggle.textContent = fkOpen ? '🔤 Text & Photo ▴' : '🔤 Text & Photo ▾'; };
+  row.append(bToggle, bMarq, bPhot);
+  root.append(row, card);
+  document.body.appendChild(root);
+
+  const overlay = document.createElement('div'); overlay.className = 'fk-overlay'; overlay.textContent = 'DROP IMAGE TO DITHER ONTO 48×28 FLIP-DISCS';
+  document.body.appendChild(overlay);
+  let dragDepth = 0;
+  window.addEventListener('dragenter', e => { if (e.dataTransfer?.types?.includes('Files')) { dragDepth++; overlay.dataset.show = '1'; } });
+  window.addEventListener('dragover', e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+  window.addEventListener('dragleave', () => { dragDepth = max(0, dragDepth - 1); if (!dragDepth) overlay.dataset.show = '0'; });
+  window.addEventListener('drop', e => {
+    e.preventDefault(); dragDepth = 0; overlay.dataset.show = '0';
+    const f = e.dataTransfer?.files?.[0];
+    if (f) handleDroppedFile(f);
+  });
+
+  fkUI = { txt, con };
+}
+
+if (!DEMO) {
+  mountFlipdotStudioUI();
+  const hashState = decodeStateHash();
+  if (hashState) applyFlipState(hashState);
+  mountStudioToolbar({
+    id: 'flipdot-kinetic',
+    renderer,
+    camera,
+    renderNow: renderNowSync,
+    getShareState: getFlipState,
+    getCabinetState: () => { renderNowSync(); return getFlipState(); },
+    onLoadCabinet: st => applyFlipState(st),
+    getCabinetName: () => modeIdx === 4 ? (marqueeText.trim().slice(0, 14) || 'Marquee') : MODES[modeIdx],
+    position: 'bottom-right'
+  });
+}
+
 requestAnimationFrame(animate);
 </script>
 </body>

@@ -22,6 +22,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 const COARSE = matchMedia('(pointer:coarse)').matches;
@@ -740,26 +742,28 @@ const starMat = new THREE.ShaderMaterial({
   uniforms: {
     uPixRatio: { value: PR },
     uTime: { value: 0 },
+    uAudioGlow: { value: 0 },
+    uAudioTreble: { value: 0 },
   },
   vertexShader: /* glsl */`
     attribute vec3 aCol;
     attribute vec3 aMeta;
-    uniform float uPixRatio;
+    uniform float uPixRatio, uAudioGlow, uAudioTreble;
     varying vec3 vCol;
     varying vec2 vMeta;
     void main() {
-      vCol = aCol;
+      vCol = aCol * (1.0 + uAudioGlow * (aMeta.y > 0.1 ? 0.75 : 0.42) + uAudioTreble * 0.25);
       vMeta = aMeta.yz;
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       float dist = max(-mv.z, 1.5);
       // H.264-safe crisp star footprint, tight diamond points for hero 6-point JWST protostars
-      float px = (aMeta.x * (aMeta.y > 0.1 ? 230.0 : 108.0) / dist) * uPixRatio;
+      float px = (aMeta.x * (aMeta.y > 0.1 ? 230.0 : 108.0) * (1.0 + uAudioGlow * 0.22 + uAudioTreble * 0.16) / dist) * uPixRatio;
       gl_PointSize = clamp(px, aMeta.y > 0.1 ? 22.0 * uPixRatio : 2.8 * uPixRatio, 108.0 * uPixRatio);
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: /* glsl */`
     precision highp float;
-    uniform float uTime;
+    uniform float uTime, uAudioGlow, uAudioTreble;
     varying vec3 vCol;
     varying vec2 vMeta;
     void main() {
@@ -767,11 +771,11 @@ const starMat = new THREE.ShaderMaterial({
       float r = length(p);
       if (r > 1.0) discard;
       float hero = vMeta.x;
-      float tw = 0.88 + 0.12 * sin(uTime * 2.6 + vMeta.y);
+      float tw = (0.88 - uAudioTreble * 0.18) + (0.12 + uAudioTreble * 0.42) * sin(uTime * (2.6 + uAudioTreble * 6.0) + vMeta.y);
 
       // Blazing core + soft warm dust-scattering halo
       float core = exp(-r * r * (hero > 0.1 ? 85.0 : 28.0));
-      float halo = exp(-r * (hero > 0.1 ? 4.8 : 3.6)) * (hero > 0.1 ? 0.52 : 0.30);
+      float halo = exp(-r * (hero > 0.1 ? 4.8 : 3.6)) * (hero > 0.1 ? 0.52 : 0.30) * (1.0 + uAudioGlow * 0.65);
 
       // JWST iconic razor-sharp 6-point primary diffraction spikes + delicate horizontal secondary
       float sp = 0.0;
@@ -780,7 +784,7 @@ const starMat = new THREE.ShaderMaterial({
         float s6 = pow(max(abs(cos(a * 3.0 + 0.5236)), 0.0), 56.0);
         float s2 = pow(max(abs(cos(a)), 0.0), 72.0) * 0.36;
         float fade = pow(max(1.0 - r, 0.0), 1.55);
-        sp = (s6 + s2) * fade * (0.86 + 0.14 * sin(uTime * 1.9 + vMeta.y)) * hero * 1.38;
+        sp = (s6 + s2) * fade * (0.86 + 0.14 * sin(uTime * 1.9 + vMeta.y)) * hero * (1.38 + uAudioTreble * 0.85 + uAudioGlow * 0.45);
       }
 
       float i = (core * 2.6 + halo + sp) * tw;
@@ -868,11 +872,11 @@ bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.42, 0.14, 0.03, 0.
 composer.addPass(bloom);
 
 const grade = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 }, uExp: { value: 1 } },
   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
   fragmentShader: /* glsl */`
     uniform sampler2D tDiffuse;
-    uniform float uT, uFade;
+    uniform float uT, uFade, uExp;
     varying vec2 vUv;
     float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
     void main() {
@@ -889,7 +893,7 @@ const grade = new ShaderPass({
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
       c = max(mix(vec3(l), c, 1.22), 0.0);
       // hue-preserving extended Reinhard HDR soft knee
-      c *= 1.04;
+      c *= 1.04 * uExp;
       float m = max(c.r, max(c.g, c.b));
       c *= (1.0 + m / 26.0) / (1.0 + m * 0.72);
       c = clamp(c, 0.0, 1.0);
@@ -1214,22 +1218,36 @@ function updBasis(dt) {
   persp.updateMatrixWorld();
 }
 
-// ---------- WebAudio lush celestial shimmer pad (opens near bright stars / cavities!) ----------
+// ---------- WebAudio lush celestial shimmer pad + Audio Sync ----------
 let AC, MG, padF, shimG, windF, windG, subG, muted = false;
 let padOscs = [];
+let beatEmission = 0;
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right-below',
+  onActiveChange: active => {
+    if (AC && MG) {
+      const ct = AC.currentTime;
+      MG.gain.cancelScheduledValues(ct);
+      MG.gain.setValueAtTime(MG.gain.value, ct);
+      MG.gain.linearRampToValueAtTime((active || muted) ? 0 : 0.68, ct + 0.14);
+    }
+    hudDirty = true;
+  }
+});
 function applyMute(ramp = 0.09) {
   if (!AC || !MG) return;
   const ct = AC.currentTime;
   MG.gain.cancelScheduledValues(ct);
   MG.gain.setValueAtTime(MG.gain.value, ct);
-  MG.gain.linearRampToValueAtTime(muted ? 0 : 0.68, ct + ramp);
+  MG.gain.linearRampToValueAtTime((muted || audioReact.isActive()) ? 0 : 0.68, ct + ramp);
 }
 function audio() {
   if (AC) { AC.resume(); return; }
   AC = new (window.AudioContext || window.webkitAudioContext)();
   const sr = AC.sampleRate;
   MG = AC.createGain(); MG.gain.setValueAtTime(0, AC.currentTime);
-  if (!muted) MG.gain.linearRampToValueAtTime(0.68, AC.currentTime + 2.8);
+  if (!muted && !audioReact.isActive()) MG.gain.linearRampToValueAtTime(0.68, AC.currentTime + 2.8);
   const comp = AC.createDynamicsCompressor();
   MG.connect(comp).connect(AC.destination);
 
@@ -1416,6 +1434,21 @@ function resize() {
 addEventListener('resize', resize);
 resize();
 
+{
+  const st = decodeStateHash();
+  if (st && typeof st === 'object') {
+    if (Number.isInteger(st.pal)) setPalette(st.pal);
+    if (Number.isFinite(st.z)) camPos.z = st.z;
+  }
+}
+mountStudioToolbar({
+  id: 'nebula-flight',
+  renderer,
+  camera: persp,
+  position: 'bottom-right',
+  getShareState: () => ({ pal: palIdx, z: +camPos.z.toFixed(1) }),
+});
+
 // ---------- star Beer-Lambert RGB occlusion & wrapping update ----------
 function updateStarsAndMotes() {
   const sWarm = PS.starWarm, sCool = PS.starCool;
@@ -1483,7 +1516,12 @@ let fAcc = 0, fN = 0;
 
 function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.05);
-  last = now; t += dt;
+  last = now;
+  const af = audioReact.frame();
+  const aOn = af.active && !DEMO;
+  if (aOn && af.beat) beatEmission = Math.min(1.4, beatEmission + 0.55 + af.pulse * 0.65);
+  beatEmission *= Math.exp(-dt * 4.2);
+  t += dt * (aOn ? 1 + af.energy * 0.35 : 1);
 
   // Smooth palette morphing
   const tp = PALETTES[palIdx], pk = 1 - Math.exp(-dt * 2.8);
@@ -1495,21 +1533,28 @@ function frame(now) {
   PS.morph += (tp.morph - PS.morph) * pk;
   PS.bloom += (tp.bloom - PS.bloom) * pk;
 
-  rayU.uRimCol.value.set(...PS.rimCol);
+  const rimBoost = aOn ? (1 + af.bass * 0.38 + beatEmission * 0.45) : 1;
+  const scatBoost = aOn ? (1 + af.bass * 0.48 + af.mid * 0.25) : 1;
+  const cavBoost = aOn ? (1 + af.mid * 0.32 + af.treble * 0.24) : 1;
+  rayU.uRimCol.value.set(PS.rimCol[0] * rimBoost, PS.rimCol[1] * rimBoost, PS.rimCol[2] * rimBoost);
   rayU.uCoreCol.value.set(...PS.coreCol);
-  rayU.uCavityCol.value.set(...PS.cavityCol);
-  rayU.uWispCol.value.set(...PS.wispCol);
+  rayU.uCavityCol.value.set(PS.cavityCol[0] * cavBoost, PS.cavityCol[1] * cavBoost, PS.cavityCol[2] * cavBoost);
+  rayU.uWispCol.value.set(PS.wispCol[0] * (1 + (aOn ? beatEmission * 0.4 : 0)), PS.wispCol[1] * (1 + (aOn ? beatEmission * 0.25 : 0)), PS.wispCol[2]);
   rayU.uAbsorb.value.set(...PS.absorb);
   rayU.uSigma.value.set(...PS.sigma);
-  rayU.uSunCol.value.set(...PS.sunCol);
+  rayU.uSunCol.value.set(PS.sunCol[0] * scatBoost, PS.sunCol[1] * scatBoost, PS.sunCol[2] * scatBoost);
   rayU.uLightDir.value.set(...PS.lightDir).normalize();
   rayU.uMorph.value = PS.morph;
+  rayU.uL0.value.w = CAVITY_LIGHTS[0].i * (aOn ? 1 + af.bass * 0.65 + beatEmission * 0.45 : 1);
+  rayU.uL1.value.w = CAVITY_LIGHTS[1].i * (aOn ? 1 + af.bass * 0.55 + beatEmission * 0.75 : 1);
   compU.uBg.value.set(...PS.bg);
-  compU.uCavityCol.value.set(...PS.cavityCol);
-  compU.uRimCol.value.set(...PS.rimCol);
+  compU.uCavityCol.value.set(PS.cavityCol[0] * cavBoost, PS.cavityCol[1] * cavBoost, PS.cavityCol[2] * cavBoost);
+  compU.uRimCol.value.set(PS.rimCol[0] * rimBoost, PS.rimCol[1] * rimBoost, PS.rimCol[2] * rimBoost);
   compU.uLightDir.value.copy(rayU.uLightDir.value);
-  moteMat.uniforms.uTint.value.set(...PS.rimCol);
-  bloom.strength = PS.bloom;
+  moteMat.uniforms.uTint.value.set(PS.rimCol[0] * rimBoost, PS.rimCol[1] * rimBoost, PS.rimCol[2] * rimBoost);
+  bloom.strength = PS.bloom + (aOn ? af.pulse * 0.14 + af.bass * 0.08 + beatEmission * 0.08 : 0);
+  const liveTan = Math.tan(THREE.MathUtils.degToRad(persp.fov * 0.5));
+  rayU.uTan.value = compU.uTan.value = liveTan;
 
   // Demo choreography: sweeping canyon glide through Pillars -> Carina -> Helix
   if (autoDemo) {
@@ -1580,6 +1625,8 @@ function frame(now) {
   rayU.uTime.value = t;
   compU.uTime.value = t;
   starMat.uniforms.uTime.value = t;
+  starMat.uniforms.uAudioGlow.value = aOn ? (af.bass * 0.85 + beatEmission * 0.55) : 0;
+  starMat.uniforms.uAudioTreble.value = aOn ? (af.treble * 0.95 + af.highMid * 0.45) : 0;
   renderer.setRenderTarget(rayRT);
   renderer.render(rayScene, cam0);
   renderer.setRenderTarget(null);
@@ -1588,6 +1635,7 @@ function frame(now) {
   fadeT = Math.min(1, fadeT + dt / (userInteracted ? 0.5 : FADE));
   grade.uniforms.uT.value = t;
   grade.uniforms.uFade.value = fadeT * fadeT * (3 - 2 * fadeT);
+  grade.uniforms.uExp.value = renderer.toneMappingExposure;
   composer.render(dt);
 
   // Pass 5: razor-sharp CanvasTexture HUD over WebGL canvas
@@ -1601,9 +1649,11 @@ function frame(now) {
     drawHud(now);
     hudTex.needsUpdate = true;
   }
-  renderer.autoClear = false;
-  renderer.render(hudScene, cam0);
-  renderer.autoClear = true;
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    renderer.autoClear = false;
+    renderer.render(hudScene, cam0);
+    renderer.autoClear = true;
+  }
 
   if (!window.__ready) window.__ready = true;
 

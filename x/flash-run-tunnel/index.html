@@ -20,10 +20,29 @@ import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
 import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {reportScore,showToast} from '../../shared/gallery-bridge.js';
+import {getDailySeed,isDailyUrl,mulberry32,recordDailyRun,createGhostRecorder,mountReplayWidget} from '../../shared/daily-seed.js';
+import {createGamepad} from '../../shared/gamepad.js';
 
 // ---------- constants & helpers
 const DEMO = new URLSearchParams(location.search).has('demo');
 let demoActive = DEMO;
+let dailyMode = !DEMO && isDailyUrl();
+let activeMutators = new Set();
+let mutMult = 1;
+let ghostEnabled = true;
+let infRng = mulberry32(dailyMode ? getDailySeed('flash-run-tunnel') : (Date.now() >>> 0));
+const ghostRec = createGhostRecorder('flash-run-tunnel', { sampleHz: 12, maxFrames: 1600 });
+const gp = createGamepad();
+const ghostSample = { x: 0, y: 0, z: 0, r: 0, active: false };
+let runTime = 0, runGlyphs = [], lastRunSummary = { score: 0, dist: 0, flips: 0, medal: null, grid: '' };
+function computeRunMedal(sc, lvlCleared = 0) {
+  if (sc >= 900 || lvlCleared >= 8) return 'platinum';
+  if (sc >= 500 || lvlCleared >= 5) return 'gold';
+  if (sc >= 250 || lvlCleared >= 3) return 'silver';
+  if (sc >= 100 || lvlCleared >= 1) return 'bronze';
+  return null;
+}
 const PI = Math.PI, TAU = PI * 2;
 const abs = Math.abs, sin = Math.sin, cos = Math.cos, min = Math.min, max = Math.max, floor = Math.floor;
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -304,6 +323,22 @@ const runnerGroup = new THREE.Group();
 tunnelGroup.add(runnerGroup);
 const runnerBody = new THREE.Group();
 runnerGroup.add(runnerBody);
+
+// Translucent Glowing Golden Wireframe PB Ghost Skater (inside tunnelGroup so it rolls with gravity!)
+const ghostRunner = new THREE.Group();
+{
+  const gw = new THREE.MeshBasicMaterial({color: 0xffd54f, wireframe: true, transparent: true, opacity: 0.72, depthWrite: false});
+  const gc = new THREE.MeshBasicMaterial({color: 0xffa726, transparent: true, opacity: 0.22, depthWrite: false});
+  const gTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.20, 0.34, 4, 8), gw);
+  gTorso.position.y = 0.68;
+  const gCore = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.30, 4, 8), gc);
+  gCore.position.y = 0.68;
+  const gHead = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), gw);
+  gHead.position.y = 1.15;
+  ghostRunner.add(gCore, gTorso, gHead);
+}
+ghostRunner.visible = false;
+tunnelGroup.add(ghostRunner);
 
 const alienMat = new THREE.MeshStandardMaterial({color: 0x7688a3, roughness: 0.48, metalness: 0.35});
 const alienDarkMat = new THREE.MeshStandardMaterial({color: 0x1a2336, roughness: 0.52, metalness: 0.65});
@@ -864,43 +899,45 @@ function spawnInfChunk() {
     infPlanFace = nf;
     len = 18;
   } else {
-    // Procedural endless chunks with difficulty scaling
+    // Procedural endless chunks with difficulty scaling (seeded via infRng!)
     const diff = clamp(runDist / 900, 0, 1);
-    const roll = Math.random();
+    const roll = infRng();
+    const extraCrumble = !demoActive && activeMutators.has('crumble');
+    const solidT = extraCrumble && infRng() < 0.42 ? T_CRUMBLE : T_SOLID;
     if (roll < 0.24) {
       // Gap hop
-      fill(f, r0, r0 + 10);
-      const gLen = diff > 0.45 && Math.random() < 0.45 ? 3 : 2;
-      const sideGap = Math.random() < 0.5;
-      if (sideGap) removeTileRowRect(f, r0 + 4, r0 + 4 + gLen - 1, Math.random() < 0.5 ? 0 : 2, Math.random() < 0.5 ? 1 : 3);
+      fill(f, r0, r0 + 10, 0, cols - 1, solidT);
+      const gLen = diff > 0.45 && infRng() < 0.45 ? 3 : 2;
+      const sideGap = infRng() < 0.5;
+      if (sideGap) removeTileRowRect(f, r0 + 4, r0 + 4 + gLen - 1, infRng() < 0.5 ? 0 : 2, infRng() < 0.5 ? 1 : 3);
       else removeTileRowRect(f, r0 + 4, r0 + 4 + gLen - 1, 0, 3);
-      if (Math.random() < 0.6) fill((f + 2) % sides, r0 + 1, r0 + 8, 1, 2);
+      if (infRng() < 0.6) fill((f + 2) % sides, r0 + 1, r0 + 8, 1, 2);
       len = 11;
     } else if (roll < 0.52) {
       // Amber crumbling bridge / sprint
       fill(f, r0, r0 + 2);
-      const cLen = 4 + (Math.random() * 4 | 0);
-      const narrow = Math.random() < 0.45;
+      const cLen = 4 + (infRng() * 4 | 0);
+      const narrow = infRng() < 0.45;
       fill(f, r0 + 3, r0 + 3 + cLen - 1, narrow ? 1 : 0, narrow ? 2 : 3, T_CRUMBLE);
       fill(f, r0 + 3 + cLen, r0 + 5 + cLen);
       fill((f + 1) % sides, r0 + 2, r0 + 4 + cLen, 2, 3);
       len = 6 + cLen;
     } else if (roll < 0.80) {
       // Mandatory 90° wall flip!
-      const dir = Math.random() < 0.5 ? 1 : -1;
+      const dir = infRng() < 0.5 ? 1 : -1;
       const nf = (f + dir + sides) % sides;
       fill(f, r0, r0 + 5);
       const cc = dir > 0 ? cols - 1 : 0;
       const ct = dir > 0 ? T_CHEV_R : T_CHEV_L;
       setTileType(f, r0 + 1, cc, ct); setTileType(f, r0 + 2, cc, ct); setTileType(f, r0 + 3, cc, ct);
-      fill(nf, r0, r0 + 12);
-      if (Math.random() < 0.5) removeTileRowRect(nf, r0 + 7, r0 + 8, 0, 3);
+      fill(nf, r0, r0 + 12, 0, cols - 1, solidT);
+      if (infRng() < 0.5) removeTileRowRect(nf, r0 + 7, r0 + 8, 0, 3);
       else fill(nf, r0 + 6, r0 + 9, 0, 3, T_CRUMBLE);
       infPlanFace = nf;
       len = 12;
     } else {
       // Twin-wall scenic corridor with staggered holes
-      fill(f, r0, r0 + 11);
+      fill(f, r0, r0 + 11, 0, cols - 1, solidT);
       fill((f + 1) % sides, r0, r0 + 11);
       fill((f + 3) % sides, r0, r0 + 11);
       removeTileRowRect(f, r0 + 3, r0 + 4, 0, 1);
@@ -977,6 +1014,8 @@ function resetRunnerAtStart() {
   grounded = true; coyoteT = 0; jumpBufT = 0; jumpHoldT = 0; flipCdT = 0;
   tunnelRoll = 0; tunnelRollTarget = 0; tunnelRollVel = 0;
   camShake = 0; camBank = 0; fovKick = 0; animPhase = 0; cueTimer = 0;
+  runTime = 0; runGlyphs = [];
+  ghostRec.reset(); ghostRunner.visible = false;
   for (const sr of shockRings) { sr.life = 0; sr.mesh.visible = false; }
   syncRunnerTransform(0);
 }
@@ -1001,6 +1040,7 @@ function startInfinite(playNow = true) {
   sides = 4;
   rebuildBasis();
   clearAllTiles();
+  infRng = mulberry32(dailyMode ? getDailySeed('flash-run-tunnel') : ((Date.now() ^ 0x51a7f3) >>> 0));
   buildFinishGate(-1, INF_BIOMES[0]);
   setAccentColor(INF_BIOMES[0]);
   maxGenRow = -1; infPlanFace = 0; infChunkIdx = 0;
@@ -1096,6 +1136,7 @@ function stepCrumbleTile(t, dt) {
     t.state = 'shaking';
     t.t = 0;
     crumblesTriggered++;
+    runGlyphs.push('🟧');
     triggerCue('CRUMBLE!', '#ff9f2e');
     playSfx('crumble', colCenterU(t.c) / faceW);
     spawnFaceBurst(t.f, colCenterU(t.c), 0, -(t.r + 0.5) * TILE_LEN, 8, 0xffaa33, 2.2, 2.5);
@@ -1193,6 +1234,7 @@ function tryWallFlip(dir, prevU) {
   coyoteT = 0;
   flipCdT = FLIP_CD;
   flipsCount++;
+  runGlyphs.push('🔄');
 
   const deg = Math.round(abs(delta) * 180 / PI);
   triggerCue(`${deg}° FLIP`, '#3df4ff');
@@ -1294,12 +1336,33 @@ function updateAutopilot(dt) {
   }
 }
 
+function finalizeRunTunnel(clearedStage = 0) {
+  if (demoActive) return;
+  const effScore = Math.round(runDist * mutMult);
+  const medal = computeRunMedal(effScore, clearedStage);
+  const grid = runGlyphs.slice(-20).join('');
+  if (effScore >= lastRunSummary.score || clearedStage > 0) {
+    lastRunSummary = { score: Math.max(effScore, lastRunSummary.score), dist: Math.max(floor(runDist), lastRunSummary.dist), flips: flipsCount, medal: medal || lastRunSummary.medal, grid };
+  }
+  const label = mode === 'infinite' ? `${floor(runDist)}m (${effScore} pts)` : `Stage ${clearedStage || levelIdx + 1}/8`;
+  const newGhost = mode === 'infinite' ? ghostRec.finish(effScore) : false;
+  if (dailyMode && mode === 'infinite') {
+    const res = recordDailyRun('flash-run-tunnel', { score: effScore, label, medal });
+    showToast(res.isPB ? `Daily Tunnel PB: ${label}!` : `Daily run logged: ${label}`, medal ? 'gold' : 'ok');
+    replayWidget?.refresh?.();
+  } else if (effScore > 0 || clearedStage > 0) {
+    reportScore('flash-run-tunnel', { score: Math.max(effScore, clearedStage * 120), label, medal });
+    if (newGhost) showToast(`New PB Ghost saved (${label})`, 'gold');
+  }
+}
+
 // ---------- Physics Update (Fixed Substep)
 function triggerVoidFall() {
   if (state !== 'run') return;
   playSfx('void');
   camShake = 0.55;
   hitFlash = 0.45;
+  runGlyphs.push('🌌');
   if (mode === 'level') {
     deaths++;
     state = 'respawn';
@@ -1317,6 +1380,7 @@ function triggerVoidFall() {
       newBest = true;
       try { localStorage.setItem(BEST_KEY, String(bestDist)); } catch (e) {}
     }
+    finalizeRunTunnel(0);
     applyAudioGains();
     hudDirty = true;
   }
@@ -1374,25 +1438,35 @@ function stepPhysics(dt) {
   }
 
   if (demoActive) updateAutopilot(dt);
-  const inLeft = demoActive ? aiSteer < 0 : (keys.left || touchState.left);
-  const inRight = demoActive ? aiSteer > 0 : (keys.right || touchState.right);
-  const inJump = demoActive ? aiJump : (keys.jump || touchState.jump);
+  const mir = (!demoActive && activeMutators.has('mirror')) ? -1 : 1;
+  const gpL = gp.connected && (gp.lx < -0.25 || gp.dpadX < 0);
+  const gpR = gp.connected && (gp.lx > 0.25 || gp.dpadX > 0);
+  const gpJ = gp.connected && (gp.a || gp.b || gp.rt > 0.25 || gp.ly < -0.5 || gp.dpadY < 0);
+  const rawLeft = demoActive ? aiSteer < 0 : (keys.left || touchState.left || gpL);
+  const rawRight = demoActive ? aiSteer > 0 : (keys.right || touchState.right || gpR);
+  const inLeft = mir < 0 ? rawRight : rawLeft;
+  const inRight = mir < 0 ? rawLeft : rawRight;
+  const inJump = demoActive ? aiJump : (keys.jump || touchState.jump || gpJ);
 
   const jumpEdge = inJump && !prevJumpPressed;
   prevJumpPressed = inJump;
   jumpHeld = inJump;
 
   // Escalate speed smoothly in Infinite Mode
+  const spdMul = (!demoActive && activeMutators.has('hyper')) ? 1.3 : 1.0;
   if (mode === 'infinite') {
-    baseSpeed = min(23.2, 13.8 + runDist * 0.0095);
+    baseSpeed = min(23.2, 13.8 + runDist * 0.0095) * spdMul;
     const biomeIdx = floor(runDist / 220) % INF_BIOMES.length;
     setAccentColor(INF_BIOMES[biomeIdx]);
+  } else {
+    baseSpeed = STAGES[levelIdx].speed * spdMul;
   }
 
   // Forward auto-run
   const dz = baseSpeed * dt;
   rz -= dz;
   runDist += dz;
+  runTime += dt;
 
   // Steering input (ultra-crisp classic Run feel)
   const dir = (inRight ? 1 : 0) - (inLeft ? 1 : 0);
@@ -1427,7 +1501,8 @@ function stepPhysics(dt) {
   if (!grounded) {
     const useHoldGrav = jumpHeld && vh > 0 && jumpHoldT < MAX_HOLD;
     if (useHoldGrav) jumpHoldT += dt;
-    const g = useHoldGrav ? GRAV_HOLD : GRAV_NORM;
+    const gravMul = (!demoActive && activeMutators.has('lowgrav')) ? 0.65 : 1.0;
+    const g = (useHoldGrav ? GRAV_HOLD : GRAV_NORM) * gravMul;
     vh -= g * dt;
     const prevH = h;
     h += vh * dt;
@@ -1507,6 +1582,8 @@ function stepPhysics(dt) {
     stageProgress = clamp(-rz / (-endZ), 0, 1);
     if (rz <= endZ) {
       playSfx('clear');
+      runGlyphs.push('🏆');
+      finalizeRunTunnel(levelIdx + 1);
       hitFlash = 0.55;
       camShake = 0.3;
       triggerCue(levelIdx + 1 < STAGES.length ? `STAGE ${levelIdx + 1} CLEAR!` : 'ALL 8 CLEARED!', '#34d399', 0.95);
@@ -1549,6 +1626,20 @@ function syncRunnerTransform(dt) {
   const [lx, ly] = faceToLocalXY(floorFace, u, h);
   runnerGroup.position.set(lx, ly, rz);
   runnerGroup.rotation.z = b.angle;
+
+  if (!demoActive && state === 'run' && mode === 'infinite') {
+    ghostRec.record(runTime, lx, ly, rz, b.angle);
+    if (ghostEnabled && ghostRec.hasGhost()) {
+      ghostRec.sample(runTime, ghostSample);
+      if (ghostSample.active && abs(ghostSample.z - rz) < 95) {
+        ghostRunner.visible = true;
+        ghostRunner.position.set(ghostSample.x, ghostSample.y, ghostSample.z);
+        ghostRunner.rotation.z = ghostSample.r;
+      } else ghostRunner.visible = false;
+    } else ghostRunner.visible = false;
+  } else {
+    ghostRunner.visible = false;
+  }
 
   // Expressive runner body animation: sprint stride, lean, jump tuck!
   const dirLean = clamp(-vu / STEER_SPEED, -1, 1);
@@ -2298,8 +2389,54 @@ Object.defineProperty(window, '__state', {
   }
 });
 
+const replayWidget = mountReplayWidget({
+  id: 'flash-run-tunnel',
+  title: 'Run — Space Tunnel',
+  position: 'bottom-left',
+  dailyActive: dailyMode,
+  ghostAvailable: true,
+  ghostEnabled,
+  mutators: [
+    { id: 'hyper', label: '⚡ Turbo 1.3×', mult: 1.4, desc: '30% faster corridor velocity' },
+    { id: 'mirror', label: '🪞 Mirror Steer', mult: 1.35, desc: 'Inverted left & right controls' },
+    { id: 'lowgrav', label: '🌙 Moon Gravity', mult: 1.3, desc: 'Low-gravity long leaps' },
+    { id: 'crumble', label: '🔥 Fragile Deck', mult: 1.5, desc: 'More crumbling amber tiles' },
+  ],
+  onToggleDaily: (on) => {
+    dailyMode = on;
+    endDemo();
+    if (on) startInfinite(true);
+    else { loadLevel(levelIdx, false); state = 'run'; }
+  },
+  onMutatorsChange: (set, mult) => {
+    activeMutators = set;
+    mutMult = mult;
+    endDemo();
+    restartCurrent();
+  },
+  onToggleGhost: (on) => {
+    ghostEnabled = on;
+    if (!on) ghostRunner.visible = false;
+  },
+  getSharePayload: () => {
+    const effSc = Math.max(Math.round(runDist * mutMult), lastRunSummary.score);
+    const distM = Math.max(floor(runDist), lastRunSummary.dist);
+    const medal = computeRunMedal(effSc, mode === 'level' ? levelIdx + 1 : 0);
+    const muts = activeMutators.size ? ` · Mutators: ${[...activeMutators].join('+')} (${mutMult}×)` : '';
+    const grid = (runGlyphs.length ? runGlyphs : [...lastRunSummary.grid]).slice(-20).join('');
+    return {
+      scoreLabel: `${distM}m · ${effSc} pts`,
+      medal,
+      detail: `Gravity Flips: ${Math.max(flipsCount, lastRunSummary.flips)}${muts}`,
+      grid: grid || '🟦🔄🟧',
+    };
+  },
+});
+
 // ---------- Boot!
 if (DEMO) {
+  startInfinite(true);
+} else if (dailyMode) {
   startInfinite(true);
 } else {
   loadLevel(0, false);
@@ -2313,6 +2450,17 @@ renderer.setAnimationLoop(() => {
   const now = performance.now();
   const rawDt = min((now - lastTime) / 1000, 0.05);
   lastTime = now;
+  gp.poll();
+  if (gp.connected && !demoActive) {
+    if (gp.pressed('start')) {
+      if (state === 'run' || state === 'respawn' || state === 'paused') togglePause();
+      else startPlay();
+    }
+    if (gp.pressed('select')) { initAudio(); restartCurrent(); }
+    if (gp.pressed('rb')) handleHudClick('nextLvl');
+    if (gp.pressed('lb')) handleHudClick('prevLvl');
+    if ((state === 'title' || state === 'gameover' || state === 'victory') && gp.pressed('a')) startPlay();
+  }
   if (state !== 'paused') {
     acc += rawDt;
     while (acc >= FIXED_DT) {

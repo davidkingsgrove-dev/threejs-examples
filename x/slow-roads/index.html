@@ -8,6 +8,7 @@
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#1a2232;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 canvas{display:block;width:100%;height:100%;touch-action:none}
+@media(max-width:680px){.zz-rp[data-pos="bottom-left"],.zz-st[data-pos="bottom-right"]{bottom:86px!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -20,10 +21,21 @@ import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {ShaderPass} from 'three/addons/postprocessing/ShaderPass.js';
 import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+import {reportScore} from '../../shared/gallery-bridge.js';
+import {getDailySeed, isDailyUrl, recordDailyRun, mountReplayWidget} from '../../shared/daily-seed.js';
+import {createGamepad} from '../../shared/gamepad.js';
+import {mountStudioToolbar} from '../../shared/studio-capture.js';
 
 const qs = new URLSearchParams(location.search);
 const DEMO = qs.has('demo');
-const initSeed = Number.isFinite(parseInt(qs.get('seed'), 10)) ? parseInt(qs.get('seed'), 10) : 42;
+let dailyMode = !DEMO && isDailyUrl();
+const dailyRouteSeed = getDailySeed('slow-roads');
+const initSeed = dailyMode ? (dailyRouteSeed % 9999) : (Number.isFinite(parseInt(qs.get('seed'), 10)) ? parseInt(qs.get('seed'), 10) : 42);
+const SR_STATS_KEY = 'slow_roads_stats_v1';
+const srStats = { totalKm: 0, longestCleanKm: 0, bestRunKm: 0 };
+try { Object.assign(srStats, JSON.parse(localStorage.getItem(SR_STATS_KEY) || '{}')); } catch {}
+let cleanDriveM = 0, savedDistM = 0, persistAccT = 0;
+const gp = createGamepad();
 
 const {PI, sin, cos, abs, min, max, floor, sqrt, hypot, atan2, pow} = Math;
 const TAU = PI * 2;
@@ -248,7 +260,7 @@ scene.add(sunLight, hemiLight, fillLight);
 
 // Road Spine & World Topography
 let seedVal = initSeed;
-let seedOff = 0;
+let seedOff = dailyMode ? (dailyRouteSeed % 5000) * 1.3 : 0;
 const WATER_Y = 0;
 const ROAD_HALF_W = 5.4;
 const CHUNK_LEN = 28;
@@ -1660,7 +1672,7 @@ function uiChime(freq = 520) {
 }
 
 // Driving & Mood State
-let moodIdx = 0;
+let moodIdx = dailyMode ? (dailyRouteSeed % MOODS.length) : 0;
 let moodCur = {
   sunDir: MOODS[0].sunDir.clone(),
   skyZen: Col(MOODS[0].skyZen), skyMid: Col(MOODS[0].skyMid), skyHor: Col(MOODS[0].skyHor), sunCol: Col(MOODS[0].sunCol),
@@ -1704,15 +1716,48 @@ function setMood(idx, silent = false) {
   if (!silent) uiChime(440 + moodIdx * 95);
 }
 
-function restartRun() {
-  seedVal = (seedVal + 13) % 9999;
-  seedOff += 380;
+function persistSlowRoads(forceReport = false) {
+  if (DEMO || demoScriptActive) return;
+  const deltaM = max(0, distanceM - savedDistM);
+  if (deltaM > 1) {
+    srStats.totalKm = +(srStats.totalKm + deltaM / 1000).toFixed(3);
+    savedDistM = distanceM;
+  }
+  const cleanKm = +(cleanDriveM / 1000).toFixed(2);
+  const runKm = +(distanceM / 1000).toFixed(2);
+  if (cleanKm > srStats.longestCleanKm) srStats.longestCleanKm = cleanKm;
+  if (runKm > srStats.bestRunKm) srStats.bestRunKm = runKm;
+  try { localStorage.setItem(SR_STATS_KEY, JSON.stringify(srStats)); } catch {}
+  if (forceReport || distanceM >= 500) {
+    const score = Math.round(max(distanceM, cleanDriveM));
+    const medal = distanceM >= 10000 ? 'platinum' : distanceM >= 5000 ? 'gold' : distanceM >= 2000 ? 'silver' : distanceM >= 500 ? 'bronze' : null;
+    if (medal) {
+      const lbl = `${runKm.toFixed(2)} km (clean ${cleanKm.toFixed(2)} km · total ${srStats.totalKm.toFixed(1)} km)`;
+      reportScore('slow-roads', { score, label: lbl, medal });
+      if (dailyMode) recordDailyRun('slow-roads', { score, label: lbl, medal });
+    }
+  }
+}
+
+function restartRun(useDailySeed = dailyMode) {
+  persistSlowRoads(true);
+  if (useDailySeed) {
+    const ds = getDailySeed('slow-roads');
+    seedVal = ds % 9999;
+    seedOff = (ds % 5000) * 1.3;
+    setMood(ds % MOODS.length, true);
+  } else {
+    seedVal = (seedVal + 13) % 9999;
+    seedOff += 380;
+  }
   carU = 16;
   carLat = 2.25;
   carYawOff = 0;
   carSpeed = 23.5;
   distanceM = 0;
-  autoCruise = true;
+  cleanDriveM = 0;
+  savedDistM = 0;
+  autoCruise = !useDailySeed;
   lookYaw = 0; lookPitch = 0;
   rebuildAllChunks();
   uiChime(587);
@@ -1803,9 +1848,10 @@ function drawHUD() {
 
   const kmh = Math.round(carSpeed * 3.6);
   const km = (distanceM / 1000).toFixed(2);
+  const totStr = !mob && srStats.totalKm > 0.1 ? ` · TOT ${srStats.totalKm.toFixed(1)}` : '';
   g.font = `600 ${Math.round((mob ? 10.5 : 11.5) * s)}px "Segoe UI", system-ui, sans-serif`;
   g.fillStyle = 'rgba(235, 229, 218, 0.88)';
-  g.fillText(`${kmh} KM/H · ${km} KM${mob ? '' : ' · ' + m.short}`, pad + 12 * s, topY + 38 * s);
+  g.fillText(`${kmh} KM/H · ${km} KM${mob ? '' : ' · ' + m.short}${totStr}`, pad + 12 * s, topY + 38 * s);
   g.restore();
 
   // Top-right crisp smoked-glass interactive control pills (Mood 1-3, CAM, AUTO, SFX, Reset)
@@ -2075,6 +2121,21 @@ function step(dt) {
   updateMoodBlend(dt);
 
   // Driving controls & smooth meditative physics
+  gp.poll();
+  if (gp.connected) {
+    if (abs(gp.lx) > 0.12 || gp.rt > 0.08 || gp.lt > 0.08 || gp.a || gp.b) {
+      demoScriptActive = false;
+      autoCruise = false;
+    }
+    if (abs(gp.rx) > 0.08 || abs(gp.ry) > 0.08) {
+      lookYaw = clamp(lookYaw - gp.rx * dt * 1.9, -1.25, 1.25);
+      lookPitch = clamp(lookPitch + gp.ry * dt * 1.1, -0.22, 0.42);
+    }
+    if (gp.pressed('x')) { demoScriptActive = false; toggleCam(); }
+    if (gp.pressed('y')) { demoScriptActive = false; setMood(moodIdx + 1); }
+    if (gp.pressed('start')) toggleAuto();
+    if (gp.pressed('select')) { demoScriptActive = false; restartRun(); }
+  }
   const f = roadFrame(carU, _carF);
   const fAhead = roadFrame(carU + 16, _aheadF);
   let throttle = 0, brake = 0, steerIn = 0;
@@ -2087,9 +2148,9 @@ function step(dt) {
     if (carSpeed < targetSpd) throttle = clamp((targetSpd - carSpeed) * 0.25, 0, 0.8);
     else brake = clamp((carSpeed - targetSpd) * 0.25, 0, 0.45);
   } else {
-    throttle = (keys.KeyW || keys.ArrowUp || touchHold.gas) ? 1 : 0;
-    brake = (keys.KeyS || keys.ArrowDown || touchHold.brake) ? 1 : 0;
-    steerIn = ((keys.KeyD || keys.ArrowRight || touchHold.right) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft || touchHold.left) ? 1 : 0);
+    throttle = max((keys.KeyW || keys.ArrowUp || touchHold.gas) ? 1 : 0, gp.connected ? max(gp.rt, gp.a ? 1 : 0) : 0);
+    brake = max((keys.KeyS || keys.ArrowDown || touchHold.brake) ? 1 : 0, gp.connected ? max(gp.lt, gp.b ? 1 : 0) : 0);
+    steerIn = clamp(((keys.KeyD || keys.ArrowRight || touchHold.right) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft || touchHold.left) ? 1 : 0) + (gp.connected ? gp.lx + gp.dpadX : 0), -1, 1);
   }
 
   // Smooth acceleration, gentle touring cruise coasting, and silky braking
@@ -2111,8 +2172,13 @@ function step(dt) {
   if (abs(carLat) > maxLat) {
     carLat = clamp(carLat, -maxLat, maxLat);
     carYawOff *= 0.65;
+    cleanDriveM = 0;
+  } else {
+    cleanDriveM += ds;
   }
   distanceM += ds;
+  persistAccT += dt;
+  if (persistAccT >= 3.0) { persistAccT = 0; persistSlowRoads(false); }
 
   // Recycle infinite chunks seamlessly ahead of the car
   const desiredBase = floor(carU / CHUNK_LEN) - 2;
@@ -2303,6 +2369,38 @@ function step(dt) {
 }
 
 // Pre-compile scene shaders before first frame to avoid mid-run compile hiccups
+mountReplayWidget({
+  id: 'slow-roads',
+  title: 'Slow Roads Lite',
+  position: 'bottom-left',
+  dailyActive: dailyMode,
+  onToggleDaily(on) {
+    dailyMode = on;
+    demoScriptActive = false;
+    restartRun(on);
+  },
+  getSharePayload() {
+    const km = (distanceM / 1000).toFixed(2);
+    const cleanKm = (cleanDriveM / 1000).toFixed(2);
+    const blocks = clamp(Math.round(distanceM / 1000), 1, 10);
+    const medal = distanceM >= 10000 ? 'platinum' : distanceM >= 5000 ? 'gold' : distanceM >= 2000 ? 'silver' : distanceM >= 500 ? 'bronze' : null;
+    return {
+      score: Math.round(distanceM),
+      label: `${km} km · Clean ${cleanKm} km (${MOODS[moodIdx].short})`,
+      medal,
+      emojiGrid: '🛣️'.repeat(blocks),
+      daily: dailyMode
+    };
+  }
+});
+mountStudioToolbar({
+  id: 'slow-roads',
+  canvas: renderer.domElement,
+  renderer,
+  camera,
+  position: 'bottom-right',
+  renderNow: () => { renderer.clear(); composer.render(); }
+});
 step(0.016);
 renderer.compile(scene, camera);
 

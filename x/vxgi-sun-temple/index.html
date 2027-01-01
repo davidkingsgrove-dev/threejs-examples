@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>VXGI Sun Temple</title><link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#100f0e;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif}
+[hidden]{display:none !important}
+canvas{display:block;width:100%;height:100%;cursor:grab}
+canvas.grab{cursor:grabbing}
+.placard{position:fixed;top:24px;left:28px;z-index:10;pointer-events:none;color:#f4efe7;text-shadow:0 2px 18px rgba(0,0,0,.88)}
+.placard h1{margin:0;font-family:Georgia,"Times New Roman",serif;font-weight:500;font-size:24px;letter-spacing:.11em;line-height:1.05}
+.placard .rule{width:34px;height:1px;background:rgba(244,239,231,.52);margin:8px 0 6px}
+.placard .meta{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,184,116,.94)}
+.cmd-chip{position:fixed;top:22px;right:24px;z-index:20;display:flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid rgba(255,232,202,.24);background:rgba(20,18,16,.72);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);color:#f3ece2;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;letter-spacing:.08em;cursor:pointer;transition:background .16s ease,border-color .16s ease}
+.cmd-chip:hover{background:rgba(38,32,26,.86);border-color:rgba(255,184,116,.58)}
+.hint{position:fixed;left:28px;bottom:20px;z-index:10;pointer-events:none;font-size:10.5px;color:rgba(240,235,228,.74);text-shadow:0 1px 10px rgba(0,0,0,.78);transition:opacity 1.2s ease}
+.hint.fade{opacity:0}
+@media(max-width:560px){
+  .placard{top:14px;left:16px}.placard h1{font-size:18px}.placard .meta{font-size:8px}
+  .cmd-chip{top:14px;right:14px;padding:6px 10px;font-size:9.5px}
+  .hint{left:14px;bottom:18px;right:64px;font-size:9px}
+}
+</style>
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+  "three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+  "three/tsl":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.tsl.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+}}</script>
+</head><body>
+<div class="placard">
+  <h1>SUN TEMPLE</h1>
+  <div class="rule"></div>
+  <div class="meta" id="meta-line">VXGI 2-Bounce · Godrays · TRAA · Vermilion</div>
+</div>
+<button class="cmd-chip" id="cmd-chip" hidden aria-label="Open command palette">⌘K <span>Heliostat</span></button>
+<div class="hint" id="hint" hidden>Drag to orbit · Q/E sun azimuth · W/S elevation · 1–4 silk palettes · V voxels · ⌘K commands · P photo</div>
+<ninja-keys id="nk" placeholder="Select sun angle, silk bounce palette, or voxel cone view..." class="dark"></ninja-keys>
+<script type="module">
+import * as THREE from 'three/webgpu';
+import {
+  pass, mrt, output, diffuseColor, normalView, packNormalToRGB, unpackRGBToNormal,
+  velocity, float, vec2, vec3, vec4, color, mix, sin, cos, abs, pow, dot, normalize,
+  smoothstep, sample, positionLocal, positionWorld, normalWorld, cameraPosition, uniform, time, uv, length
+} from 'three/tsl';
+import { vxgi } from 'three/addons/lighting/vxgi/VXGINode.js';
+import { temporalDenoise } from 'three/addons/tsl/display/DenoiseNode.js';
+import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
+import { sss } from 'three/addons/tsl/display/SSSNode.js';
+import { boxBlur } from 'three/addons/tsl/display/boxBlur.js';
+import { traa } from 'three/addons/tsl/display/TRAANode.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import '../../shared/gallery-bridge.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 512;
+let rng = seedVal | 0;
+const R = () => { rng = rng + 0x6D2B79F5 | 0; let t = Math.imul(rng ^ rng >>> 15, 1 | rng); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const PI = Math.PI, TAU = PI * 2, clampJ = (v, a, b) => v < a ? a : v > b ? b : v, lerp = (a, b, t) => a + (b - a) * t;
+
+const SAIL_PRESETS = [
+  { name: 'Vermilion', a: 0xd93014, b: 0x1652cc, c: 0xe68c1a, sun: 0xffd7a0, ray: 0xffcb78 },
+  { name: 'Saffron Teal', a: 0xeb8e16, b: 0x12887e, c: 0xcc381a, sun: 0xffe4b6, ray: 0xffd688 },
+  { name: 'Imperial Silk', a: 0xc41444, b: 0x3836d6, c: 0xe69a24, sun: 0xffc89a, ray: 0xffb878 },
+  { name: 'Jade Ochre', a: 0x169c5a, b: 0xdc6216, c: 0x2072b8, sun: 0xffebd0, ray: 0xffda9e },
+];
+let sailIdx = 0, dbgMode = 0, sunAzDeg = 36, sunElDeg = 46, muted = false;
+
+const savedHash = decodeStateHash();
+if (savedHash && typeof savedHash === 'object') {
+  if (typeof savedHash.sailIdx === 'number') sailIdx = clampJ(savedHash.sailIdx | 0, 0, SAIL_PRESETS.length - 1);
+  if (typeof savedHash.sunAzDeg === 'number') sunAzDeg = ((savedHash.sunAzDeg % 360) + 360) % 360;
+  if (typeof savedHash.sunElDeg === 'number') sunElDeg = clampJ(savedHash.sunElDeg, 18, 78);
+  if (typeof savedHash.dbgMode === 'number') dbgMode = clampJ(savedHash.dbgMode | 0, 0, 2);
+}
+
+// ---------- Native WebGPU Renderer + Denoised VXGI + Godrays + Softened Contact SSS + TRAA
+// Note: antialias: false is required when using TRAANode so Pass/Depth sampleCount === 1 (TRAA provides AA!).
+const renderer = new THREE.WebGPURenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, window.matchMedia?.('(pointer:coarse)').matches ? 1.5 : 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+await renderer.init();
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x131720);
+scene.fog = new THREE.FogExp2(0x151418, 0.017);
+const camera = new THREE.PerspectiveCamera(46, innerWidth / Math.max(1, innerHeight), 0.25, 95);
+
+// Structured Desert-Oculus PMREM (strong warm zenith skylight + dark cool shadow contrast)
+{
+  const pmrem = new THREE.PMREMGenerator(renderer), es = new THREE.Scene();
+  es.add(new THREE.Mesh(new THREE.SphereGeometry(20, 20, 14), new THREE.MeshBasicMaterial({ color: 0x0b0e15, side: THREE.BackSide })));
+  const ocu = new THREE.Mesh(new THREE.CircleGeometry(6.5, 24), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffdfa8).multiplyScalar(2.4), side: THREE.DoubleSide }));
+  ocu.position.set(2, 12, 1); ocu.lookAt(0, 0, 0); es.add(ocu);
+  const flr = new THREE.Mesh(new THREE.PlaneGeometry(18, 18), new THREE.MeshBasicMaterial({ color: 0x22170f, side: THREE.DoubleSide }));
+  flr.rotation.x = -PI / 2; flr.position.y = -5; es.add(flr);
+  scene.environment = pmrem.fromScene(es, 0.04).texture;
+}
+
+const sunL = new THREE.DirectionalLight(SAIL_PRESETS[sailIdx].sun, 5.2);
+sunL.castShadow = true;
+sunL.shadow.mapSize.set(1024, 1024);
+sunL.shadow.camera.left = -10.5; sunL.shadow.camera.right = 10.5;
+sunL.shadow.camera.top = 10.5; sunL.shadow.camera.bottom = -10.5;
+sunL.shadow.camera.near = 1; sunL.shadow.camera.far = 36;
+sunL.shadow.normalBias = 0.035;
+scene.add(sunL); scene.add(sunL.target);
+const hemiL = new THREE.HemisphereLight(0x6e8ab4, 0x1a120c, 0.07); scene.add(hemiL);
+
+// ---------- Monumental Board-Formed Travertine, Carved Basalt & Rippling Silk TSL Materials
+const pLoc = positionLocal;
+const concreteTex = (baseHex, warmHex, seamFreq) => {
+  const m = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.78, metalness: 0.03 });
+  const band = sin(pLoc.y.mul(seamFreq)).mul(0.5).add(0.5);
+  const grit = sin(pLoc.x.mul(3.9).add(sin(pLoc.z.mul(3.1)))).mul(cos(pLoc.y.mul(6.1).sub(pLoc.x.mul(1.7)))).mul(0.5).add(0.5);
+  const streak = smoothstep(0.32, 0.86, sin(pLoc.x.mul(1.2).add(pLoc.z.mul(0.85))).mul(0.5).add(0.5));
+  m.colorNode = mix(color(baseHex), color(warmHex), band.mul(0.30).add(grit.mul(0.24)).add(streak.mul(0.18)));
+  m.roughnessNode = mix(float(0.62), float(0.88), grit);
+  return m;
+};
+const wallMat = concreteTex(0x36322d, 0x564e45, 3.6);
+const ribMat = concreteTex(0x2a2724, 0x453f38, 2.4);
+const floorMat = concreteTex(0x312b25, 0x4e4439, 1.5);
+floorMat.roughnessNode = mix(float(0.36), float(0.68), sin(pLoc.x.mul(1.1)).mul(cos(pLoc.z.mul(1.1))).mul(0.5).add(0.5));
+const darkStoneMat = new THREE.MeshPhysicalNodeMaterial({ color: 0x1b1918, roughness: 0.42, metalness: 0.12, clearcoat: 0.25 });
+const bronzeMat = new THREE.MeshPhysicalNodeMaterial({ color: 0xd29c4c, roughness: 0.22, metalness: 0.95, clearcoat: 0.22 });
+
+// Rippling silk banner material factory (TSL vertex breeze wave pinned at top + silk weave sheen!)
+const makeSilkMat = (hexCol, phaseOff) => {
+  const uCol = uniform(new THREE.Color(hexCol));
+  const m = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.46, metalness: 0.04, sheen: 0.85, sheenRoughness: 0.35, side: THREE.DoubleSide });
+  const u = uv();
+  const hang = float(1.0).sub(u.y); // 0 at top rod, 1 at bottom hem
+  const wave1 = sin(u.y.mul(5.8).sub(time.mul(1.9)).add(u.x.mul(3.6)).add(phaseOff)).mul(0.14);
+  const wave2 = cos(u.x.mul(7.2).add(time.mul(1.3)).add(phaseOff)).mul(0.05);
+  const pleat = sin(u.x.mul(18.0)).mul(0.025);
+  m.positionNode = positionLocal.add(vec3(float(0.0), float(0.0), wave1.add(wave2).mul(hang.mul(hang)).add(pleat.mul(hang))));
+  const weave = sin(u.x.mul(85.0)).mul(cos(u.y.mul(85.0))).mul(0.04).add(1.0);
+  const foldShade = float(0.88).add(sin(u.x.mul(18.0)).mul(0.10)).add(wave1.mul(0.65));
+  m.colorNode = uCol.mul(weave).mul(foldShade);
+  return { mat: m, uCol };
+};
+const silkA = makeSilkMat(SAIL_PRESETS[sailIdx].a, 0.0);
+const silkB = makeSilkMat(SAIL_PRESETS[sailIdx].b, 2.1);
+const silkC = makeSilkMat(SAIL_PRESETS[sailIdx].c, 4.2);
+
+const addBlock = (w, h, d, x, y, z, mat = wallMat, rad = 0.06, ry = 0, rx = 0, rz = 0) => {
+  const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 2, rad), mat);
+  m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.castShadow = true; m.receiveShadow = true; scene.add(m); return m;
+};
+
+// ---------- Monumental Chamfered Brutalist Sun Sanctuary Architecture
+// Floor + recessed dark basalt border & inlaid bronze meridian channels
+addBlock(15.2, 0.52, 15.2, 0, -0.26, 0, floorMat, 0.06);
+for (const rx of [-3.8, 3.8]) addBlock(0.38, 0.06, 13.6, rx, 0.02, 0, darkStoneMat, 0.02);
+addBlock(13.2, 0.04, 0.14, 0, 0.02, -0.35, bronzeMat, 0.01);
+addBlock(0.14, 0.04, 13.2, 0, 0.02, -0.35, bronzeMat, 0.01);
+
+// Perimeter sanctuary walls + recessed niches + stepped plinth dado
+addBlock(13.6, 6.6, 0.96, 0, 3.3, -6.55, wallMat, 0.08);
+addBlock(13.2, 0.62, 0.52, 0, 0.31, -5.92, darkStoneMat, 0.04); // north dado bench
+addBlock(0.96, 6.6, 13.8, -6.5, 3.3, 0, wallMat, 0.08);
+addBlock(0.52, 0.62, 13.0, -5.88, 0.31, 0, darkStoneMat, 0.04); // west dado
+// East sunlit colonnade piers (open south face for clear dramatic framing!)
+for (const pz of [-4.4, -1.5, 1.4, 4.3]) {
+  addBlock(1.02, 6.6, 1.24, 6.5, 3.3, pz, wallMat, 0.07);
+  addBlock(1.22, 0.45, 1.44, 6.5, 0.22, pz, darkStoneMat, 0.04);
+}
+
+// Chamfered Monolithic Structural Ribs framing bays on West, North & Ceiling!
+for (const rz of [-4.4, -1.5, 1.4, 4.3]) {
+  // West vertical monolithic rib + angled corbel knee
+  addBlock(0.72, 6.4, 0.62, -5.82, 3.2, rz, ribMat, 0.06);
+  addBlock(1.35, 0.65, 0.62, -5.12, 5.95, rz, ribMat, 0.06, 0, 0, 0.28);
+  // East vertical rib + corbel knee
+  addBlock(1.35, 0.65, 0.62, 5.12, 5.95, rz, ribMat, 0.06, 0, 0, -0.28);
+}
+for (const rx of [-4.2, -1.65, 1.65, 4.2]) {
+  addBlock(0.64, 6.3, 0.58, rx, 3.15, -5.86, ribMat, 0.06);
+  addBlock(0.78, 0.26, 0.72, rx, 5.95, -5.82, darkStoneMat, 0.04);
+}
+// Horizontal sculpted frieze beam along north & side walls
+addBlock(13.8, 0.58, 1.38, 0, 6.42, -6.45, wallMat, 0.07);
+addBlock(1.38, 0.58, 13.8, -6.45, 6.42, 0, wallMat, 0.07);
+addBlock(1.38, 0.58, 13.8, 6.45, 6.42, 0, wallMat, 0.07);
+
+// Coffered Roof Deck leaving a dramatic central Oculus aperture + slatted stone brise-soleil louvers
+addBlock(13.8, 0.68, 4.0, 0, 6.56, -4.75, wallMat, 0.08);
+addBlock(4.1, 0.68, 9.2, -4.75, 6.56, 0.85, wallMat, 0.08);
+addBlock(3.9, 0.68, 9.2, 4.85, 6.56, 0.85, wallMat, 0.08);
+for (let i = 0; i < 4; i++) {
+  const lz = -1.75 + i * 1.32;
+  addBlock(6.8, 0.38, 0.26, 0.05, 6.44, lz, darkStoneMat, 0.04, 0, 0.14);
+}
+// Concentric bronze & stone oculus collar rings
+const ocuRing = new THREE.Mesh(new THREE.TorusGeometry(2.62, 0.15, 14, 64), bronzeMat);
+ocuRing.rotation.x = PI / 2; ocuRing.position.set(0, 6.18, -0.35); ocuRing.castShadow = true; scene.add(ocuRing);
+const ocuInner = new THREE.Mesh(new THREE.TorusGeometry(2.22, 0.055, 10, 64), darkStoneMat);
+ocuInner.rotation.x = PI / 2; ocuInner.position.set(0, 6.16, -0.35); ocuInner.castShadow = true; scene.add(ocuInner);
+
+// ---------- 3 Rippling Colored Silk Bounce-Light Banners (with bronze rigging rods & finials!)
+function addSilkBanner(x, y, z, w, h, ry, silkMat) {
+  const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = ry; scene.add(g);
+  const cloth = new THREE.Mesh(new THREE.PlaneGeometry(w, h, 24, 32), silkMat);
+  cloth.castShadow = true; cloth.receiveShadow = true; g.add(cloth);
+  // Top hanging bronze crossbar + weighted bottom hem rod + end finials
+  const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, w + 0.42, 12), bronzeMat);
+  topBar.rotation.z = PI / 2; topBar.position.y = h * 0.5 + 0.04; topBar.castShadow = true; g.add(topBar);
+  const botBar = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, w + 0.14, 10), bronzeMat);
+  botBar.rotation.z = PI / 2; botBar.position.y = -h * 0.5 - 0.02; g.add(botBar);
+  for (const sx of [-1, 1]) {
+    const fin = new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 10), bronzeMat);
+    fin.position.set(sx * (w * 0.5 + 0.24), h * 0.5 + 0.04, 0); g.add(fin);
+    const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1.4, 6), bronzeMat);
+    wire.position.set(sx * (w * 0.42), h * 0.5 + 0.74, 0); g.add(wire);
+  }
+}
+addSilkBanner(-4.72, 2.85, -2.15, 2.95, 4.35, PI / 2 + 0.26, silkA.mat);
+addSilkBanner(2.35, 2.80, -4.82, 3.05, 4.25, -0.22, silkB.mat);
+addSilkBanner(4.85, 2.85, -2.55, 2.35, 4.10, -PI / 2 - 0.34, silkC.mat);
+
+// ---------- Centerpiece: Stepped Carved Stone Altar, Reflecting Water Basin & Bronze Solar Astrolabe!
+{
+  // 3 stepped monolithic altar tiers with bronze inlay strips
+  addBlock(4.15, 0.20, 4.15, 0, 0.10, -0.35, darkStoneMat, 0.05);
+  addBlock(3.25, 0.22, 3.25, 0, 0.31, -0.35, wallMat, 0.05);
+  addBlock(2.48, 0.20, 2.48, 0, 0.52, -0.35, darkStoneMat, 0.04);
+
+  // Carved fluted stone water basin (LatheGeometry)
+  const basinProf = [
+    new THREE.Vector2(0.02, 0.00), new THREE.Vector2(1.06, 0.00), new THREE.Vector2(0.96, 0.18),
+    new THREE.Vector2(0.68, 0.42), new THREE.Vector2(0.84, 0.74), new THREE.Vector2(1.36, 0.96),
+    new THREE.Vector2(1.42, 1.06), new THREE.Vector2(1.24, 1.08), new THREE.Vector2(1.08, 0.88), new THREE.Vector2(0.04, 0.82)
+  ];
+  const altar = new THREE.Mesh(new THREE.LatheGeometry(basinProf, 32), wallMat);
+  altar.position.set(0, 0.62, -0.35); altar.castShadow = true; altar.receiveShadow = true; scene.add(altar);
+
+  const dialRim = new THREE.Mesh(new THREE.TorusGeometry(1.34, 0.042, 12, 64), bronzeMat);
+  dialRim.rotation.x = PI / 2; dialRim.position.set(0, 1.69, -0.35); dialRim.castShadow = true; scene.add(dialRim);
+
+  // Reflecting water pool inside the altar basin with gentle meditative concentric rings
+  const waterMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.025, metalness: 0.22, clearcoat: 1.0, clearcoatRoughness: 0.02 });
+  const wr = length(vec2(positionLocal.x, positionLocal.y));
+  const wRip = sin(wr.mul(26.0).sub(time.mul(3.2))).mul(0.5).add(0.5).mul(smoothstep(1.22, 0.15, wr));
+  waterMat.colorNode = mix(color(0x0b141c), color(0x2c4252), wRip.mul(0.28));
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(1.24, 48), waterMat);
+  pool.rotation.x = -PI / 2; pool.position.set(0, 1.63, -0.35); scene.add(pool);
+
+  // Sculpted Bronze Solar Armillary / Gnomon rising above the water basin
+  const astro = new THREE.Group(); astro.position.set(0, 2.28, -0.35); scene.add(astro);
+  const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.030, 12, 56), bronzeMat);
+  ring1.rotation.set(0.52, 0.24, 0); ring1.castShadow = true; astro.add(ring1);
+  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.024, 10, 48), bronzeMat);
+  ring2.rotation.set(-0.42, 1.15, 0.35); ring2.castShadow = true; astro.add(ring2);
+  const gnomon = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.068, 1.65, 16), bronzeMat);
+  gnomon.rotation.x = -0.34; gnomon.position.set(0, -0.04, -0.10); gnomon.castShadow = true; astro.add(gnomon);
+  const orbFin = new THREE.Mesh(new THREE.SphereGeometry(0.115, 20, 16), bronzeMat);
+  orbFin.position.set(0, 0.72, -0.36); orbFin.castShadow = true; astro.add(orbFin);
+  window.__astro = astro;
+
+  // Flanking chamfered offering benches + bronze incense braziers (SSSNode contact shadow showcase!)
+  for (const bx of [-3.55, 3.55]) {
+    addBlock(2.25, 0.44, 0.74, bx, 0.22, 2.05, darkStoneMat, 0.05);
+    addBlock(2.05, 0.10, 0.62, bx, 0.48, 2.05, wallMat, 0.03);
+    const braz = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.16, 0.34, 16), bronzeMat);
+    braz.position.set(bx * 0.72, 0.17, -2.85); braz.castShadow = true; braz.receiveShadow = true; scene.add(braz);
+  }
+}
+
+// ---------- Sunlit Dust Motes suspended inside the real GodraysNode Volumetric Beam (Layer 1: excluded from VXGI!)
+const uRayCol = uniform(new THREE.Color(SAIL_PRESETS[sailIdx].ray));
+const MOTE_N = 150;
+const moteGeo = new THREE.SphereGeometry(0.017, 6, 4);
+const moteMat = new THREE.MeshBasicNodeMaterial({ color: 0xffe2ad, transparent: true, opacity: 0.50, depthWrite: false });
+moteMat.mrtNode = mrt({ diffuseColor: vec4(0, 0, 0, 0), normal: vec4(0.5, 0.5, 1.0, 1.0) });
+const moteMesh = new THREE.InstancedMesh(moteGeo, moteMat, MOTE_N);
+moteMesh.layers.set(1); camera.layers.enable(1);
+const motes = Array.from({ length: MOTE_N }, () => ({ x: (R() - 0.5) * 6.4, y: 0.4 + R() * 5.8, z: (R() - 0.5) * 6.4, ph: R() * TAU, sp: 0.20 + R() * 0.42 }));
+scene.add(moteMesh);
+const dum = new THREE.Object3D();
+
+// ---------- Real-Time r188 RenderPipeline: Denoised VXGI + Soft Contact SSS + Soft Godrays + TRAA + Bloom!
+const pipeline = new THREE.RenderPipeline(renderer);
+const scenePass = pass(scene, camera);
+// 24 bytes/sample MRT: output(8) + diffuseColor(4) + normal(4) + velocity(8) <= 32!
+scenePass.setMRT(mrt({
+  output,
+  diffuseColor,
+  normal: packNormalToRGB(normalView),
+  velocity,
+}));
+scenePass.getTexture('diffuseColor').type = THREE.UnsignedByteType;
+scenePass.getTexture('normal').type = THREE.UnsignedByteType;
+
+const scColor = scenePass.getTextureNode('output');
+const scDepth = scenePass.getTextureNode('depth');
+const scDiff = scenePass.getTextureNode('diffuseColor');
+const scNorm = sample(u => unpackRGBToNormal(scenePass.getTextureNode('normal').sample(u)));
+const scVel = scenePass.getTextureNode('velocity');
+
+const giNode = vxgi(scDepth, scNorm, scene, camera, 64);
+giNode.volume.bounds.set(new THREE.Vector3(-7.8, -0.6, -7.8), new THREE.Vector3(7.8, 7.5, 7.8));
+giNode.volume.bounces = 2;
+giNode.coneCount.value = 3;
+giNode.giIntensity.value = 1.75;
+giNode.aoIntensity.value = 1.15;
+giNode.useTemporalFiltering = true;
+const giAO = giNode.getAONode();
+const giIrr = giNode.getGINode();
+const giDenoised = temporalDenoise(vec4(giIrr.rgb, giAO.r), {
+  depth: scDepth, normal: scNorm, camera, velocity: scVel, alpha: true, quality: 'fast'
+});
+
+// Bend-Studio Screen-Space Contact Shadows (temporally smoothed cleanly by TRAA!)
+const contactSh = sss(scDepth, camera, sunL);
+contactSh.maxDistance.value = 0.78;
+contactSh.thickness.value = 0.04;
+
+// Dramatic Volumetric Raymarched Sun Shafts through Oculus + Louvers (smoothed via TRAA!)
+const rayPass = godrays(scDepth, camera, sunL);
+rayPass.raymarchSteps.value = 22;
+rayPass.density.value = 1.45;
+rayPass.maxDensity.value = 0.76;
+rayPass.distanceAttenuation.value = 1.25;
+
+const uDbgMix = uniform(dbgMode === 0 ? 0.0 : 1.0);
+const shaded = scColor
+  .mul(mix(float(1.0), giDenoised.a, float(0.76)))
+  .mul(mix(float(0.58), float(1.0), contactSh.r))
+  .add(scDiff.rgb.mul(giDenoised.rgb).mul(1.24));
+const withRays = shaded.add(uRayCol.mul(rayPass.r).mul(1.32));
+const composited = mix(withRays, giIrr.rgb, uDbgMix);
+const resolved = traa(composited, scDepth, scVel, camera);
+pipeline.outputNode = resolved.add(bloom(scColor, 0.20, 0.36, 1.28));
+
+function updateSun(relight = true) {
+  const az = sunAzDeg * PI / 180, el = sunElDeg * PI / 180;
+  sunL.position.set(Math.sin(az) * Math.cos(el) * 18, Math.sin(el) * 18, Math.cos(az) * Math.cos(el) * 18);
+  sunL.target.position.set(-0.2, 0.6, -0.8);
+  if (relight) giNode.volume.lightingNeedsUpdate = true;
+}
+function applySailPreset(idx) {
+  sailIdx = (idx + SAIL_PRESETS.length) % SAIL_PRESETS.length;
+  const P = SAIL_PRESETS[sailIdx];
+  silkA.uCol.value.setHex(P.a); silkB.uCol.value.setHex(P.b); silkC.uCol.value.setHex(P.c);
+  sunL.color.setHex(P.sun); uRayCol.value.setHex(P.ray);
+  giNode.volume.needsUpdate = true;
+  giNode.volume.lightingNeedsUpdate = true;
+  updateMeta();
+}
+function setDbg(m) {
+  dbgMode = m % 3;
+  giNode.debug.value = dbgMode;
+  uDbgMix.value = dbgMode === 0 ? 0.0 : 1.0;
+  updateMeta();
+}
+function updateMeta() {
+  const dbgTxt = dbgMode === 0 ? '' : ` · ${['LIT', 'VOXEL RADIANCE', 'OCCLUSION'][dbgMode]}`;
+  document.getElementById('meta-line').textContent = `VXGI 2-Bounce · Godrays · TRAA · ${SAIL_PRESETS[sailIdx].name}${dbgTxt}`;
+}
+updateSun();
+setDbg(dbgMode);
+
+// ---------- Ambient Oculus Wind-Pipe Drone WebAudio (gesture-gated)
+let actx = null, mg = null, droneOsc = null, audOn = false;
+function startAudio() {
+  if (audOn) return;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)(); mg = actx.createGain(); mg.gain.value = muted ? 0 : 0.14; mg.connect(actx.destination);
+    droneOsc = actx.createOscillator(); droneOsc.type = 'triangle'; droneOsc.frequency.value = 98;
+    const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 260;
+    const o2 = actx.createOscillator(); o2.type = 'sine'; o2.frequency.value = 147;
+    droneOsc.connect(lp); o2.connect(lp); lp.connect(mg); droneOsc.start(); o2.start(); audOn = true;
+  } catch {}
+}
+
+// ---------- Chamber Orbit Camera Rig
+const cam = { az: 0.24, el: 0.14, dist: 10.6, tAz: 0.24, tEl: 0.14, tDist: 10.6 };
+const resetCam = () => { const a = innerWidth / Math.max(1, innerHeight); cam.tAz = 0.24; cam.tEl = 0.14; cam.tDist = a < 1 ? clampJ(10.6 * (1.3 / Math.max(a, 0.48)) * 0.76, 10.5, 16.5) : 10.6; };
+resetCam();
+if (savedHash?.cam) {
+  cam.tAz = clampJ(+savedHash.cam.az || 0.24, -0.78, 0.92);
+  cam.tEl = clampJ(+savedHash.cam.el || 0.14, -0.02, 0.56);
+  cam.tDist = clampJ(+savedHash.cam.dist || 10.6, 4.6, 17);
+}
+cam.az = cam.tAz; cam.el = cam.tEl; cam.dist = cam.tDist;
+
+// ---------- Clean ninja-keys Command Palette + Studio Toolbar (Hidden in ?demo!)
+const cmdChip = document.getElementById('cmd-chip'), hint = document.getElementById('hint'), nk = document.getElementById('nk');
+if (!DEMO) {
+  cmdChip.hidden = false; hint.hidden = false;
+  import('https://cdn.jsdelivr.net/npm/ninja-keys@1.2.2/+esm').then(() => {
+    nk.data = [
+      { id: 's0', title: 'Silk Bounce: Vermilion & Cobalt', section: 'Silk Banners', handler: () => applySailPreset(0) },
+      { id: 's1', title: 'Silk Bounce: Saffron & Teal', section: 'Silk Banners', handler: () => applySailPreset(1) },
+      { id: 's2', title: 'Silk Bounce: Imperial Crimson & Indigo', section: 'Silk Banners', handler: () => applySailPreset(2) },
+      { id: 's3', title: 'Silk Bounce: Jade & Terracotta', section: 'Silk Banners', handler: () => applySailPreset(3) },
+      { id: 'sun0', title: 'Heliostat: Morning Oblique (AZ 36° · EL 46°)', section: 'Sun Angle', handler: () => { sunAzDeg = 36; sunElDeg = 46; updateSun(); } },
+      { id: 'sun1', title: 'Heliostat: High Oculus Zenith (AZ 18° · EL 68°)', section: 'Sun Angle', handler: () => { sunAzDeg = 18; sunElDeg = 68; updateSun(); } },
+      { id: 'sun2', title: 'Heliostat: Golden Sanctuary (AZ 84° · EL 32°)', section: 'Sun Angle', handler: () => { sunAzDeg = 84; sunElDeg = 32; updateSun(); } },
+      { id: 'sun3', title: 'Heliostat: West Banner Glow (AZ 132° · EL 38°)', section: 'Sun Angle', handler: () => { sunAzDeg = 132; sunElDeg = 38; updateSun(); } },
+      { id: 'd0', title: 'Cone Trace View: Lit 2-Bounce GI', section: 'VXGI Debug', handler: () => setDbg(0) },
+      { id: 'd1', title: 'Cone Trace View: Voxel Radiance', section: 'VXGI Debug', handler: () => setDbg(1) },
+      { id: 'd2', title: 'Cone Trace View: Voxel Occlusion', section: 'VXGI Debug', handler: () => setDbg(2) },
+      { id: 'snd', title: 'Toggle Sanctuary Drone Audio (M)', section: 'Audio', handler: () => { startAudio(); muted = !muted; if (mg) mg.gain.value = muted ? 0 : 0.14; } },
+      { id: 'rst', title: 'Reset Camera View (R)', section: 'View', handler: () => resetCam() },
+    ];
+  }).catch(() => {});
+  cmdChip.onclick = () => { startAudio(); nk.open?.(); };
+  mountStudioToolbar({
+    id: 'vxgi-sun-temple',
+    renderer,
+    camera,
+    renderNow: () => pipeline.render(),
+    getShareState: () => ({ sailIdx, sunAzDeg: Math.round(sunAzDeg), sunElDeg: Math.round(sunElDeg), dbgMode, cam: { az: +cam.tAz.toFixed(3), el: +cam.tEl.toFixed(3), dist: +cam.tDist.toFixed(2) } })
+  });
+}
+
+let dragging = false, pinch = 0; const ptrs = new Map();
+renderer.domElement.addEventListener('pointerdown', e => {
+  startAudio(); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); return; }
+  dragging = true; renderer.domElement.classList.add('grab'); renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y); if (pinch > 0) cam.tDist = clampJ(cam.tDist * (pinch / Math.max(d, 1)), 4.6, 17); pinch = d; return; }
+  if (dragging && prev) { cam.tAz = clampJ(cam.tAz - (e.clientX - prev.x) * 0.005, -0.78, 0.92); cam.tEl = clampJ(cam.tEl + (e.clientY - prev.y) * 0.0045, -0.02, 0.56); }
+});
+renderer.domElement.addEventListener('pointerup', e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = 0; dragging = false; renderer.domElement.classList.remove('grab'); });
+renderer.domElement.addEventListener('wheel', e => { cam.tDist = clampJ(cam.tDist * (1 + e.deltaY * 0.0009), 4.6, 17); }, { passive: true });
+window.addEventListener('keydown', e => {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k >= '1' && k <= '4') applySailPreset(+k - 1);
+  else if (k === 'v') setDbg(dbgMode + 1);
+  else if (k === 'q') { sunAzDeg = (sunAzDeg - 10 + 360) % 360; updateSun(); }
+  else if (k === 'e') { sunAzDeg = (sunAzDeg + 10) % 360; updateSun(); }
+  else if (k === 'w') { sunElDeg = clampJ(sunElDeg + 6, 18, 78); updateSun(); }
+  else if (k === 's') { sunElDeg = clampJ(sunElDeg - 6, 18, 78); updateSun(); }
+  else if (k === 'r') resetCam();
+  else if (k === 'm') { muted = !muted; if (mg) mg.gain.value = muted ? 0 : 0.14; }
+});
+window.addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / Math.max(1, innerHeight); camera.updateProjectionMatrix(); });
+
+let lastT = performance.now(), realT = 0, frames = 0;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastT) / 1000, 0.05); lastT = now; realT += dt; frames++;
+  if (!DEMO && realT > 8.5) hint.classList.add('fade');
+  if (DEMO) {
+    cam.tAz = 0.20 + Math.sin(realT * 0.24) * 0.42;
+    cam.tEl = 0.14 + Math.sin(realT * 0.18) * 0.05;
+    sunAzDeg = 42 + realT * 8.5;
+    sunElDeg = 40 + Math.sin(realT * 0.35) * 9;
+    // Throttle voxel lighting re-injection to every 10th frame so VXGI stays silky smooth!
+    updateSun(frames % 10 === 0);
+    if (realT > 5.8 && sailIdx === 0) applySailPreset(1);
+    if (realT > 9.4 && sailIdx === 1) applySailPreset(2);
+    if (realT > 11.2 && realT < 12.6 && dbgMode !== 1) setDbg(1);
+    if (realT >= 12.6 && dbgMode !== 0) setDbg(0);
+  }
+  cam.az = lerp(cam.az, cam.tAz, Math.min(1, dt * 5)); cam.el = lerp(cam.el, cam.tEl, Math.min(1, dt * 5)); cam.dist = lerp(cam.dist, cam.tDist, Math.min(1, dt * 5));
+  camera.position.set(Math.sin(cam.az) * Math.cos(cam.el) * cam.dist, Math.sin(cam.el) * cam.dist + 2.42, Math.cos(cam.az) * Math.cos(cam.el) * cam.dist);
+  camera.lookAt(-0.25, 1.95, -1.55);
+
+  if (window.__astro) window.__astro.rotation.y = realT * 0.14;
+  if (droneOsc) droneOsc.frequency.value = 92 + (sunElDeg / 78) * 26;
+
+  for (let i = 0; i < MOTE_N; i++) {
+    const m = motes[i];
+    dum.position.set(m.x + Math.sin(realT * m.sp + m.ph) * 0.22, ((m.y + realT * 0.08 * m.sp) % 5.8) + 0.35, m.z + Math.cos(realT * m.sp + m.ph) * 0.18);
+    dum.scale.setScalar(0.75 + 0.35 * Math.sin(realT * 1.3 + m.ph)); dum.updateMatrix(); moteMesh.setMatrixAt(i, dum.matrix);
+  }
+  moteMesh.instanceMatrix.needsUpdate = true;
+
+  pipeline.render();
+  if (frames === 1) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body></html>

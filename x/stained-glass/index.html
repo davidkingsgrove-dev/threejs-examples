@@ -9,6 +9,7 @@
 :root{--sab:env(safe-area-inset-bottom,0px);--sat:env(safe-area-inset-top,0px)}
 html,body{margin:0;height:100%;overflow:hidden;background:#04050b;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+@media(max-width:680px){.zz-st[data-pos="bottom-right"]{bottom:92px!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -22,6 +23,8 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { connectAudioReact } from '../../shared/audio-react.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+import { reportScore, showToast } from '../../shared/gallery-bridge.js';
 
 const qs = new URLSearchParams(location.search);
 const DEMO = qs.has('demo');
@@ -37,7 +40,8 @@ const PRMAX = Math.min(devicePixelRatio || 1, isCoarse ? 1.5 : 2);
 let PR = PRMAX, ups = 0;
 renderer.setPixelRatio(PR);
 renderer.setSize(innerWidth, innerHeight);
-renderer.toneMapping = THREE.NoToneMapping;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 0.88;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.autoClear = false;
 document.body.appendChild(renderer.domElement);
@@ -60,6 +64,7 @@ composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.24, 0.20, 1.12);
 bloomPass.bloomFactors = [1.0, 0.48, 0.20, 0.08, 0.02];
 composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
 
 const gradePass = new ShaderPass({
   uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFade: { value: 1 } },
@@ -67,20 +72,19 @@ const gradePass = new ShaderPass({
   fragmentShader: `
     uniform sampler2D tDiffuse; uniform float uTime, uFade; varying vec2 vUv;
     float hash12(vec2 p){vec3 p3=fract(vec3(p.xyx)*0.1031);p3+=dot(p3,p3.yzx+33.33);return fract((p3.x+p3.y)*p3.z);}
-    vec3 aces(vec3 x){return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0);}
     void main(){
-      vec3 c=aces(max(texture2D(tDiffuse,vUv).rgb,vec3(0.0))*1.05);
+      vec3 c=clamp(texture2D(tDiffuse,vUv).rgb,0.0,1.0);
+      c=pow(c,vec3(1.36));
       float lum=dot(c,vec3(0.2126,0.7152,0.0722));
-      c=mix(vec3(lum),c,1.12);
+      c=mix(vec3(lum),c,1.26);
       vec2 d=vUv-0.5;
-      c*=clamp(1.0-dot(d,d)*0.40,0.64,1.0);
-      c=clamp(c+(hash12(gl_FragCoord.xy+fract(uTime)*137.1)-0.5)*0.011,0.0,1.0)*uFade;
+      c*=clamp(1.0-dot(d,d)*0.44,0.58,1.0);
+      c=clamp(c+(hash12(gl_FragCoord.xy+fract(uTime)*137.1)-0.5)*0.010,0.0,1.0)*uFade;
       gl_FragColor=vec4(c,1.0);
     }
   `
 });
 composer.addPass(gradePass);
-composer.addPass(new OutputPass());
 
 // Jewel pigments, 97-cell Gothic Rose topology & 4 iconic presets
 const W_POS = new V3(0, 4.4, -6.0), W_RAD = 3.45;
@@ -98,7 +102,41 @@ const EXTRA_PIG = {
   obsidian: { hex:'#1d1638', hi:'#48347a', lo:'#080512' },
   ivory:    { hex:'#eab542', hi:'#ffe07d', lo:'#8a4d0a' },
 };
-const pigInfo = k => PIGMENTS.find(p => p.id === k) || EXTRA_PIG[k] || PIGMENTS[0];
+const customPigCache = new Map();
+function makeCustomPig(hex) {
+  const h = /^#[0-9a-f]{6}$/i.test(hex) ? hex.toLowerCase() : '#ff3898';
+  if (customPigCache.has(h)) return customPigCache.get(h);
+  const c = new THREE.Color(h);
+  const hi = c.clone().lerp(new THREE.Color(0xffffff), 0.36);
+  const lo = c.clone().multiplyScalar(0.36);
+  const obj = { id: h, name: 'CUSTOM', hex: h, hi: '#' + hi.getHexString(), lo: '#' + lo.getHexString(), freq: [349.23, 523.25, 698.46] };
+  customPigCache.set(h, obj);
+  return obj;
+}
+const pigInfo = k => (typeof k === 'string' && k.startsWith('#')) ? makeCustomPig(k) : (PIGMENTS.find(p => p.id === k) || EXTRA_PIG[k] || PIGMENTS[0]);
+let customHex = '#ff3898', useCustomPig = false, userPaintedCount = 0;
+const undoHist = [], redoHist = [];
+function pushUndoSnap() {
+  undoHist.push(cells.map(c => c.pig));
+  if (undoHist.length > 40) undoHist.shift();
+  redoHist.length = 0;
+}
+function undoRose() {
+  if (!undoHist.length) { showToast('Nothing to undo', 'info'); return; }
+  redoHist.push(cells.map(c => c.pig));
+  const snap = undoHist.pop();
+  for (let i = 0; i < cells.length; i++) cells[i].pig = snap[i] || 'cobalt';
+  renderRoseAtlas();
+  showToast('Undid glass stroke', 'info');
+}
+function redoRose() {
+  if (!redoHist.length) { showToast('Nothing to redo', 'info'); return; }
+  undoHist.push(cells.map(c => c.pig));
+  const snap = redoHist.pop();
+  for (let i = 0; i < cells.length; i++) cells[i].pig = snap[i] || 'cobalt';
+  renderRoseAtlas();
+  showToast('Redid glass stroke', 'info');
+}
 
 const TIERS = [
   { r0:0.000, r1:0.145, n:1  },
@@ -1012,28 +1050,32 @@ function getSymmetricCells(cell, sym) {
 }
 
 let lastPaintedKey = '';
-function paintCell(cell, pigIdx = activePigIdx, sfx = true) {
+function paintCell(cell, pigIdx = activePigIdx, sfx = true, pigOverride = null) {
   if (!cell) return false;
-  const p = PIGMENTS[pigIdx % PIGMENTS.length], targets = getSymmetricCells(cell, symMode);
+  const p = pigOverride ? pigInfo(pigOverride) : (useCustomPig && !autoDemo ? makeCustomPig(customHex) : PIGMENTS[pigIdx % PIGMENTS.length]);
+  const targets = getSymmetricCells(cell, symMode);
   const arActive = audioReact.isActive() && !DEMO;
   let changed = false;
   for (const tc of targets) if (tc.pig !== p.id) { tc.pig = p.id; changed = true; }
   if (!changed && !arActive) return false;
-  if (changed) renderRoseAtlas();
+  if (changed) {
+    if (!autoDemo) userPaintedCount += targets.length;
+    renderRoseAtlas();
+  }
   const tr = TIERS[cell.tier];
   pulseInfo.set(tr.r0, tr.r1, cell.aMid, getSymPeriod(cell.tier, symMode));
   pulseMeta.set(Math.PI / tr.n, arActive ? 0.72 : 1.0);
   const sp = targets.length > 6 ? 2 : 5;
   for (const tc of targets) spawnCellSparks(tc, p.hi, sp);
   if (arActive) {
-    const item = { cell, pigIdx, sym: symMode, queuedAt: performance.now() };
+    const item = { cell, pigIdx: Math.max(0, pigIdx), sym: symMode, queuedAt: performance.now() };
     if (performance.now() - lastBeatMs < 140) fireSymmetryLightBurst(item, 1.30);
     else {
       if (pendingBeatBlooms.length >= 6) pendingBeatBlooms.shift();
       pendingBeatBlooms.push(item);
     }
   }
-  if (sfx) playPaintChord(pigIdx, cell.tier);
+  if (sfx) playPaintChord(Math.max(0, pigIdx), cell.tier);
   return true;
 }
 
@@ -1228,13 +1270,14 @@ const camTarget = new V3(0.0, 3.55, -3.1);
 
 function handleAction(id) {
   autoDemo = false; initAudio();
-  if (id.startsWith('pig')) { activePigIdx = parseInt(id.slice(3), 10); playPaintChord(activePigIdx, 2); }
-  else if (id.startsWith('preset') && id !== 'presetNext') { applyPreset(parseInt(id.slice(6), 10), true); playPresetCadence(); }
-  else if (id === 'presetNext') { applyPreset((presetIdx + 1) % PRESETS.length, true); playPresetCadence(); }
+  if (id.startsWith('pig')) { useCustomPig = false; activePigIdx = parseInt(id.slice(3), 10); playPaintChord(activePigIdx, 2); }
+  else if (id.startsWith('preset') && id !== 'presetNext') { pushUndoSnap(); applyPreset(parseInt(id.slice(6), 10), true); playPresetCadence(); }
+  else if (id === 'presetNext') { pushUndoSnap(); applyPreset((presetIdx + 1) % PRESETS.length, true); playPresetCadence(); }
   else if (id === 'sym') { symMode = SYM_MODES[(SYM_MODES.indexOf(symMode) + 1) % SYM_MODES.length]; playPaintChord(activePigIdx, 1); }
   else if (id === 'mute') { muted = !muted; if (masterGain && audioCtx) masterGain.gain.setTargetAtTime((muted || audioReact.isActive()) ? 0 : 0.36, audioCtx.currentTime, 0.06); }
   else if (id === 'reset') {
-    symMode = 12; activePigIdx = 2; autoSun = false; targetElBias = 0;
+    pushUndoSnap();
+    useCustomPig = false; symMode = 12; activePigIdx = 2; autoSun = false; targetElBias = 0;
     pendingBeatBlooms.length = 0; beatBurstFlash = 0; beatBloomBanner = 0;
     beatRings[0].r = -2; beatRings[0].amp = 0; beatRings[1].r = -2; beatRings[1].amp = 0;
     applyPreset(0, true); targetAz = -0.28; targetEl = 0.04; targetDist = 13.6; playPresetCadence();
@@ -1274,7 +1317,7 @@ renderer.domElement.addEventListener('pointerdown', e => {
   }
   if (e.button === 2 || e.button === 1 || e.shiftKey) { dragMode = 'orbit'; return; }
   const cell = raycastRoseCell(e.clientX, e.clientY);
-  if (cell) { dragMode = 'paint'; lastPaintedKey = `${cell.id}_${activePigIdx}_${symMode}`; paintCell(cell, activePigIdx, true); }
+  if (cell) { pushUndoSnap(); dragMode = 'paint'; lastPaintedKey = `${cell.id}_${useCustomPig ? customHex : activePigIdx}_${symMode}`; paintCell(cell, activePigIdx, true); }
   else { dragMode = 'sun'; autoSun = false; }
 });
 
@@ -1302,7 +1345,7 @@ renderer.domElement.addEventListener('pointermove', e => {
   else if (dragMode === 'paint') {
     const cell = raycastRoseCell(e.clientX, e.clientY);
     if (cell) {
-      const key = `${cell.id}_${activePigIdx}_${symMode}`;
+      const key = `${cell.id}_${useCustomPig ? customHex : activePigIdx}_${symMode}`;
       if (key !== lastPaintedKey) { lastPaintedKey = key; paintCell(cell, activePigIdx, true); }
       const tr = TIERS[cell.tier]; hoverInfo.set(tr.r0, tr.r1, cell.aMid, getSymPeriod(cell.tier, symMode)); hoverMeta.set(Math.PI / tr.n, 1);
     }
@@ -1322,7 +1365,10 @@ renderer.domElement.addEventListener('wheel', e => { e.preventDefault(); autoDem
 
 const keysDown = new Set();
 addEventListener('keydown', e => {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) redoRose(); else undoRose(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); redoRose(); return; }
   if (k === 'arrowleft' || k === 'arrowright') { e.preventDefault(); autoDemo = false; autoSun = false; keysDown.add(k); }
   else if (k >= '1' && k <= '4') handleAction('preset' + (parseInt(k, 10) - 1));
   else if (k === 's') handleAction('sym');
@@ -1461,12 +1507,175 @@ function animate(now) {
 
   renderer.clear();
   composer.render();
-  drawHud(elapsed);
-  renderer.clearDepth();
-  renderer.render(hudScene, hudCam);
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    drawHud(elapsed);
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
+  }
+  if (!DEMO) checkCathedralComm(elapsed);
 
   if (!readySet) { readySet = true; window.__ready = true; }
 }
+
+// ---------- Wave 4B: Share #s= 97-Cell Window, Display Cabinet, Custom Jewel Picker, Undo/Redo & Cathedral Commissions ----------
+function renderNowSync() {
+  renderer.clear();
+  composer.render();
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
+  }
+}
+
+const B36 = '0123456789abcdefghijklmnopqrstuvwxyz';
+function getRoseState() {
+  const pal = [];
+  let idxStr = '';
+  for (let i = 0; i < cells.length; i++) {
+    let pi = pal.indexOf(cells[i].pig);
+    if (pi < 0) { pi = pal.length; pal.push(cells[i].pig); }
+    idxStr += B36[pi % 36];
+  }
+  return { p: pal, c: idxStr, sym: symMode, sun: +targetSunT.toFixed(3), el: +targetElBias.toFixed(3), pr: presetIdx };
+}
+
+function applyRoseState(st) {
+  if (!st || !Array.isArray(st.p) || typeof st.c !== 'string' || st.c.length < 10) return;
+  autoDemo = false;
+  for (let i = 0; i < cells.length && i < st.c.length; i++) {
+    const pi = B36.indexOf(st.c[i]);
+    if (pi >= 0 && st.p[pi]) cells[i].pig = st.p[pi];
+  }
+  if (SYM_MODES.includes(st.sym)) symMode = st.sym;
+  if (Number.isFinite(st.sun)) sunT = targetSunT = clamp(st.sun, 0, 1);
+  if (Number.isFinite(st.el)) sunElBias = targetElBias = clamp(st.el, -0.18, 0.22);
+  if (Number.isFinite(st.pr)) presetIdx = clamp(st.pr, 0, PRESETS.length - 1);
+  evalSun(sunT, sunElBias);
+  renderRoseAtlas();
+}
+
+const CATH_ORDERS = [
+  { title: 'Vesper Jewel Rose', desc: 'Paint ≥ 12 custom panes using ≥ 4 distinct pigments & set Vesper Sunset',
+    steps: () => {
+      const uniq = new Set(cells.map(c => c.pig)).size;
+      return [
+        { ok: userPaintedCount >= 12, txt: `Paint panes (${Math.min(userPaintedCount, 12)}/12)` },
+        { ok: uniq >= 4, txt: `Use ≥ 4 jewel pigments (${uniq}/4)` },
+        { ok: sunPhaseName === 'VESPER SUNSET', txt: `Set sun to Vesper Sunset (${sunPhaseName})` }
+      ];
+    }
+  },
+  { title: 'Alchemist Custom Glass', desc: 'Pick a Custom Jewel swatch color & paint a 12× symmetrical ring',
+    steps: () => {
+      const hasCust = cells.some(c => typeof c.pig === 'string' && c.pig.startsWith('#'));
+      return [
+        { ok: symMode === 12, txt: `12× symmetry (${symMode}×)` },
+        { ok: hasCust, txt: 'Paint with Custom Color picker' }
+      ];
+    }
+  },
+  { title: 'Moonlit Sanctuary', desc: 'Paint ≥ 12 Emerald or Amethyst cells & swing sun to Moonlight',
+    steps: () => {
+      const cnt = cells.filter(c => c.pig === 'emerald' || c.pig === 'amethyst').length;
+      return [
+        { ok: cnt >= 12, txt: `Emerald/Amethyst panes (${Math.min(cnt, 12)}/12)` },
+        { ok: sunPhaseName === 'MOONLIGHT', txt: `Set sun to Moonlight (${sunPhaseName})` }
+      ];
+    }
+  }
+];
+let cathIdx = 0, cathOpen = false, cathDone = new Set(), cathTick = -1, cathUI = null;
+try { const s = JSON.parse(localStorage.getItem('zz_comm_rose') || '[]'); if (Array.isArray(s)) s.forEach(i => cathDone.add(i)); } catch {}
+
+function mountRoseAtelierUI() {
+  if (DEMO) return;
+  const st = document.createElement('style');
+  st.textContent = `.rg-bar{position:fixed;top:92px;left:22px;z-index:42;display:flex;flex-direction:column;gap:6px;font:600 10.5px/1.2 ui-monospace,Consolas,monospace;color:#f6ebd6;user-select:none}
+    @media(max-width:740px){.rg-bar{top:92px;left:12px}}
+    .rg-row{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+    .rg-chip{appearance:none;border:1px solid rgba(232,194,122,.34);background:rgba(7,9,18,.78);color:#f8ead0;padding:5px 9px;border-radius:999px;cursor:pointer;backdrop-filter:blur(12px);display:inline-flex;align-items:center;gap:5px;font:600 10px/1 ui-monospace,Consolas,monospace;box-shadow:0 6px 16px rgba(0,0,0,.45)}
+    .rg-chip:hover,.rg-chip[data-act="1"]{border-color:#ffe09c;background:rgba(48,34,18,.9)}
+    .rg-swatch{width:14px;height:14px;border:0;padding:0;background:none;cursor:pointer;border-radius:50%;overflow:hidden}
+    .rg-card{width:248px;padding:10px 12px;border-radius:12px;border:1px solid rgba(232,194,122,.32);background:rgba(7,9,18,.92);backdrop-filter:blur(14px);box-shadow:0 14px 32px rgba(0,0,0,.65);display:none;flex-direction:column;gap:6px}
+    .rg-card[data-open="1"]{display:flex}
+    .rg-ttl{font:700 11px/1.2 ui-monospace,Consolas,monospace;color:#f8cf7a;display:flex;justify-content:space-between}
+    .rg-desc{font:400 11px/1.35 system-ui,sans-serif;color:#ddd2e8}
+    .rg-st{font:500 10.5px/1.3 system-ui,sans-serif;color:#bdb6ce;display:flex;gap:6px}
+    .rg-st[data-ok="1"]{color:#7ff0c2}`;
+  document.head.appendChild(st);
+  const root = document.createElement('div'); root.className = 'rg-bar';
+  ['pointerdown', 'pointermove', 'pointerup', 'wheel'].forEach(ev => root.addEventListener(ev, e => e.stopPropagation()));
+  const row = document.createElement('div'); row.className = 'rg-row';
+
+  const bUndo = document.createElement('button'); bUndo.type = 'button'; bUndo.className = 'rg-chip'; bUndo.textContent = '↶ Undo'; bUndo.title = 'Ctrl+Z'; bUndo.onclick = undoRose;
+  const bRedo = document.createElement('button'); bRedo.type = 'button'; bRedo.className = 'rg-chip'; bRedo.textContent = '↷ Redo'; bRedo.title = 'Ctrl+Y'; bRedo.onclick = redoRose;
+
+  const lblCol = document.createElement('label'); lblCol.className = 'rg-chip'; lblCol.title = 'Pick any custom jewel-glass color';
+  const inpCol = document.createElement('input'); inpCol.type = 'color'; inpCol.className = 'rg-swatch'; inpCol.value = customHex;
+  const colTxt = document.createElement('span'); colTxt.textContent = 'Jewel';
+  inpCol.addEventListener('input', () => { customHex = inpCol.value; useCustomPig = true; lblCol.dataset.act = '1'; });
+  inpCol.addEventListener('click', () => { useCustomPig = true; lblCol.dataset.act = '1'; });
+  lblCol.append(inpCol, colTxt);
+
+  const bComm = document.createElement('button'); bComm.type = 'button'; bComm.className = 'rg-chip';
+  const card = document.createElement('div'); card.className = 'rg-card'; card.dataset.open = '0';
+  bComm.onclick = () => { cathOpen = !cathOpen; card.dataset.open = cathOpen ? '1' : '0'; renderCathUI(); };
+
+  row.append(bUndo, bRedo, lblCol, bComm);
+  root.append(row, card);
+  document.body.appendChild(root);
+  cathUI = { bComm, card, lblCol };
+  renderCathUI();
+}
+
+function renderCathUI() {
+  if (!cathUI) return;
+  cathUI.lblCol.dataset.act = useCustomPig ? '1' : '0';
+  const o = CATH_ORDERS[cathIdx], steps = o.steps(), done = cathDone.has(cathIdx);
+  const stars = '★'.repeat(cathDone.size) + '☆'.repeat(CATH_ORDERS.length - cathDone.size);
+  cathUI.bComm.textContent = `⛪ Order ${cathIdx + 1}/${CATH_ORDERS.length} ${stars}`;
+  if (!cathOpen) return;
+  cathUI.card.innerHTML = `<div class="rg-ttl"><span>${o.title}</span><span>${done ? '✓ BLESSED' : 'ACTIVE'}</span></div>
+    <div class="rg-desc">${o.desc}</div>
+    ${steps.map(s => `<div class="rg-st" data-ok="${s.ok ? 1 : 0}"><span>${s.ok ? '✓' : '○'}</span><span>${s.txt}</span></div>`).join('')}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px">
+      <span style="color:#e4c078;font-size:10px">${cathDone.size}/${CATH_ORDERS.length} Complete</span>
+      <button type="button" class="rg-chip" id="rgNext">Next →</button>
+    </div>`;
+  cathUI.card.querySelector('#rgNext').onclick = () => { cathIdx = (cathIdx + 1) % CATH_ORDERS.length; renderCathUI(); };
+}
+
+function checkCathedralComm(elapsed) {
+  if (!cathUI || elapsed - cathTick < 0.25) return;
+  cathTick = elapsed;
+  const o = CATH_ORDERS[cathIdx], steps = o.steps();
+  if (!cathDone.has(cathIdx) && steps.every(s => s.ok)) {
+    cathDone.add(cathIdx);
+    try { localStorage.setItem('zz_comm_rose', JSON.stringify([...cathDone])); } catch {}
+    const n = cathDone.size, medal = n >= 3 ? 'gold' : n >= 2 ? 'silver' : 'bronze';
+    reportScore('stained-glass', { score: n * 100, label: `${n}★ Cathedral Rose`, medal });
+    showToast(`★ Cathedral Commission Complete: ${o.title}!`, 'gold');
+  }
+  if (cathOpen || !cathUI.bComm.textContent) renderCathUI();
+}
+
+if (!DEMO) {
+  const hashState = decodeStateHash();
+  if (hashState) applyRoseState(hashState);
+  mountRoseAtelierUI();
+  mountStudioToolbar({
+    id: 'stained-glass',
+    renderer,
+    camera,
+    renderNow: renderNowSync,
+    getShareState: getRoseState,
+    getCabinetState: () => { renderNowSync(); return getRoseState(); },
+    onLoadCabinet: st => { pushUndoSnap(); applyRoseState(st); },
+    getCabinetName: () => `${PRESETS[presetIdx].short} · ${sunPhaseName.split(' ')[0]}`,
+    position: 'bottom-right'
+  });
+}
+
 requestAnimationFrame(animate);
 </script>
 </body>

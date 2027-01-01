@@ -40,9 +40,25 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { connectAudioReact } from '../../shared/audio-react.js';
+import { reportScore, showToast } from '../../shared/gallery-bridge.js';
+import { getDailySeed, isDailyUrl, mulberry32, recordDailyRun, mountReplayWidget } from '../../shared/daily-seed.js';
+import { createGamepad } from '../../shared/gamepad.js';
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.has('demo');
+let dailyMode = !DEMO && isDailyUrl();
+let activeMutators = new Set();
+let mutMult = 1;
+const gp = createGamepad();
+let gpStickLatchX = 0, gpStickLatchY = 0;
+let runGlyphs = [], lastRunSummary = { score: 0, acc: 100, maxCombo: 0, medal: null, grid: '' };
+function computeRhythmMedal(sc, acc, cleared, misses) {
+  if (sc >= 45000 || (cleared && misses === 0 && acc >= 95)) return 'platinum';
+  if (sc >= 28000 || (cleared && acc >= 90)) return 'gold';
+  if (sc >= 15000 || (cleared && acc >= 80)) return 'silver';
+  if (sc >= 6000) return 'bronze';
+  return null;
+}
 let vaporTheme = params.get('theme') === 'vapor';
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
 const isMob = IS_TOUCH || Math.min(innerWidth, innerHeight) < 600;
@@ -880,10 +896,11 @@ audioReact.onBeat(f => {
   lastLiveBeat = tb;
   if (notes.length > 64) notes = notes.filter(n => n.state === 'pending');
   const n = extBeatN++;
-  const type = (f.sub > 0.78 && f.treble < 0.38 && n % 8 === 7) ? 4
+  const rawType = (f.sub > 0.78 && f.treble < 0.38 && n % 8 === 7) ? 4
     : (f.centroid > 0.56 || f.highMid > 0.72) ? 2
     : (f.sub > 0.72 && f.mid < 0.48) ? 3
     : ((n + (f.mid > 0.62 ? 1 : 0)) & 1);
+  const type = (!autoPilot && activeMutators.has('mirror') && rawType < 4) ? (rawType < 2 ? rawType ^ 1 : (rawType === 2 ? 3 : 2)) : rawType;
   notes.push({ id: extNoteId++, beat: tb, type, state: 'pending', mesh: null, spawnBd: LEAD_BEATS });
   if (f.energy > 0.76 && f.treble > 0.62 && type < 4 && n % 2 === 1) {
     notes.push({ id: extNoteId++, beat: tb + 0.5, type: type ^ 1, state: 'pending', mesh: null, spawnBd: LEAD_BEATS + 0.5 });
@@ -1047,11 +1064,32 @@ function playClearFanfare(isFC) {
   });
 }
 
-// ---------- Choreographed Musical Note Chart Generator
+// ---------- Choreographed Musical Note Chart Generator (with Daily Seeded Remix + Mirror!)
 function generateChart(tIdx) {
   const tr = TRACKS[tIdx], notes = [], total = tr.beats, d = tr.density;
+  const mir = !autoPilot && activeMutators.has('mirror');
+  const mapT = t => (mir && t < 4) ? (t < 2 ? t ^ 1 : (t === 2 ? 3 : 2)) : t;
   let idC = 1;
-  const add = (beat, type) => { if (beat >= 3.5 && beat <= total - 2) notes.push({ id: idC++, beat, type, state: 'pending', mesh: null }); };
+  const add = (beat, type) => { if (beat >= 3.5 && beat <= total - 2) notes.push({ id: idC++, beat, type: mapT(type), state: 'pending', mesh: null }); };
+  if (dailyMode && !autoPilot) {
+    const dr = mulberry32(getDailySeed('rhythm-tunnel'));
+    const patterns = [
+      [0, 1, 0, 2, 1, 0, 3, 2],
+      [0, 1, 4, 2, 1, 0, 4, 3],
+      [0, 0, 1, 1, 2, 3, 1, 0],
+      [2, 0, 1, 3, 4, 0, 1, 2],
+    ];
+    for (let bar = 4; bar < total - 2; bar += 8) {
+      const pat = patterns[(dr() * patterns.length) | 0];
+      const step = dr() < 0.35 ? 0.5 : 1.0;
+      for (let b = 0, k = 0; b < 7.6; b += step) {
+        const raw = pat[k++ % pat.length];
+        add(bar + b, dr() < 0.18 && raw < 4 ? ((dr() * 4) | 0) : raw);
+      }
+    }
+    notes.sort((a, b) => a.beat - b.beat);
+    return notes;
+  }
   for (let bar = 4; bar < total - 2; bar += 8) {
     const sec = Math.floor((bar - 4) / 8) % 6;
     if (sec === 0) {
@@ -1181,6 +1219,7 @@ function startTrack(idx = trackIdx, keepAuto = autoPilot) {
   maxCombo = combo; mult = getMult(combo);
   wasFever = mult === 8; feverMix = wasFever ? 1 : 0;
   shield = 100; hitPerfect = autoPilot ? 12 : 0; hitGood = 0; hitMiss = 0;
+  runGlyphs = [];
   duckTimer = 0; duckMix = 0; hitStop = 0; camShake = 0; camFovKick = 0; camRoll = 0;
   missFlash = 0; feverFlash = 0; chromePulse = 0; beatPulse = 0;
   introTimer = 0; endTimer = 0; callout.t = 0; banner.t = 0;
@@ -1222,7 +1261,9 @@ function performAction(dir, fromAuto = false) {
   if (gameState !== 'play') { if (!fromAuto) startTrack(gameState === 'clear' ? trackIdx + 1 : trackIdx, false); return; }
 
   triggerKatanaAnim(dir);
-  const L = LANES[dir], aLive = audioReact.isActive() && !DEMO, secPerBeat = 60 / (aLive ? extBpm : TRACKS[trackIdx].bpm);
+  const L = LANES[dir], aLive = audioReact.isActive() && !DEMO;
+  const tempoMul = (!autoPilot && !aLive && activeMutators.has('hyper')) ? 1.25 : 1.0;
+  const secPerBeat = 60 / ((aLive ? extBpm : TRACKS[trackIdx].bpm) * tempoMul);
   if (dir === 3) {
     duckTimer = 0.54;
     const dodgeNote = activeMeshes.find(n => n.state === 'pending' && n.type === 4 && Math.abs((n.beat - songBeat) * secPerBeat) <= 0.34);
@@ -1244,8 +1285,28 @@ function performAction(dir, fromAuto = false) {
     const err = Math.abs((n.beat - songBeat) * secPerBeat);
     if (err <= 0.185 && err < bestErr) { bestErr = err; bestNote = n; }
   }
-  if (bestNote) resolveCubeSlice(bestNote, bestErr <= 0.095);
+  const perfWin = (!autoPilot && activeMutators.has('mirror')) ? 0.08 : 0.095;
+  if (bestNote) resolveCubeSlice(bestNote, bestErr <= perfWin);
   else { playSwishSFX(dir); if (dir < 4) laneMarkers[dir].flash = 0.45; }
+}
+
+function finalizeRhythmRun(cleared = false) {
+  if (autoPilot || DEMO) return;
+  const totJ = hitPerfect + hitGood + hitMiss;
+  const acc = totJ > 0 ? ((hitPerfect + hitGood * 0.7) / totJ) * 100 : 100;
+  const medal = computeRhythmMedal(score, acc, cleared, hitMiss);
+  const grid = runGlyphs.slice(-24).join('');
+  if (score >= lastRunSummary.score) {
+    lastRunSummary = { score, acc, maxCombo, medal, grid };
+  }
+  const label = `${score.toLocaleString()} · ${acc.toFixed(0)}%`;
+  if (dailyMode) {
+    const res = recordDailyRun('rhythm-tunnel', { score, label, medal });
+    showToast(res.isPB ? `Daily Slash PB: ${label}!` : `Daily run logged: ${label}`, medal ? 'gold' : 'ok');
+    replayWidget?.refresh?.();
+  } else if (score > 0) {
+    reportScore('rhythm-tunnel', { score, label, medal });
+  }
 }
 
 function resolveCubeSlice(note, isPerfect) {
@@ -1268,8 +1329,9 @@ function resolveCubeSlice(note, isPerfect) {
   } else if (newMult > mult) setBanner(`×${newMult} MULTIPLIER`, L.hex);
   mult = newMult;
 
-  const pts = (isPerfect ? 100 : 60) * mult;
+  const pts = Math.round((isPerfect ? 100 : 60) * mult * mutMult);
   score += pts;
+  runGlyphs.push(isPerfect ? '🟦' : '🟩');
   if (score > bestScore && !autoPilot) { bestScore = score; try { localStorage.setItem(BEST_KEY, String(bestScore)); } catch {} }
   if (isPerfect) hitPerfect++; else hitGood++;
   shield = Math.min(100, shield + (isPerfect ? 3.5 : 2.0));
@@ -1294,8 +1356,9 @@ function resolveDodgeHit(note) {
   const newMult = getMult(combo);
   if (newMult === 8 && !wasFever) { wasFever = true; feverFlash = 1.0; chromePulse = 1.0; setBanner('×8 OVERDRIVE FEVER!', '#ffe252'); playFeverSFX(); }
   mult = newMult;
-  const pts = 120 * mult;
+  const pts = Math.round(120 * mult * mutMult);
   score += pts;
+  runGlyphs.push('⚡');
   if (score > bestScore && !autoPilot) { bestScore = score; try { localStorage.setItem(BEST_KEY, String(bestScore)); } catch {} }
   hitPerfect++; shield = Math.min(100, shield + 4.0);
   camShake = Math.max(camShake, 0.16); camFovKick = Math.max(camFovKick, 1.8); chromePulse = Math.max(chromePulse, 0.55);
@@ -1310,11 +1373,13 @@ function resolveMiss(note) {
   note.state = 'missed';
   if (note.mesh && note.type !== 4) { scene.remove(note.mesh); note.mesh = null; }
   combo = 0; mult = 1; wasFever = false; hitMiss++;
-  shield = Math.max(0, shield - (autoPilot ? 0 : 11));
+  runGlyphs.push('🟥');
+  const dmg = autoPilot ? 0 : (activeMutators.has('onehit') ? 100 : 11);
+  shield = Math.max(0, shield - dmg);
   missFlash = 0.85; camShake = Math.max(camShake, 0.28);
   setCallout('MISS', '', '#ff4d6d');
   playMissSFX();
-  if (shield <= 0 && !autoPilot) { gameState = 'fail'; endTimer = 0; syncTouchUI(); }
+  if (shield <= 0 && !autoPilot) { gameState = 'fail'; endTimer = 0; finalizeRhythmRun(false); syncTouchUI(); }
 }
 
 // ---------- Post-Bloom 2D CanvasTexture HUD Overlay (CSS-px layout + safe-area probe)
@@ -1732,7 +1797,8 @@ const _scl = new THREE.Vector3(), _eul = new THREE.Euler(), _col = new THREE.Col
 
 function stepSequencer() {
   if (audioReact.isActive() && !DEMO) return;
-  const tr = TRACKS[trackIdx], secPerBeat = 60 / tr.bpm;
+  const tr = TRACKS[trackIdx], tempoMul = (!autoPilot && activeMutators.has('hyper')) ? 1.25 : 1.0;
+  const secPerBeat = 60 / (tr.bpm * tempoMul);
   const liveAC = audioCtx && audioCtx.state === 'running' && audioUnlocked && !muted;
   const lookAhead = liveAC ? 0.25 : 0.0;
   if (nextSeqStep * 0.25 < songBeat - 0.5) nextSeqStep = Math.ceil(songBeat * 4);
@@ -1758,11 +1824,30 @@ function stepSequencer() {
 
 // ---------- Main Update Loop
 function update(dt) {
+  gp.poll();
+  if (gp.connected && !DEMO) {
+    if (gp.pressed('start')) {
+      if (gameState === 'play') setPaused(!paused);
+      else goTrack(gameState === 'clear' ? trackIdx + 1 : trackIdx);
+    } else if (gp.pressed('select')) {
+      goTrack(trackIdx);
+    } else if (!paused && gameState === 'play') {
+      const sx = gp.lx < -0.55 ? -1 : gp.lx > 0.55 ? 1 : 0;
+      const sy = gp.ly < -0.55 ? -1 : gp.ly > 0.55 ? 1 : 0;
+      if (gp.pressed('left') || gp.pressed('x') || gp.pressed('lb') || (sx === -1 && gpStickLatchX !== -1)) performAction(0, false);
+      if (gp.pressed('right') || gp.pressed('b') || gp.pressed('rb') || (sx === 1 && gpStickLatchX !== 1)) performAction(1, false);
+      if (gp.pressed('up') || gp.pressed('y') || (sy === -1 && gpStickLatchY !== -1)) performAction(2, false);
+      if (gp.pressed('down') || gp.pressed('a') || (sy === 1 && gpStickLatchY !== 1)) performAction(3, false);
+      gpStickLatchX = sx; gpStickLatchY = sy;
+    }
+  }
   if (paused) return;
   runTime += dt; introTimer += dt;
   const ar = audioReact.frame(), aOn = ar.active && !DEMO;
   if (aOn && ar.bpm >= 60 && ar.bpm <= 195) extBpm = lerp(extBpm, ar.bpm, Math.min(1, dt * 3));
-  const tr = TRACKS[trackIdx], tc = getThemeCols(trackIdx), secPerBeat = 60 / (aOn ? extBpm : tr.bpm);
+  const tr = TRACKS[trackIdx], tc = getThemeCols(trackIdx);
+  const tempoMul = (!autoPilot && !aOn && activeMutators.has('hyper')) ? 1.25 : 1.0;
+  const secPerBeat = 60 / ((aOn ? extBpm : tr.bpm) * tempoMul);
   hitStop = Math.max(0, hitStop - dt);
   const visDt = hitStop > 0 ? dt * 0.14 : dt;
 
@@ -1781,7 +1866,7 @@ function update(dt) {
     stepSequencer();
     if (!aOn && songBeat >= tr.beats) {
       if (autoPilot) startTrack(trackIdx + 1, true);
-      else { gameState = 'clear'; endTimer = 0; syncTouchUI(); playClearFanfare(hitMiss === 0); }
+      else { gameState = 'clear'; endTimer = 0; finalizeRhythmRun(true); syncTouchUI(); playClearFanfare(hitMiss === 0); }
     }
   } else {
     wasAudioRunning = false;
@@ -1801,7 +1886,11 @@ function update(dt) {
       const sStart = n.spawnBd || SPAWN_BEATS;
       const spawnS = smooth(sStart, sStart - 1.1, bd);
       if (n.type === 4) { n.mesh.position.y = L.y + Math.sin(runTime * 10) * 0.035; n.mesh.scale.setScalar(spawnS); }
-      else { n.mesh.scale.setScalar(spawnS * (1.0 + beatPulse * 0.055)); n.mesh.position.y = L.y + Math.sin(bd * 2.4) * 0.035; }
+      else {
+        n.mesh.scale.setScalar(spawnS * (1.0 + beatPulse * 0.055));
+        n.mesh.position.y = L.y + Math.sin(bd * 2.4) * 0.035;
+        n.mesh.visible = !(!autoPilot && activeMutators.has('hidden') && bd < 1.15);
+      }
     }
     if (n.state === 'pending' && n.type < 4 && bd > -0.14 && bd < 1.25 && bd < nearestDelta[n.type]) {
       nearestDelta[n.type] = bd;
@@ -2007,7 +2096,47 @@ function update(dt) {
   else overdrivePass.uniforms.uTint.value.set(vaporTheme ? 0xff7038 : tc.c1);
 }
 
-startTrack(0, DEMO);
+const replayWidget = mountReplayWidget({
+  id: 'rhythm-tunnel',
+  title: 'Hyperbeat Slash',
+  position: 'bottom-left',
+  dailyActive: dailyMode,
+  mutators: [
+    { id: 'hyper', label: '⚡ 1.25× Tempo', mult: 1.4, desc: '25% faster BPM & scroll velocity' },
+    { id: 'mirror', label: '🪞 Mirror Lanes', mult: 1.35, desc: 'Mirrored chart lanes + tighter PERFECT window' },
+    { id: 'onehit', label: '💀 Sudden Death', mult: 1.6, desc: 'One miss shatters shield immediately' },
+    { id: 'hidden', label: '👻 Ghost Notes', mult: 1.4, desc: 'Beat cubes cloak before the hit gate' },
+  ],
+  onToggleDaily: (on) => {
+    dailyMode = on;
+    autoPilot = false;
+    const dIdx = on ? (getDailySeed('rhythm-tunnel') % TRACKS.length) : trackIdx;
+    startTrack(dIdx, false);
+  },
+  onMutatorsChange: (set, mult) => {
+    activeMutators = set;
+    mutMult = mult;
+    autoPilot = false;
+    startTrack(trackIdx, false);
+  },
+  getSharePayload: () => {
+    const totJ = hitPerfect + hitGood + hitMiss;
+    const acc = totJ > 0 ? ((hitPerfect + hitGood * 0.7) / totJ) * 100 : lastRunSummary.acc;
+    const sc = Math.max(score, lastRunSummary.score);
+    const mc = Math.max(maxCombo, lastRunSummary.maxCombo);
+    const medal = computeRhythmMedal(sc, acc, gameState === 'clear', hitMiss);
+    const muts = activeMutators.size ? ` · Mutators: ${[...activeMutators].join('+')} (${mutMult}×)` : '';
+    const grid = (runGlyphs.length ? runGlyphs : [...lastRunSummary.grid]).slice(-20).join('');
+    return {
+      scoreLabel: `${sc.toLocaleString()} pts · ${acc.toFixed(1)}%`,
+      medal,
+      detail: `Max Combo: ${mc}×${muts}`,
+      grid: grid || '🟦🟦🟦',
+    };
+  },
+});
+
+startTrack(dailyMode ? (getDailySeed('rhythm-tunnel') % TRACKS.length) : 0, DEMO);
 
 let lastNow = performance.now(), firstFrame = true, fAcc = 0, fCnt = 0;
 renderer.setAnimationLoop(() => {

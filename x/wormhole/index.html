@@ -10,6 +10,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#eae6f4;ove
 canvas{display:block;touch-action:none;cursor:grab}
 canvas:active{cursor:grabbing}
 #sa{position:fixed;left:0;bottom:0;width:0;height:0;padding-bottom:env(safe-area-inset-bottom,0px);pointer-events:none}
+.zz-ar[data-pos="top-right-below"]{top:max(66px,calc(env(safe-area-inset-top,14px) + 52px))!important}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -22,6 +23,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 const V3 = THREE.Vector3, PI = Math.PI, Y = new V3(0, 1, 0);
@@ -50,12 +53,13 @@ const U = {
   uStyle: { value: 0 }, uSkyP: { value: 0 }, uSkyN: { value: 1 }, uHS: { value: 0 },
   uG: { value: dirOf(.26, .17) }, uP: { value: new V3() }, uC: { value: new V3() },
   uBP: { value: new V3(0, 0, -1) }, uM: { value: new V3(-.25, 0, -.96).normalize() },
+  uAudioWarp: { value: 0 }, uAudioHalo: { value: 0 },
 };
 
 const frag = /* glsl */`
 precision highp float;
 uniform vec3 uN,uF,uR,uU,uG,uP,uC,uBP,uM;
-uniform float uL,uTan,uAsp,uTime,uFar,uMinH,uStyle,uSkyP,uSkyN,uHS;
+uniform float uL,uTan,uAsp,uTime,uFar,uMinH,uStyle,uSkyP,uSkyN,uHS,uAudioWarp,uAudioHalo;
 varying vec2 vUv;
 #define A ${A.toFixed(3)}
 #define M ${M.toFixed(3)}
@@ -299,21 +303,21 @@ void main(){
   vec3 o=normalize(sl*pl*N+B/r*T);
   // Subtle prismatic RGB dispersion strictly near the Einstein ring (r ≈ 1)
   float graze=exp(-max(minR-1.,0.)*12.)*smoothstep(.28,1.25,abs(ph));
-  float disp=graze*.02;
+  float disp=graze*(.02+uAudioWarp*.026);
   if(disp>.0024){
    vec3 oR=normalize(o-disp*T);
    vec3 oB=normalize(o+disp*T);
    col=vec3(sampleSky(oR,id).r,sampleSky(o,id).g,sampleSky(oB,id).b);
    vec3 fringe=.5+.5*cos(TAU*(ph*.55+vec3(0.,.33,.67)));
-   col+=fringe*graze*.16;
+   col+=fringe*graze*(.16+uAudioWarp*.24);
   }else{
    col=sampleSky(o,id);
   }
  }
  // Clean HDR photon ring glow + filaments + golden handshake ripple
- float prg=min(ring*ring,26.)*.0038;
+ float prg=min(ring*ring,26.)*(.0038+uAudioHalo*.0056);
  vec3 pTint=uStyle<1.5?(uStyle<.5?vec3(.78,.86,1.18):vec3(.88,.94,1.1)):vec3(.45,.95,1.1);
- col+=pTint*prg+min(fil,vec3(2.8))+min(hsCol,vec3(2.6));
+ col+=pTint*prg+min(fil*(1.+uAudioWarp*.48),vec3(2.8))+min(hsCol,vec3(2.6));
  // Gentle highlight shoulder above HDR threshold so photon rings & cores bloom cleanly
  float mx=max(col.r,max(col.g,col.b));
  if(mx>3.2) col*=(3.2+(mx-3.2)/(1.+(mx-3.2)*.35))/mx;
@@ -565,7 +569,7 @@ function hud(hintA) {
   const readTxt = inTransit
     ? `${meta.sym}  ·  ${Math.abs(L) < .65 ? 'handshake' : Math.abs(L) < 1.8 ? 'throat' : 'transit'}  ·  ${distTxt}`
     : `${mob ? '' : 'universe '}${meta.sym}  ·  ${meta.name}  ·  ${distTxt}`;
-  if (cw >= 960) drawSpaced(readTxt, cw - 28, ch - safeB - 31, 1.1, 'right');
+  if (cw >= 960) drawSpaced(readTxt, cw - (DEMO ? 28 : 66), ch - safeB - 31, 1.1, 'right');
   else drawSpaced(readTxt, cw * .5, (mob ? pills[1].y : holdPill.y) - 24, .8, 'center');
   hx.globalAlpha = 1;
 
@@ -676,20 +680,27 @@ function updCam(dt, t) {
   U.uN.value.copy(n); U.uL.value = L; U.uF.value.copy(F); U.uR.value.copy(R); U.uU.value.copy(UP);
   U.uFar.value = Math.max(40, Math.abs(L) + 12);
   const sp = clamp(v / 9, 0, 1);
-  const baseTan = Math.tan((30 + 16 * sp * sp) * PI / 180);
+  const baseTan = Math.tan((studioFov * 0.5 + 16 * sp * sp) * PI / 180);
   // Portrait FOV lift keeps ice giant + monolith + wormhole generously framed on 390x844
   const aspLift = U.uAsp.value < 1 ? clamp(Math.pow(1 / U.uAsp.value, .72), 1, 1.78) : 1;
   U.uTan.value = baseTan * aspLift;
 }
 
-// ---------- audio (zero first-click inversion, clean cancelScheduledValues mute) ----------
+// ---------- audio + Sync Audio ----------
 let AC = null, MG = null, gA, gB, gC, gSlit, wG, wF, NB, muted = false;
+let studioFov = 60;
+const studioCam = { get fov() { return studioFov; }, set fov(v) { studioFov = v; }, updateProjectionMatrix() {} };
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right-below',
+  onActiveChange: () => { applyMute(); }
+});
 function audio() {
   if (AC) { if (AC.state === 'suspended') AC.resume().catch(() => {}); return; }
   const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return;
   AC = new Ctx();
   MG = AC.createGain(); MG.gain.setValueAtTime(0, AC.currentTime);
-  if (!muted) MG.gain.linearRampToValueAtTime(.62, AC.currentTime + 2.8);
+  if (!muted && !audioReact.isActive()) MG.gain.linearRampToValueAtTime(.62, AC.currentTime + 2.8);
   const comp = AC.createDynamicsCompressor(); MG.connect(comp).connect(AC.destination);
   const bus = AC.createGain(), dl = AC.createDelay(1), fb = AC.createGain(), lp = AC.createBiquadFilter();
   dl.delayTime.value = .47; fb.gain.value = .5; lp.frequency.value = 1150;
@@ -719,10 +730,11 @@ function audio() {
 function applyMute() {
   if (!AC || !MG) return;
   const t = AC.currentTime;
+  const off = muted || audioReact.isActive();
   MG.gain.cancelScheduledValues(t);
   MG.gain.setValueAtTime(MG.gain.value, t);
-  MG.gain.linearRampToValueAtTime(muted ? 0 : .62, t + .09);
-  if (wG) { wG.gain.cancelScheduledValues(t); wG.gain.setValueAtTime(wG.gain.value, t); if (muted) wG.gain.linearRampToValueAtTime(0, t + .05); }
+  MG.gain.linearRampToValueAtTime(off ? 0 : .62, t + .09);
+  if (wG) { wG.gain.cancelScheduledValues(t); wG.gain.setValueAtTime(wG.gain.value, t); if (off) wG.gain.linearRampToValueAtTime(0, t + .05); }
 }
 function toggleSoundBtn() {
   if (!AC) { muted = false; audio(); hudKey = ''; return; }
@@ -902,10 +914,33 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
+{
+  const st = decodeStateHash();
+  if (st && typeof st === 'object') {
+    if (Number.isInteger(st.style)) { styleIdx = ((st.style % 3) + 3) % 3; U.uStyle.value = styleIdx; }
+  }
+}
+mountStudioToolbar({
+  id: 'wormhole',
+  renderer,
+  camera: studioCam,
+  position: 'bottom-right',
+  getShareState: () => ({ style: styleIdx }),
+});
+
 // ---------- main loop ----------
-let last = performance.now(), t = 0, fAcc = 0, fN = 0, nextTrav = 5.2;
+let last = performance.now(), t = 0, fAcc = 0, fN = 0, nextTrav = 5.2, audioHalo = 0;
 function frame(now) {
-  const dt = Math.min((now - last) / 1000, .05); last = now; t += dt;
+  const dt = Math.min((now - last) / 1000, .05); last = now;
+  const af = audioReact.frame();
+  const aOn = af.active && !DEMO;
+  if (aOn && af.beat) {
+    audioHalo = Math.min(1.5, audioHalo + 0.65 + af.pulse * 0.55);
+    flash = Math.max(flash, 0.14 * af.pulse);
+    shake = Math.max(shake, 0.12 * af.pulse);
+  }
+  audioHalo *= Math.exp(-dt * 4.2);
+  t += dt * (aOn ? 1 + af.bass * 0.85 + af.mid * 0.55 : 1);
   if (autoDemo) {
     if (emerge < 0 && !hold) { C.taz += dt * (L > 0 ? .09 : .07); C.tel = .15 - .09 * Math.min(t / 5.2, 1) + .04 * Math.sin(t * .3); }
     if (t < 5.2) Lt = homeL() - (homeL() - 4.5) * ease(t / 5.2);
@@ -925,24 +960,30 @@ function frame(now) {
 
   const prox = 1 - clamp(Math.abs(L) / 3, 0, 1);
   U.uHS.value = Math.max(hsPulse, clamp(1 - Math.abs(L) / .65, 0, 1) * .72);
+  U.uAudioWarp.value = aOn ? (af.bass * 0.85 + af.mid * 0.65) : 0;
+  U.uAudioHalo.value = aOn ? Math.max(audioHalo, af.pulse * 0.85 + af.bass * 0.35) : 0;
+  bloom.strength = .52 + (aOn ? af.pulse * 0.22 + af.bass * 0.10 : 0);
   shake = Math.max(shake * Math.exp(-dt * 3), clamp(v / 9, 0, 1) * prox * .55);
   flash *= Math.exp(-dt * 5);
   U.uTime.value = t;
   grain.uniforms.uT.value = t;
-  grain.uniforms.uW.value = clamp(v / 9, 0, 1) * (.25 + .75 * prox);
+  grain.uniforms.uW.value = Math.min(1.0, clamp(v / 9, 0, 1) * (.25 + .75 * prox) + (aOn ? af.bass * 0.24 + af.mid * 0.12 : 0));
   grain.uniforms.uFl.value = flash;
 
   if (wG && AC) {
     const sp = clamp(v / 9, 0, 1), at = AC.currentTime;
-    wG.gain.setTargetAtTime(muted ? 0 : sp * sp * .48, at, .08);
+    const off = muted || aOn;
+    wG.gain.setTargetAtTime(off ? 0 : sp * sp * .48, at, .08);
     wF.frequency.setTargetAtTime(180 + sp * 2200, at, .1);
-    if (gSlit) gSlit.gain.setTargetAtTime(muted ? 0 : (styleIdx === 1 ? (.25 + .75 * Math.max(prox, sp)) : 0), at, .22);
+    if (gSlit) gSlit.gain.setTargetAtTime(off ? 0 : (styleIdx === 1 ? (.25 + .75 * Math.max(prox, sp)) : 0), at, .22);
   }
 
   renderer.clear();
   composer.render(dt);
-  hud(autoDemo ? 1 : clamp(1.5 - t / 5.2, 0, 1));
-  renderer.render(hudScene, hudCam);
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    hud(autoDemo ? 1 : clamp(1.5 - t / 5.2, 0, 1));
+    renderer.render(hudScene, hudCam);
+  }
   if (!window.__ready) window.__ready = true;
 
   fAcc += dt; fN++;

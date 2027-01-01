@@ -10,6 +10,8 @@
 html,body{margin:0;height:100%;overflow:hidden;background:#010206;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
 canvas:active{cursor:grabbing}
+.zz-ar[data-pos="top-right-below"]{top:max(122px,calc(env(safe-area-inset-top,14px) + 108px))!important}
+@media(max-width:680px){.zz-ar[data-pos="top-right-below"]{top:max(106px,calc(env(safe-area-inset-top,14px) + 92px))!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -20,6 +22,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
 
 const qs = new URLSearchParams(location.search);
 const DEMO = qs.has('demo');
@@ -1006,12 +1010,12 @@ composer.addPass(bloom);
 
 // Single bounded HDR grade -> hue-preserving extended Reinhard -> AgX highlight whitening -> sRGB + vignette + luminance-weighted grain
 const gradePass = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 }, uExp: { value: 1 } },
   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
   fragmentShader: /* glsl */`
 precision highp float;
 uniform sampler2D tDiffuse;
-uniform float uT, uFade;
+uniform float uT, uFade, uExp;
 varying vec2 vUv;
 float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
 void main(){
@@ -1021,7 +1025,7 @@ void main(){
   vec3 c = max(vec3(texture2D(tDiffuse, vUv - o).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv + o).b), vec3(0.0));
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = max(mix(vec3(l), c, 1.15), vec3(0.0));
-  c *= 1.04;
+  c *= 1.04 * uExp;
   float m = max(c.r, max(c.g, c.b));
   c *= 1.0 / (1.0 + m * 0.62);
   float w = smoothstep(1.38, 3.6, m) * 0.44;
@@ -1098,14 +1102,21 @@ let waveIdx = 0;
 
 let hudRects = [], hoverChip = null;
 
-// ---------- Audio: Cosmic Drone + Real-Time Beam-Crossing Radio Ticks + Starquake Burst ----------
+// ---------- Audio: Cosmic Drone + Real-Time Beam-Crossing Radio Ticks + Starquake Burst + Audio Sync ----------
 let AC, MG, droneFilter, hissGain, muted = false, audioStarted = false;
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right-below',
+  onActiveChange: active => {
+    applyMuteGain(active || muted, 0.08);
+  }
+});
 function applyMuteGain(isMuted, tc = 0.08) {
   if (!AC || !MG) return;
   const t = AC.currentTime;
   MG.gain.cancelScheduledValues(t);
   MG.gain.setValueAtTime(MG.gain.value, t);
-  if (isMuted) {
+  if (isMuted || audioReact.isActive()) {
     MG.gain.setTargetAtTime(0.0, t, tc);
   } else {
     if (AC.state === 'suspended') AC.resume();
@@ -1643,12 +1654,13 @@ function renderHud(pulseSignal, flareSignal, curPDisp) {
     ? `α ${alphaCur}° · ${pObj.fieldCount} loops · 8k e⁻`
     : `α ${alphaCur}°   R_LC ${PS.rLC.toFixed(1)}   ${pObj.fieldCount} field loops   8k e⁻   pulses ${pulseCount}`;
   const stW = ctx.measureText(status).width + 14;
-  roundRect(ctx, w - padX - stW + 5, ry - 18, stW, 20, 4);
+  const stRight = (!DEMO && !mob) ? (w - padX - 48) : (w - padX);
+  roundRect(ctx, stRight - stW + 5, ry - 18, stW, 20, 4);
   ctx.fillStyle = 'rgba(3, 6, 14, 0.62)';
   ctx.fill();
   ctx.fillStyle = '#e8e2d8';
   ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
-  ctx.fillText(status, w - padX - 2, ry - 2);
+  ctx.fillText(status, stRight - 2, ry - 2);
   ctx.restore();
 
   ctx.restore();
@@ -1671,6 +1683,20 @@ function resize() {
 }
 addEventListener('resize', resize);
 resize();
+
+{
+  const st = decodeStateHash();
+  if (st && typeof st === 'object') {
+    if (Number.isInteger(st.preset)) selectPreset(st.preset);
+  }
+}
+mountStudioToolbar({
+  id: 'pulsar',
+  renderer,
+  camera,
+  position: 'bottom-right',
+  getShareState: () => ({ preset: presetIdx, seed: seedVal }),
+});
 
 // ---------- Main Loop ----------
 const _tmpQ = new THREE.Quaternion();
@@ -1721,10 +1747,21 @@ function tick(now) {
   lerpArr(PS.nebFil, targetP.nebFil, mk);
   lerpArr(PS.windCol, targetP.windCol, mk);
 
-  // Decay starquake & spin glitch
+  // Decay starquake & spin glitch + Audio Sync modulation
+  const af = audioReact.frame();
+  const aOn = af.active && !DEMO;
+  if (aOn && af.beat) {
+    if (af.bass > 0.52 && shockAge > 0.58) {
+      shockAge = 0; shockActive = true; shockSphere.visible = true; eqShockMesh.visible = true;
+    }
+    quake = Math.max(quake, 0.36 + af.pulse * 0.56);
+    glitchHz = Math.max(glitchHz, 0.25 + af.pulse * 0.42);
+    shakeMag = Math.max(shakeMag, 0.14 * af.pulse);
+  }
   quake *= Math.exp(-dt * 0.92);
   glitchHz *= Math.exp(-dt * 0.85);
-  const curHz = PS.visHz + glitchHz;
+  const effQuake = aOn ? Math.max(quake, af.bass * 0.45 + af.pulse * 0.38) : quake;
+  const curHz = PS.visHz + glitchHz + (aOn ? af.energy * 0.45 : 0);
   spinAngle += curHz * Math.PI * 2 * dt;
   spinGroup.rotation.y = spinAngle;
   magGroup.rotation.z = THREE.MathUtils.degToRad(PS.alphaDeg);
@@ -1769,21 +1806,21 @@ function tick(now) {
   const alignS = Math.max(0, _sWorld.dot(_toCam));
 
   // Position camera-facing polar lighthouse flash billboards
-  const flashPowN = Math.pow(alignN, 10.0) * (0.72 + quake * 0.65);
-  const flashPowS = Math.pow(alignS, 10.0) * (0.72 + quake * 0.65);
+  const flashPowN = Math.pow(alignN, 10.0) * (0.72 + effQuake * 0.65) + (aOn ? af.pulse * 0.26 : 0);
+  const flashPowS = Math.pow(alignS, 10.0) * (0.72 + effQuake * 0.65) + (aOn ? af.pulse * 0.26 : 0);
   flashNorth.position.copy(_posN); flashNorth.quaternion.copy(camera.quaternion);
-  flashNorth.scale.setScalar(0.75 + Math.pow(alignN, 4.0) * 1.05 + quake * 0.38);
+  flashNorth.scale.setScalar(0.75 + Math.pow(alignN, 4.0) * 1.05 + effQuake * 0.38);
   flashNorth.material.uniforms.uPower.value = flashPowN;
   flashNorth.material.uniforms.uCol.value.set(...PS.beamCore);
   flashNorth.material.uniforms.uCrack.value.set(...PS.crackCol);
-  flashNorth.material.uniforms.uQuake.value = quake;
+  flashNorth.material.uniforms.uQuake.value = effQuake;
 
   flashSouth.position.copy(_posS); flashSouth.quaternion.copy(camera.quaternion);
-  flashSouth.scale.setScalar(0.75 + Math.pow(alignS, 4.0) * 1.05 + quake * 0.38);
+  flashSouth.scale.setScalar(0.75 + Math.pow(alignS, 4.0) * 1.05 + effQuake * 0.38);
   flashSouth.material.uniforms.uPower.value = flashPowS;
   flashSouth.material.uniforms.uCol.value.set(...PS.beamCore);
   flashSouth.material.uniforms.uCrack.value.set(...PS.crackCol);
-  flashSouth.material.uniforms.uQuake.value = quake;
+  flashSouth.material.uniforms.uQuake.value = effQuake;
 
   // Real-time geometric radio-pulse crossing detection -> synchronized audio tick + seismogram!
   const thresh = 0.62;
@@ -1791,7 +1828,7 @@ function tick(now) {
   const hitS = alignS > thresh;
   if ((hitN && !lastPulseN) || (hitS && !lastPulseS)) {
     if (realTime - lastTickTime > 0.14) {
-      playPulseClick(hitN, Math.max(alignN, alignS));
+      if (!aOn) playPulseClick(hitN, Math.max(alignN, alignS));
       lastTickTime = realTime;
       pulseCount++;
     }
@@ -1799,15 +1836,15 @@ function tick(now) {
   lastPulseN = hitN; lastPulseS = hitS;
 
   // Push exact signal into live scrolling seismogram buffer
-  const beamSpike = Math.pow(Math.max(alignN, alignS), 6.0) * 0.92;
+  const beamSpike = Math.pow(Math.max(alignN, alignS), 6.0) * 0.92 + (aOn ? af.bass * 0.45 : 0);
   const receiverNoise = (Math.random() - 0.5) * 0.08 + Math.sin(realTime * 29.0) * 0.015;
-  const flareSpike = quake > 0.08 ? quake * (0.55 + Math.random() * 0.52) : 0.0;
+  const flareSpike = effQuake > 0.08 ? effQuake * (0.55 + Math.random() * 0.52) : 0.0;
   waveBuf[waveIdx] = Math.max(0.0, beamSpike + flareSpike * 0.72 + receiverNoise + 0.05);
   waveFlareBuf[waveIdx] = flareSpike;
   waveIdx = (waveIdx + 1) % WAVE_N;
 
   // Modulate drone filter by flare & proximity
-  if (AC && droneFilter && !muted) {
+  if (AC && droneFilter && !muted && !aOn) {
     droneFilter.frequency.setTargetAtTime(220 + quake * 680 + (1.0 - clamp((cam.d - 10) / 30, 0, 1)) * 180, AC.currentTime, 0.08);
   }
 
@@ -1815,11 +1852,11 @@ function tick(now) {
   skyMat.uniforms.uT.value = realTime;
   skyMat.uniforms.uNebCore.value.set(...PS.nebCore);
   skyMat.uniforms.uNebFil.value.set(...PS.nebFil);
-  skyMat.uniforms.uQuake.value = quake;
+  skyMat.uniforms.uQuake.value = effQuake;
 
   starUniforms.uT.value = realTime;
-  starUniforms.uQuake.value = quake;
-  starUniforms.uCrackBase.value = PS.crackBase;
+  starUniforms.uQuake.value = effQuake;
+  starUniforms.uCrackBase.value = PS.crackBase + (aOn ? af.treble * 0.48 : 0);
   starUniforms.uCoreHot.value.set(...PS.coreHot);
   starUniforms.uCoreTint.value.set(...PS.coreTint);
   starUniforms.uCrackCol.value.set(...PS.crackCol);
@@ -1828,20 +1865,20 @@ function tick(now) {
   coronaMat.uniforms.uCol.value.set(...PS.beamCore);
   coronaMat.uniforms.uEdge.value.set(...PS.beamEdge);
   coronaMat.uniforms.uCrack.value.set(...PS.crackCol);
-  coronaMat.uniforms.uQuake.value = quake;
+  coronaMat.uniforms.uQuake.value = effQuake;
 
-  const speedScale = clamp(curHz / 0.58, 0.45, 2.2);
+  const speedScale = clamp(curHz / 0.58, 0.45, 2.2) + (aOn ? af.treble * 0.85 : 0);
   beamUniforms.uT.value = realTime;
-  beamUniforms.uQuake.value = quake;
+  beamUniforms.uQuake.value = effQuake + (aOn ? af.pulse * 0.45 : 0);
   beamUniforms.uSpeed.value = speedScale;
   beamUniforms.uCore.value.set(...PS.beamCore);
   beamUniforms.uEdge.value.set(...PS.beamEdge);
   beamUniforms.uCrack.value.set(...PS.crackCol);
 
   fieldUniforms.uT.value = realTime;
-  fieldUniforms.uQuake.value = quake;
-  fieldUniforms.uPulseRate.value = PS.pulseRate;
-  fieldUniforms.uTwist.value = PS.twist;
+  fieldUniforms.uQuake.value = effQuake + (aOn ? af.treble * 0.45 : 0);
+  fieldUniforms.uPulseRate.value = PS.pulseRate + (aOn ? af.mid * 1.45 + af.treble * 1.2 : 0);
+  fieldUniforms.uTwist.value = PS.twist + (aOn ? af.bass * 0.28 : 0);
   fieldUniforms.uFieldCol.value.set(...PS.fieldCol);
   fieldUniforms.uFieldPulse.value.set(...PS.fieldPulse);
   fieldUniforms.uCrackCol.value.set(...PS.crackCol);
@@ -1849,14 +1886,14 @@ function tick(now) {
 
   windUniforms.uT.value = realTime;
   windUniforms.uRLC.value = PS.rLC;
-  windUniforms.uQuake.value = quake;
+  windUniforms.uQuake.value = effQuake;
   windUniforms.uSpeed.value = speedScale;
   windUniforms.uCol.value.set(...PS.windCol);
   windUniforms.uEdge.value.set(...PS.beamEdge);
   windUniforms.uCrack.value.set(...PS.crackCol);
 
   sparkUniforms.uT.value = realTime;
-  sparkUniforms.uQuake.value = quake;
+  sparkUniforms.uQuake.value = effQuake + (aOn ? af.treble * 0.55 : 0);
   sparkUniforms.uShockR.value = shockActive ? shockR : 0;
   sparkUniforms.uSpeed.value = speedScale;
   sparkUniforms.uTwist.value = PS.twist;
@@ -1868,7 +1905,8 @@ function tick(now) {
   const fade = clamp(DEMO ? realTime / 0.42 : realTime / 1.15, 0, 1);
   gradePass.uniforms.uT.value = realTime;
   gradePass.uniforms.uFade.value = fade * fade * (3 - 2 * fade);
-  bloom.strength = 0.34 + quake * 0.14 + Math.min(Math.max(flashPowN, flashPowS), 1.0) * 0.06;
+  gradePass.uniforms.uExp.value = renderer.toneMappingExposure;
+  bloom.strength = 0.34 + effQuake * 0.14 + Math.min(Math.max(flashPowN, flashPowS), 1.0) * 0.06 + (aOn ? af.treble * 0.08 + af.pulse * 0.08 : 0);
 
   // Render scene + bloom + grade, then crisp CanvasTexture HUD overlay
   renderer.clear();
@@ -1879,9 +1917,11 @@ function tick(now) {
   const dispP = targetP.unit === 's'
     ? `${((targetP.pMs / 1000) * glitchFactor).toFixed(targetP.pDp)} s`
     : `${(targetP.pMs * glitchFactor).toFixed(targetP.pDp)} ms`;
-  renderHud(beamSpike, flareSpike, dispP);
-  renderer.clearDepth();
-  renderer.render(hudScene, hudCam);
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    renderHud(beamSpike, flareSpike, dispP);
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
+  }
 
   // Adaptive pixel ratio guard
   fpsAcc += rawDt; fpsFrames++;

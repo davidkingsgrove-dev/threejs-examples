@@ -9,6 +9,8 @@
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{width:100%;height:100%;overflow:hidden;background:#070507;touch-action:none;user-select:none;-webkit-user-select:none;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
 canvas{display:block;width:100%;height:100%;touch-action:none}
+.zz-ar{top:92px !important}
+@media(max-width:639px){.zz-ar{top:76px !important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -20,6 +22,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { connectAudioReact } from '../../shared/audio-react.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
 
 const qs = new URLSearchParams(location.search);
 const DEMO = qs.has('demo');
@@ -1193,12 +1197,118 @@ const sparkMat = new THREE.ShaderMaterial({
 scene.add(new THREE.Points(sparkGeo, sparkMat));
 
 // ---------- Interactive State & Demo Melody Engine ----------
+const _shTheremin = decodeStateHash();
 const state = {
-  moodIdx: 0, scaleIdx: 0, autoPlay: DEMO, fieldFull: true, orbitMode: false, muted: DEMO, audioReady: false,
+  moodIdx: (_shTheremin && Number.isInteger(_shTheremin.mood)) ? clamp(_shTheremin.mood, 0, MOODS.length - 1) : 0,
+  scaleIdx: (_shTheremin && Number.isInteger(_shTheremin.scale)) ? clamp(_shTheremin.scale, 0, SCALES.length - 1) : 0,
+  autoPlay: DEMO, fieldFull: _shTheremin && typeof _shTheremin.field === 'number' ? !!_shTheremin.field : true,
+  orbitMode: false, muted: DEMO, audioReady: false,
   pitchNorm: 0.56, tPitchNorm: 0.56, volNorm: 0.72, tVolNorm: 0.72,
   freqHz: 440, vibrato: 0, pointerDown: false, pointerActive: false,
   bannerText: '', bannerAge: 9.0, hintAlpha: 1.0, demoMoodPhase: 0
 };
+
+// ---------- Audio-React & Graceful Web MIDI Input ----------
+const audioReact = connectAudioReact({
+  demo: DEMO,
+  position: 'top-right-below',
+  onActiveChange: (active) => {
+    if (masterGain && audioCtx) {
+      masterGain.gain.setTargetAtTime((active || state.muted) ? 0.0001 : 0.42, audioCtx.currentTime, 0.05);
+    }
+    hudDirty = true;
+  }
+});
+
+const midiState = {
+  supported: typeof navigator !== 'undefined' && typeof navigator.requestMIDIAccess === 'function',
+  access: null, devices: 0, activeNotes: new Map(), active: false,
+  noteMidi: 69, pitchBend: 0, modWheel: 0, pulse: 0, status: 'idle'
+};
+
+function handleMIDIMessage(ev) {
+  const data = ev && ev.data;
+  if (!data || data.length < 2) return;
+  const cmd = data[0] & 0xf0;
+  const d1 = data[1], d2 = data.length > 2 ? data[2] : 0;
+  if (cmd === 0x90 && d2 > 0) {
+    initAudio();
+    if (audioCtx && audioCtx.state === 'suspended' && !state.muted) audioCtx.resume().catch(() => {});
+    const vel = clamp(d2 / 127, 0.08, 1.0);
+    midiState.activeNotes.delete(d1);
+    midiState.activeNotes.set(d1, vel);
+    midiState.noteMidi = d1;
+    midiState.active = true;
+    midiState.pulse = 1.0;
+    state.autoPlay = false;
+    state.pointerActive = true;
+    state.tPitchNorm = clamp((d1 - 48) / 36, 0, 1);
+    state.tVolNorm = clamp(0.18 + vel * 0.82, 0.18, 1.0);
+    hudDirty = true;
+  } else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) {
+    midiState.activeNotes.delete(d1);
+    if (midiState.activeNotes.size > 0) {
+      let lastK = d1, lastV = 0.6;
+      for (const [k, v] of midiState.activeNotes.entries()) { lastK = k; lastV = v; }
+      midiState.noteMidi = lastK;
+      state.tPitchNorm = clamp((lastK - 48) / 36, 0, 1);
+      state.tVolNorm = clamp(0.18 + lastV * 0.82, 0.18, 1.0);
+    } else {
+      midiState.active = false;
+      state.tVolNorm = 0.04;
+    }
+    hudDirty = true;
+  } else if (cmd === 0xe0) {
+    midiState.pitchBend = ((((d2 << 7) | d1) - 8192) / 8192) * 2.0;
+  } else if (cmd === 0xb0 && d1 === 1) {
+    midiState.modWheel = d2 / 127;
+  }
+}
+
+function bindMIDIInputs() {
+  if (!midiState.access) return;
+  let count = 0;
+  for (const input of midiState.access.inputs.values()) {
+    input.onmidimessage = handleMIDIMessage;
+    if (input.state === 'connected') count++;
+  }
+  midiState.devices = count;
+  midiState.status = count > 0 ? 'live' : 'ready';
+  hudDirty = true;
+}
+
+function initMIDI(announce = false) {
+  if (DEMO || !midiState.supported) {
+    if (announce) showBanner('WEB MIDI · NOT SUPPORTED IN THIS BROWSER');
+    return;
+  }
+  if (midiState.access) {
+    bindMIDIInputs();
+    if (announce) showBanner(midiState.devices > 0 ? `WEB MIDI · ${midiState.devices} DEVICE${midiState.devices > 1 ? 'S' : ''} CONNECTED` : 'WEB MIDI READY · CONNECT A CONTROLLER');
+    return;
+  }
+  try {
+    navigator.requestMIDIAccess({ sysex: false }).then(access => {
+      midiState.access = access;
+      bindMIDIInputs();
+      access.onstatechange = () => bindMIDIInputs();
+      if (announce) showBanner(midiState.devices > 0 ? `WEB MIDI · ${midiState.devices} DEVICE${midiState.devices > 1 ? 'S' : ''} CONNECTED` : 'WEB MIDI READY · CONNECT A CONTROLLER');
+    }).catch(() => {
+      midiState.status = 'denied';
+      if (announce) showBanner('WEB MIDI · PERMISSION UNAVAILABLE');
+    });
+  } catch {
+    midiState.status = 'error';
+  }
+}
+
+mountStudioToolbar({
+  id: 'theremin-field',
+  renderer,
+  camera,
+  position: 'bottom-right',
+  getShareState: () => ({ mood: state.moodIdx, scale: state.scaleIdx, field: state.fieldFull ? 1 : 0, seed: seedStr })
+});
 
 const cam = {
   az: 0.24, el: 0.20, dist: 8.15,
@@ -1280,7 +1390,7 @@ function initAudio() {
   const damp = audioCtx.createBiquadFilter(); damp.type = 'lowpass'; damp.frequency.value = 1650;
   const wetGain = audioCtx.createGain(); wetGain.gain.value = 0.30;
 
-  masterGain = audioCtx.createGain(); masterGain.gain.value = state.muted ? 0.0001 : 0.42;
+  masterGain = audioCtx.createGain(); masterGain.gain.value = (state.muted || audioReact.isActive()) ? 0.0001 : 0.42;
   const humOsc = audioCtx.createOscillator(); humOsc.type = 'sine'; humOsc.frequency.value = 60;
   const humGain = audioCtx.createGain(); humGain.gain.value = 0.011;
   humOsc.connect(humGain); humGain.connect(masterGain);
@@ -1321,8 +1431,8 @@ function toggleOrbit() { state.orbitMode = !state.orbitMode; playSwitchClick(); 
 function toggleMute() {
   initAudio();
   state.muted = !state.muted;
-  if (audioCtx && audioCtx.state === 'suspended' && !state.muted) audioCtx.resume().catch(() => {});
-  if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(state.muted ? 0.0001 : 0.42, audioCtx.currentTime, 0.04);
+  if (audioCtx && audioCtx.state === 'suspended' && !state.muted && !audioReact.isActive()) audioCtx.resume().catch(() => {});
+  if (masterGain && audioCtx) masterGain.gain.setTargetAtTime((state.muted || audioReact.isActive()) ? 0.0001 : 0.42, audioCtx.currentTime, 0.04);
   showBanner(state.muted ? 'AUDIO · MUTED' : 'AUDIO · HETERODYNE SYNTH LIVE');
 }
 function resetView() {
@@ -1349,7 +1459,8 @@ function driveFromPointer(clientX, clientY) {
 renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
 renderer.domElement.addEventListener('pointerdown', e => {
   initAudio();
-  if (audioCtx && audioCtx.state === 'suspended' && !state.muted) audioCtx.resume().catch(() => {});
+  if (midiState.status === 'idle' && !DEMO) initMIDI(false);
+  if (audioCtx && audioCtx.state === 'suspended' && !state.muted && !audioReact.isActive()) audioCtx.resume().catch(() => {});
   const r = renderer.domElement.getBoundingClientRect();
   const x = e.clientX - r.left, y = e.clientY - r.top;
   for (const b of hudButtons) {
@@ -1540,18 +1651,25 @@ function stepSim(dt, t) {
     cam.tLookY = 1.84 + 0.18 * Math.sin(u * Math.PI);
   }
 
+  const af = audioReact.frame(), aOn = af.active && !DEMO;
+  midiState.pulse = Math.max(0, midiState.pulse - dt * 2.8);
+
   if (state.autoPlay) {
     const m = sampleAutoMelody(t);
     state.tPitchNorm = m.pitchNorm;
     state.tVolNorm = m.volNorm;
+  } else if (aOn && !state.pointerDown && !midiState.active) {
+    state.tPitchNorm = clamp(lerp(state.tPitchNorm, 0.14 + af.centroid * 0.78 + af.mid * 0.14, Math.min(1, dt * 6)), 0.04, 0.96);
+    state.tVolNorm = clamp(lerp(state.tVolNorm, 0.22 + af.bass * 0.56 + af.energy * 0.36 + af.pulse * 0.22, Math.min(1, dt * 8)), 0.16, 1.0);
   }
 
-  const sp = Math.min(1, dt * 9.5);
+  const sp = Math.min(1, dt * (midiState.active ? 16.0 : 9.5));
   state.pitchNorm = lerp(state.pitchNorm, state.tPitchNorm, sp);
   state.volNorm = lerp(state.volNorm, state.tVolNorm, sp);
 
-  const qMidi = quantizePitch(state.pitchNorm);
-  state.vibrato = Math.sin(t * 35.0) * (0.28 + state.volNorm * 0.72);
+  const qMidi = midiState.active ? (midiState.noteMidi + midiState.pitchBend) : quantizePitch(state.pitchNorm);
+  const vibAmp = (0.28 + state.volNorm * 0.72) * (1.0 + midiState.modWheel * 1.6);
+  state.vibrato = Math.sin(t * 35.0) * vibAmp;
   state.freqHz = midiToFreq(qMidi + state.vibrato * 0.16);
 
   const mood = MOODS[state.moodIdx];
@@ -1560,24 +1678,28 @@ function stepSim(dt, t) {
   curArcCol.lerp(mood.arcCol, mc); curRimCol.lerp(mood.rimCol, mc);
   curFieldLight.lerp(mood.fieldLight, mc); curVelCol.lerp(mood.velTint, mc);
   curBgCol.lerp(new THREE.Color(mood.bgHex), mc);
-  curFieldScale = lerp(curFieldScale, state.fieldFull ? 1.0 : 0.32, Math.min(1, dt * 5));
+  const audioFieldBoost = aOn ? (af.bass * 0.55 + af.mid * 0.42 + af.pulse * 0.35) : 0;
+  const audioTubeBoost = aOn ? (af.bass * 0.65 + af.mid * 0.45 + af.pulse * 0.40) : 0;
+  curFieldScale = lerp(curFieldScale, (state.fieldFull ? 1.0 : 0.32) + audioFieldBoost * 0.48 + midiState.pulse * 0.28, Math.min(1, dt * 6));
 
   scene.background.copy(curBgCol);
   scene.fog.color.copy(curBgCol);
   velvetMat.color.copy(curVelCol);
   rimLight.color.copy(curRimCol);
   fieldLight.color.copy(curFieldLight);
-  fieldLight.intensity = (1.3 + state.volNorm * 3.4) * (0.45 + 0.55 * curFieldScale);
+  fieldLight.intensity = (1.3 + state.volNorm * 3.4 + audioFieldBoost * 2.4 + midiState.pulse * 1.2) * (0.45 + 0.55 * curFieldScale);
   crtLight.color.setRGB(mood.crtRgb[0] / 255, mood.crtRgb[1] / 255, mood.crtRgb[2] / 255);
-  crtLight.intensity = 0.52 + state.volNorm * 0.38;
-  tubeLight.intensity = 2.4 + state.volNorm * 1.05 + Math.sin(t * 17.0) * 0.12;
+  crtLight.intensity = 0.52 + state.volNorm * 0.38 + audioFieldBoost * 0.28;
+  tubeLight.intensity = 2.4 + state.volNorm * 1.05 + audioTubeBoost * 2.1 + midiState.pulse * 1.1 + Math.sin(t * 17.0) * 0.12;
+  bloomPass.strength = 0.25 + (aOn ? clamp(af.bass * 0.12 + af.mid * 0.08 + af.pulse * 0.10, 0, 0.22) : 0) + midiState.pulse * 0.08;
 
   for (let i = 0; i < 3; i++) {
-    const pulse = 1.0 + state.volNorm * 0.32 + Math.sin(t * 8.0 + i * 2.1) * 0.06;
+    const bandDrive = aOn ? (i === 0 ? af.bass : i === 1 ? af.mid : af.treble) * 0.85 : 0;
+    const pulse = 1.0 + state.volNorm * 0.32 + bandDrive + midiState.pulse * 0.42 + Math.sin(t * 8.0 + i * 2.1) * 0.06;
     tubeFilaments[i].color.setRGB(2.85 * pulse, 1.02 * pulse, 0.18 * pulse);
-    tubeGlowSprites[i].opacity = 0.48 + state.volNorm * 0.28;
+    tubeGlowSprites[i].opacity = clamp(0.48 + state.volNorm * 0.28 + bandDrive * 0.42 + midiState.pulse * 0.24, 0.35, 1.0);
   }
-  jewelMat.emissiveIntensity = 2.5 + Math.sin(t * 4.5) * 0.4 + state.volNorm * 1.3;
+  jewelMat.emissiveIntensity = 2.5 + Math.sin(t * 4.5) * 0.4 + state.volNorm * 1.3 + audioTubeBoost * 1.8 + midiState.pulse * 1.2;
 
   knobs[0].rotation.z = -lerp(-1.4, 1.4, state.pitchNorm);
   knobs[1].rotation.z = -lerp(-1.2, 1.2, state.moodIdx / 2);
@@ -1673,14 +1795,14 @@ function stepSim(dt, t) {
   sparkMat.uniforms.uColB.value.copy(curColB);
   sparkMat.uniforms.uAlpha.value = (0.45 + 0.52 * state.volNorm) * (0.45 + 0.55 * curFieldScale);
 
-  if (audioCtx && state.audioReady && !state.muted) {
+  if (audioCtx && state.audioReady && !state.muted && !audioReact.isActive()) {
     const now = audioCtx.currentTime;
-    const targetVol = state.autoPlay || state.pointerActive ? Math.pow(state.volNorm, 1.55) * 0.42 : 0.0001;
+    const targetVol = state.autoPlay || state.pointerActive || midiState.active ? Math.pow(state.volNorm, 1.55) * 0.42 : 0.0001;
     osc1.frequency.setTargetAtTime(state.freqHz, now, 0.025);
     osc2.frequency.setTargetAtTime(state.freqHz * 1.0018, now, 0.025);
     oscSub.frequency.setTargetAtTime(state.freqHz * 2.0, now, 0.025);
     lpFilter.frequency.setTargetAtTime(clamp(state.freqHz * mood.filtMul, 420, 6800), now, 0.05);
-    lfoGain.gain.setTargetAtTime(state.freqHz * 0.014 * (0.4 + state.volNorm * 0.8), now, 0.06);
+    lfoGain.gain.setTargetAtTime(state.freqHz * (0.014 + midiState.modWheel * 0.028) * (0.4 + state.volNorm * 0.8), now, 0.06);
     vca.gain.setTargetAtTime(targetVol, now, 0.035);
   }
 
@@ -1754,7 +1876,7 @@ function drawHud(fpsNow) {
   ctx.fillStyle = '#f3cf88';
   ctx.fillText(`FIELD  ${state.fieldFull ? 'FULL EM' : 'SUBTLE'}`, w - pad - 10, pad + (mobile ? 24 : 27));
   ctx.fillStyle = 'rgba(235,222,202,0.82)';
-  const audTag = DEMO ? 'DEMO' : (state.muted ? 'MUTE' : (state.audioReady ? 'LIVE' : 'CLICK'));
+  const audTag = DEMO ? 'DEMO' : (midiState.devices > 0 ? `MIDI(${midiState.devices})` : (state.muted ? 'MUTE' : (state.audioReady ? 'LIVE' : 'CLICK')));
   ctx.fillText(`${audTag} · ${Math.round(fpsNow)} FPS`, w - pad - 10, pad + (mobile ? 39 : 45));
 
   if (state.bannerAge < 2.6 && state.bannerText) {
@@ -1778,6 +1900,7 @@ function drawHud(fpsNow) {
     { label: 'AMBER',   active: state.moodIdx === 2, action: () => setMood(2) },
     { label: state.fieldFull ? 'FIELD: FULL' : 'FIELD: LOW', active: state.fieldFull, action: toggleField },
     { label: state.orbitMode ? 'ORBIT' : 'PLAY', active: state.orbitMode, action: toggleOrbit },
+    ...(midiState.supported && !DEMO ? [{ label: midiState.devices > 0 ? `MIDI ●` : 'MIDI', active: midiState.devices > 0, action: () => initMIDI(true) }] : []),
     { label: state.muted ? 'UNMUTE' : 'MUTE', active: !state.muted && !DEMO, action: toggleMute },
     { label: 'RESET', active: false, action: resetView }
   ];
@@ -1854,11 +1977,13 @@ function animate(now) {
 
   stepSim(dt, t);
   composer.render();
-  if (hudDirty || (hudTick++ & 1) === 0) { drawHud(fpsSmooth); hudDirty = false; }
-  renderer.autoClear = false;
-  renderer.clearDepth();
-  renderer.render(hudScene, hudCam);
-  renderer.autoClear = true;
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    if (hudDirty || (hudTick++ & 1) === 0) { drawHud(fpsSmooth); hudDirty = false; }
+    renderer.autoClear = false;
+    renderer.clearDepth();
+    renderer.render(hudScene, hudCam);
+    renderer.autoClear = true;
+  }
 
   if (!readyFired) { readyFired = true; window.__ready = true; }
 }

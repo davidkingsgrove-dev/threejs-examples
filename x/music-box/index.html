@@ -9,6 +9,7 @@
 html,body{margin:0;height:100%;overflow:hidden;background:#08060a;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
 canvas:active{cursor:grabbing}
+@media(max-width:680px){.zz-st[data-pos="bottom-right"]{bottom:92px!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -20,6 +21,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+import { reportScore, showToast } from '../../shared/gallery-bridge.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 let autoDemo = DEMO;
@@ -84,11 +87,45 @@ const MELODIES = [
   { name: 'CLOCKWORK', short: 'CLOCKWORK', bpm: 108, grid: decodeMask('4a8a41,2a4240,928841,4a8240,2948a8,948a0,2a4828,4340a0,52a250,12a240,4a8850,12a240,2a4a22,a4220,a24222,112220,14a454,4a450,44a414,88850,4a8a41,a8a40,928241,4a8840,152494,52490,152414,88890,2948a8,2248a0,488a28,a248a0') }
 ];
 
-let melodyIdx = 0, activePinCount = 0;
+let melodyIdx = 0, activePinCount = 0, customBpm = MELODIES[0].bpm, customPinEdits = 0;
 const pinGrid = new Uint8Array(NUM_TINES * NUM_STEPS);
+const pinUndoStack = [], pinRedoStack = [];
+function pushPinUndo() {
+  pinUndoStack.push({ g: new Uint8Array(pinGrid), b: customBpm, i: melodyIdx });
+  if (pinUndoStack.length > 40) pinUndoStack.shift();
+  pinRedoStack.length = 0;
+}
+function undoPins() {
+  if (!pinUndoStack.length) { showToast('Nothing to undo', 'info'); return; }
+  pinRedoStack.push({ g: new Uint8Array(pinGrid), b: customBpm, i: melodyIdx });
+  const s = pinUndoStack.pop();
+  pinGrid.set(s.g); customBpm = s.b; melodyIdx = s.i; recountPins(); syncPinInstances();
+  showToast('Undid pin edit', 'info');
+}
+function redoPins() {
+  if (!pinRedoStack.length) { showToast('Nothing to redo', 'info'); return; }
+  pinUndoStack.push({ g: new Uint8Array(pinGrid), b: customBpm, i: melodyIdx });
+  const s = pinRedoStack.pop();
+  pinGrid.set(s.g); customBpm = s.b; melodyIdx = s.i; recountPins(); syncPinInstances();
+  showToast('Redid pin edit', 'info');
+}
+function encodeMask(grid) {
+  const parts = [];
+  for (let s = 0; s < NUM_STEPS; s++) {
+    let bits = 0;
+    for (let t = 0; t < NUM_TINES; t++) if (grid[t * NUM_STEPS + s]) bits |= (1 << t);
+    parts.push(bits.toString(16));
+  }
+  return parts.join(',');
+}
 function recountPins() { let n = 0; for (let i = 0; i < pinGrid.length; i++) n += pinGrid[i]; activePinCount = n; }
-function loadMelody(idx) { melodyIdx = ((idx % MELODIES.length) + MELODIES.length) % MELODIES.length; pinGrid.set(MELODIES[melodyIdx].grid); recountPins(); syncPinInstances(); }
-function clearPins() { pinGrid.fill(0); recountPins(); syncPinInstances(); }
+function loadMelody(idx, recordUndo = false) {
+  if (recordUndo) pushPinUndo();
+  melodyIdx = ((idx % MELODIES.length) + MELODIES.length) % MELODIES.length;
+  customBpm = MELODIES[melodyIdx].bpm;
+  pinGrid.set(MELODIES[melodyIdx].grid); recountPins(); syncPinInstances();
+}
+function clearPins(recordUndo = false) { if (recordUndo) pushPinUndo(); pinGrid.fill(0); recountPins(); syncPinInstances(); }
 
 // Renderer & Post-Processing
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -795,7 +832,7 @@ function drawHud(elapsed) {
   // Top-left dark obsidian glass pill
   ctx.save(); ctx.globalAlpha = alpha; ctx.textBaseline = 'alphabetic';
   const titleStr = 'C Y L I N D E R   A U T O M A T O N', pwr = Math.round(springTension * 100);
-  const sub = cm ? `${melodyIdx + 1} ${mel.short} · ${mel.bpm} BPM · ${pwr}%` : `${melodyIdx + 1} ${mel.name}  ·  ${mel.bpm} BPM  ·  ${activePinCount} PINS  ·  TENSION ${pwr}%`;
+  const sub = cm ? `${melodyIdx + 1} ${mel.short} · ${customBpm} BPM · ${pwr}%` : `${melodyIdx + 1} ${mel.name}  ·  ${customBpm} BPM  ·  ${activePinCount} PINS  ·  TENSION ${pwr}%`;
   const tF = fSans(cm ? 12.6 : 18.8), sF = fMono(cm ? 8.8 : 10.4);
   ctx.font = tF; const tw = ctx.measureText(titleStr).width;
   ctx.font = sF; const sw = ctx.measureText(sub).width;
@@ -886,11 +923,11 @@ function triggerWind() { windImpulse = Math.min(1.8, windImpulse + 0.95); playRa
 function handleAction(id) {
   autoDemo = false; initAudio();
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
-  if (id === 'tune') { loadMelody(melodyIdx + 1); playRatchetClick(3400, 0.16); }
+  if (id === 'tune') { loadMelody(melodyIdx + 1, true); playRatchetClick(3400, 0.16); }
   else if (id === 'play') { playing = !playing; playRatchetClick(2100, 0.18); }
   else if (id === 'macro') { applyMacroCamera(!macroMode); playRatchetClick(3100, 0.14); }
   else if (id === 'wind') triggerWind();
-  else if (id === 'clear') { clearPins(); playRatchetClick(1900, 0.18); }
+  else if (id === 'clear') { clearPins(true); playRatchetClick(1900, 0.18); }
   else if (id === 'mute') { muted = !muted; if (masterGain && audioCtx) masterGain.gain.setTargetAtTime(muted ? 0 : 0.46, audioCtx.currentTime, 0.05); }
   else if (id === 'reset') { resetExperience(); playRatchetClick(2900, 0.16); }
 }
@@ -930,8 +967,9 @@ const endPointer = e => {
   if (!wasClick) return;
   const sock = hitCylinderSocket(e.clientX, e.clientY);
   if (sock) {
+    pushPinUndo();
     const idx = sock.tine * NUM_STEPS + sock.step;
-    pinGrid[idx] = pinGrid[idx] ? 0 : 1; recountPins(); syncPinInstances();
+    pinGrid[idx] = pinGrid[idx] ? 0 : 1; customPinEdits++; recountPins(); syncPinInstances();
     if (pinGrid[idx]) {
       const tn = tines[sock.tine]; tn.vibAmp = Math.max(tn.vibAmp, 0.052); tn.vibPhase = 0; tn.glow = Math.max(tn.glow, 0.85);
       spawnAcousticPluckVfx(sock.tine); playTinePluck(sock.tine, 0.78);
@@ -949,8 +987,11 @@ renderer.domElement.addEventListener('pointercancel', endPointer);
 renderer.domElement.addEventListener('wheel', e => { e.preventDefault(); autoDemo = false; targetDist = clamp(targetDist * (1 + e.deltaY * 0.0011), 2.5, fitDist() * 1.48); }, { passive: false });
 
 addEventListener('keydown', e => {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const k = e.key.toLowerCase();
-  if (k >= '1' && k <= '4') { autoDemo = false; initAudio(); loadMelody(k.charCodeAt(0) - 49); playRatchetClick(3200, 0.14); }
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) redoPins(); else undoPins(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); redoPins(); return; }
+  if (k >= '1' && k <= '4') { autoDemo = false; initAudio(); loadMelody(k.charCodeAt(0) - 49, true); playRatchetClick(3200, 0.14); }
   else if (k === ' ') { e.preventDefault(); handleAction('play'); }
   else if (k === 'x') handleAction('macro');
   else if (k === 'w') handleAction('wind');
@@ -1025,7 +1066,7 @@ function animate(now) {
   if (DEMO && springTension < 0.42) springTension = 0.86;
 
   const runP = smooth(0, 0.12, springTension), activePlay = playing && runP > 0.01;
-  const omega = activePlay ? ((MELODIES[melodyIdx].bpm / 60) * 2.0) * STEP_ANG * lerp(0.55, 1.0, runP) : 0;
+  const omega = activePlay ? ((customBpm / 60) * 2.0) * STEP_ANG * lerp(0.55, 1.0, runP) : 0;
   prevCylAngle = cylAngle; cylAngle += omega * dt;
   if (activePlay) springTension = Math.max(0, springTension - dt * 0.0042);
 
@@ -1130,13 +1171,221 @@ function animate(now) {
   gradePass.uniforms.uTime.value = elapsed;
 
   renderer.clear(); composer.render();
-  drawHud(elapsed); renderer.clearDepth(); renderer.render(hudScene, hudCam);
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    drawHud(elapsed); renderer.clearDepth(); renderer.render(hudScene, hudCam);
+  }
+  if (!DEMO) checkComposerChallenge(elapsed);
 
   if (!readySet) {
     readySet = true; window.__ready = true;
     window.__perf = () => ({ geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures });
   }
 }
+
+// ---------- Wave 4B: Shareable 32-Step Pin Melody #s=, Cabinet, Undo/Redo, Web MIDI Input & Composer Challenges ----------
+function renderNowSync() {
+  renderer.clear(); composer.render();
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    renderer.clearDepth(); renderer.render(hudScene, hudCam);
+  }
+}
+
+function getBoxState() {
+  return { m: encodeMask(pinGrid), b: Math.round(customBpm), i: melodyIdx };
+}
+
+function applyBoxState(st) {
+  if (!st || typeof st.m !== 'string') return;
+  autoDemo = false;
+  if (Number.isFinite(st.i)) melodyIdx = clamp(st.i, 0, MELODIES.length - 1);
+  if (Number.isFinite(st.b)) customBpm = clamp(Math.round(st.b), 44, 150);
+  pinGrid.set(decodeMask(st.m));
+  recountPins(); syncPinInstances();
+  if (mbUI?.bpmSl) { mbUI.bpmSl.value = customBpm; mbUI.bpmVal.textContent = `${customBpm} BPM`; }
+}
+
+let midiAccess = null, midiConnected = false, midiRec = true, midiNotesPlayed = 0;
+function nearestTineForMidi(note) {
+  let best = 0, bestD = 999;
+  for (let i = 0; i < SCALE_MIDI.length; i++) {
+    const d = Math.abs(SCALE_MIDI[i] - note);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+
+async function connectWebMIDI() {
+  if (!navigator.requestMIDIAccess) {
+    showToast('Web MIDI not supported in this browser (try Chrome/Edge)', 'warn');
+    return;
+  }
+  try {
+    initAudio(); if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    midiAccess = await navigator.requestMIDIAccess();
+    const bindInputs = () => {
+      let count = 0;
+      for (const inp of midiAccess.inputs.values()) {
+        count++;
+        inp.onmidimessage = ev => {
+          const [stByte, note, vel] = ev.data || [];
+          if ((stByte & 0xf0) === 0x90 && vel > 0) {
+            autoDemo = false; initAudio();
+            if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+            const tIdx = nearestTineForMidi(note);
+            const tn = tines[tIdx];
+            tn.vibAmp = Math.max(tn.vibAmp, 0.075); tn.vibPhase = 0; tn.glow = 1.0;
+            spawnAcousticPluckVfx(tIdx);
+            playTinePluck(tIdx, clamp(vel / 127, 0.35, 1.0));
+            midiNotesPlayed++;
+            if (midiRec) {
+              pushPinUndo();
+              const curStep = Math.round((((cylAngle % TAU) + TAU) % TAU) / STEP_ANG) % NUM_STEPS;
+              const idx = tIdx * NUM_STEPS + curStep;
+              if (!pinGrid[idx]) { pinGrid[idx] = 1; customPinEdits++; recountPins(); syncPinInstances(); }
+            }
+          }
+        };
+      }
+      midiConnected = true;
+      if (mbUI?.midiBtn) {
+        mbUI.midiBtn.dataset.act = '1';
+        mbUI.midiBtn.textContent = count > 0 ? `🎹 MIDI (${count}) ${midiRec ? '●REC' : 'LIVE'}` : '🎹 MIDI READY';
+      }
+      showToast(count > 0 ? `Web MIDI connected (${count} device${count > 1 ? 's' : ''}) — play to punch pins!` : 'Web MIDI ready — plug in a MIDI keyboard to play & record!', 'ok');
+    };
+    midiAccess.onstatechange = bindInputs;
+    bindInputs();
+  } catch (err) {
+    showToast('MIDI permission declined or unavailable', 'warn');
+  }
+}
+
+const COMP_CHALLENGES = [
+  { title: 'Clockwork Arranger', desc: 'Punch or edit ≥ 6 pins directly on the brass cylinder',
+    steps: () => [
+      { ok: customPinEdits >= 6, txt: `Edit cylinder pins (${Math.min(customPinEdits, 6)}/6)` },
+      { ok: activePinCount >= 8, txt: `Active pins on drum (${activePinCount}/8)` }
+    ]
+  },
+  { title: 'Geneva Triad Chord', desc: 'Align ≥ 3 pins on the same step (with bass & treble tines)',
+    steps: () => {
+      let maxCol = 0, hasBass = false, hasTreble = false;
+      for (let s = 0; s < NUM_STEPS; s++) {
+        let c = 0;
+        for (let t = 0; t < NUM_TINES; t++) {
+          if (pinGrid[t * NUM_STEPS + s]) { c++; if (t < 8) hasBass = true; if (t >= 16) hasTreble = true; }
+        }
+        if (c > maxCol) maxCol = c;
+      }
+      return [
+        { ok: customPinEdits >= 3, txt: `Custom pin edits (${Math.min(customPinEdits, 3)}/3)` },
+        { ok: maxCol >= 3, txt: `Simultaneous chord pins (${Math.min(maxCol, 3)}/3)` },
+        { ok: hasBass && hasTreble, txt: 'Span bass (left) & treble (right)' }
+      ];
+    }
+  },
+  { title: 'Full Mainspring Waltz', desc: 'Wind mainspring ≥ 95% & customize cylinder tempo',
+    steps: () => [
+      { ok: springTension >= 0.95, txt: `Mainspring tension (${Math.round(springTension * 100)}% / 95%)` },
+      { ok: customBpm !== MELODIES[melodyIdx].bpm, txt: `Adjust tempo (${customBpm} BPM)` }
+    ]
+  }
+];
+let chIdx = 0, chOpen = false, chDone = new Set(), chTick = -1, mbUI = null;
+try { const s = JSON.parse(localStorage.getItem('zz_comm_musicbox') || '[]'); if (Array.isArray(s)) s.forEach(i => chDone.add(i)); } catch {}
+
+function mountMusicBoxUI() {
+  if (DEMO) return;
+  const st = document.createElement('style');
+  st.textContent = `.mb-bar{position:fixed;top:84px;left:24px;z-index:42;display:flex;flex-direction:column;gap:6px;font:600 10.5px/1.2 ui-monospace,Consolas,monospace;color:#f8edd8;user-select:none}
+    @media(max-width:680px){.mb-bar{top:106px;left:12px}}
+    .mb-row{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+    .mb-chip{appearance:none;border:1px solid rgba(236,198,126,.34);background:rgba(9,7,11,.80);color:#f6e8cc;padding:5px 9px;border-radius:999px;cursor:pointer;backdrop-filter:blur(12px);font:600 10px/1 ui-monospace,Consolas,monospace;box-shadow:0 6px 16px rgba(0,0,0,.48)}
+    .mb-chip:hover,.mb-chip[data-act="1"]{border-color:#f6cc74;background:rgba(52,36,14,.90);color:#fff7e4}
+    .mb-card{width:254px;padding:10px 12px;border-radius:12px;border:1px solid rgba(236,198,126,.32);background:rgba(9,7,11,.93);backdrop-filter:blur(14px);box-shadow:0 14px 32px rgba(0,0,0,.66);display:none;flex-direction:column;gap:7px}
+    .mb-card[data-open="1"]{display:flex}
+    .mb-sl{display:flex;align-items:center;gap:6px;font-size:10px;color:#e6cf9e}
+    .mb-sl input{flex:1;accent-color:#e8c174}
+    .mb-ttl{font:700 11px/1.2 ui-monospace,Consolas,monospace;color:#f4cb74;display:flex;justify-content:space-between}
+    .mb-desc{font:400 11px/1.35 system-ui,sans-serif;color:#dfd4c4}
+    .mb-st{font:500 10.5px/1.3 system-ui,sans-serif;color:#bdb2a4;display:flex;gap:6px}
+    .mb-st[data-ok="1"]{color:#84f0c0}`;
+  document.head.appendChild(st);
+  const root = document.createElement('div'); root.className = 'mb-bar';
+  ['pointerdown', 'pointermove', 'pointerup', 'wheel'].forEach(ev => root.addEventListener(ev, e => e.stopPropagation()));
+  const row = document.createElement('div'); row.className = 'mb-row';
+
+  const bUndo = document.createElement('button'); bUndo.type = 'button'; bUndo.className = 'mb-chip'; bUndo.textContent = '↶ Undo'; bUndo.title = 'Ctrl+Z'; bUndo.onclick = undoPins;
+  const bRedo = document.createElement('button'); bRedo.type = 'button'; bRedo.className = 'mb-chip'; bRedo.textContent = '↷ Redo'; bRedo.title = 'Ctrl+Y'; bRedo.onclick = redoPins;
+  const midiBtn = document.createElement('button'); midiBtn.type = 'button'; midiBtn.className = 'mb-chip'; midiBtn.textContent = '🎹 MIDI';
+  midiBtn.onclick = () => {
+    if (!midiConnected) void connectWebMIDI();
+    else { midiRec = !midiRec; midiBtn.textContent = `🎹 MIDI ${midiRec ? '●REC' : 'LIVE'}`; showToast(midiRec ? 'MIDI Record ON — notes punch pins!' : 'MIDI Live Play (record paused)', 'info'); }
+  };
+  const chBtn = document.createElement('button'); chBtn.type = 'button'; chBtn.className = 'mb-chip';
+  const card = document.createElement('div'); card.className = 'mb-card'; card.dataset.open = '0';
+  const slWrap = document.createElement('label'); slWrap.className = 'mb-sl';
+  slWrap.innerHTML = `<span>TEMPO</span><input id="mbBpm" type="range" min="48" max="144" step="2" value="${customBpm}"><span id="mbBpmV">${customBpm} BPM</span>`;
+  const bpmSl = slWrap.querySelector('#mbBpm'), bpmVal = slWrap.querySelector('#mbBpmV');
+  bpmSl.oninput = () => { customBpm = +bpmSl.value; bpmVal.textContent = `${customBpm} BPM`; };
+  const bodyEl = document.createElement('div'); bodyEl.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+  card.append(slWrap, bodyEl);
+  chBtn.onclick = () => { chOpen = !chOpen; card.dataset.open = chOpen ? '1' : '0'; renderMusicBoxCard(); };
+
+  row.append(bUndo, bRedo, midiBtn, chBtn);
+  root.append(row, card);
+  document.body.appendChild(root);
+  mbUI = { midiBtn, chBtn, card, bodyEl, bpmSl, bpmVal };
+  renderMusicBoxCard();
+}
+
+function renderMusicBoxCard() {
+  if (!mbUI) return;
+  const o = COMP_CHALLENGES[chIdx], steps = o.steps(), done = chDone.has(chIdx);
+  const stars = '★'.repeat(chDone.size) + '☆'.repeat(COMP_CHALLENGES.length - chDone.size);
+  mbUI.chBtn.textContent = `🎼 Composer ${chIdx + 1}/${COMP_CHALLENGES.length} ${stars}`;
+  if (!chOpen) return;
+  mbUI.bodyEl.innerHTML = `<div class="mb-ttl"><span>${o.title}</span><span>${done ? '✓ MASTERED' : 'ACTIVE'}</span></div>
+    <div class="mb-desc">${o.desc}</div>
+    ${steps.map(s => `<div class="mb-st" data-ok="${s.ok ? 1 : 0}"><span>${s.ok ? '✓' : '○'}</span><span>${s.txt}</span></div>`).join('')}
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <span style="color:#e6c478;font-size:10px">${chDone.size}/${COMP_CHALLENGES.length} Medals</span>
+      <button type="button" class="mb-chip" id="mbNext">Next →</button>
+    </div>`;
+  mbUI.bodyEl.querySelector('#mbNext').onclick = () => { chIdx = (chIdx + 1) % COMP_CHALLENGES.length; renderMusicBoxCard(); };
+}
+
+function checkComposerChallenge(elapsed) {
+  if (!mbUI || elapsed - chTick < 0.25) return;
+  chTick = elapsed;
+  const o = COMP_CHALLENGES[chIdx], steps = o.steps();
+  if (!chDone.has(chIdx) && steps.every(s => s.ok)) {
+    chDone.add(chIdx);
+    try { localStorage.setItem('zz_comm_musicbox', JSON.stringify([...chDone])); } catch {}
+    const n = chDone.size, medal = n >= 3 ? 'gold' : n >= 2 ? 'silver' : 'bronze';
+    reportScore('music-box', { score: n * 100, label: `${n}★ Geneva Composer`, medal });
+    showToast(`★ Composer Challenge Complete: ${o.title}!`, 'gold');
+  }
+  if (chOpen || !mbUI.chBtn.textContent) renderMusicBoxCard();
+}
+
+if (!DEMO) {
+  const hashState = decodeStateHash();
+  if (hashState) applyBoxState(hashState);
+  mountMusicBoxUI();
+  mountStudioToolbar({
+    id: 'music-box',
+    renderer,
+    camera,
+    renderNow: renderNowSync,
+    getShareState: getBoxState,
+    getCabinetState: () => { renderNowSync(); return getBoxState(); },
+    onLoadCabinet: st => { pushPinUndo(); applyBoxState(st); },
+    getCabinetName: () => `${MELODIES[melodyIdx].short} · ${activePinCount}p`,
+    position: 'bottom-right'
+  });
+}
+
 requestAnimationFrame(animate);
 </script>
 </body>

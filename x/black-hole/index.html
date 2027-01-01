@@ -23,6 +23,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { connectAudioReact } from '../../shared/audio-react.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 const COARSE = matchMedia('(pointer:coarse)').matches;
@@ -306,14 +307,14 @@ composer.addPass(bloom);
 
 // Final linear HDR grade -> hue-preserving extended Reinhard -> sRGB -> vignette & film grain
 const grain = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, uT: { value: 0 }, uFade: { value: 0 }, uExp: { value: 1 } },
   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader: `uniform sampler2D tDiffuse;uniform float uT,uFade;varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse;uniform float uT,uFade,uExp;varying vec2 vUv;
   float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
   void main(){vec2 d=vUv-.5;float k=dot(d,d);vec2 o=d*k*.0032;
   vec3 c=vec3(texture2D(tDiffuse,vUv-o).r,texture2D(tDiffuse,vUv).g,texture2D(tDiffuse,vUv+o).b);
   c=max(c,0.); float l=dot(c,vec3(.2126,.7152,.0722)); c=max(mix(vec3(l),c,1.14),0.);
-  c*=1.18; float m=max(c.r,max(c.g,c.b)); c*=(1.+m/36.)/(1.+m*.74);
+  c*=1.18*uExp; float m=max(c.r,max(c.g,c.b)); c*=(1.+m/36.)/(1.+m*.74);
   c=clamp(c,0.,1.); c=mix(c,c*c*(3.-2.*c),.26); c*=1.-smoothstep(.18,.88,k)*.64;
   c=mix(c*12.92,1.055*pow(max(c,0.),vec3(1./2.4))-.055,step(vec3(.0031308),c));
   l=dot(c,vec3(.3,.6,.1)); c+=(h(vUv*1e3+fract(uT)*91.)-.5)*(.006+.034*sqrt(max(l,0.)));
@@ -603,12 +604,13 @@ function drawBadge(x, y, leftAlign, titleA) {
 const C = { az: .7, el: .11, d: 17, taz: .7, tel: .11, td: 17 }, io = { d: 0, el: 0, az: 0 };
 const cam = new V3(), F = new V3(), R = new V3(), UP = new V3();
 let shake = 0, flash = 0, lastInput = -1e9, swallowed = 0, pDist = 1;
-const BASE_TAN = Math.tan(26 * Math.PI / 180);
+let baseFovDeg = 52;
+const studioCam = { get fov() { return baseFovDeg; }, set fov(v) { baseFovDeg = v; }, updateProjectionMatrix() { updProj(); } };
 function updProj() {
   const asp = Math.max(innerWidth / Math.max(innerHeight, 1), 0.25);
   U.uAsp.value = asp;
   const tanMul = asp < 1.15 ? Math.min(1.62, Math.pow(1.15 / Math.max(asp, 0.35), 0.55)) : 1;
-  const tanVal = BASE_TAN * tanMul;
+  const tanVal = Math.tan(baseFovDeg * 0.5 * Math.PI / 180) * tanMul;
   U.uTan.value = tanVal;
   const effTanX = asp * tanVal;
   pDist = effTanX < 0.78 ? Math.min(2.35, 0.78 / Math.max(effTanX, 0.25)) : 1;
@@ -849,6 +851,7 @@ audioReact.onBeat(f => {
   if (DEMO || !f.active) return;
   lensWave = 0.12;
   lensAmp = Math.min(1.45, 0.62 + f.pulse * 0.48 + f.sub * 0.24);
+  flash = Math.min(1.55, flash + 0.16 + f.pulse * 0.22);
   tickPulse = 1;
   shake = Math.min(0.45, shake + 0.055 * f.pulse);
   if (queuedInfallFlares.length || pendingInfallEnergy > 0.04) {
@@ -1122,6 +1125,23 @@ function resize() {
 addEventListener('resize', resize);
 resize();
 
+{
+  const st = decodeStateHash();
+  if (st && typeof st === 'object') {
+    if (Number.isInteger(st.preset)) setPreset(st.preset);
+    if (Number.isFinite(st.az)) C.az = C.taz = st.az;
+    if (Number.isFinite(st.el)) C.el = C.tel = THREE.MathUtils.clamp(st.el, -1.45, 1.45);
+    if (Number.isFinite(st.d)) C.d = C.td = THREE.MathUtils.clamp(st.d, 3.5, 40);
+  }
+}
+mountStudioToolbar({
+  id: 'black-hole',
+  renderer,
+  camera: studioCam,
+  position: 'bottom-right',
+  getShareState: () => ({ preset: presetIdx, az: +C.taz.toFixed(3), el: +C.tel.toFixed(3), d: +C.td.toFixed(2) }),
+});
+
 // ---------- main loop ----------
 const INTRO = DEMO ? 2.4 : 5.0, FADE = DEMO ? 0.45 : 1.5;
 let last = performance.now(), t = 0, introW = 1, fadeT = DEMO ? 0.35 : 0;
@@ -1238,7 +1258,7 @@ function frame(now) {
 
   shake *= Math.exp(-dt * 4); flash *= Math.exp(-dt * 2.5);
   U.uTime.value = t; U.uFlash.value = flash;
-  grain.uniforms.uT.value = t; grain.uniforms.uFade.value = fe;
+  grain.uniforms.uT.value = t; grain.uniforms.uFade.value = fe; grain.uniforms.uExp.value = renderer.toneMappingExposure;
 
   if (AC && !muted && !aOn) {
     const ct = AC.currentTime, eff = Math.max(cam.length(), 4);
@@ -1260,9 +1280,11 @@ function frame(now) {
     drawHud(now);
     hudTex.needsUpdate = true;
   }
-  renderer.autoClear = false;
-  renderer.render(hudScene, cam0);
-  renderer.autoClear = true;
+  if (!document.body.classList.contains('zz-photo-mode')) {
+    renderer.autoClear = false;
+    renderer.render(hudScene, cam0);
+    renderer.autoClear = true;
+  }
 
   if (!window.__ready) window.__ready = true;
 

@@ -10,6 +10,9 @@
 html,body{margin:0;height:100%;overflow:hidden;background:#1f5799;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:'Segoe UI',system-ui,-apple-system,sans-serif}
 canvas{display:block;width:100%;height:100%;touch-action:none}
 #sa{position:fixed;visibility:hidden;pointer-events:none;padding:var(--st) var(--sr) var(--sb) var(--sl)}
+.zz-rp[data-pos="bottom-left"]{left:auto!important;right:max(14px,env(safe-area-inset-right,14px))!important}
+.zz-rp[data-pos="bottom-left"] .zz-rp-panel{left:auto!important;right:0!important}
+@media(max-width:640px){.zz-rp[data-pos="bottom-left"]{bottom:72px!important}}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script>
 </head>
@@ -22,10 +25,25 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { reportScore } from '../../shared/gallery-bridge.js';
+import { getDailySeed, isDailyUrl, recordDailyRun, mountReplayWidget } from '../../shared/daily-seed.js';
+import { createGamepad } from '../../shared/gamepad.js';
 
 const QS = new URLSearchParams(location.search);
 const DEMO = QS.has('demo');
-let auto = DEMO;
+let dailyMode = !DEMO && isDailyUrl();
+let auto = DEMO && !dailyMode;
+const SB_MUTATORS = [
+  { id: 'gale', label: 'Gale Winds', mult: 1.45, desc: '2× crosswind shear & gust rate' },
+  { id: 'hyper', label: 'Fast Crane', mult: 1.35, desc: '1.4× crane swing tempo' },
+  { id: 'mirror', label: 'Mirror Boom', mult: 1.3, desc: 'Inverted rotation & reach' },
+  { id: 'narrow', label: 'Razor CoM', mult: 1.5, desc: '0.78× safe balance margin' }
+];
+const activeMutators = new Set();
+const getMutMult = () => { let m = 1; for (const d of SB_MUTATORS) if (activeMutators.has(d.id)) m *= d.mult; return +m.toFixed(2); };
+const getSafeComR = () => activeMutators.has('narrow') ? SAFE_COM_R * 0.78 : SAFE_COM_R;
+let dropLog = [];
+const gp = createGamepad();
 let duskMode = QS.get('mood') === 'dusk';
 let duskVal = duskMode ? 1 : 0;
 const isMob = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || matchMedia('(pointer:coarse)').matches || Math.min(innerWidth, innerHeight) < 640;
@@ -35,7 +53,7 @@ const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const lerp = (a, b, t) => a + (b - a) * t;
 const easeOutBack = t => { const c = 1.65; return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2; };
 
-let seedNum = (QS.has('seed') ? parseInt(QS.get('seed'), 36) : (DEMO ? 42817 : (Date.now() & 0xffffff))) >>> 0;
+let seedNum = (dailyMode ? getDailySeed('stack-balance') : (QS.has('seed') ? parseInt(QS.get('seed'), 36) : (DEMO ? 42817 : (Date.now() & 0xffffff)))) >>> 0;
 if (!seedNum) seedNum = 42817;
 let rng = seedNum;
 function rand() {
@@ -955,11 +973,14 @@ function resetGame() {
   tiltX = tiltZ = velTiltX = velTiltZ = comX = comZ = comY = totalMass = dangerRatio = overLimitTimer = strainTimer = stressSparkTimer = hitStop = 0;
   towerPivot.rotation.set(0, 0, 0);
   score = streak = bestStreak = cantilevers = counterweights = heightM = 0;
+  dropLog = [];
   phase = 'play'; paused = false; collapseCause = ''; collapseT = 0; timeScale = 1.0;
   reachBias = 0; heldReach = 0; cranePhase = auto ? 0.25 : 0;
   pendX = pendZ = pendVX = pendVZ = 0;
-  windTimer = auto ? 3.2 : 7.8; windActive = windDuration = windWarn = 0; windAngle = 0.20;
-  callout = null; milestoneBanner = null; nextModIdx = 0; modDeck = []; rng = seedNum; demoDropCooldown = 0.55;
+  windTimer = auto ? 3.2 : (activeMutators.has('gale') ? 3.4 : 7.8); windActive = windDuration = windWarn = 0; windAngle = 0.20;
+  callout = null; milestoneBanner = null; nextModIdx = 0; modDeck = [];
+  if (dailyMode) seedNum = getDailySeed('stack-balance');
+  rng = seedNum; demoDropCooldown = 0.55;
   nextMilestoneIdx = 0; archTitle = 'SITE INTERN';
 
   if (auto) {
@@ -1009,6 +1030,7 @@ function lockFallingBlock(f) {
       sfxThud(0.7);
     }
     streak = 0;
+    dropLog.push('⬜');
     pushCallout('SLIPPED OFF!', 'Need >25% floor overlap', '#ff6452');
     _v1.set(px - (stacked.length ? stacked[stacked.length - 1].x : 0), 0, pz - (stacked.length ? stacked[stacked.length - 1].z : 0));
     if (_v1.lengthSq() < 0.01) _v1.set(1, 0, 0);
@@ -1037,8 +1059,10 @@ function lockFallingBlock(f) {
   const imp = 0.018 * f.def.mass / max(2.4, totalMass * 0.44);
   velTiltZ -= bCom.x * imp; velTiltX += bCom.z * imp;
 
-  const isCounterweight = prevComDist > SAFE_COM_R * 0.22 && (prevComDist - newComDist >= SAFE_COM_R * 0.11 || (newComDist < SAFE_COM_R * 0.24 && prevComDist > SAFE_COM_R * 0.28));
-  const isCantilever = !isCounterweight && ((sup.ratio <= 0.76 && sup.overhangDist >= 0.58) || (newComDist > SAFE_COM_R * 0.30 && newComDist > prevComDist + 0.12));
+  const safeR = getSafeComR();
+  const mutM = getMutMult();
+  const isCounterweight = prevComDist > safeR * 0.22 && (prevComDist - newComDist >= safeR * 0.11 || (newComDist < safeR * 0.24 && prevComDist > safeR * 0.28));
+  const isCantilever = !isCounterweight && ((sup.ratio <= 0.76 && sup.overhangDist >= 0.58) || (newComDist > safeR * 0.30 && newComDist > prevComDist + 0.12));
 
   f.mesh.getWorldPosition(_v1);
   spawnDust(_v1.x, _v1.y - f.def.h * 0.45, _v1.z, 16, 1.85);
@@ -1046,8 +1070,8 @@ function lockFallingBlock(f) {
 
   if (isCounterweight) {
     streak++; bestStreak = max(bestStreak, streak); counterweights++;
-    const mult = 3 + min(streak - 1, 5), pts = 200 * mult;
-    score += pts;
+    const mult = 3 + min(streak - 1, 5), pts = round(200 * mult * mutM);
+    score += pts; dropLog.push('💎');
     velTiltX *= 0.42; velTiltZ *= 0.42; shake = max(shake, 0.42);
     hitStop = 0.025;
     spawnSparks(_v1.x, _v1.y - f.def.h * 0.35, _v1.z, 28, 0x3ef5a3);
@@ -1058,33 +1082,54 @@ function lockFallingBlock(f) {
   } else if (isCantilever) {
     streak++; bestStreak = max(bestStreak, streak); cantilevers++;
     entry.cantilever = true;
-    const mult = 2 + min(streak - 1, 4), pts = 150 * mult;
-    score += pts; shake = max(shake, 0.34);
+    const mult = 2 + min(streak - 1, 4), pts = round(150 * mult * mutM);
+    score += pts; dropLog.push('🟨'); shake = max(shake, 0.34);
     spawnSparks(_v1.x, _v1.y - f.def.h * 0.35, _v1.z, 24, 0xffd24c);
     entry.mesh.userData.trimMat.color.setHex(0xffd24c);
     entry.mesh.userData.trimMat.opacity = 0.90;
     pushCallout('2× CANTILEVER RISK!', `+${pts}  STREAK ×${streak}`, '#ffd24c');
     sfxCantilever(streak);
   } else {
-    score += 100; shake = max(shake, 0.22);
-    if (newComDist < SAFE_COM_R * 0.20) pushCallout('PRECISION LOCK', '+100  DEAD CENTER', '#8fe2ff');
+    const pts = round(100 * mutM);
+    score += pts; dropLog.push('🟩'); shake = max(shake, 0.22);
+    if (newComDist < safeR * 0.20) pushCallout('PRECISION LOCK', `+${pts}  DEAD CENTER`, '#8fe2ff');
   }
 
   while (nextMilestoneIdx < MILESTONES.length && heightM >= MILESTONES[nextMilestoneIdx][0]) {
     const [mh, badge, title] = MILESTONES[nextMilestoneIdx++];
     archTitle = title;
-    score += 250;
-    milestoneBanner = { text: `${mh}m · ${badge}`, sub: `${title}  (+250)`, t: 3.1, maxT: 3.1 };
+    const mPts = round(250 * mutM);
+    score += mPts;
+    milestoneBanner = { text: `${mh}m · ${badge}`, sub: `${title}  (+${mPts})`, t: 3.1, maxT: 3.1 };
     spawnSparks(_v1.x, _v1.y, _v1.z, 22, 0x7ee8ff);
     [1, 1.25, 1.5, 2].forEach((m, i) => playTone(440 * m, 0.34, 'triangle', 0.08, 440 * m, i * 0.06));
+    reportStackScore();
   }
 
   hudDirty = true;
   spawnDanglingModule();
 }
 
+function getStackMedal() {
+  if (heightM >= 75 || score >= 9000) return 'platinum';
+  if (heightM >= 50 || score >= 5000) return 'gold';
+  if (heightM >= 30 || score >= 2500) return 'silver';
+  if (heightM >= 15 || score >= 1000) return 'bronze';
+  return null;
+}
+
+function reportStackScore() {
+  if (auto || score <= 0) return;
+  const medal = getStackMedal();
+  const label = `${heightM.toFixed(1)}m · ${score} pts`;
+  reportScore('stack-balance', { score, label, medal });
+  if (dailyMode) recordDailyRun('stack-balance', { score, label, medal });
+}
+
 function triggerCollapse(cause) {
   if (phase !== 'play') return;
+  dropLog.push('💥');
+  reportStackScore();
   phase = 'collapse'; collapseCause = cause; collapseT = 0; timeScale = 0.30; shake = 0.95;
   sfxCollapse();
   pushCallout('STRUCTURAL FAILURE!', cause, '#ff5449');
@@ -1166,7 +1211,7 @@ let touchButtons = [];
 function rotateStep(dir) {
   takeOver(); initAudio(); playedMove = true;
   if (phase !== 'play' || paused) return;
-  modYawTarget += dir * (PI / 2);
+  modYawTarget += (activeMutators.has('mirror') ? -dir : dir) * (PI / 2);
   sfxRotate();
 }
 function togglePause() {
@@ -1456,15 +1501,15 @@ function drawHud(now) {
   g.strokeStyle = 'rgba(255,255,255,0.22)'; g.lineWidth = 1;
   g.beginPath(); g.moveTo(rcx - radarR, rcy); g.lineTo(rcx + radarR, rcy); g.moveTo(rcx, rcy - radarR); g.lineTo(rcx, rcy + radarR); g.stroke();
 
-  const cY = cos(camYaw), sY = sin(camYaw);
-  const scX = (comX * cY - comZ * sY) / SAFE_COM_R, scY = (comX * sY + comZ * cY) / SAFE_COM_R;
+  const cY = cos(camYaw), sY = sin(camYaw), safeComR = getSafeComR();
+  const scX = (comX * cY - comZ * sY) / safeComR, scY = (comX * sY + comZ * cY) / safeComR;
   const dotX = rcx + clamp(scX, -1.06, 1.06) * radarR, dotY = rcy + clamp(scY, -1.06, 1.06) * radarR;
 
   if (dangling && phase === 'play') {
     _invQ.copy(towerPivot.quaternion).invert();
     _lp.copy(dangling.mesh.position).sub(towerPivot.position).applyQuaternion(_invQ);
     const pr = predictCoM(dangling.def, _lp.x, _lp.z, modYaw);
-    const pX = (pr.x * cY - pr.z * sY) / SAFE_COM_R, pY = (pr.x * sY + pr.z * cY) / SAFE_COM_R;
+    const pX = (pr.x * cY - pr.z * sY) / safeComR, pY = (pr.x * sY + pr.z * cY) / safeComR;
     g.beginPath(); g.arc(rcx + clamp(pX, -1.06, 1.06) * radarR, rcy + clamp(pY, -1.06, 1.06) * radarR, 4.5, 0, TAU);
     g.strokeStyle = 'rgba(255,255,255,0.88)'; g.lineWidth = 1.6; g.stroke();
   }
@@ -1657,23 +1702,25 @@ function update(rawDt) {
   if (auto && worldT > 4.2) hintAlpha = max(0, hintAlpha - rawDt * 0.55);
 
   if (phase === 'play' && !auto) {
-    if (keys.has('KeyW') || keys.has('ArrowUp') || heldReach > 0) reachBias = clamp(reachBias + rawDt * 2.6, -1.65, 1.65);
-    if (keys.has('KeyS') || keys.has('ArrowDown') || heldReach < 0) reachBias = clamp(reachBias - rawDt * 2.6, -1.65, 1.65);
+    const rSgn = activeMutators.has('mirror') ? -1 : 1;
+    if (keys.has('KeyW') || keys.has('ArrowUp') || heldReach > 0) reachBias = clamp(reachBias + rawDt * 2.6 * rSgn, -1.65, 1.65);
+    if (keys.has('KeyS') || keys.has('ArrowDown') || heldReach < 0) reachBias = clamp(reachBias - rawDt * 2.6 * rSgn, -1.65, 1.65);
   }
 
   // Crosswind Gust Cycle
   if (phase === 'play') {
+    const gale = activeMutators.has('gale');
     windTimer -= rawDt;
     if (windTimer <= 1.5 && windTimer > 0 && windDuration <= 0) windWarn = 1;
     else if (windTimer <= 0 && windDuration <= 0) {
-      windWarn = 0; windDuration = auto ? 3.8 : rr(3.6, 5.2);
+      windWarn = 0; windDuration = auto ? 3.8 : rr(gale ? 4.4 : 3.6, gale ? 6.4 : 5.2);
       windAngle = (stacked.length & 1 ? PI + 0.25 : 0.20) + rr(-0.32, 0.32);
-      windPower = 0.85 + min(1.05, stacked.length * 0.075);
+      windPower = (0.85 + min(1.05, stacked.length * 0.075)) * (gale ? 1.85 : 1.0);
       hudDirty = true;
     }
     if (windDuration > 0) {
       windDuration -= rawDt; windActive = lerp(windActive, 1, min(1, rawDt * 2.8));
-      if (windDuration <= 0) windTimer = auto ? 4.4 : rr(6.8, 10.8);
+      if (windDuration <= 0) windTimer = auto ? 4.4 : rr(gale ? 3.2 : 6.8, gale ? 5.4 : 10.8);
     } else windActive = lerp(windActive, 0, min(1, rawDt * 2.2));
   } else { windActive = lerp(windActive, 0, min(1, rawDt * 2.0)); windWarn = 0; }
 
@@ -1702,10 +1749,11 @@ function update(rawDt) {
   }
 
   // Real Center-of-Mass Torque & Wind-Sway Spring Physics
+  const safeR = getSafeComR();
   if (phase === 'play') {
     const heightBoost = 0.68 + stacked.length * 0.11;
-    const gTZ = -(comX / SAFE_COM_R) * 1.42 * heightBoost;
-    const gTX = +(comZ / SAFE_COM_R) * 1.42 * heightBoost;
+    const gTZ = -(comX / safeR) * 1.42 * heightBoost;
+    const gTX = +(comZ / safeR) * 1.42 * heightBoost;
     const sail = min(1.8, stacked.length * 0.13) * windActive * windPower;
     const wTZ = -wx * sail * 0.52, wTX = +wz * sail * 0.52;
 
@@ -1727,7 +1775,7 @@ function update(rawDt) {
       } else if (b.mesh.scale.y !== 1) b.mesh.scale.set(1, 1, 1);
     }
 
-    const comRatio = hypot(comX, comZ) / SAFE_COM_R;
+    const comRatio = hypot(comX, comZ) / safeR;
     const tiltRatio = hypot(tiltX, tiltZ) / MAX_TILT;
     dangerRatio = max(comRatio, tiltRatio);
     if (dangerRatio > 0.72 && stacked.length) {
@@ -1759,7 +1807,8 @@ function update(rawDt) {
   matRedBeacon.emissiveIntensity = (sin(worldT * 5.2) > 0.25) ? 2.8 : 0.25;
 
   const topRef = stacked.length ? stacked[stacked.length - 1] : { x: 0, z: 0 };
-  cranePhase += dt * (auto ? 1.42 : 1.08 + min(0.55, stacked.length * 0.032));
+  const hyperM = activeMutators.has('hyper') ? 1.4 : 1.0;
+  cranePhase += dt * (auto ? 1.42 : (1.08 + min(0.55, stacked.length * 0.032)) * hyperM);
   const swingAmp = min(2.45, 1.95 + stacked.length * 0.05);
   const sweepX = topRef.x * 0.45 + sin(cranePhase) * swingAmp;
   const sweepZ = topRef.z * 0.45 + reachBias + cos(cranePhase * 0.5) * 0.32;
@@ -1819,7 +1868,7 @@ function update(rawDt) {
 
     const pr = predictCoM(dangling.def, _lp.x, _lp.z, modYaw);
     predComRing.visible = true; predComRing.position.set(pr.x, 0.16, pr.z);
-    const prR = hypot(pr.x, pr.z) / SAFE_COM_R;
+    const prR = hypot(pr.x, pr.z) / safeR;
     predComRing.material.color.setHex(prR > 0.85 ? 0xff524a : (prR > 0.45 ? 0xffd24c : 0x50f5ad));
   } else {
     for (const sm of slingMeshes) sm.visible = false;
@@ -1934,6 +1983,37 @@ function update(rawDt) {
   sunLight.position.copy(sunLight.target.position).addScaledVector(sunDir, 38);
 }
 
+mountReplayWidget({
+  id: 'stack-balance',
+  title: 'Sky Crane Architect',
+  position: 'bottom-left',
+  dailyActive: dailyMode,
+  mutators: SB_MUTATORS,
+  onToggleDaily(on) {
+    dailyMode = on;
+    paused = false;
+    takeOver();
+    seedNum = on ? getDailySeed('stack-balance') : ((Date.now() & 0xffffff) || 42817);
+    resetGame();
+  },
+  onMutatorsChange(ids) {
+    activeMutators.clear();
+    for (const id of ids) activeMutators.add(id);
+    hudDirty = true;
+  },
+  getSharePayload() {
+    const grid = dropLog.length ? dropLog.slice(-18).join('') : '🏗️';
+    return {
+      score,
+      label: `${heightM.toFixed(1)}m · ${score} pts (${archTitle})`,
+      medal: getStackMedal(),
+      emojiGrid: grid,
+      mutators: [...activeMutators],
+      daily: dailyMode
+    };
+  }
+});
+
 applyMood(duskVal);
 resetGame();
 resize();
@@ -1942,6 +2022,27 @@ let lastNow = performance.now(), firstFrame = true, fAcc = 0, fCnt = 0;
 renderer.setAnimationLoop(() => {
   const now = performance.now(), rawDt = clamp((now - lastNow) / 1000, 0.001, 0.05);
   lastNow = now;
+  gp.poll();
+  if (gp.connected) {
+    if (gp.pressed('start')) { phase === 'gameover' ? (takeOver(), resetGame()) : togglePause(); }
+    if (gp.pressed('select')) { paused = false; takeOver(); resetGame(); }
+    if (gp.pressed('y')) toggleMood();
+    if (!paused) {
+      if (gp.pressed('a') || gp.pressed('rt')) { phase === 'gameover' ? (takeOver(), resetGame()) : triggerDrop(true); }
+      if (gp.pressed('lb') || gp.pressed('x')) rotateStep(1);
+      if (gp.pressed('rb') || gp.pressed('b')) rotateStep(-1);
+      const rIn = -gp.ly - gp.dpadY;
+      if (abs(rIn) > 0.12 && phase === 'play') {
+        takeOver(); playedMove = true;
+        reachBias = clamp(reachBias + rIn * rawDt * 2.6 * (activeMutators.has('mirror') ? -1 : 1), -1.65, 1.65);
+      }
+      if (abs(gp.rx) > 0.08 || abs(gp.ry) > 0.08) {
+        takeOver();
+        camYawTarget -= gp.rx * rawDt * 2.2;
+        camPitchTarget = clamp(camPitchTarget + gp.ry * rawDt * 1.4, 0.06, 0.72);
+      }
+    }
+  }
   if (!paused) {
     if (hitStop > 0) hitStop = max(0, hitStop - rawDt);
     else update(rawDt);

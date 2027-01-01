@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Rain Courtyard GI</title><link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#070b13;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;font-family:ui-sans-serif,system-ui,-apple-system,sans-serif}
+[hidden]{display:none !important}
+canvas{display:block;width:100%;height:100%;cursor:grab}
+canvas.grab{cursor:grabbing}
+.placard{position:fixed;top:24px;left:28px;z-index:10;pointer-events:none;color:#f3f1ed;text-shadow:0 2px 18px rgba(0,0,0,.78)}
+.placard h1{margin:0;font-family:Georgia,"Times New Roman",serif;font-weight:500;font-size:24px;letter-spacing:.11em;line-height:1.05}
+.placard .rule{width:34px;height:1px;background:rgba(243,241,237,.52);margin:8px 0 6px}
+.placard .meta{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:rgba(138,224,252,.92)}
+.cmd-chip{position:fixed;top:22px;right:24px;z-index:20;display:flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:rgba(10,14,24,.68);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);color:#eef3fa;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;letter-spacing:.08em;cursor:pointer;transition:background .16s ease,border-color .16s ease}
+.cmd-chip:hover{background:rgba(24,34,54,.84);border-color:rgba(138,224,252,.55)}
+.hint{position:fixed;left:28px;bottom:22px;z-index:10;pointer-events:none;font-size:11px;color:rgba(232,236,244,.72);text-shadow:0 1px 10px rgba(0,0,0,.7);transition:opacity 1.2s ease}
+.hint.fade{opacity:0}
+@media(max-width:560px){
+  .placard{top:14px;left:16px}.placard h1{font-size:18px}.placard .meta{font-size:8px}
+  .cmd-chip{top:14px;right:14px;padding:6px 10px;font-size:9.5px}
+  .hint{left:14px;bottom:18px;right:64px;font-size:9.5px}
+}
+</style>
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+  "three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.webgpu.js",
+  "three/tsl":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.tsl.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+}}</script>
+</head><body>
+<div class="placard">
+  <h1>RAIN COURTYARD</h1>
+  <div class="rule"></div>
+  <div class="meta" id="meta-line">SSGI + Wet SSR + TRAA · Twilight</div>
+</div>
+<button class="cmd-chip" id="cmd-chip" hidden aria-label="Open command palette">⌘K <span>Commands</span></button>
+<div class="hint" id="hint" hidden>Drag caged lanterns to paint GI · Drag scene to orbit · ⌘K presets · 1–3 moods · P photo · M mute</div>
+<ninja-keys id="nk" placeholder="Jump to lighting mood, rain, lantern orbit, or camera..." class="dark"></ninja-keys>
+<script type="module">
+import * as THREE from 'three/webgpu';
+import {
+  pass, mrt, output, diffuseColor, normalView, packNormalToRGB, unpackRGBToNormal,
+  metalness, roughness, velocity, vec2, vec3, vec4, float, mix, sin, cos, abs, pow, max,
+  smoothstep, sample, positionLocal, color, time, uv, fract, floor, length, exp
+} from 'three/tsl';
+import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
+import { ssr } from 'three/addons/tsl/display/SSRNode.js';
+import { temporalDenoise } from 'three/addons/tsl/display/DenoiseNode.js';
+import { traa } from 'three/addons/tsl/display/TRAANode.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import '../../shared/gallery-bridge.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+let seedVal = parseInt(qs.get('seed'), 10);
+if (!Number.isFinite(seedVal)) seedVal = 303;
+let rng = seedVal | 0;
+const R = () => { rng = rng + 0x6D2B79F5 | 0; let t = Math.imul(rng ^ rng >>> 15, 1 | rng); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const PI = Math.PI, TAU = PI * 2, clampJ = (v, a, b) => v < a ? a : v > b ? b : v, lerp = (a, b, t) => a + (b - a) * t;
+
+const MOODS = [
+  { name: 'Twilight', bg: 0x0a111f, fog: 0x0c1424, sunCol: 0x86ace6, sunInt: 1.55, amb: 0x2c4166, orbInt: 1.05, acc: 'rgba(138,224,252,.92)' },
+  { name: 'Golden Rain', bg: 0x1a1412, fog: 0x1d1613, sunCol: 0xffbc7a, sunInt: 2.25, amb: 0x523e30, orbInt: 0.90, acc: 'rgba(255,204,142,.94)' },
+  { name: 'Midnight Neon', bg: 0x04070f, fog: 0x050914, sunCol: 0x4b74be, sunInt: 0.85, amb: 0x132240, orbInt: 1.38, acc: 'rgba(110,234,255,.94)' }
+];
+let moodIdx = 0, orbitOrbs = true, rainHeavy = false, muted = false;
+
+const savedHash = decodeStateHash();
+if (savedHash && typeof savedHash === 'object') {
+  if (typeof savedHash.moodIdx === 'number') moodIdx = clampJ(savedHash.moodIdx | 0, 0, MOODS.length - 1);
+  if (typeof savedHash.orbitOrbs === 'boolean') orbitOrbs = savedHash.orbitOrbs;
+  if (typeof savedHash.rainHeavy === 'boolean') rainHeavy = savedHash.rainHeavy;
+}
+
+// ---------- Native WebGPU Renderer + Temporally Denoised SSGI + Wet SSR + TRAA!
+// Note: antialias: false is required when using TRAANode so Pass/Depth sampleCount === 1 (TRAA provides AA!).
+const renderer = new THREE.WebGPURenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, window.matchMedia?.('(pointer:coarse)').matches ? 1.5 : 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+await renderer.init();
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(MOODS[moodIdx].bg);
+scene.fog = new THREE.FogExp2(MOODS[moodIdx].fog, 0.030);
+const camera = new THREE.PerspectiveCamera(44, innerWidth / Math.max(1, innerHeight), 0.25, 85);
+
+const pipeline = new THREE.RenderPipeline(renderer);
+const scenePass = pass(scene, camera);
+// Packed 4-attachment MRT (<= 32 bytes/sample universal WebGPU limit!):
+// output(RGBA16F=8) + diffMetal(RGBA8=4) + normRough(RGBA8=4) + velocity(RGBA16F=8) = 24 bytes/sample!
+scenePass.setMRT(mrt({
+  output,
+  diffMetal: vec4(diffuseColor.rgb, metalness),
+  normRough: vec4(packNormalToRGB(normalView), roughness),
+  velocity,
+}));
+scenePass.getTexture('diffMetal').type = THREE.UnsignedByteType;
+scenePass.getTexture('normRough').type = THREE.UnsignedByteType;
+
+const scColor = scenePass.getTextureNode('output');
+const scDepth = scenePass.getTextureNode('depth');
+const scDM = scenePass.getTextureNode('diffMetal');
+const scNR = scenePass.getTextureNode('normRough');
+const scNorm = sample(u => unpackRGBToNormal(scNR.sample(u).xyz));
+const scVel = scenePass.getTextureNode('velocity');
+
+const gi = ssgi(scColor, scDepth, scNorm, camera);
+gi.resolutionScale = 0.5;
+gi.sliceCount.value = 1;
+gi.stepCount.value = 8;
+gi.giIntensity.value = 14.5;
+gi.aoIntensity.value = 0.90;
+const giClean = temporalDenoise(gi, { depth: scDepth, normal: scNorm, camera, velocity: scVel, alpha: true, quality: 'fast' });
+
+const refl = ssr(scColor, scDepth, scNorm, {
+  metalnessNode: scDM.a,
+  roughnessNode: scNR.a,
+  reflectNonMetals: true,
+  stochastic: false,
+  binaryRefine: true,
+  camera
+});
+refl.resolutionScale = 0.5;
+
+const giMix = scColor.mul(mix(float(1.0), giClean.a, float(0.65))).add(scDM.rgb.mul(giClean.rgb).mul(1.14));
+const beauty = giMix.add(refl.rgb.mul(refl.a).mul(1.08));
+const resolved = traa(beauty, scDepth, scVel, camera);
+pipeline.outputNode = resolved.add(bloom(scColor, 0.18, 0.35, 1.26));
+
+// Structured Rainy Sanctuary Sky PMREM (with dark negative-fill contrast for wet marble & bronze!)
+const pmrem = new THREE.PMREMGenerator(renderer);
+function buildEnv() {
+  const M = MOODS[moodIdx], es = new THREE.Scene();
+  es.add(new THREE.Mesh(new THREE.SphereGeometry(20, 22, 14), new THREE.MeshBasicMaterial({ color: M.bg, side: THREE.BackSide })));
+  const sky = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(M.sunCol).multiplyScalar(2.6), side: THREE.DoubleSide }));
+  sky.position.set(1, 11, -1); sky.lookAt(0, 0, 0); es.add(sky);
+  const warmSide = new THREE.Mesh(new THREE.PlaneGeometry(7, 5), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffb466).multiplyScalar(1.4), side: THREE.DoubleSide }));
+  warmSide.position.set(-9, 3, -4); warmSide.lookAt(0, 0, 0); es.add(warmSide);
+  const coolSide = new THREE.Mesh(new THREE.PlaneGeometry(7, 5), new THREE.MeshBasicMaterial({ color: new THREE.Color(0x4ad8ff).multiplyScalar(1.5), side: THREE.DoubleSide }));
+  coolSide.position.set(9, 3, -3); coolSide.lookAt(0, 0, 0); es.add(coolSide);
+  const rt = pmrem.fromScene(es, 0.04);
+  if (scene.environment) scene.environment.dispose?.();
+  scene.environment = rt.texture;
+}
+buildEnv();
+
+const sunL = new THREE.DirectionalLight(MOODS[moodIdx].sunCol, MOODS[moodIdx].sunInt);
+sunL.position.set(6, 14, 5); sunL.castShadow = true;
+sunL.shadow.mapSize.set(1024, 1024); sunL.shadow.camera.left = -11; sunL.shadow.camera.right = 11;
+sunL.shadow.camera.top = 11; sunL.shadow.camera.bottom = -11; sunL.shadow.normalBias = 0.03; scene.add(sunL);
+const hemiL = new THREE.HemisphereLight(MOODS[moodIdx].amb, 0x0c0f16, 0.88); scene.add(hemiL);
+
+// ---------- Rain-Soaked Flagstone Courtyard Floor with 2D Animated Concentric Puddle Ripples in TSL!
+// Note: PlaneGeometry lies in local XY before rotation.x = -PI/2, so horizontal coords are (p.x, p.y)!
+{
+  const fMat = new THREE.MeshPhysicalNodeMaterial({ metalness: 0.08, clearcoat: 0.45, clearcoatRoughness: 0.08 });
+  const p = positionLocal;
+  const puddleWave = sin(p.x.mul(0.62).add(cos(p.y.mul(0.52)).mul(1.35))).mul(cos(p.y.mul(0.58).sub(sin(p.x.mul(0.46))))).mul(0.5).add(0.5);
+  const puddle = smoothstep(0.36, 0.62, puddleWave);
+
+  // 2D Ashlar flagstone seams + subtle per-tile tonal variation
+  const tileX = floor(p.x.mul(0.58)), tileY = floor(p.y.mul(0.58));
+  const tileTone = fract(sin(tileX.mul(12.9898).add(tileY.mul(78.233))).mul(43758.5453));
+  const gx = smoothstep(0.455, 0.495, fract(p.x.mul(0.58)).sub(0.5).abs().mul(2.0));
+  const gy = smoothstep(0.455, 0.495, fract(p.y.mul(0.58)).sub(0.5).abs().mul(2.0));
+  const seam = gx.add(gy).clamp(0.0, 1.0);
+
+  // Animated multi-cell 2D concentric raindrop ripples across wet flagstones & puddles!
+  const rippleLayer = (scale, speed, shift) => {
+    const g = vec2(p.x, p.y).mul(scale).add(shift);
+    const id = floor(g);
+    const f = fract(g).sub(0.5);
+    const rnd = fract(sin(id.x.mul(127.1).add(id.y.mul(311.7))).mul(43758.5453));
+    const cyc = fract(time.mul(speed).add(rnd));
+    const jitter = vec2(fract(rnd.mul(13.7)).sub(0.5), fract(rnd.mul(29.3)).sub(0.5)).mul(0.32);
+    const d = length(f.sub(jitter));
+    const rOuter = exp(d.sub(cyc.mul(0.42)).abs().mul(-52.0));
+    const rInner = exp(d.sub(cyc.mul(0.28)).abs().mul(-58.0)).mul(0.55);
+    const fade = float(1.0).sub(cyc).mul(float(1.0).sub(cyc)).mul(smoothstep(0.0, 0.10, cyc));
+    return rOuter.add(rInner).mul(fade);
+  };
+  const ripples = rippleLayer(float(0.58), float(0.74), vec2(0.0, 0.0))
+    .add(rippleLayer(float(0.84), float(0.92), vec2(4.7, 2.3)))
+    .add(rippleLayer(float(1.12), float(1.08), vec2(-3.1, 6.4)))
+    .mul(puddle.mul(0.85).add(0.15));
+
+  const dryCol = mix(color(0x2a3039), color(0x3a424e), tileTone.mul(0.55));
+  const wetCol = mix(dryCol, color(0x10141c), puddle.mul(0.60).add(seam.mul(0.46)));
+  fMat.colorNode = wetCol.add(color(0x88bce8).mul(ripples.mul(0.56)));
+  fMat.roughnessNode = mix(float(0.54), float(0.025), puddle).add(ripples.mul(0.20)).clamp(0.02, 0.72);
+  const fl = new THREE.Mesh(new THREE.PlaneGeometry(42, 42), fMat);
+  fl.rotation.x = -PI / 2; fl.receiveShadow = true; scene.add(fl);
+}
+
+// ---------- Chamfered Kyoto-Brutalist Stone Colonnades, Eaves, & Misty Garden Backdrop
+const stoneMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.72, metalness: 0.04 });
+{
+  const sp = positionLocal;
+  const band = sin(sp.y.mul(4.0).add(sin(sp.x.mul(1.3)).mul(0.35))).mul(0.5).add(0.5);
+  const grain = sin(sp.x.mul(7.1).add(cos(sp.z.mul(6.5)))).mul(cos(sp.y.mul(8.7))).mul(0.5).add(0.5);
+  const wetBase = smoothstep(0.0, 1.45, sp.y.add(1.8));
+  stoneMat.colorNode = mix(color(0x1c2128), mix(color(0x3c434d), color(0x57606b), band.mul(0.45).add(grain.mul(0.26))), wetBase);
+  stoneMat.roughnessNode = mix(float(0.26), float(0.76), wetBase);
+}
+const dampTrimMat = new THREE.MeshPhysicalNodeMaterial({ color: 0x1f242c, roughness: 0.24, metalness: 0.18, clearcoat: 0.35 });
+const marbleMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.18, metalness: 0.04, clearcoat: 0.65, clearcoatRoughness: 0.14 });
+{
+  const mp = positionLocal;
+  const vein = pow(abs(sin(mp.x.mul(5.2).add(mp.y.mul(3.4)).add(sin(mp.z.mul(4.6)).mul(1.2)))), 4.0);
+  marbleMat.colorNode = mix(color(0xcfd4dc), color(0x6e7784), vein.mul(0.48));
+}
+const bronzeMat = new THREE.MeshPhysicalNodeMaterial({ color: 0xd09b52, roughness: 0.22, metalness: 0.94, clearcoat: 0.25 });
+const agedBronzeMat = new THREE.MeshPhysicalNodeMaterial({ color: 0x4b4238, roughness: 0.36, metalness: 0.84 });
+
+const addBox = (parent, w, h, d, x, y, z, mat = stoneMat, rad = 0.06, ry = 0) => {
+  const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 2, rad), mat);
+  m.position.set(x, y, z); m.rotation.y = ry; m.castShadow = true; m.receiveShadow = true; parent.add(m); return m;
+};
+
+// North Colonnade + Overhanging Roof Eaves + Rafter Tails + Rain Chains
+{
+  const grp = new THREE.Group(); grp.position.set(0, 0, -5.5); scene.add(grp);
+  for (const px of [-5.25, -1.75, 1.75, 5.25]) {
+    addBox(grp, 1.24, 0.32, 1.24, px, 0.16, 0, dampTrimMat, 0.05);
+    addBox(grp, 1.02, 0.20, 1.02, px, 0.42, 0, stoneMat, 0.04);
+    addBox(grp, 0.86, 3.75, 0.86, px, 2.38, 0, stoneMat, 0.06);
+    // Recessed bronze collar band
+    addBox(grp, 0.92, 0.08, 0.92, px, 4.18, 0, agedBronzeMat, 0.02);
+    addBox(grp, 1.14, 0.26, 1.14, px, 4.38, 0, dampTrimMat, 0.04);
+  }
+  addBox(grp, 12.6, 0.68, 1.28, 0, 4.84, 0, stoneMat, 0.07);
+  addBox(grp, 13.4, 0.24, 1.88, 0, 5.28, 0.15, dampTrimMat, 0.05);
+  // Subtle overhanging eaves rafter tails
+  for (let i = -9; i <= 9; i++) {
+    addBox(grp, 0.12, 0.14, 0.62, i * 0.66, 5.14, 0.78, agedBronzeMat, 0.02);
+  }
+  // Two hanging bronze rain chains (kusari-doi) at flanks of the colonnade
+  for (const rx of [-3.5, 3.5]) {
+    for (let k = 0; k < 11; k++) {
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.028, 0.14, 8), bronzeMat);
+      cup.position.set(rx, 4.95 - k * 0.42, 0.92); grp.add(cup);
+    }
+  }
+}
+
+// Layered Misty Sanctuary Garden Wall + Shoji-Slatted Back Screen + Dark Bamboo Silhouettes behind North Colonnade
+{
+  const bgGrp = new THREE.Group(); scene.add(bgGrp);
+  addBox(bgGrp, 18.0, 3.8, 0.75, 0, 1.9, -10.8, stoneMat, 0.08);
+  addBox(bgGrp, 18.6, 0.24, 1.15, 0, 3.92, -10.8, dampTrimMat, 0.05);
+  // Recessed glowing amber-mist sanctuary shoji screen centered behind the fountain
+  const screenGlow = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 2.5), new THREE.MeshBasicNodeMaterial({ color: 0x2a3d5a }));
+  screenGlow.position.set(0, 2.1, -10.38); bgGrp.add(screenGlow);
+  for (let i = -4; i <= 4; i++) addBox(bgGrp, 0.07, 2.6, 0.08, i * 0.36, 2.1, -10.32, dampTrimMat, 0.01);
+  // Dark bamboo culms silhouetted in the rear rain garden
+  const bamMat = new THREE.MeshStandardNodeMaterial({ color: 0x16221c, roughness: 0.42, metalness: 0.06 });
+  for (const [bx, bz, bh, tilt] of [[-4.4,-8.2,6.4,0.04],[-3.8,-8.6,5.8,-0.03],[-2.9,-8.9,6.8,0.02],[3.1,-8.5,6.2,-0.04],[3.9,-8.1,5.6,0.05],[4.6,-8.8,6.7,-0.02]]) {
+    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, bh, 8), bamMat);
+    stalk.position.set(bx, bh * 0.5, bz); stalk.rotation.z = tilt; bgGrp.add(stalk);
+  }
+}
+
+// Flanking East & West Courtyard Sanctuary Walls with Recessed Lattice Alcoves & Low Stone Benches
+for (const sx of [-6.45, 6.45]) {
+  const sgn = Math.sign(sx);
+  addBox(scene, 0.88, 4.5, 4.8, sx, 2.25, -2.7, stoneMat, 0.07);
+  addBox(scene, 0.88, 4.5, 3.3, sx, 2.25, 2.35, stoneMat, 0.07);
+  // Recessed dark slatted backing closing side gap cleanly
+  addBox(scene, 0.24, 4.2, 1.4, sx + sgn * 0.25, 2.1, 0.2, dampTrimMat, 0.03);
+  addBox(scene, 1.18, 0.28, 9.8, sx, 4.62, -0.5, dampTrimMat, 0.05);
+  // Carved pilaster ribs + bench
+  for (const pz of [-4.4, -0.6, 3.6]) addBox(scene, 0.36, 4.2, 0.48, sx - sgn * 0.44, 2.1, pz, dampTrimMat, 0.04);
+  addBox(scene, 0.72, 0.42, 2.2, sx - sgn * 0.92, 0.21, -2.5, dampTrimMat, 0.04);
+}
+
+// ---------- Centerpiece: Architectural Fluted Bronze & Honed-Marble Tiered Lantern-Basin Fountain!
+const fountainGrp = new THREE.Group(); scene.add(fountainGrp);
+let lanternCoreMat = null;
+{
+  // Octagonal stepped basalt basin curb + mirror water pool with animated concentric ripple shader
+  const outerCurb = new THREE.Mesh(new THREE.TorusGeometry(2.26, 0.20, 14, 64), dampTrimMat);
+  outerCurb.rotation.x = PI / 2; outerCurb.position.y = 0.14; outerCurb.castShadow = true; outerCurb.receiveShadow = true; fountainGrp.add(outerCurb);
+  const bronzeInlay = new THREE.Mesh(new THREE.TorusGeometry(2.26, 0.032, 10, 64), bronzeMat);
+  bronzeInlay.rotation.x = PI / 2; bronzeInlay.position.y = 0.33; fountainGrp.add(bronzeInlay);
+
+  const waterMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.02, metalness: 0.24, clearcoat: 1.0, clearcoatRoughness: 0.02 });
+  const wp = positionLocal;
+  const wr = length(vec2(wp.x, wp.y));
+  const fRip = sin(wr.mul(24.0).sub(time.mul(4.5))).mul(0.5).add(0.5).mul(smoothstep(2.12, 0.38, wr));
+  // Add gentle raindrop splashes inside the reflecting mirror basin too!
+  const pg = vec2(wp.x, wp.y).mul(1.15);
+  const pid = floor(pg), pf = fract(pg).sub(0.5);
+  const prnd = fract(sin(pid.x.mul(91.7).add(pid.y.mul(217.3))).mul(43758.5453));
+  const pcyc = fract(time.mul(0.95).add(prnd));
+  const pRip = exp(length(pf).sub(pcyc.mul(0.42)).abs().mul(-45.0)).mul(float(1.0).sub(pcyc)).mul(smoothstep(0.0, 0.1, pcyc));
+  waterMat.colorNode = mix(color(0x09131d), color(0x3a6a92), fRip.mul(0.32).add(pRip.mul(0.65)).clamp(0.0, 1.0));
+  waterMat.roughnessNode = mix(float(0.015), float(0.14), fRip.mul(0.5).add(pRip).clamp(0.0, 1.0));
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(2.14, 64), waterMat);
+  pool.rotation.x = -PI / 2; pool.position.y = 0.21; fountainGrp.add(pool);
+
+  // Stepped dark-stone octagonal base plinth
+  const base1 = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.94, 0.26, 8), dampTrimMat);
+  base1.position.y = 0.26; base1.castShadow = true; base1.receiveShadow = true; fountainGrp.add(base1);
+  const base2 = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.74, 0.16, 8), bronzeMat);
+  base2.position.y = 0.44; base2.castShadow = true; fountainGrp.add(base2);
+
+  // Fluted honed-marble architectural column (procedural 16-flute sculpted geometry!)
+  const flSegs = 64, flH = 18;
+  const fPos = [], fNrm = [], fIdx = [];
+  for (let iy = 0; iy <= flH; iy++) {
+    const t = iy / flH, y = 0.50 + t * 1.18;
+    const entasis = 0.36 + 0.06 * Math.sin(t * PI) - t * 0.06;
+    const fluteDepth = 0.032 * Math.sin(t * PI);
+    for (let ix = 0; ix <= flSegs; ix++) {
+      const th = (ix / flSegs) * TAU;
+      const r = entasis - fluteDepth * Math.max(0, Math.cos(th * 16));
+      fPos.push(Math.cos(th) * r, y, Math.sin(th) * r);
+      fNrm.push(Math.cos(th), 0, Math.sin(th));
+    }
+  }
+  const stride = flSegs + 1;
+  for (let iy = 0; iy < flH; iy++) for (let ix = 0; ix < flSegs; ix++) {
+    const a = iy * stride + ix; fIdx.push(a, a + stride + 1, a + 1, a, a + stride, a + stride + 1);
+  }
+  const colGeo = new THREE.BufferGeometry();
+  colGeo.setAttribute('position', new THREE.Float32BufferAttribute(fPos, 3));
+  colGeo.setAttribute('normal', new THREE.Float32BufferAttribute(fNrm, 3));
+  colGeo.setIndex(fIdx); colGeo.computeVertexNormals();
+  const fluteCol = new THREE.Mesh(colGeo, marbleMat);
+  fluteCol.castShadow = true; fluteCol.receiveShadow = true; fountainGrp.add(fluteCol);
+
+  // Sculpted overflowing tiered bronze lotus fountain bowl (LatheGeometry!)
+  const bowlProf = [
+    new THREE.Vector2(0.02, 0.00), new THREE.Vector2(0.36, 0.00), new THREE.Vector2(0.46, 0.08),
+    new THREE.Vector2(0.76, 0.22), new THREE.Vector2(0.98, 0.36), new THREE.Vector2(1.04, 0.42),
+    new THREE.Vector2(0.96, 0.45), new THREE.Vector2(0.84, 0.38), new THREE.Vector2(0.45, 0.24), new THREE.Vector2(0.04, 0.20)
+  ];
+  const bowl = new THREE.Mesh(new THREE.LatheGeometry(bowlProf, 48), bronzeMat);
+  bowl.position.y = 1.54; bowl.castShadow = true; bowl.receiveShadow = true; fountainGrp.add(bowl);
+
+  // Upper basin glowing water film + 8 delicate falling water spill-filaments (zero MRT diffuse bleed!)
+  const topWater = new THREE.Mesh(new THREE.CircleGeometry(0.90, 36), waterMat);
+  topWater.rotation.x = -PI / 2; topWater.position.y = 1.92; fountainGrp.add(topWater);
+  const spillMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+  const flow = sin(uv().y.mul(24.0).add(time.mul(12.0))).mul(0.35).add(0.65);
+  spillMat.colorNode = color(0x7cb8e4).mul(flow);
+  spillMat.opacityNode = sin(uv().x.mul(PI)).mul(smoothstep(0.0, 0.25, uv().y)).mul(smoothstep(1.0, 0.82, uv().y)).mul(0.24);
+  spillMat.mrtNode = mrt({ diffMetal: vec4(0, 0, 0, 0), normRough: vec4(0.5, 0.5, 1.0, 1.0) });
+  for (let i = 0; i < 8; i++) {
+    const ang = (i / 8) * TAU;
+    const ribbon = new THREE.Mesh(new THREE.PlaneGeometry(0.055, 1.72, 1, 8), spillMat);
+    ribbon.position.set(Math.cos(ang) * 1.02, 1.08, Math.sin(ang) * 1.02);
+    ribbon.rotation.y = -ang + PI / 2;
+    fountainGrp.add(ribbon);
+  }
+
+  // Architectural Carved Bronze & Alabaster Lantern Crown atop the fountain bowl
+  const lPed = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.24, 8), agedBronzeMat);
+  lPed.position.y = 2.02; lPed.castShadow = true; fountainGrp.add(lPed);
+  lanternCoreMat = new THREE.MeshBasicNodeMaterial({ color: new THREE.Color(0xffbe68).multiplyScalar(2.4) });
+  const lCore = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.44, 16), lanternCoreMat);
+  lCore.position.y = 2.34; fountainGrp.add(lCore);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU;
+    const rib = new THREE.Mesh(new RoundedBoxGeometry(0.042, 0.52, 0.042, 1, 0.01), agedBronzeMat);
+    rib.position.set(Math.cos(a) * 0.26, 2.34, Math.sin(a) * 0.26);
+    rib.rotation.y = -a; fountainGrp.add(rib);
+  }
+  // Curved pagoda bronze canopy roof + finial spire
+  const roofProf = [
+    new THREE.Vector2(0.01, 0.52), new THREE.Vector2(0.05, 0.40), new THREE.Vector2(0.14, 0.32),
+    new THREE.Vector2(0.38, 0.14), new THREE.Vector2(0.68, 0.02), new THREE.Vector2(0.72, 0.06),
+    new THREE.Vector2(0.62, 0.00), new THREE.Vector2(0.28, 0.02)
+  ];
+  const roof = new THREE.Mesh(new THREE.LatheGeometry(roofProf, 8), agedBronzeMat);
+  roof.position.y = 2.58; roof.castShadow = true; fountainGrp.add(roof);
+  const fLight = new THREE.PointLight(0xffb458, 7.5, 9, 1.6);
+  fLight.position.set(0, 2.34, 0); fountainGrp.add(fLight);
+}
+
+// ---------- 3 Draggable Architectural Caged Bounce-Light Lanterns (Framing centerpiece cleanly!)
+const orbDefs = [
+  { col: 0xff9a36, ph: 1.55, y: 1.85 },
+  { col: 0x36e4ff, ph: 4.55, y: 2.05 },
+  { col: 0xff4278, ph: 3.15, y: 1.72 },
+];
+const orbs = orbDefs.map(d => {
+  const grp = new THREE.Group();
+  const mat = new THREE.MeshBasicNodeMaterial({ color: new THREE.Color(d.col).multiplyScalar(2.6) });
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.28, 20, 16), mat);
+  grp.add(core);
+  // Delicate bronze architectural lantern cage (equatorial bands + 4 vertical ribs + cap + finial)
+  const eq = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.018, 8, 28), bronzeMat);
+  eq.rotation.x = PI / 2; grp.add(eq);
+  for (let i = 0; i < 4; i++) {
+    const arc = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.014, 6, 24), bronzeMat);
+    arc.rotation.y = (i / 4) * PI; grp.add(arc);
+  }
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.14, 8), agedBronzeMat); cap.position.y = 0.36; grp.add(cap);
+  const fin = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.16, 8), bronzeMat); fin.position.y = -0.39; fin.rotation.x = PI; grp.add(fin);
+  grp.position.set(Math.cos(d.ph) * 3.85, d.y, Math.sin(d.ph) * 2.85 - 0.35);
+  scene.add(grp);
+  const light = new THREE.PointLight(d.col, 15.0 * MOODS[moodIdx].orbInt, 15, 1.45);
+  light.position.copy(grp.position); scene.add(light);
+  return { grp, hitMesh: core, light, mat, baseCol: d.col, ph: d.ph, y: d.y };
+});
+
+// ---------- Delicate Atmospheric Velocity-Streaked Rain Droplets (Zero MRT diffuse contamination!)
+const RAIN_N = 460;
+const rainGeo = new THREE.PlaneGeometry(0.011, 0.56);
+const rainMat = new THREE.MeshBasicNodeMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide
+});
+{
+  const u = uv();
+  const hFade = pow(sin(u.x.mul(PI)), 1.5);
+  const vFade = pow(sin(u.y.mul(PI)), 1.8).mul(smoothstep(0.0, 0.35, u.y));
+  rainMat.colorNode = mix(color(0x6c96c4), color(0xc6e2fc), u.y);
+  rainMat.opacityNode = hFade.mul(vFade).mul(0.32);
+  rainMat.mrtNode = mrt({ diffMetal: vec4(0, 0, 0, 0), normRough: vec4(0.5, 0.5, 1.0, 1.0) });
+}
+const rainMesh = new THREE.InstancedMesh(rainGeo, rainMat, RAIN_N);
+const rainData = Array.from({ length: RAIN_N }, () => ({
+  x: (R() - 0.5) * 16, y: R() * 11, z: (R() - 0.5) * 14 - 1.0,
+  spd: 9.5 + R() * 5.0, len: 0.65 + R() * 0.65, ang: R() * PI
+}));
+scene.add(rainMesh);
+const dum = new THREE.Object3D();
+
+// ---------- Mood Switching, Audio & ninja-keys Command Palette UI
+function setMood(idx) {
+  moodIdx = (idx + MOODS.length) % MOODS.length;
+  const M = MOODS[moodIdx];
+  scene.background.setHex(M.bg); scene.fog.color.setHex(M.fog);
+  sunL.color.setHex(M.sunCol); sunL.intensity = M.sunInt; hemiL.color.setHex(M.amb);
+  for (const o of orbs) o.light.intensity = 15.0 * M.orbInt;
+  buildEnv();
+  const ml = document.getElementById('meta-line');
+  ml.textContent = `SSGI + Wet SSR + TRAA · ${M.name}`;
+  ml.style.color = M.acc;
+}
+let actx = null, mg = null, audOn = false;
+function startAudio() {
+  if (audOn) return;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)(); mg = actx.createGain(); mg.gain.value = muted ? 0 : 0.22; mg.connect(actx.destination);
+    const len = actx.sampleRate * 3, buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (R() * 2 - 1) * 0.42;
+    const src = actx.createBufferSource(); src.buffer = buf; src.loop = true;
+    const bp = actx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1380; bp.Q.value = 0.55;
+    src.connect(bp); bp.connect(mg); src.start(); audOn = true;
+  } catch {}
+}
+
+// ---------- Orbit + Direct 3D Lantern Drag Interaction
+const cam = { az: 0.28, el: 0.20, dist: 9.2, tAz: 0.28, tEl: 0.20, tDist: 9.2 };
+const resetCam = () => { const a = innerWidth / Math.max(1, innerHeight); cam.tAz = 0.28; cam.tEl = 0.20; cam.tDist = a < 1 ? clampJ(9.2 * (1.28 / Math.max(a, 0.45)) * 0.74, 9.6, 16.5) : 9.2; };
+resetCam();
+if (savedHash?.cam) {
+  cam.tAz = clampJ(+savedHash.cam.az || 0.28, -0.78, 0.78);
+  cam.tEl = clampJ(+savedHash.cam.el || 0.20, 0.05, 0.85);
+  cam.tDist = clampJ(+savedHash.cam.dist || 9.2, 5.5, 22);
+}
+cam.az = cam.tAz; cam.el = cam.tEl; cam.dist = cam.tDist;
+setMood(moodIdx);
+
+const cmdChip = document.getElementById('cmd-chip'), hint = document.getElementById('hint'), nk = document.getElementById('nk');
+if (!DEMO) {
+  cmdChip.hidden = false; hint.hidden = false;
+  import('https://cdn.jsdelivr.net/npm/ninja-keys@1.2.2/+esm').then(() => {
+    nk.data = [
+      { id: 'm0', title: 'Lighting: Rainy Twilight', section: 'Mood', handler: () => setMood(0) },
+      { id: 'm1', title: 'Lighting: Golden Rain', section: 'Mood', handler: () => setMood(1) },
+      { id: 'm2', title: 'Lighting: Midnight Neon', section: 'Mood', handler: () => setMood(2) },
+      { id: 'orb', title: 'Toggle Lantern Auto-Orbit', section: 'Interaction', handler: () => { orbitOrbs = !orbitOrbs; } },
+      { id: 'rn', title: 'Toggle Rain Shower Density', section: 'Atmosphere', handler: () => { rainHeavy = !rainHeavy; } },
+      { id: 'snd', title: 'Toggle Rain Audio (M)', section: 'Audio', handler: () => { startAudio(); muted = !muted; if (mg) mg.gain.value = muted ? 0 : 0.22; } },
+      { id: 'rst', title: 'Reset Camera View (R)', section: 'View', handler: () => resetCam() },
+    ];
+  }).catch(() => {});
+  cmdChip.onclick = () => { startAudio(); nk.open?.(); };
+  mountStudioToolbar({
+    id: 'ssgi-courtyard',
+    renderer,
+    camera,
+    renderNow: () => pipeline.render(),
+    getShareState: () => ({ moodIdx, orbitOrbs, rainHeavy, cam: { az: +cam.tAz.toFixed(3), el: +cam.tEl.toFixed(3), dist: +cam.tDist.toFixed(2) } })
+  });
+}
+
+const rc = new THREE.Raycaster(), ndc = new THREE.Vector2(), dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.85);
+let dragOrb = null, dragging = false, pinch = 0; const ptrs = new Map();
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  startAudio(); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); return; }
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); rc.setFromCamera(ndc, camera);
+  const hits = rc.intersectObjects(orbs.map(o => o.hitMesh), false);
+  if (hits.length) { dragOrb = orbs.find(o => o.hitMesh === hits[0].object); orbitOrbs = false; }
+  else dragging = true;
+  renderer.domElement.classList.add('grab'); renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y); if (pinch > 0) cam.tDist = clampJ(cam.tDist * (pinch / Math.max(d, 1)), 5.2, 22); pinch = d; return; }
+  if (dragOrb) {
+    ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); rc.setFromCamera(ndc, camera);
+    const p = new THREE.Vector3(); if (rc.ray.intersectPlane(dragPlane, p)) {
+      dragOrb.grp.position.set(clampJ(p.x, -5.5, 5.5), dragOrb.y, clampJ(p.z, -4.4, 4.4));
+      dragOrb.light.position.copy(dragOrb.grp.position);
+    }
+  } else if (dragging && prev) {
+    cam.tAz = clampJ(cam.tAz - (e.clientX - prev.x) * 0.0055, -0.78, 0.78); cam.tEl = clampJ(cam.tEl + (e.clientY - prev.y) * 0.0045, 0.05, 0.85);
+  }
+});
+renderer.domElement.addEventListener('pointerup', e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = 0; dragOrb = null; dragging = false; renderer.domElement.classList.remove('grab'); });
+renderer.domElement.addEventListener('wheel', e => { cam.tDist = clampJ(cam.tDist * (1 + e.deltaY * 0.0009), 5.2, 22); }, { passive: true });
+window.addEventListener('keydown', e => {
+  if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k === '1') setMood(0); else if (k === '2') setMood(1); else if (k === '3') setMood(2);
+  else if (k === 'r') resetCam();
+  else if (k === 'm') { muted = !muted; if (mg) mg.gain.value = muted ? 0 : 0.22; }
+});
+window.addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / Math.max(1, innerHeight); camera.updateProjectionMatrix(); });
+
+let lastT = performance.now(), realT = 0, frames = 0;
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastT) / 1000, 0.05); lastT = now; realT += dt; frames++;
+  if (!DEMO && realT > 8.5) hint.classList.add('fade');
+  if (DEMO) {
+    cam.tAz = 0.16 + Math.sin(realT * 0.24) * 0.44;
+    cam.tEl = 0.19 + Math.sin(realT * 0.18) * 0.07;
+    if (realT > 6.8 && moodIdx === 0) setMood(2);
+    if (realT > 10.2 && moodIdx === 2) setMood(1);
+  }
+  cam.az = lerp(cam.az, cam.tAz, Math.min(1, dt * 5)); cam.el = lerp(cam.el, cam.tEl, Math.min(1, dt * 5)); cam.dist = lerp(cam.dist, cam.tDist, Math.min(1, dt * 5));
+  camera.position.set(Math.sin(cam.az) * Math.cos(cam.el) * cam.dist, Math.sin(cam.el) * cam.dist + 1.48, Math.cos(cam.az) * Math.cos(cam.el) * cam.dist);
+  camera.lookAt(0, 1.42, -0.8);
+
+  if (orbitOrbs) {
+    for (const o of orbs) {
+      const a = o.ph + realT * 0.34;
+      // Wide U-shaped sanctuary arc behind & flanking the fountain so centerpiece stays heroically framed!
+      o.grp.position.set(Math.cos(a) * 4.15, o.y + Math.sin(realT * 1.3 + o.ph) * 0.22, -1.65 + Math.sin(a) * 2.25);
+      o.grp.rotation.y = realT * 0.45 + o.ph;
+      o.light.position.copy(o.grp.position);
+    }
+  }
+
+  const rainActive = rainHeavy ? RAIN_N : 290;
+  rainMesh.count = rainActive;
+  for (let i = 0; i < rainActive; i++) {
+    const r = rainData[i];
+    r.y -= r.spd * dt; r.x += 0.72 * dt;
+    if (r.y < 0.08) { r.y = 10.8 + R() * 1.8; r.x = (R() - 0.5) * 16; }
+    dum.position.set(r.x, r.y, r.z);
+    dum.rotation.set(0, cam.az + r.ang * 0.2, -0.075);
+    dum.scale.set(1, r.len, 1);
+    dum.updateMatrix(); rainMesh.setMatrixAt(i, dum.matrix);
+  }
+  rainMesh.instanceMatrix.needsUpdate = true;
+
+  pipeline.render();
+  if (frames === 1) window.__ready = true;
+}
+requestAnimationFrame(animate);
+</script>
+</body></html>
