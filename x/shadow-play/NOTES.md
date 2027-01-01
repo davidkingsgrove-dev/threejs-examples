@@ -70,3 +70,39 @@ _v1 Rubric_: Hook 3.5 · Feel 3.5 · Clarity 4.0 · Perf 4.5 · Craft 3.0 → **
 - **Graphics**: Balanced bronze torso specular/bounce lighting; 4 gleaming museum **monofilament suspension wires** + brass ferrules; enlarged/brightened wall brass plaque; **Spotlight Gel Toggle** (`G` / `GEL`: *Warm Tungsten* / *Cool Museum* / *Film-Noir Venetian Blinds* gobo).
 - **UI/UX & Mobile**: Fixed `triggerReset()` stale `100%` IoU bug; defaulted `outlineOn = false` to preserve puzzle discovery (`H`/`O` reveals chalk); unbound `Space` from Next (`Space` = gentle hint pulse, `N`/`→` Next, `P`/`←` Prev, `WASD`/wheel roll); stopped abrupt 2.8 s auto-advance (pulsing `NEXT →` CTA); throttled `readRenderTargetPixels` to every 4th frame; added fading mobile hint + **`↺`/`↻` Z-roll pills** (`>= 42–44 CSS px`, CSS-pixel HUD, `hudTex.dispose()`, safe-area inset); removed `window.__reverbBus`; fixed mute inversion; coarse DPR cap `<= 1.5`; `DEMO` yields cleanly.
 - **Pop-Culture Homages**: 3 bonus silhouettes (`01/10`): **The Bat-Signal**, **Forest Spirit / Totoro**, and **Origami Unicorn** (*Blade Runner*).
+
+## AAA Upgrade Pass (2027-01-01)
+- **Change / Preserve / Proof**:
+  - **Change**: Replaced the legacy 2D canvas top-right pill row and bottom meter with an **Editorial Museum Placard** (top-left serif title, brass hairline rule, live match meter + snap tick, per-exhibit medal dot strip, score/best line), a **Minimal Lucide Corner Rail** (top-right, lazy-loaded `lucide@0.469.0/+esm`), a lazy-loaded **`ninja-keys@1.2.2/+esm` (`Cmd/Ctrl+K`) Exhibit Vault**, and a sleek **Custom Seeded Sculpture Workshop** popover (deterministic `totem`, `arch`, `cluster`, `mirror` styles built from chamfered `RoundedBoxGeometry` bronze blocks warped onto the spotlight frustum + `#s=` URL sharing/restore). Preserved all 10 existing silhouettes and added 3 new curated exhibits (**Wyvern Dragon**, **Grand Piano**, **Violin**) → **13 curated silhouettes** total. Upgraded rendering to `THREE.AgXToneMapping` (`exposure: 1.0`), a structured warm spotlight gallery **PMREM IBL** with dark negative-fill obsidian bands, **HalfFloatType** `EffectComposer` + half-res `UnrealBloomPass` (`threshold: 1.35`), a **carved fluted walnut `RoundedBoxGeometry` plinth** (28 instanced flutes + brass collar + nameplate strictly below the shadow ray cone), animated volumetric god-rays with Film-Noir slat bands + **240 cone-constrained dust motes** + **110 HDR rising embers**, dual golden shockwave lock-in + ascending celesta/singing-bowl hit-chime arpeggio, dynamic engraved medal rosette stamps on the wall brass plaque, and `hudTex` dispose/recreate on resize. Wired `shared/studio-capture.js` (`mountStudioToolbar` bottom-right + `decodeStateHash`/`copyShareUrl`; `P` cleanly reserved for Photo Mode, `[`/`]`/`B`/`←`/`→` for Prev/Next). `?demo` renders **only** clean minimalist canvas typography (`SHADOW PLAY` · `01 / 13` · reveal title) and choreographs **Rabbit → Wyvern Dragon**.
+  - **Preserve**: Retained 100% of `shared/gallery-bridge.js`, `shared/daily-seed.js` (`bottom-left` `.zz-rp`), `shared/gamepad.js`, `window.__sp` (extended read-only with `customMode`, `customSeed`, `jumpLevel`, `buildCustom`), `window.__ready`, all 10 prior silhouettes, and all 4 run mutators. Only `x/shadow-play/index.html` and `x/shadow-play/NOTES.md` edited (capture wrote `media/shadow-play.*` and `tmp/`).
+  - **Proof**:
+    - Gzip level-9: **`29,731` B (`29.0 KB`)**, strictly `<= 30,720` B.
+    - `node tools/capture.mjs shadow-play`: exit `0`, `ok: true`, `errors: []`, `warnings: []`, **`fps: 57.7`**, `worstFrameMs: 45.4`, `mp4Bytes: 955232`, `gifBytes: 1580736` (`AMD Radeon(TM) Graphics D3D11`).
+    - Non-`?demo` Playwright playtest (`1280×720` + `390×844` touch): `0` console errors, `0` warnings, `0` failed requests, `lucideSvgs: 7`, `overlapsD: []`, `overlapsM: []`, `minTouch: 40`, `hashRestoreOk: true` (`#s=` roundtrip), drag/chalk/gel/mute/reset all verified.
+    - Mathematical IoU audit (`idIoU === 1.0000` on all **13** curated exhibits + all **4** custom workshop styles):
+      - `rabbit`: start `0.3091`, id `1`, flipY `0.4166`, flipX `0.3595`
+      - `bird`: start `0.2323`, id `1`, flipY `0.2525`, flipX `0.261`
+      - `teapot`: start `0.4031`, id `1`, flipY `0.5197`, flipX `0.5552`
+      - `key`: start `0.225`, id `1`, flipY `0.0315`, flipX `0.0557`
+      - `cat`: start `0.1704`, id `1`, flipY `0.3004`, flipX `0.3043`
+      - `rocket`: start `0.2477`, id `1`, flipY `0.2409`, flipX `0.2342`
+      - `knight`: start `0.3129`, id `1`, flipY `0.6079`, flipX `0.5468`
+      - `dragon`: start `0.2415`, id `1`, flipY `0.3296`, flipX `0.2522`
+      - `piano`: start `0.2113`, id `1`, flipY `0.3234`, flipX `0.3724`
+      - `violin`: start `0.1642`, id `1`, flipY `0.3506`, flipX `0.3146`
+      - `bat`: start `0.1792`, id `1`, flipY `0.7653`, flipX `0.6815`
+      - `totoro`: start `0.3291`, id `1`, flipY `0.3639`, flipX `0.3102`
+      - `unicorn`: start `0.2108`, id `1`, flipY `0.2289`, flipX `0.2522`
+      - Custom `VERIFY-42` (`totem`/`arch`/`cluster`/`mirror`): id `1.0000`, start `0.1674–0.3418`, flipY `0.256–0.4544`.
+
+- **AAA Review Critique & Polish Fixes**:
+  - **v1 → Pass 1**: Fixed blinding white hotspot on the plinth deck caused by `bncL` sitting 0.11 m above clearcoat walnut (raised `bncL` + dimmed to `3.4`, matte dark bronze deck); eliminated cool blue PMREM skylight glare across the espresso oak floor (`floor` roughness `0.92`, `envMapIntensity: 0.02`, softer skylight panel); deepened `uT1` jewel saturation under `AgXToneMapping`; refined Wyvern Dragon's secondary wing, snout curve, and splayed talons; fixed duplicate `⌘⌘K` label in rail; guarded `ninja-keys` `pointer-events` when closed; moved `UnrealBloomPass` to half-res and dust motes to `240` (`bevelSegments: 2`).
+  - **Pass 1 → Pass 2**: Fixed `ninja-keys` `focusSearch` crash by awaiting `customElements.whenDefined('ninja-keys')` + `updateComplete` + two RAFs before `open()`; removed clearcoat spike stars on flat bronze edges (`rimL: 9.5`, `keyL: 7.5`, `bncL: 2.4`, `bloomPass.threshold: 1.35`, rim HDR `1.92×`); toggled `#rT` reveal banner immediately on solve while hiding `#hb` during solved state so `— WYVERN DRAGON —` / `— GRAND PIANO —` / `— VIOLIN —` + `NEXT EXHIBIT →` frame cleanly. Capture FPS jumped **`40.2 → 57.7 fps`**!
+
+- **Final AAA Rubric**:
+  1. **Hook in 5 s**: **4.9 / 5** — Clean museum `?demo`, carved fluted walnut plinth, volumetric dust beam, Rabbit & Wyvern Dragon snaps look gallery-ready immediately.
+  2. **Feel/juice**: **4.8 / 5** — Inertia trackball + Z-roll, dual golden shockwave ring, HDR gilded rim bloom, 110 rising embers, ascending celesta/singing-bowl arpeggio, engraved plaque medal rosette.
+  3. **Clarity**: **4.8 / 5** — Editorial placard + Lucide corner rail + `⌘K` Vault + zero-overlap mobile dock (`>= 40px` targets) + workshop `#s=` share links.
+  4. **Performance/robustness**: **4.9 / 5** — `57.7 fps` capture / `0` errors / `0` warnings / `idIoU = 1.0000` on all 17 tested geometries / `29.0 KB` gz9.
+  5. **Craft**: **4.8 / 5** — `AgXToneMapping`, structured negative-fill PMREM IBL, satin brushed foundry bronze, fluted walnut plinth, velvety espresso oak floor, unmistakable Dragon, Grand Piano & Violin silhouettes.
+  - **Average: 4.84 / 5 (`shipped`)**.

@@ -90,3 +90,35 @@ Capture: 58.1 fps @1280×720 (RTX 5080, other GPU agents running), 0 errors/warn
 - **Graphics**: `HalfFloatType` `EffectComposer` + raised bloom threshold (`0.62`); `FloatType → HalfFloatType` `GPUComputationRenderer` probe fallback; real **3D bevelled text extrusion** via Manhattan SDF (`z ∈ [-0.24, 0.24]`) + crisp single-line portrait wrapping for words `<= 10` chars; faster spring morph settle (`k=28+26r`, `1.05 s`) & `3.8 s` demo dwell; **Attract Vortex** mode (`R-click`/`Alt`/`◎ Attract`).
 - **UI/UX & Mobile**: Replaced broken off-screen input with sleek visible **inline text bar** (`#tbar`), completely eliminating `m`/`R` typing hotkey collisions; accumulated drag-vs-click path distance, disabled repulsion while orbiting, held user orbit angles; fixed Mic `MediaStream` track leak; added post-composer `CanvasTexture` HUD (`hudTex.dispose()`, CSS-pixel scaling, `>= 42 CSS px` buttons, safe-area inset); 2-finger pinch-zoom + midpoint orbit; coarse DPR cap `<= 1.5`; fixed mute inversion & `cancelScheduledValues`; `DEMO` yields cleanly.
 - **Pop-Culture Homages**: Secret magic words (**`MATRIX`**, **`THANOS`/`SNAP`**, **`NYAN`/`RAINBOW`**, **`WARP`/`ENGAGE`**, **`42`**); 2 new shapes (`6/8`→`8/8`): **Death Star** and **4D Tesseract**.
+
+
+## AAA Upgrade Pass (2027-01-01)
+
+### Change / Preserve / Proof
+- **Change (`x/particle-morph/index.html`, `x/particle-morph/NOTES.md`)**:
+  - Retired the legacy bottom pill bar (`#btns`) and top-right `◎ Attract` button in favor of a **Krea-Style Minimal Lucide Icon Rail** (left edge, lazy-loaded `lucide@0.469.0/+esm` in `!DEMO` with contextual popovers for Shapes, Brush Forces, Camera Presets, Palettes, plus Sculptor toggle, Sound Mute, and Reset), a **Floating Custom Text & Symbol Morph Bar** (bottom-center, debounced live morph as you type, quick-insert chips `★ ∞ ♥ Ω ✦ ◈ MATRIX SNAP NYAN WARP 42`), and a **Collapsible Tweakpane v4 Studio** (top-right, `expanded: false` by default, lazy-loaded via `tweakpane@4/dist/tweakpane.min.js`).
+  - Clean **`?demo`** mode: hides all HTML chrome (`#rail`, `#tbar-wrap`, `#tp-wrap`, `.pop`, `.zz-ar`, `.zz-st`) and draws only an editorial title card (`PARTICLE MORPH` + hairline accent rule + `262K GPGPU PARTICLES · AGX OPTICS`) and minimal shape caption.
+  - Added **4 Brush Forces** (`Attract`, `Curl Vortex`, `Gravity Well`, `Shockwave Repel`; hotkeys `1–4` + right-click/Alt dual-force override).
+  - Added **Audio-Reactive Frequency Sculptor** preset (`SHAPES[8]`, hotkey `F`) with GPU-animated **Bass Ring**, **Mid Spiral**, and **Treble Shimmer** crown driven by live `shared/audio-react.js` bands (or a smooth preview wave when silent).
+  - Added **4 Cinematic Camera Presets** (`Orbit`, `Fly-Through` with banked roll, `Macro Bokeh` with shallow DOF, `Top Mandala`; hotkey `C`).
+  - Upgraded rendering to **`THREE.AgXToneMapping`**, crisp rim-tinted **optical bokeh discs** with radial chromatic fringe, refined `UnrealBloomPass` (`threshold: 0.85`, `strength: 0.30`), and **4 deeper color palettes** (`Prism Gold`, `Bioluminescent Abyss`, `Sakura Ember`, `Solar Plasma`) alongside `Shape Native`.
+  - Wired full **`#s=` share URLs** (`shape`, `txt`, `pal`, `force`, `cam`, `sc`), **Display Cabinet** (`getCabinetState`, `getCabinetName`, `onLoadCabinet`), and `renderNow` into `shared/studio-capture.js`.
+- **Preserve**: 262,144 (`512×512`) WebGL2 GPGPU engine (`FloatType` → `HalfFloatType` probe), `HalfFloatType` `EffectComposer`, all 8 original shapes + 5 magic words, WebAudio synth & auto-ducking, 100% of `shared/audio-react.js` (`position: 'top-right-below'`) and `shared/studio-capture.js` (`position: 'bottom-right'`), `hudTex.dispose()` on resize, DPR caps, `window.__ready`.
+- **Proof**:
+  - `node tools/capture.mjs particle-morph`: **`ok: true`**, `errors: []`, `warnings: []`, **`htmlGzip: 25,937 B` (`25.3 KB`)**, `raw: 71,941 B`, **`44.2 fps`** (`worstFrameMs: 76.9`) on integrated **AMD Radeon(TM) Graphics (D3D11)** (`mp4Bytes: 5,495,217`, `gifBytes: 2,350,301`).
+  - Real non-`?demo` Playwright playtest at `1280×720` (desktop init, live typing `★ KREA`, Tweakpane open, Sakura Ember + Sculptor, hotkeys `2/3/4/C/M/R`, drag orbit, Display Cabinet save) + `#s=` hash restore (`∞ NOVA`, Sculptor, pal 2, force 1, cam 3) + `390×844` mobile (`hasTouch: true`, `minTouch: 40×40`, Shapes popover): `0` errors, `0` warnings, `0` overlaps with `.zz-ar` or `.zz-st`.
+
+### AAA Review Critique & Fixes
+- **Pass 0 → Pass 1**:
+  1. `Macro Bokeh` (`tMul=.58, fov=36, bokeh=2.25`) + `ex` explosion filled frame 4 with a giant beige cloud and crushed AMD iGPU FPS to 18–29. Fixed by capping `gl_PointSize` (`32`/`44`), suppressing bokeh expansion during morphs (`1 - uMorph * .68`), pulling `Macro Bokeh` back (`tMul=.72, fov=40, bokeh=1.65`), and taming explosion burst velocity (`4. + 6.5*r`). Frame 4 now renders a razor-sharp crimson-gold `TORUS KNOT` with creamy bokeh discs and FPS jumped to `44.2` on AMD iGPU.
+  2. Mobile `390×844` over-bright glow & tight left margin near `#rail`: clamped `mat.uniforms.uPR.value` to `<= 1.25`, narrowed portrait text scale (`4.55 → 3.75`), lowered `bloom.strength` (`0.44 → 0.30`), raised `bloom.threshold` (`0.72 → 0.85`), tuned `exposure` (`1.18 → 1.08`), and deepened `Prism Gold` highlights (`0xffdc80`).
+  3. `#chips` sat in document flow inside `#tbar-wrap`, inflating height to `124–140 px` and pushing the canvas caption upward onto `SCULPTOR`. Positioned `#chips` `absolute; bottom: calc(100% + 8px)` so `#tbar-wrap` stays strictly `44 px` tall.
+  4. Reduced `SCULPTOR` vertical span & brightness multipliers to eliminate the right-edge flare hotspot; made `SCULPTOR` span full width in the 9-item Shapes popover grid; shortened Tweakpane `Morph Text` label to `Text`.
+- **Pass 2**: Delayed `?demo` ghost-cursor sweep (`demoT > 1.35 → 2.35`) so early hook frames stay pristine while the poster showcases live interactive particle physics.
+
+### Final AAA Rubric Scores
+| Hook | Feel | Clarity | Perf | Craft | Avg |
+|---|---|---|---|---|---|
+| 5 | 5 | 5 | 4 | 5 | **4.8** → `shipped` |
+
+*(Perf 4 reflects 44.2 fps on integrated AMD Radeon(TM) Graphics during parallel GPU load; RTX-class GPUs run ~58–60 fps.)*
