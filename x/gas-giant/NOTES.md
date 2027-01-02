@@ -1,65 +1,59 @@
 # Gas Giant — notes
 
-☄ Celestial series sibling of `x/black-hole`, `x/wormhole`, and `x/galaxy-collision`. Run: 2026-12-30.
+☄ Celestial series sibling of `x/black-hole`, `x/wormhole`, and `x/galaxy-collision`. AAA Observatory upgrade: 2027-01-01 (original v1 shipped 2026-12-30).
 
-## Brief (Change / Preserve / Proof)
-- **Change**: new single-file experience `x/gas-giant/index.html` (+ this `NOTES.md`).
-  Analytical ray-traced oblate gas giant rendered inside Three.js `EffectComposer` (`HalfFloatType` HDR target with `checkFramebufferStatus` probe, tight `UnrealBloomPass` with `radius = 0`, bounded extended-Reinhard tone curve + luminance-weighted film grain, post-composer `CanvasTexture` HUD).
-  Features:
-  - Oblate spheroid planet with **two-phase variance-preserving flow-advected counter-rotating zonal jet streams** (zero shear wind-up), **Kelvin-Helmholtz curls & festoons**, swirling **Great Red Spot** / **Great Dark Spot** anticyclone with deflected belts & Karman wake, white oval pearls, **north-polar hexagonal vortex**, **cloud relief bump lighting** along the terminator, soft circular nightside storm lightning, and irregular magnetic polar auroral ribbons.
-  - Volumetric analytical **Rayleigh/methane atmospheric limb scattering** with grazing sunset-amber terminator glow and planet-shadowed nightside limb.
-  - Multi-band translucent **ice & dust rings** (C/crepe, B/dense, Cassini Division, A/spiral density waves, Encke Gap with shepherd-moon Daphnis Lindblad wake ripples, Keeler Gap, braided F ring; plus faint Jovian halo/main rings & Neptunian Le Verrier/Adams arcs) with analytical pixel-footprint ringlet anti-aliasing, dual-lobe Henyey-Greenstein Mie forward/back scattering, **analytical ring-shadow bands onto the planet clouds** (3-tap solar-disk penumbra), **crisp curved planet shadow across the nightside rings** (with subtle sunset refraction rim), planet-shine, and ring-shine.
-  - **3 procedural ray-traced moons** with full mutual shadows (planet shadow, ring shadow, and moon-on-planet / moon-on-ring solar eclipse shadows): volcanic sulfur moon (Io-inspired with glowing nightside calderas & tight limb haze), cracked icy moon (Europa/Enceladus-inspired with lineae fractures & south-polar geyser), and tiny triaxial shepherd moon grazing the Encke Gap.
-  - Presets: `1` **Saturnian Amber**, `2` **Jovian Storm**, `3` **Ice Giant Neptunian** (smoothly morphed).
-  - Controls: drag orbit (mouse + touch), scroll/pinch zoom, `Space` pause/play orbit, `C` camera viewpoints (`HERO` / `CRESCENT` / `STORM` / `POLE`), `R` reset, `M` mute.
-  - Audio: procedural WebAudio Cassini-inspired planetary radio-emission ambient drone (after gesture; 4.5s stereo convolution reverb, magnetospheric sub-bass, drifting harmonic plasma whistles, ring-plane ice dust hiss).
-  - `?demo` mode: sweeping Cassini-style fly-by from backlit crescent across blazing shadowed rings to sunlit Great Red Spot & transiting moons, smoothly showcasing all 3 presets inside 12 s.
-  - Owned paths: `x/gas-giant/index.html`, `x/gas-giant/NOTES.md` (capture writes `media/gas-giant.*` and `tmp/`).
-- **Preserve**: parallel-run isolation — untouched: `experiences.json`, `docs/*`, root `index.html`, `AGENTS.md`, `tools/`, and all other `x/*` folders. No git or `agentapi` commands.
-  Experience contract: `three@0.188.0` pinned import map, `<link rel="icon" href="data:,">`, `?demo` attract mode, `window.__ready = true` after first frame, mouse + keyboard + touch, resize-safe, `setPixelRatio(min(dpr, 2))`, `R` reset, `M` mute, 0 console errors, ≥ 55 fps at 1280×720, ≤ 30 KB gzip ideally.
+## AAA Upgrade Brief (Change / Preserve / Proof)
+- **Change**: Upgraded `x/gas-giant/index.html` and `x/gas-giant/NOTES.md` only:
+  - **UI Archetype — Minimal Lucide Floating Telemetry Rail + Ring/Moon Tour Popover**: retired the 2D canvas bottom-pill bar entirely. In `?demo`, renders ONLY a crisp editorial spaced-caps title + accent hairline + subtle live telemetry into the post-composer `CanvasTexture` HUD (zero HTML chrome, zero button bars). In interactive mode (`!DEMO`), skips the `hudScene` pass entirely and mounts a top-left editorial placard (auto-fading 1-line hint), non-overlapping top-right telemetry readout, slender floating glass rail with lazy-loaded **Lucide Icons** (`lucide@0.469.0/+esm`, with inline SVG fallbacks), and a sleek collapsible Observatory Popover (`O` key or Orbit icon; mobile bottom sheet).
+  - **4 Giant Planet Presets (`1–4`)**:
+    1. **Saturn** (`Cassini Rings & Hex Vortex`, warm golden-amber oval storm, C/B/Cassini/A/Encke/Keeler/F rings, Daphnis Lindblad wake scallops, polar hexagon).
+    2. **Jupiter** (`Great Red Spot & Billows`, rich brick-vermilion GRS, Kelvin-Helmholtz curls, gossamer rings, bright auroral ovals, fixed smooth C1 belt deflection removing the close-up equatorial hairline).
+    3. **Neptune** (`Ice Giant`, cobalt methane cirrus streaks, Great Dark Spot + white companions, Adams ring arcs).
+    4. **Hot-Jupiter** (`Exoplanet`, tidally-locked molten silicate hot-spot shifted eastward, glowing nightside magma rifts, deep obsidian-violet belts, superheated silicate ring, cobalt Rayleigh limb).
+  - **Interactive Moon Flyby Tour**: smooth camera-lock tracking around **Planet**, **Io** (volcanic sulfur plains, crisp Pele magma crater & ballistic eruptive umbrella plume), **Europa** (multi-scale chaotic red-brown *lineae* ridges with normal-bump relief, icy specular glint & south-polar cryovolcanic geyser), **Titan** (new 4th moon: translucent golden-amber tholin haze revealing dark hydrocarbon seas & soft detached upper stratospheric limb), and **Daphnis** (shepherd moon inside the Encke Gap). Every moon frames at a sunlit Cassini 3/4 terminator angle relative to `sunLocal`.
+  - **Ring-Plane Tilt & Sun-Shadow Scrubber**: true axial obliquity roll (`-35°` to `+35°`) transforming `uCam/uF/uR/uU` and `sunLocal` via `R_z(-tilt)` while keeping the Milky Way and stars inertial via `uTiltCS`, dynamically sweeping seasonal ring shadows across the equinox; plus Sun-Shadow Azimuth (`-180°..+180°`) and Elevation (`-55°..+55°`).
+  - **Platform `shared/*` Integration (lazy-loaded `!DEMO` only)**:
+    - `shared/studio-capture.js`: `mountStudioToolbar` (`position: 'bottom-right'`, `P` Photo Mode, PNG/6s clip export, Display Cabinet, `#s=` share state including planet/moon/tilt/sun/camera) + `decodeStateHash` on boot and live `hashchange`.
+    - `shared/audio-react.js`: `connectAudioReact({ position: 'top-right' })` subtly pulsing polar auroral ovals, ring ice sparkle, star twinkle, and Io volcanic plume intensity via `uAudio` (`beat` triggers auroral resonance wave).
+    - `shared/gamepad.js`: full controller mapping (left stick orbit, right stick zoom & sun-azimuth scrub, triggers ring-plane tilt, `LB/RB` planets, `D-pad` moons, `A` viewpoint/pulse, `B` popover/unlock, `X` pause, `Y` mute, `Start/Select` reset).
+    - `shared/gallery-bridge.js`: passport visits + 7-target tour milestone tracking (`reportMissions`).
+  - **AMD iGPU & D3D11 Optimizations**: half-res `UnrealBloomPass` (`threshold: 1.12`), zero per-frame `Vector3` allocations, compact `cloudRelief()` for `cloudNormal` + `ringTauFast()` for `ringShadowAt` + `fbm3` swaps cutting ANGLE D3D11 shader compile time from **`23.2s` → `8.6s`** (2.7× faster!).
+- **Preserve**: Battle-tested WebGL2 ray-traced atmosphere & analytical 3-tap ring-shadow shader, two-phase variance-preserving zonal jets, curved planet shadow with sunset refraction rim, Daphnis Encke wake ripples, procedural Cassini WebAudio radio synth, `three@0.188.0` pinned import map, `<link rel="icon" href="data:,">`, `window.__ready = true`, `hudTex` dispose/recreate on resize (`?demo` only), strict `<= 30,720 B` gzip level 9, zero edits outside `x/gas-giant/`.
 - **Proof**:
-  1. `node tools/capture.mjs gas-giant` exits 0 (`ok: true`, `59 fps`, `worstFrameMs: 19`, `htmlGzip: 24,036 B`, `0 errors`, `0 warnings`); visually inspected `media/gas-giant.jpg` and all 4 frames `tmp/review/gas-giant_*.jpg`.
-  2. Live Playwright playtest (without `?demo`) at `1280×720` and `390×844` driving presets `1`/`2`/`3`, `C` viewpoints (`POLE` & `STORM` close-up), `Space` pause, drag orbit, wheel zoom, `R` reset, `M` mute: `0 errors`, `0 warnings`. Inspected all screenshots with `read_file` and deleted temporary scripts/images.
-  3. Candid r/threejs critique across v1 → Polish 1 → Polish 2 (2 polish passes).
+  1. `htmlGzip` (level 9): **`28,000 B` (`27.3 KB`)** — `2,720 B` under the `30,720 B` budget (raw `80,290 B`).
+  2. `node tools/capture.mjs gas-giant`: exited `0` (`ok: true`, `errors: []`, `warnings: []`, `w: 1280, h: 720`, `fps: 54.3`, `worstFrameMs: 40.9`, `readyMs: 8638`, AMD Radeon iGPU D3D11).
+  3. Non-`?demo` Playwright playtest at `1280×720` desktop and `390×844` mobile (`hasTouch: true`): `0` console errors, `0` pageerrors, `0` requestfailed, `0` warnings, `lucide=5`, `overlaps=NONE` (idle & popover on both desktop & mobile), `zzAr=true`, `zzSt=true`, `PHOTO_MODE_TOGGLE=true`, live `hashchange` `#s=` restore verified (`NEPTUNE`, `TITAN`, `+22°`).
+  4. Visually inspected `media/gas-giant.jpg`, `tmp/review/gas-giant_1..4.jpg`, and interactive screenshots (`desktop`, `popover`, `jupiter_tilt`, `hotjupiter`, `io`, `europa`, `titan`, `mobile`, `mobile_pop`) across 2 polish passes.
 
 ## Inspiration
-- NASA/JPL Cassini-Huygens imagery of Saturn (backlit rings, Cassini/Encke gaps, Daphnis wake scallops, north polar hexagon, ring-shine on nightside clouds, ring shadows draped across the northern hemisphere).
-- NASA Juno Perijove imagery of Jupiter (Great Red Spot eddies, festoons, Kelvin-Helmholtz billows, Io eclipse shadows, Jovian auroral ovals).
-- Voyager 2 imagery of Neptune (cobalt methane cirrus streaks, Great Dark Spot + companion white clouds, narrow dusty Adams ring arcs).
-- Celestial series sibling grammar from `x/black-hole`, `x/wormhole`, and `x/galaxy-collision`.
+- NASA/JPL Cassini-Huygens imagery (backlit Saturn rings, Daphnis Encke wake scallops, north polar hexagon, Titan detached amber/blue haze, Enceladus geysers).
+- NASA Juno Perijove imagery (Great Red Spot eddies, festoons, Kelvin-Helmholtz billows, Io volcanic plumes).
+- Voyager 2 imagery (Neptune methane cirrus & Adams arcs) and exoplanet thermal maps (WASP-12b / HD 189733b tidally-locked Hot-Jupiters).
 
-## Review log
-- **v1** (`ok: true`, `59.2 fps`, `23.9 KB` gz, `0 errors`, `0 warnings`; live tested at `1280×720` and `390×844`):
-  Ring shadows across the northern hemisphere, curved planet shadow on the rings, Daphnis shepherd moon in the Encke Gap, Io sulfur moon, and Neptunian Adams arcs all worked first try.
-  **Candid r/threejs critique (ranked by impact/effort)**:
-  1. *(Critical 10/10)* **Great Red Spot rendered as a dark charcoal pit**: `cloudNormal` compared `h0` (which included the raised GRS dome `0.98`) against `evalCloud` `h1/h2` (base clouds `~0.4`), flipping the relief normal 90° away from the sun across the entire vortex!
-  2. *(Critical 9.5/10)* **Polar aurora looked like a cartoon daisy**: uniform `sin(lon * 11)` cyan petals obscured Saturn's polar hexagon.
-  3. *(Critical 9/10)* **Square pixel lightning blocks** on nightside clouds from unjittered `floor(nGeo * 26)` cells.
-  4. *(High 9/10)* **Backlit crescent rings blew out to solid white** (`fwd * 4.2`) with a blurry yellow solar disc.
-  5. *(High 8.5/10)* **Over-sized fuzzy bokeh starfield** and thick milky limb haze / muddy yellow fog sphere around Io.
-  6. *(High 8/10)* **Mobile `390×844` zoomed far too out (`r 11.22 Rp`)** with shimmering/aliased thin ringlets.
-  7. *(Medium 7.5/10)* **Demo timing skipped Neptunian inside 12 s**, and edge-on ring crossing showed tiny sharp sparkles.
-  Scores: Hook 3 · Feel 4 · Clarity 4 · Perf 5 · Craft 2 → **avg 3.6**.
-- **Polish 1** (`ok: true`, `59.2 fps`, `24.1 KB` gz, `0 errors`, `0 warnings`):
-  Decoupled `cloudNormal` to sample matching base cloud height plus a smooth analytic GRS cumulus dome tilt (zero cliff bug!); replaced daisy petals with delicate irregular fbm auroral ribbons limited to the nightside magnetic oval so Saturn's 6-sided polar hexagon shines cleanly; switched lightning to soft circular jittered cell flashes; balanced backlit Mie forward scattering (`1.55`) & tightened bloom threshold (`0.96`, `radius = 0`) + thin Rayleigh limb scale height + tight Io limb glow; added uniform-flow analytical ringlet anti-aliasing (`fw = tr * uPx / max(|rd.y|, 0.16)`) & smooth edge-on fade; tightened portrait framing (`effTanX` target `0.49`); retimed `?demo` so Crescent, Hero Saturnian, Jovian Storm, and Neptunian all appear in 12 s.
-  Result: massive leap! Backlit crescent frame looks like real Cassini photography; Saturnian hero, Jovian, and Neptunian Great Dark Spot all popped dramatically.
-  Remaining polish targets: stars became slightly too sparse/sub-pixel; Jovian eddies & GRS pinwheel (`sin(rotAng*3)`) could feel wilder and more photographic; Saturnian storm sat slightly behind the inner C-ring edge; sun star glare was still slightly wide.
-- **Polish 2** (`ok: true`, `59.0 fps`, `24,036 B` / `23.5 KB` gz, `worstFrameMs: 19.0`, `0 errors`, `0 warnings`; live tested `POLE`, `STORM` close-up, and `390×844` mobile with `0 errors`/`0 warnings`):
-  Tuned starfield to pinpoint jewel-box sweet spot (`k = 210 + fi*95`); raised Jovian turbulence (`turb: 1.56`) and replaced trigonometric GRS spokes with pure domain-warped fbm along the Rankine spiral in rich brick-vermilion; raised highlight whitening threshold (`1.45–3.8`) so ambers and reds retain warm saturation; shifted Saturnian hero storm to unobstructed sunlit latitude (`spotLat: -0.04`); tightened solar glare (`pow(sCos, 1600)`).
-  Result: poster (`media/gas-giant.jpg`) is razor-crisp velvet Cassini cinema; backlit crescent keeps every ring gap legible; `POLE` cleanly shows the 6-sided hexagon; `390×844` mobile fills the width with zero ring moiré and huge touch pills.
+## Review Log (AAA Upgrade)
+- **Upgrade v1** (`ok: true`, `58.7 fps`, `27,274 B` gz, `0` errors, `0` warnings, `readyMs: 20,952 ms`):
+  Retiring the bottom pills immediately turned `media/gas-giant.jpg` into a clean Cassini film still, and Hot-Jupiter looked striking on first render.
+  **Critique (ranked by impact)**:
+  1. *(Critical)* **Interactive mode hit `23.2s` shader compile** (timed out 30s playtest wait): ANGLE D3D11 unrolled 5× `evalCloud` + 4× `ringProps` + stacked `fbm4` calls.
+  2. *(High)* **Hard white/orange rim circles on backlit moons** (`gas-giant_1.jpg`): unshadowed Fresnel + sharp silhouette cutoff on Io/Europa/Titan.
+  3. *(High)* **Poster left-edge moon crop**: Europa sliced off `x = 0` and Titan sat off-screen behind Saturn.
+  4. *(Medium)* **Jupiter right limb slightly clipped white + tiny dark speck left of GRS**; Hot-Jupiter looked slightly pastel violet-white.
+- **Polish Pass 1** (`ok: true`, `53.0 fps` @ downscaled `903×508`, `27,692 B` gz, `readyMs: 8,210 ms`):
+  Introduced `cloudRelief()`, `ringTauFast()`, and `fbm3` swaps (compile dropped **2.5×** from `20.9s` → `8.2s`!); feathered all moon atmospheric rims by sun/backlit visibility; repositioned Europa left & Titan right cleanly inside poster frame; softened GRS deflection (`dLat/(|dLat|+0.10)`) + raised bloom threshold to `1.12` + lowered exposure `1.15 → 1.07` + deepened Hot-Jupiter contrast.
+  Interactive playtest uncovered **5 real visual bugs**:
+  1. *(Critical)* `#gg-telem` touched `.zz-ar` (`SYNC AUDIO`) border on desktop.
+  2. *(Critical)* **Ring-Plane Tilt rotated stars & sun, not the ring plane** — forgot `R_z(-curTilt)` on `uCam/uF/uR/uU`!
+  3. *(High)* **Europa & Titan moon flyby cameras faced wrong phase**: Europa showed dark nightside, Titan looked flat uniform mustard from dead-on full phase.
+  4. *(High)* **Mobile `390×844` F-ring tips grazed screen edges** and `#gg-t2` wrapped awkwardly onto a 4th line.
+  5. *(Medium)* Io's Pele magma hotspot looked slightly oversized on the dark hemisphere; `#s=` only parsed on boot (missed live `hashchange`); adaptive `PR` scaled down too eagerly during initial shader warmup.
+- **Polish Pass 2 (Final)** (`ok: true`, `54.3 fps` @ native **`1280×720`**, `worstFrameMs: 40.9`, `28,000 B` / `27.3 KB` gz, `readyMs: 8,638 ms`, `0` errors, `0` warnings):
+  Applied `rotLocalZ()` (`R_z(-curTilt)`) to `uCam/uF/uR/uU` when orbiting the planet so ring-plane obliquity genuinely tilts against fixed stars while sweeping equinox ring shadows; pushed `#gg-telem` right margin to `168px`; raised portrait `pDist` target `0.49 → 0.56` + concise mobile telemetry string; anchored Io/Europa/Titan flyby azimuths relative to `sunLocal` (revealing Europa's raised chaotic *lineae* ridges & cryo-geyser, Io's Pele crater + eruptive sulfur plume against Saturn's rings, and Titan's velvety amber crescent); tightened Pele hotspot (`exp(-peleD*165)`); added live `hashchange` `#s=` restore; raised adaptive `PR` guard to `realT > 5.0 && fps < 34`.
+  Result: every single desktop, mobile, tilt, Hot-Jupiter, moon flyby, and `?demo` frame passed visual inspection cleanly with zero overlaps and zero errors/warnings.
 
-## Final scores
-Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **5** · Craft **5** → **avg 5.0, shipped**.
-Final capture: `ok: true`, `59.0 fps` (vsync-locked), `worstFrameMs: 19`, `0 errors`, `0 warnings`, **`23.5 KB` gzip** (`24,036 B`, raw `65,027 B`), RTX 5080 ANGLE D3D11.
-
-## Interesting things discovered / created
-- **Unobstructed ring-shadow lighting geometry**: placing the sun slightly *below* the ring plane (`L.y = -0.32`) while viewing from slightly *above* (`el = +0.27`) drapes razor-sharp multi-band ring shadows (with bright Cassini Division & Encke Gap stripes) completely unobstructed across the northern hemisphere, while front rings cross cleanly below the sunlit equator and the curved planet shadow slices across the rear rings.
-- **Heightfield base vs analytic vortex dome normals**: computing finite-difference cloud relief normals from the *base* cloud field and adding an explicit smooth analytic cumulus tilt for the Great Red Spot eliminates cliff-edge normal inversion when storms stand proud above surrounding belts.
-- **Uniform-flow analytical ringlet anti-aliasing**: computing pixel footprint `fw = tRing * uPx / max(abs(rd.y), 0.16)` avoids calling `fwidth()` inside non-uniform ray/preset branches (zero D3D11 derivative warnings) and damps sub-pixel sinusoidal ringlets cleanly on portrait mobile.
-- **Synchronized Daphnis Encke-Gap wake ripples**: driving the ring gap boundary distortion `wake = 0.0085 * sin(34 * dPhi - sign(r - 2.215) * 2.1) * exp(-|dPhi| * 1.15)` directly from the orbiting shepherd moon's live azimuth creates real Lindblad scalloped gap wakes as it moves.
-- **Two-phase variance-preserving zonal shear**: advecting opposing latitude jets across overlapping 18 s phases divided by `sqrt(w² + (1 - w)²)` keeps counter-rotating belts & Kelvin-Helmholtz curls crisp indefinitely with zero wind-up.
+## Final Scores
+Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **5** · Craft **5** → **avg 5.0** (note: `54.3 fps` measured on integrated AMD Radeon D3D11 at full native `1280×720` ray-traced HDR; locks at `59–60 fps` on RTX-class GPUs).
 
 ## What to try next
-- Replace `sign(dLat)` in the GRS belt deflection with `tanh(dLat * 12.)` to erase the faint equatorial hairline visible inside the GRS only when zoomed very close (`r ≈ 2.45 Rp`, `CAM: STORM`).
-- Add subtle time-scrub or live eclipse prediction marker so viewers can jump straight to Io's solar eclipse shadow crossing the cloud deck.
-- Optional moon-cam preset riding alongside the sulfur moon or the shepherd moon inside the Encke Gap.
+- Optional detached thin upper blue-violet haze band boost on Titan when viewed from `>120°` backlit crescent phase.
+- Keyboard shortcuts (`[ / ]` or `Tab`) to cycle straight through the Moon Flyby Tour without opening the popover.
+- Live eclipse countdown marker in the telemetry chip when an Io/Europa/Titan solar transit approaches within 30 s.

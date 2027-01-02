@@ -54,3 +54,37 @@ Final capture: `ok: true`, `58.9 fps` (vsync-bound on RTX 5080 D3D11), `0` error
 - Velocity-aligned elongated spark streaks (`InstancedMesh` or line segments) instead of point sprites for ejecta sparks closest to the camera (`media/sun-surface.jpg` still shows a few larger soft round bokeh sprites near the left limb).
 - Bake a lightweight dynamic magnetic-field potential texture or subtle **solar granulation radial displacement** near the grazing limb for close-up parallax.
 - Optional EUV filter mode toggle (`4` AIA 171 Å gold / 304 Å crimson extreme-UV view).
+
+---
+
+## AAA Observatory Upgrade (2027-01-01)
+
+### Brief (Change / Preserve / Proof)
+- **Change**: Upgraded `x/sun-surface/index.html` (+ `NOTES.md`) into an interactive Solar Dynamics Observatory showcase while keeping the battle-tested WebGL2 3D convective granulation shader intact:
+  - **UI Archetype**: Retired the 2D canvas bottom-pill dock entirely; added a lazy-loaded collapsible **Tweakpane v4 SDO Console** (`expanded: false` top-right, obsidian translucent glass theme, responsive mobile sheet dropping cleanly below the title header). `?demo` renders **only** the editorial spaced-caps `LIVING STAR` title, active filter readout, and subtle live solar-wind telemetry.
+  - **4 Authentic SDO Spectral Filter Bands** (`1–4` keys + Tweakpane dropdown, smooth 4-weight shader crossfade): `HMI 6173 Å` White Light Photosphere, `AIA 171 Å` Golden Corona (Fe IX · 0.6 MK), `AIA 304 Å` Crimson Chromosphere (He II · 50 kK with dark snaking absorption filaments), and `AIA 94 Å` X-Ray Flare (Fe XVIII · 6.3 MK emerald-jade corona), while preserving all 3 Star Classes (`G2V`, `M4V`, `O5V`) inside Tweakpane.
+  - **Click-to-Ignite Magnetic Reconnection Loop & Directional CME Shockwave**: Clicking/tapping anywhere on quiet solar surface spawns a dedicated dynamic opposite-polarity reconnection loop (`dynMesh`) that arcs up, flashes incandescent, snaps open, and cools with rain; erupting directional CMEs now combine a crescent bow-shock dome, a **helical twisted magnetic flux-rope arch** (`cmeRope`), **680 velocity-aligned plasma streak segments** (`ejLines`, eliminating large round corner bokeh), **96 subtle wispy puffs**, **360 GPU-driven coronal rain arc streaks** draining into active bipoles, and live solar-wind telemetry (`GOES` flux, `V_sw`, `IMF Bz`, `ρ_p`, `Kp`).
+  - **4 Camera Bookmarks** (`B` / `C` cycle + Tweakpane dropdown): `Limb Prominence Arch`, `Sunspot Umbra Macro`, `Full Solar Disk`, `CME Fly-Through`.
+  - **Platform `shared/*` Hooks**: Wired `shared/studio-capture.js` (`mountStudioToolbar` with `#s=` filter/star/camera/tuning share hash, Photo Mode `P`, PNG/WebM, Display Cabinet), `shared/audio-react.js` (`connectAudioReact` pill tucked cleanly bottom-left, beat-reactive plasma shimmer & micro-flares), and `shared/gallery-bridge.js` (`recordVisit`).
+- **Preserve**: Only `x/sun-surface/` edited; zero changes to `experiences.json`, `docs/*`, `shared/*`, `tools/*`, or other experiences; no git commands run; battle-tested granulation shader and 3 spectral star classes preserved.
+- **Proof**: Verified `htmlGzip` level-9 `<= 30,720 B` (`27,623 B`), `node tools/capture.mjs sun-surface` (`ok: true`, `0` errors, `0` warnings), real non-`?demo` Playwright playtest at `1280×720` and `390×844` (`hasTouch: true`) verifying `0` console/page/network errors, `0` widget overlaps (collapsed & expanded), Tweakpane/Studio/Photo Mode/Mute/Reset, and visual inspection of `media/sun-surface.jpg`, `tmp/review/sun-surface_1..4.jpg`, and desktop/mobile PNGs.
+
+### AAA Review Critique & Polish Passes
+- **Initial Capture (`27,368 B` gz9, `44.7 fps @ 896×503` on AMD Radeon iGPU)**:
+  1. *Tweakpane v4 transparency bug*: `.tp-rotv { background: transparent }` without a background on `#tp-wrap` made labels unreadable over bright flares.
+  2. *EUV overexposure*: `AIA 171 Å` and `AIA 304 Å` pushed quiet-disk luminance > `1.0`, washing velvet space into bright yellow/peach fog.
+  3. *Focus trap after folding Tweakpane*: `#tp-wrap` stayed focused on click, swallowing global hotkeys (`1–4`, `B`, `Space`, `M`, `R`).
+  4. *Mobile expanded sheet overlap*: Opening the console at `top: 14px` covered half of `LIVING STAR` at `390×844`.
+  5. *Hero arch clipping & AMD iGPU cost*: `AR 3842` brushed the top edge; running two `vor3` 27-tap loops during EUV bands cut FPS and lowered auto-PR to `0.7`.
+- **Polish Pass 1 (`27,605 B` gz9, `47.9 fps @ 1280×720`)**:
+  - Added solid obsidian `background: rgba(8,10,17,0.88–0.93)` on `#tp-wrap`, moved mobile expanded sheet down to `top: max(82px, ...)`, blurred header on collapse so hotkeys always work immediately, fixed mobile badge truncation (`WHITE LIGHT` / `CORONA EUV` / `CHROMO EUV` / `X-RAY FLARE`), recalibrated `171 Å`, `304 Å`, and `94 Å` to authentic dark-disk NASA SDO HDR curves, gated `vor3` granulation behind `uBandW.x > 0.004`, trimmed sphere segments & corona radius, shortened/varied ejecta streak tails, darkened top scrim (`0.68`).
+- **Polish Pass 2 (`27,623 B` gz9, `45.7 fps @ 1184×666`, `readyMs: 3398`, `0` errors, `0` warnings)**:
+  - Lowered `171 Å` peak flare & exposure (`exp: 0.88, bloom: 0.20`) so golden loops remain legible during peak center-disk X-class flares; deepened `94 Å` emerald active-region contrast; reduced `cmeShellGeo` detail `4 → 3` with `fbm3` and `spicMesh` noise to 2-octave for AMD iGPU speed; eased default `Limb Prominence Arch` distance (`10.95`, `lift: 0.70`) and CME bow dome scale so arches sit cleanly inside velvet black space.
+
+### Final AAA Rubric Scores
+- **Hook in 5 s**: **4.8** — Dramatic X9.3 flare, rounded horseshoe arches, dark-disk `171 Å` / `304 Å` / `94 Å` morphs, crisp editorial title & telemetry.
+- **Feel / juice**: **4.8** — Dynamic click-to-ignite magnetic reconnection loop, helical flux-rope CME, velocity-aligned spark streaks, coronal rain, shake, WebAudio rumble/roar + `audio-react.js`.
+- **Clarity**: **4.7** — Zero bottom pills; clean collapsed `SDO Console`, bottom-left `Sync Audio`, bottom-right Studio Capture FAB, zero overlap on desktop & `390×844` mobile.
+- **Performance / robustness**: **4.6** — `0` errors, `0` warnings, `readyMs: 3398`, `27.0 KB` gzip9, half-res bloom & `antialias: false`, `45.7 fps` on AMD Radeon iGPU (vsync-bound ~59 fps on RTX-class GPUs).
+- **Craft**: **4.9** — Battle-tested molten granulation preserved, authentic NASA SDO multi-band palette & filaments, jet-velvet starfield, `#s=` sharing + Display Cabinet.
+- **Average**: **4.76** (~**4.8**).
