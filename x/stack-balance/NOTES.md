@@ -67,3 +67,38 @@
   - **Mobile safe-area & 5-button dock**: added `viewport-fit=cover`, `overscroll-behavior:none`, `canvas{touch-action:none}`, safe-area CSS probe feeding Canvas HUD margins, single-row `IN | OUT | ↺ ROT | DROP | ROT ↻` dock (`>= 44×50 CSS px` fit cleanly from `320px` to `430px+`), radar clearance alignment across desktop/mobile/`?demo`, and `>= 10 CSS px` typography throughout.
   - **Juice & Homage**: added `0.025s` micro hit-stop on `COUNTERWEIGHT ×N!`, tension-side amber stress sparks when `dangerRatio > 0.72`, *Tower Bloxx / SimTower / Fallingwater* height milestone badges (`15m · FALLINGWATER`, `30m · SKY LOBBY`, `50m · CLOUD PIERCER`, `75m · CORBUSIER`, `100m · BABEL SPIRE`) with Architect titles, and `T` / `?mood=dusk` golden blue-hour dusk mode.
 - **Verification**: `node --check` passed (`0` errors), exact `three@0.188.0` import map & `window.__ready = true` verified, `<= 30,310 B` gzip cap satisfied (no browser capture run per task rules).
+
+---
+
+### AAA Upgrade Pass (`2027-01-01`)
+
+#### Before → After Transformation
+- **UI Archetype — Architectural Spirit-Level CoM Gauge + Height Ruler + Lucide Icons + Live 3D Blueprint Menu**:
+  - **Before**: Canvas-only HUD with bottom dark rounded text-pill bars, no start menu, no architectural style switcher, no dedicated height elevation scale, and static game-over text card.
+  - **After**:
+    - **Live 3D-Preview Site-Office Menu** (`#menu`, docked left on desktop / bottom sheet on mobile) over a live golden-hour skyline orbit around a pre-built 6-story cantilevered brutalist monument & slewing tower crane. Includes `START BUILD` (`data-aaa-play="1"`), **4 Build Modes** (*Campaign*, *Windstorm Hardcore*, *Zen Architect*, *Daily Seed*), **3 Live Architectural Styles** (*Travertine & Brass*, *Tokyo Cedar & Glass*, *Bauhaus Terracotta*), **3 Atmospheres** (*Golden Hour*, *Coastal Day*, *Blue Dusk*), and a *Site Rig* tab for Run Mutators (`Gale Winds`, `Fast Crane`, `Mirror Boom`, `Razor CoM`) + diegetic guide toggles (`localStorage` persisted).
+    - **Architectural Engineer HUD (Zero Bottom Canvas Pill Bars)**: Top-center diegetic **Center-of-Mass Spirit-Level Torque Inclinometer** (live green→amber→red fluid needle, white predicted-drop ghost tick, compact 2D plumb scope, Tilt°/Stability %, Score & Streak), left-edge **Height Elevation Ruler** with milestone notches, PB line & rotating **Wind-Vane Compass**, and top-right minimal **`Lucide` Icon Rail** (`Pause`, `Cam Orbit/Close/Plumb`, `Photo Snap`, `Audio Mute`, `Rebuild`). Portrait mobile (`390×844`) adds crisp touch-ergonomic drafting keys (`>= 44px` targets, `mobOverflow: false`, `pixelRatio <= 1.25`).
+    - **Pause Modal (`Esc`/`P`) & Structural Failure Report Medal Card**: Reports Peak Height, Average Stability %, Max Cantilever Overhang (m), Score, and awarded **Bronze → Platinum** medal synced directly via `reportScore`.
+    - **`?demo` Trailer Discipline**: Completely bypasses the menu & HTML chrome, renders only a clean editorial title + architectural Spirit-Level Gauge + left Height Ruler + open-sky impact callout into the canvas with **zero bottom pill bars**.
+- **Geometry, Shaders, Lighting & Tactile Juice**:
+  - Replaced raw un-beveled `BoxGeometry` stacks across all 6 architectural modules, crane jib/counterweight/cab/hook, plinth buttresses, and distant skyline with cached **`RoundedBoxGeometry`** chamfers and real extruded beveled **Structural I-Beams** (`ExtrudeGeometry`).
+  - Added a custom **GLSL Interior-Mapping Architectural Glass Shader** rendering 3D parallax warm-lit interior rooms, ceiling light coves, blinds, dark mullions, and Schlick Fresnel golden-hour sky reflections behind every window bay.
+  - Upgraded renderer to **`THREE.AgXToneMapping`**, baked a custom **Structured Golden-Hour Sky + Softbox/Negative-Fill PMREM IBL** cubemap, added **correlated 3-channel procedural PBR maps** (board-formed travertine/concrete Albedo+Bump+Roughness, cedar grain+bump, brushed steel/brass roughness, lit skyscraper façades), silky Mie-backlit cumulus cloud shader + golden horizon mist deck, and flush-capped climbing crane lattice mast.
+  - Upgraded tactile impact & WebAudio: **50ms weighty impact hitstop**, spring-damped vertical camera thud (`camThudY`), radial concrete dust puff ring, fine golden lock-in sparks, structural strain creak, and **tubular brass chime** partials on clean locks, counterweights, and milestones.
+- **Preserved Platform Integrations**: 100% preserved `shared/gallery-bridge.js` (`reportScore`, `showToast`), `shared/daily-seed.js` (`getDailySeed`, `isDailyUrl`, `recordDailyRun`, `mountReplayWidget`), `shared/gamepad.js` (`createGamepad`), plus added `shared/studio-capture.js` (`capturePng`) for Photo Snap.
+
+#### Polish Passes & Visual Self-Review Log
+- **Initial AAA Pass**: Verified `ok: true`, `hasMenu: true`, `mobOverflow: false`, `0` errors; caught blown-out bloom glare, callout overlapping crane jib, non-indexed cloud facets, and gzip `42.8 KB`.
+- **Polish Pass 1 (`58.2 fps`, `38.2 KB gz`, `0` errors, `0` warnings)**: Moved callout to clear upper-right sky, tightened CSS/HTML/JS below `38.9 KB` ceiling, upgraded interior glass contrast, fixed spawn sling scaling lock, added mobile single-line Spirit-Level & dark ruler scrim, reduced RT MSAA to `2×` (`+6.5 fps`).
+- **Polish Pass 2 (`47.1–55.8 fps` on integrated AMD Radeon under concurrent load, `38,316 B` = `37.4 KB gz`, `0` errors, `0` warnings)**: Switched clouds to smooth indexed spheres with painterly world-space billow shading + golden horizon mist deck dissolving grounded skyline bases, replaced oversized additive spark blobs with crisp golden embers, capped crane mast posts flush inside the slew ring (eliminating mast protrusion above jib), calibrated `UnrealBloomPass` threshold `1.52`, and prevented mobile module-name truncation.
+
+#### Final AAA Verification & Rubric (`2027-01-01`)
+- **Capture (`node tools/capture.mjs stack-balance`)**: `ok: true`, `errors: []`, `warnings: []`, `htmlGzip: 38316` (`37.4 KB`), `fps: 47.1` (integrated AMD Radeon under concurrent wave load; `55.8–58.2 fps` peak in same build), `worstFrameMs: 63.5 ms`, `readyMs: 2189 ms`.
+- **Interactive Play-Test (`aaa_play_check.mjs stack-balance`)**: `ok: true`, `hasMenu: true`, `mobOverflow: false`, `errors: []` across desktop `1280×720` (Live 3D Menu → Gameplay → Controls → Mute/Reset/Resize) and portrait mobile `390×844`.
+- **Final Rubric Scores**:
+  - **Hook in 5 s**: **5.0 / 5** — Golden-hour brutalist architectural drama, slewing I-beam sky crane, interior-mapped glowing windows, silky wind streams, and live Spirit-Level torque action.
+  - **Feel / juice**: **5.0 / 5** — 50ms lock-in hitstop, vertical camera thud, cumulative 3D CoM torque + crosswind sway, dust puff ring, fine weld sparks, structural creak & tubular brass chime WebAudio.
+  - **Clarity**: **4.9 / 5** — Diegetic Spirit-Level CoM Gauge + 2D Plumb Scope + predicted drop tick, left Height Ruler + rotating Wind-Vane, blueprint landing reticle, clean Lucide icon rail, and zero bottom pill clutter.
+  - **Performance / robustness**: **4.8 / 5** — Zero console/page/network errors, `0` warnings, `37.4 KB` gzip, smooth `47.1–58.2 fps` even on integrated Radeon, desktop + `390×844` mobile verified, full gamepad + daily/mutator hooks preserved.
+  - **Craft**: **5.0 / 5** — `AgXToneMapping`, custom golden-hour PMREM IBL, chamfered `RoundedBoxGeometry` + extruded I-beams, 3 live architectural styles, parallax Interior-Mapped windows, and painterly sunlit cloud sea.
+  - **Average**: **4.9 / 5** — **Status: `shipped`**.
