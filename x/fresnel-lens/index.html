@@ -114,6 +114,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import 'https://cdn.jsdelivr.net/npm/ninja-keys@1.2.2/+esm';
 import { createElement as mkLucide, Command, SlidersHorizontal, ScanEye, Megaphone, Camera, Volume2, VolumeX, Download, X as IconX } from 'https://cdn.jsdelivr.net/npm/lucide@0.469.0/+esm';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
 
 const qs = new URLSearchParams(location.search), DEMO = qs.has('demo');
 if (DEMO) document.body.classList.add('demo');
@@ -883,7 +884,7 @@ function syncUI() {
   ui.segMood.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.m === state.moodIdx));
   ui.rayLegend.hidden = !state.cutaway || state.photoMode; ui.dotDiop.style.background = m.ac;
   ui.rayFocusNote.textContent = Math.abs(fCm) <= 1 ? 'TRUE COLLIMATION · 0 cm' : `DEFOCUSED ${fCm > 0 ? '+' : ''}${fCm} cm · BEAMS DIVERGE`;
-  document.body.classList.toggle('photo', state.photoMode); ui.photoBar.hidden = !state.photoMode;
+  document.body.classList.toggle('photo', false); ui.photoBar.hidden = true;
 }
 
 const unlockAudio = () => { autoDemo = false; initAudio(); if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); };
@@ -899,6 +900,8 @@ function toggleCutaway(v, align = true) {
       state.targetEl = clamp(state.targetEl, .12, .24); state.targetDist = clamp(state.targetDist, 5.45, 6.25); state.targetLook.set(0, 2.22, 0);
     }
   } else playChord([783.99, 587.33, 392], .65);
+  const shared = decodeStateHash();
+  if (shared) applyFresnelState(shared);
   syncUI();
 }
 function setCam(idx) {
@@ -913,7 +916,47 @@ function capturePhotoPng() {
   const a = document.createElement('a'); a.download = `pharos-optic-${MOODS[state.moodIdx].short.toLowerCase()}.png`;
   a.href = renderer.domElement.toDataURL('image/png'); a.click(); showToast('SAVED HIGH-RES PNG SNAPSHOT');
 }
-function togglePhoto(v) { state.photoMode = typeof v === 'boolean' ? v : !state.photoMode; if (state.photoMode) state.benchOpen = false; syncUI(); }
+function buildFresnelExport() {
+  const root = new THREE.Group(); root.name = 'FresnelFirstOrderOptic';
+  const crystalPbr = new THREE.MeshStandardMaterial({ color: 0x9ce8d2, metalness: .15, roughness: .12, transparent: true, opacity: .72 });
+  const mercPbr = new THREE.MeshStandardMaterial({ color: 0xd0dce8, metalness: .96, roughness: .08 });
+  for (const src of [opticRoot, pedGroup, cwGroup, burnerGroup]) {
+    src.updateWorldMatrix(true, true);
+    const cl = src.clone(true);
+    const rem = [];
+    cl.traverse(o => {
+      if (o.isPoints || o.isLine || o.isSprite || (o.material && o.material.visible === false)) { rem.push(o); return; }
+      if (o.isMesh && o.material) {
+        if (o.material.blending === THREE.AdditiveBlending) { rem.push(o); return; }
+        if (o.material.isShaderMaterial) o.material = (o.geometry === mercuryGeo) ? mercPbr : crystalPbr;
+      }
+    });
+    rem.forEach(o => o.parent?.remove(o));
+    root.add(cl);
+  }
+  return root;
+}
+const getFresnelState = () => ({ m: state.moodIdx, f: state.flashIdx, cut: state.cutaway, foc: +state.targetFocus.toFixed(3), rpm: +state.targetRpm.toFixed(1), bm: state.beamsOn, c: state.camIdx });
+function applyFresnelState(st) {
+  if (!st || typeof st !== 'object') return;
+  autoDemo = false;
+  if (typeof st.m === 'number') setMood(st.m);
+  if (typeof st.f === 'number') setFlash(st.f);
+  if (typeof st.cut === 'boolean') toggleCutaway(st.cut, false);
+  if (typeof st.foc === 'number') setFocus(st.foc);
+  if (typeof st.rpm === 'number') { state.targetRpm = clamp(st.rpm, .5, 12); state.spinning = true; }
+  if (typeof st.bm === 'boolean') state.beamsOn = st.bm;
+  if (typeof st.c === 'number') setCam(st.c);
+  syncUI();
+}
+const studio = mountStudioToolbar({
+  id: 'fresnel-lens', canvas: renderer.domElement, renderer, camera,
+  renderNow: () => { renderer.clear(); composer.render(); },
+  getExportObject: buildFresnelExport, getShareState: getFresnelState, getCabinetState: getFresnelState,
+  getCabinetName: () => `${MOODS[state.moodIdx].short} · ${state.targetRpm.toFixed(1)} RPM`,
+  onLoadCabinet: st => applyFresnelState(st), position: 'bottom-right', photoHotkey: true
+});
+function togglePhoto(v) { state.photoMode = typeof v === 'boolean' ? v : !document.body.classList.contains('zz-photo-mode'); studio.setPhotoMode(state.photoMode); if (state.photoMode) state.benchOpen = false; syncUI(); }
 function resetState() {
   Object.assign(state, { moodIdx: 0, flashIdx: 0, camIdx: 0, cutaway: false, targetFocus: 0, targetRpm: 3.6, spinning: true, beamsOn: true, photoMode: false, benchOpen: false, shake: 0, hornShudder: 0, targetAz: .44, targetEl: .22, targetDist: 7.25 });
   state.targetLook.set(0, 2.16, 0); playChord([523.25, 659.25, 783.99], .7); showToast('OBSERVATORY RESET'); syncUI();
@@ -954,6 +997,8 @@ if (!DEMO) {
     { id: 'mute', title: 'Mute / Unmute Maritime Audio (M)', section: 'Observatory Tools', handler: () => { setMuted(!state.muted); if (!state.muted && !state.audioStarted) initAudio(); } },
     { id: 'rst', title: 'Reset Observatory to 1878 Defaults (R)', section: 'Observatory Tools', handler: () => { unlockAudio(); resetState(); } }
   ];
+  const shared = decodeStateHash();
+  if (shared) applyFresnelState(shared);
   syncUI();
 }
 
@@ -983,8 +1028,6 @@ addEventListener('keydown', e => {
   else if (k === 'b') { unlockAudio(); state.beamsOn = !state.beamsOn; showToast(state.beamsOn ? 'BEAMS ON' : 'BEAMS OFF'); }
   else if (k === 'h') { unlockAudio(); triggerDiaphone(); }
   else if (k === 'f') { unlockAudio(); state.benchOpen = !state.benchOpen; syncUI(); }
-  else if (k === 'p') { autoDemo = false; togglePhoto(); }
-  else if (k === 'escape' && state.photoMode) togglePhoto(false);
   else if (k === 'escape' && state.benchOpen) { state.benchOpen = false; syncUI(); }
   else if (k === '1' || k === '2' || k === '3') { unlockAudio(); setMood(+k - 1); }
   else if (k === 'v') { unlockAudio(); setMood(state.moodIdx + 1); }

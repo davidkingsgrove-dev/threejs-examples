@@ -52,4 +52,45 @@
 - **Craft**: 5/5 — Custom vector `Path2D` Zodiac glyphs, exact pitch-circle gear train, Cassini-ringed Saturn & Earth-Moon epicycle in 21.7 KB.
 
 ### What to Try Next
-- Add a toggleable Ptolemaic geocentric epicycle view to compare Copernicus/Kepler vs Ptolemy live on the same brass deck.
+- Implemented in the AAA Upgrade below!
+
+---
+
+## AAA Upgrade — Florentine Museo Galileo Interactive Observatory (2027-01-01)
+
+### Brief (Change / Preserve / Proof)
+- **Change**: Elevate **Celestial Orrery** (`x/astrolabe-orrery/index.html` + `NOTES.md`) to the `docs/QUALITY_UPGRADE_GUIDE.md` & `docs/VERIFIED_TECH_PLAYBOOK.md` AAA standard: retire the bottom-pill 2D canvas HUD in favor of an Editorial Florentine Museum Placard + built-in `Cmd/Ctrl+K` Astronomical Command Palette + Collapsible Brass Ephemeris Drawer (`>= 94%` unobstructed viewport on load), add a live **Ptolemaic Geocentric Retrograde Epicycle** comparison mode (`G`), 5 real J2000-anchored historical/future astronomical epochs, 4 cinema camera presets, a live bottom-left Planet Dossier Card, local ephemeris bookmarks, 5 Royal Astronomer Trials (`zz_passport_v1`), Studio Photo Mode (`P`), PNG Snapshot, lazy `GLTFExporter` `.glb` 3D export, `#s=` shareable epoch URLs, and `THREE.AgXToneMapping` color science.
+- **Preserve**: All v1 5.0/5.0 procedural geometry, 6-tier exact-meshing involute spur gear train, 1024² `Path2D` Zodiac Horizon Ring, interactive brass Time-Crank, 6 artisan-mineral planets + Earth-Moon `14T:10T` epicycle + Jupiter moons + Saturn Cassini rings, opening meridian Armillary cage, Venus-Earth 5-Petal Pentagram Rose, Grand Syzygy Total Solar Eclipse cone/beam, 12-second `?demo` choreography, zero external repo dependencies (100% self-contained single HTML), and all sibling experiences/gallery files completely untouched.
+- **Proof**:
+  - `node --input-type=module --check` syntax verification on `<script type="module">` → PASS (`0` errors).
+  - Automated static GLSL audit across all **9** custom shaders (`GradeShader`, `domeMat`, `starMat`, `sunMat`, `sunHaloMat`, `roseMat`, `mkEpiLine`, `beamMat`, `umbraMat`) → PASS (`0` varying/uniform/swizzle/pow/balance/texture errors).
+  - 14/14 AAA contract checks (`three@0.188.0`, `data:,` favicon, `DEMO`, `window.__ready`, `AgXToneMapping`, `HalfFloatType`, `UnrealBloomPass(0.18, 0.18, 1.15)`, `OutputPass`, `toneMapped: false`, `zz_passport_v1`, lazy `GLTFExporter`, `#s=` share, `Cmd+K` palette, `updateEpicycles`) → PASS.
+  - Level-9 gzip size strictly `<= 29 KB` (exact verified measurement below).
+
+### AAA Enhancements Implemented
+1. **Editorial Florentine Museum UI & Clean `?demo` Canvas Placard**:
+   - **In `?demo` mode**: All interactive HTML panels are completely omitted (`mountUI()` exits immediately); only a refined top-left **editorial Florentine title placard** (`C E L E S T I A L   O R R E R Y` + vertical gold bar + gradient hairline rule + live epoch & mode readout) is drawn into the post-bloom canvas (`toneMapped: false`) so the MP4 capture and poster frame have zero bottom button clutter.
+   - **In live interactive mode (`!DEMO`)**: Top-left editorial HTML museum placard (`Museo Galileo · Florentine Observatory`), paired with just **2 sleek `44px` tap-safe top-right corner chips** (`⌘K Ephemeris` + brass Tools icon) keeping `>= 94%` of the viewport unobstructed on load. Mobile `390×844` layout uses `max-width: calc(100vw - 122px)` on the placard, auto-collapses the drawer when focusing a planet, and enables vertical touch scrolling (`touch-action: pan-y`) inside drawers/lists while locking canvas orbit/pinch gestures.
+2. **Built-in `Cmd/Ctrl+K` Astronomical Command Palette & 5 Real Historical/Future Epochs**:
+   - Instant searchable keyboard-navigable palette (`↑`/`↓`/`Enter`/`Esc`, input-safe shortcut guard) jumping to 5 J2000-anchored mean-longitude epochs:
+     - *1610 Jan 07 — Galileo Discovers Jovian Moons* (auto-focuses Jupiter & opens its dossier)
+     - *1687 Jul 05 — Newton's Principia Published*
+     - *1982 Mar 10 — Grand Planetary Alignment* (real planetary clustering within ~46° sector)
+     - *2027 Jan 01 — Today's Observatory Sky*
+     - *2027 Aug 02 — Next Great Total Solar Eclipse* (ignites Grand Syzygy eclipse sightline)
+   - Plus cosmology mode switches, 4 cinema cameras, armillary toggle, Studio Photo Mode, PNG, `.GLB`, `#s=` share, audio mute, and observatory reset.
+3. **Ptolemaic Geocentric Retrograde Epicycle Mode (`G`) & Deep Interactive Discovery**:
+   - **Live Cosmology Comparison (`G` / Mode 3)**: Draws real-time 3D **Mars (amber-vermilion)** and **Venus (cyan-ivory)** geocentric epicycle traces (`mkEpiLine`, Shader #7) right over the Zodiac horizon deck alongside a live **Earth→Mars sighting ray** projecting onto a glowing Zodiac-rim bead that visibly reverses during Mars opposition retrograde.
+   - **Collapsible Brass Ephemeris Drawer**: Cosmology selector, interactive Century Scrubber (`1500–2150`), Speed Selector (`PAUSE` / `0.25×` / `1×` / `4×`), Armillary Open/Close (`A`), 4 Cinema Camera Bookmarks (*Florentine 3/4 Gallery*, *Overhead Zodiac Map*, *Macro Gear Train*, *Eclipse Sightline*), persistent **Ephemeris Bookmarks** (`localStorage['astrolabe_bookmarks_v1']`), and **Live Planet Dossier Card** sliding in on bottom-left whenever any planet is clicked (live Zodiac longitude, orbital period, AU distance, moons, mineral craft note, and *Release* button).
+   - **5 Royal Astronomer Trials (`localStorage['zz_passport_v1']`)**: *Witness the 5-Petal Venus Rose*, *Align a Grand Syzygy Solar Eclipse*, *Inspect Galileo's Jupiter*, *Trace Mars Retrograde Epicycle*, and *Scrub Across a Century via Time-Crank* — with non-blocking toast notifications & harmonic bell chimes.
+   - **Studio Photo Mode (`P`), PNG, `.GLB` & `#s=` Share**: `P` hides all HUD overlays (`#pbar` discreet exit/PNG control); PNG renders a clean buffer frame; `.GLB` lazily imports `three/addons/exporters/GLTFExporter.js` (temporarily swapping `sunOrb`'s shader material to an emissive PBR stand-in and hiding shader-only overlays, restoring cleanly in `finally`); `#s=` encodes `{y, m, a, c}` into the URL hash and restores it on load.
+4. **Museum Color Science (`AgXToneMapping`) & Lapis Deck Refinement**:
+   - Upgraded renderer to **`THREE.AgXToneMapping`** (`toneMappingExposure = 1.04`) with refined warm/shadow balance in `GradeShader`.
+   - Split central gear-well deck enamel into dedicated `mats.deckLapis` (`roughness: 0.29`, `clearcoat: 0.48`, `clearcoatRoughness: 0.28`) to soften the specular sun reflection directly beneath the central Solar Lantern so the interlocking gears and royal lapis read even more crisply.
+
+### Static Verification (AAA Upgrade — Pre-Capture)
+- **JS Syntax**: `node --input-type=module --check` → **PASS** (`0` errors).
+- **GLSL Static Audit**: **9/9** custom shaders (`GradeShader`, `domeMat`, `starMat`, `sunMat`, `sunHaloMat`, `roseMat`, `mkEpiLine`, `beamMat`, `umbraMat`) → **PASS** (`0` issues).
+- **AAA Contract Checks**: **14/14** → **PASS**.
+- **Size**: **`27.26 KB` gzip** (`27,912 B`, level 9; `74,835 B` raw — strictly `<= 29 KB`).
+- **Status**: AAA Upgrade complete and statically verified; ready for parent capture (`tools/capture.mjs astrolabe-orrery`) and desktop/mobile playtest.

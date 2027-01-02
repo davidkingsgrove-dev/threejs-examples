@@ -37,3 +37,19 @@
 - **Capture**: `node tools/capture.mjs coral-nca` → `ok: true`, **59.0 fps** (`worstFrameMs: 22.9 ms`), **18.3 KB gzip**, `0` errors, `0` warnings.
 - **Playtest**: Non-`?demo` Playwright laser-slice + regrowth tests at `1280×720` and `390×844` passed with `0` errors/warnings, verified corallite polyp texture, microscopic cyan/gold stem-cell beads, wet stage reflection, and zero mobile HUD overlap.
 - **Rubric Scores**: Hook **5.0** · Feel/juice **5.0** · Clarity **5.0** · Perf/robustness **5.0** · Craft **5.0** → **avg 5.0 / 5 (`shipped`)**.
+
+### AAA Upgrade Pass (2027-01-01)
+- **UI Overhaul (Retired Bottom Pills → Krea-Style Marine Bio-Lab Floating Icon Rail)**:
+  - **`?demo` mode**: Hides all HTML chrome; draws ONLY a restrained top-left editorial title placard (`S E L F - H E A L I N G   C O R A L` + glowing cyan hairline rule + active species & live `%` mono caption) into the canvas so MP4 captures remain ~96% unobstructed 3D volumetric coral.
+  - **Interactive mode (`!DEMO`)**: Clean top-left editorial placard with a live 44-point **SVG Regeneration Integrity `%` sparkline** + right-edge **Krea-style floating glass icon rail** (4 touch-safe `44px` inline-SVG icons with tooltips + dark abyssal frosted-glass contextual drawer; responsive bottom-sheet on `390×844` mobile) keeping `>= 94%` of the viewport unobstructed on load.
+- **5 Living Coral Species & Volumetric X-Ray Cross-Section Slice**:
+  - Added **Species 5: `ABYSSAL BRAIN CORAL`** (sculpted hemispherical dome with 3D domain-warped meandering Turing labyrinth sulci & bioluminescent gold-indigo septa ridges, mirrored in both GLSL and `16³` JS telemetry).
+  - Added live **Volumetric X-Ray Cross-Section Slice (`C` / *Slice Plane* slider)** rendering confocal 4-channel internal NCA anatomy (`R` density contours, `G` diffusing morphogen vascular veins, `B` active mitosis healing conduits, `A` maturity core) with synchronized shadow & wet stage reflection clipping.
+  - Added live *Growth Rate*, *Healing Aggression*, and *Mutation Pulse* (`Space`) harmonic perturbation controls.
+- **Color Science (`THREE.AgXToneMapping`) & Zero-Allocation Render Loop**:
+  - Switched renderer to `THREE.AgXToneMapping` (`exposure = 1.05`) and stripped custom tonemapping from `gradePass` (pure linear optical vignette + fade + dither before `OutputPass`) to eliminate double-tonemapping and preserve jewel saturation.
+  - Eliminated all per-frame `Vector3` allocations in `animate()`, `setBeam()`, `ptrBrush()`, and `raycastMirror()`.
+- **Discovery Loop & Studio Tools**:
+  - Added **5 Marine Lab Trials** reporting Bronze→Platinum medals into inline `zz_passport_v1` (`Deep Laser Ablation`, `Autonomous 95% Regrowth`, `Stem-Cell Graft`, `Internal X-Ray Slice`, `5-Species Biologist`) with unlock toasts.
+  - Added **Studio Photo Mode (`P`)**, synchronous **PNG Snapshot**, shareable **`#s=` URL encoding/restoration**, and a **6-slot local Specimen Archive** (`coral_nca_archive_v1`) with live thumbnails.
+

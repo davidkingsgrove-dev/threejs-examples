@@ -50,3 +50,16 @@
 
 ### What to Try Next
 - Add an optional teleidoscope mode that swaps the backlit oil cell for a live procedural stained-glass garden or interactive webcam feed.
+
+## AAA End-to-End Upgrade (2027-01-01)
+- **UI Architecture Overhaul (Retired Bottom Pill Bar → `>= 96%` Unobstructed Viewport)**:
+  - **`?demo` mode**: Hides all HTML controls and draws only a minimal top-left editorial brass title card (`P R I S M   S C O P E` + gold hairline rule + active chamber & mirror caption) on a non-tonemapped post-bloom canvas layer so 96%+ of the frame is pure jewel-box kaleidoscope art; enlarged and centered the antique satin-brass eyepiece (`rOpen = 0.404 / rOuter = 0.462` desktop, `0.422 / 0.482` mobile).
+  - **Live interactive mode**: Top-left minimal editorial placard + top-right **Liquid Glass Floating Action Island** (4 inline-SVG icon triggers + `⌘K` chip) opening collapsible vertical studio sheets:
+    1. **Optical Gem Bench (`B`)**: **6 curated jewel chambers** (preserving *Venetian*, *Bismuth*, *Amber*, *Botanical* + adding **5 · Cathedral Ruby** and **6 · Abyssal Opal**), 4-way mirror geometry selector, and **5 live Gem-Cell Recipe sliders** (*Mirror Taper*, *Cauchy Dispersion*, *Oil Viscosity*, *Rosette Density*, *Motor Turn Speed*) plus *Auto-Turn* and *Harmonic Pulse* (synchronized crystal scintillation + WebAudio celesta arpeggio).
+    2. **Masteries & 8-Slot Chamber Cabinet (`C`)**: 5 optical discoveries reporting live Bronze→Platinum medals to `localStorage['zz_passport_v1']` (zero external `shared/*` imports) + 8-slot local **Chamber Cabinet** (`prism_cabinet_v1`) saving full custom recipes with live 128×128 eyepiece thumbnails.
+    3. **Studio Photo Mode (`P`), High-Res PNG Mandala Wallpaper Download & `#s=` Share Recipe URL**: Clean zero-chrome framing mode, lossless PNG export (`preserveDrawingBuffer: true`), and `#s=` hash state encode/restore alongside `?seed=`.
+    4. **Built-In `Cmd/Ctrl+K` Spotlight Command Palette**: Instant zero-dependency keyboard navigation to all 6 chambers, 4 mirrors, 3 Alchemist Presets, and studio actions.
+- **Color Science & Optical Craft**:
+  - Upgraded to authentic **`THREE.AgXToneMapping`** (`toneMappingExposure = 1.04`) via `OutputPass` (removed legacy ACES pass to avoid double tonemapping, added `toneMapped: false` on `?demo` title layer).
+  - Added a silky 8-blade **Victorian brass optical shutter iris blink** (`uIris`) + subtle mechanical shutter click SFX on chamber/mirror switches.
+  - Updated `?demo` into a 5-act 14.4s showcase highlighting *Venetian* (`3-Mirror`), *Bismuth* (`6-Mirror`), *Cathedral Ruby* (`Star-Cone`), *Abyssal Opal* (`4-Mirror` live taper), and *Amber* (`Star-Cone`).

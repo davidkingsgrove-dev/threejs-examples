@@ -59,3 +59,29 @@
 }
 ```
 
+## AAA End-to-End Overhaul — Master Calligrapher Studio (2027-01-01)
+
+Upgraded `x/sumi-e-scroll/index.html` into a full **Master Calligrapher Studio** while preserving strict parallel isolation (only `x/sumi-e-scroll/index.html` and `x/sumi-e-scroll/NOTES.md` modified):
+
+1. **`THREE.AgXToneMapping` + Eliminated `139 ms` Frame Spike**:
+   - Upgraded renderer tone mapping from `ACESFilmicToneMapping` to **`THREE.AgXToneMapping`** (`toneMappingExposure = 1.04`, keeping `THREE.PCFShadowMap` and `HalfFloatType` multisampled `EffectComposer` + subtle `UnrealBloomPass(0.20, 0.20, 1.12)` + `OutputPass`).
+   - Recalibrated all 3 scroll palettes (`XUAN IVORY`, `CELADON MIST`, `MOONLIT INDIGO`) and Xuan paper linear luminance clamp (`<= 0.86`) for velvety AgX tonal rolloff with rich antique paper warmth, deep jet-sumi karst ridges, luminous ruby-vermilion blossoms, and golden Moonlit Indigo pavilion/skiff lanterns with zero white washout.
+   - Eliminated the two root causes of Polish Pass 1's `139 ms` `worstFrameMs` spike: retired the per-frame `1280×720` `drawHUD()`/`hudTex` CPU-to-GPU upload completely and set `inkTex.generateMipmaps = false` (`LinearFilter`) so live painting strokes never trigger synchronous GPU mipmap regeneration.
+2. **4th Interactive Tool (`SEAL` Vermilion Chop Stamp) + Full Stroke `UNDO` (`Ctrl+Z`)**:
+   - Added **`SEAL` (Vermilion Cinnabar Chop Stamp, hotkey `S`)**: clicking anywhere on the Xuan rice paper animates the carved 3D **Shoushan amber-stone chop seal** (`sealTool`) from its resting spot beside the cinnabar paste box to press smoothly onto the scroll (`0.005` contact + tactile lift-off), stamping rotating carved vermilion chop seals (`drawChopOnCtx`, 3 authentic seal-script styles) with a subtle cinnabar oil-ink halo, synthesized low-frequency stamp thump (`playStampThump`), floating crimson petals, and mist puff.
+   - Added full **`history` stroke stack + `UNDO` (`Ctrl+Z` / `Undo2` button)** cleanly reversing painted peaks, blossom twigs, soaring cranes, ink strokes, and stamped chop seals via deterministic pool reconstruction (`rebuildFromHistory`).
+3. **Minimal Editorial Placard + Calligrapher's Inkstone `Lucide` Vertical Brush Rack**:
+   - Completely retired the old bottom-pill 2D canvas HUD bar.
+   - **`?demo` mode**: **97% unobstructed Song-dynasty cinema** — ONLY a compact dirty-flagged WebGL top-left editorial title placard (`460×88` canvas, red `墨` chop emblem + `LIVING SUMI-E SCROLL` + hairline gold rule + theme/tool subtitle; ZERO bottom dock), showcasing all 4 tools including a live `?demo` chop seal stamp before transitioning through `CELADON MIST` and `MOONLIT INDIGO`.
+   - **Normal play**: sleek frosted-inkstone top-right vertical **`Lucide` (`lucide@0.469.0/+esm`) Tool Rail** (`Mountain` Peaks, `Flower2` Blossom, `Bird` Cranes, `Stamp` Chop Seal, `Palette` Scroll Themes popover with `RotateCcw` Reset, `Move` Paint/Orbit toggle, `Undo2` Undo, `Trash2` Clear, `Volume2`/`VolumeX` Mute) paired with a minimal top-left `#placard` and auto-fading hint pill. Zero corner overlaps across `1280×720` desktop and `390×844` mobile portrait.
+4. **Full Platform Integration (`shared/*`) — Song-Dynasty Scholar Trials & Studio Capture**:
+   - Integrated `shared/gallery-bridge.js` (`recordVisit`, `showToast`), `shared/lab-missions.js` (`mountLabMissions`, styled bottom-left via `.zz-lm{left:...}` / `.zz-lm-drawer{left:0}`), and `shared/studio-capture.js` (`mountStudioToolbar` bottom-right + `decodeStateHash`).
+   - **4 Song-Dynasty Scholar Trials**: (1) *Mountain Shaper* (paint 3+ karst peaks), (2) *Plum Orchard* (bloom vermilion plum branches), (3) *Crane Flock* (launch a soaring ink crane), (4) *Master's Seal* (stamp a vermilion chop seal & save scroll to Display Cabinet).
+   - **Studio Capture & Diorama Export**: Photo Mode (`P`), 2× PNG Scroll Print, 6s WebM Clip, Shareable `#s=` URL (`exportScrollState` / defensive `applySavedState` restored on boot), **Scroll Display Cabinet** (up to 8 scrolls with freshly rendered non-black WebGL thumbnails), and `.GLB` / `.STL` 3D export of the self-contained `dioramaGrp` scroll diorama.
+5. **AAA Static Verification Metrics**:
+   - **Raw size**: `89,145` bytes
+   - **Gzipped size**: `29,856` bytes default (**`29.16 KB`**, `<= 29.5 KB`) / `29,843` bytes level-9 (`29.14 KB`)
+   - **Syntax check**: `node --check` exit `0`
+   - **Invariants**: `three@0.188.0`, `<link rel="icon" href="data:,">`, `THREE.AgXToneMapping` (zero `ACESFilmicToneMapping`), `THREE.PCFShadowMap` (zero `PCFSoftShadowMap`), `HalfFloatType` RT + `UnrealBloomPass` + `OutputPass`, `inkTex.generateMipmaps = false`, `window.__ready = true`, `12/12` DOM IDs verified (`MISSING=[]`), `17` GLSL shader blocks audited with `0` unguarded divisions/normalizations.
+
+

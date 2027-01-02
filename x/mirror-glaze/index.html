@@ -80,6 +80,7 @@
       <button class="chip" data-m="2" type="button">Crown</button>
       <button class="chip" data-m="3" type="button">Pillow</button>
     </div></div>
+    <div class="drow"><span class="dlab">Tint</span><div class="chips" style="align-items:center"><input id="customShade" type="color" value="#c2143a" aria-label="Custom mirror glaze tint" title="Custom Mirror Glaze Shade" style="width:30px;height:24px;padding:0;border:1px solid var(--line);border-radius:6px;background:transparent;cursor:pointer"><button id="btnClearShade" class="chip" type="button">Preset</button></div></div>
     <div style="display:flex;gap:6px">
       <button id="btnGold" class="cta sec" type="button" style="flex:1">24K Garnish: On</button>
       <button id="btnSnap" class="cta sec" type="button" style="flex:1">Save PNG</button>
@@ -96,8 +97,8 @@
       <button id="btnNextOrd" class="cta sec" type="button">Next</button>
     </div>
   </div>
-  <div class="order-pill" id="orderPill" title="Open Parisian Patisserie Order (O)">
-    <div class="t" id="pillTag">ORDER · 0% · 0★</div>
+  <div class="order-pill" id="orderPill" title="Open Atelier Order (O)">
+    <div class="t" id="pillTag">📋 ATELIER ORDER · 0% · 0★</div>
     <div class="v" id="pillVal">Hôtel Ritz — Framboise</div>
   </div>
 </div>
@@ -107,6 +108,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mountStudioToolbar, decodeStateHash } from '../../shared/studio-capture.js';
+import { reportScore, showToast } from '../../shared/gallery-bridge.js';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 if (DEMO) document.body.classList.add('demo');
@@ -146,7 +149,7 @@ const MOLDS = ['Dome', 'Savarin Ring', 'Fluted Crown', 'Pillow'];
 const SLICE_ANG = 1.08; // ~62° sculptural pastry wedge cutout!
 
 const state = {
-  glazeIdx: 0, moldIdx: 0, garnishOn: true, muted: false, hintTimer: 9.0,
+  glazeIdx: 0, customHex: '', moldIdx: 0, garnishOn: true, muted: false, hintTimer: 9.0,
   pourT: 1.0, pouring: false, pourTimer: 0, swirlSeed: 0.8,
   sliced: false, sliceAnim: 0, pouredOnce: false,
   yaw: 0.34, pitch: 0.38, dist: 5.5,
@@ -597,8 +600,37 @@ const ORDERS = [
   { who: 'Jardin de Kyoto', req: 'Pour Matcha Jade over a Pillow entremet and Slice cleanly to showcase the yuzu confit heart.', g: 3, m: 3, slice: true, gold: false }
 ];
 const STORE_KEY = 'mirror_glaze_seals_v1';
-let ordIdx = 0, seals = 0;
+let ordIdx = 0, seals = 0, ordersDone = 0, orderAwardLock = false;
 try { seals = +(localStorage.getItem(STORE_KEY) || 0) || 0; } catch {}
+
+function hexToRgb01(hex) {
+  const m = String(hex || '').match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+function getActiveOrder() {
+  if (ordIdx < ORDERS.length) return ORDERS[ordIdx];
+  const n = ordIdx - ORDERS.length + 1;
+  const g = (n * 3) % GLAZES.length, m = (n * 5 + 1) % MOLDS.length, slice = n % 2 === 1, gold = n % 3 !== 0;
+  return {
+    who: `Salon Privé #${n}`,
+    req: `Pour ${GLAZES[g].name} over ${MOLDS[m]}${gold ? ' with 24K garnish' : ''}${slice ? ', then Slice (S) to reveal layers.' : ' and serve whole.'}`,
+    g, m, slice, gold
+  };
+}
+function completeGlazeOrder(pct) {
+  const stars = pct >= 95 ? 3 : pct >= 70 ? 2 : pct >= 50 ? 1 : 0;
+  if (stars <= 0) return false;
+  seals += stars; ordersDone++;
+  try { localStorage.setItem(STORE_KEY, String(seals)); } catch {}
+  const medal = ordersDone >= 3 || seals >= 9 ? 'gold' : (ordersDone >= 2 || seals >= 5 ? 'silver' : 'bronze');
+  reportScore('mirror-glaze', { score: seals * 100 + pct, label: `${seals}★ Meilleur Ouvrier`, medal });
+  showToast(`📋 Entremet Approved! ${'★'.repeat(stars)} (${pct}%) · ${medal.toUpperCase()}`, 'gold');
+  ordIdx++; state.pouredOnce = false;
+  syncOrderUI(); playPatisserieChime(659.25, true);
+  return true;
+}
 
 const glazeBtns = [...document.querySelectorAll('#glazeBar [data-g]')];
 const moldBtns = [...document.querySelectorAll('#moldBar [data-m]')];
@@ -614,7 +646,7 @@ const atelierSheet = document.getElementById('atelierSheet');
 const orderSheet = document.getElementById('orderSheet');
 
 function evalOrder() {
-  const o = ORDERS[ordIdx];
+  const o = getActiveOrder();
   let pts = 0;
   if (state.glazeIdx === o.g) pts += 35;
   if (state.moldIdx === o.m) pts += 25;
@@ -624,12 +656,16 @@ function evalOrder() {
   return pts;
 }
 function syncOrderUI() {
-  const o = ORDERS[ordIdx], pct = evalOrder();
+  const o = getActiveOrder(), pct = evalOrder();
   document.getElementById('orderDesc').textContent = o.req;
   document.getElementById('orderFill').style.width = `${pct}%`;
   document.getElementById('sealsMeta').textContent = `SEALS ${seals} ★`;
-  document.getElementById('pillTag').textContent = `ORDER · ${pct}% · ${seals}★`;
+  document.getElementById('pillTag').textContent = `📋 ATELIER ORDER · ${pct}% · ${seals}★`;
   document.getElementById('pillVal').textContent = o.who;
+  if (!DEMO && !orderAwardLock && pct >= 95) {
+    orderAwardLock = true;
+    setTimeout(() => { orderAwardLock = false; if (evalOrder() >= 95) completeGlazeOrder(evalOrder()); }, 450);
+  }
 }
 function openSheet(which) {
   const sA = which === 'a' && !atelierSheet.classList.contains('open');
@@ -648,6 +684,7 @@ function setSlice(on, silent = false) {
 }
 function applyGlaze(idx, silent = false, autoPour = true) {
   state.glazeIdx = ((idx % GLAZES.length) + GLAZES.length) % GLAZES.length;
+  state.customHex = '';
   const gl = GLAZES[state.glazeIdx];
   document.body.classList.toggle('dark-ui', gl.dark);
   glazeBtns.forEach((b, i) => b.classList.toggle('active', i === state.glazeIdx));
@@ -700,18 +737,70 @@ btnGold.addEventListener('click', () => {
   wedgeMat.uniforms.uGoldOn.value = state.garnishOn ? 1.0 : 0.0;
   syncOrderUI();
 });
-document.getElementById('btnSnap').addEventListener('click', savePNG);
-btnPhoto.addEventListener('click', e => { if (e.shiftKey) savePNG(); else { document.body.classList.toggle('photo-mode'); hudDirty = true; } });
-document.getElementById('btnServe').addEventListener('click', () => {
-  const pct = evalOrder(), stars = pct >= 95 ? 3 : pct >= 70 ? 2 : pct >= 50 ? 1 : 0;
-  if (stars > 0) { seals += stars; try { localStorage.setItem(STORE_KEY, String(seals)); } catch {} }
-  ordIdx = (ordIdx + 1) % ORDERS.length; state.pouredOnce = false;
-  syncOrderUI(); playPatisserieChime(659.25, true);
+const customShadeEl = document.getElementById('customShade');
+const btnClearShade = document.getElementById('btnClearShade');
+customShadeEl.addEventListener('input', e => {
+  state.customHex = e.target.value;
+  berryMat.color.set(state.customHex);
+  hudDirty = true;
 });
-document.getElementById('btnNextOrd').addEventListener('click', () => { ordIdx = (ordIdx + 1) % ORDERS.length; syncOrderUI(); });
+customShadeEl.addEventListener('change', () => triggerPour());
+btnClearShade.addEventListener('click', () => { state.customHex = ''; berryMat.color.setHex(GLAZES[state.glazeIdx].berry); hudDirty = true; });
+
+function getGlazeState() {
+  return { g: state.glazeIdx, m: state.moldIdx, gd: state.garnishOn ? 1 : 0, sl: state.sliced ? 1 : 0, sd: +state.swirlSeed.toFixed(2), hex: state.customHex || '' };
+}
+function applyGlazeState(d) {
+  if (!d || typeof d !== 'object') return;
+  if (typeof d.m === 'number') applyMold(d.m | 0, true);
+  if (typeof d.g === 'number') applyGlaze(d.g | 0, true, false);
+  if (typeof d.gd === 'number') {
+    state.garnishOn = Boolean(d.gd);
+    btnGold.textContent = `24K Garnish: ${state.garnishOn ? 'On' : 'Off'}`;
+    cakeMat.uniforms.uGoldOn.value = state.garnishOn ? 1.0 : 0.0;
+    wedgeMat.uniforms.uGoldOn.value = state.garnishOn ? 1.0 : 0.0;
+  }
+  if (typeof d.sd === 'number' && Number.isFinite(d.sd)) {
+    state.swirlSeed = d.sd;
+    cakeMat.uniforms.uSeed.value = d.sd; wedgeMat.uniforms.uSeed.value = d.sd; dripPoolUniforms.uSeed.value = d.sd;
+  }
+  state.customHex = typeof d.hex === 'string' ? d.hex : '';
+  if (state.customHex) { customShadeEl.value = state.customHex; berryMat.color.set(state.customHex); }
+  state.pourT = 1.0; state.pouring = false;
+  setSlice(Boolean(d.sl), true);
+  syncOrderUI(); hudDirty = true;
+}
+
+const studioTb = mountStudioToolbar({
+  id: 'mirror-glaze',
+  renderer,
+  camera,
+  position: 'bottom-right',
+  renderNow: () => { renderer.clear(); composer.render(); },
+  getExportObject: () => turntable,
+  getShareState: getGlazeState,
+  getCabinetState: getGlazeState,
+  getCabinetName: () => `${state.customHex ? 'Custom Glaze' : GLAZES[state.glazeIdx].name} · ${MOLDS[state.moldIdx]}`,
+  onLoadCabinet: st => applyGlazeState(st)
+});
+
+document.getElementById('btnSnap').addEventListener('click', savePNG);
+btnPhoto.addEventListener('click', e => { if (e.shiftKey) savePNG(); else { studioTb.setPhotoMode(!document.body.classList.contains('zz-photo-mode')); hudDirty = true; } });
+document.getElementById('btnServe').addEventListener('click', () => {
+  const pct = evalOrder();
+  if (!completeGlazeOrder(pct)) {
+    showToast(`Match ${pct}% — check glaze, mold & slice`, 'info');
+    playPatisserieChime(392);
+  }
+});
+document.getElementById('btnNextOrd').addEventListener('click', () => { ordIdx++; state.pouredOnce = false; syncOrderUI(); });
 btnMute.addEventListener('click', () => { state.muted = !state.muted; btnMute.classList.toggle('active', state.muted); });
 btnReset.addEventListener('click', () => { state.targetYaw = 0.34; state.targetPitch = 0.38; setSlice(false, true); applyMold(0, true); applyGlaze(0, true, false); state.pourT = 1; state.pouring = false; state.hintTimer = 6; hudDirty = true; });
 syncOrderUI();
+if (!DEMO) {
+  const initHash = decodeStateHash();
+  if (initHash) applyGlazeState(initHash);
+}
 
 let dragging = false, lx = 0, ly = 0;
 renderer.domElement.addEventListener('pointerdown', e => { if (DEMO) return; dragging = true; lx = e.clientX; ly = e.clientY; renderer.domElement.setPointerCapture(e.pointerId); });
@@ -733,8 +822,6 @@ window.addEventListener('keydown', e => {
   else if (k === 'g') btnGold.click();
   else if (k === 'c') openSheet('a');
   else if (k === 'o') openSheet('o');
-  else if (k === 'p') { document.body.classList.toggle('photo-mode'); hudDirty = true; }
-  else if (k === 'escape' && document.body.classList.contains('photo-mode')) { document.body.classList.remove('photo-mode'); hudDirty = true; }
   else if (k >= '1' && k <= '4') applyGlaze(+k - 1);
   else if (k === 'm') btnMute.click();
   else if (k === 'r') btnReset.click();
@@ -808,11 +895,15 @@ function animate(now) {
 
   const k = 1 - Math.exp(-dt * 5.2);
   const gl = GLAZES[state.glazeIdx];
-  state.colA.lerp(new THREE.Vector3(...gl.colA), k);
-  state.colB.lerp(new THREE.Vector3(...gl.colB), k);
+  const cRgb = hexToRgb01(state.customHex);
+  const tColA = cRgb ? [cRgb[0] * 0.88, cRgb[1] * 0.88, cRgb[2] * 0.88] : gl.colA;
+  const tColB = cRgb ? [lerp(cRgb[0], 1, 0.56), lerp(cRgb[1], 1, 0.56), lerp(cRgb[2], 1, 0.56)] : gl.colB;
+  const tConfit = cRgb ? [cRgb[0] * 0.78, cRgb[1] * 0.74, cRgb[2] * 0.74] : gl.confit;
+  state.colA.lerp(new THREE.Vector3(...tColA), k);
+  state.colB.lerp(new THREE.Vector3(...tColB), k);
   state.colC.lerp(new THREE.Vector3(...gl.colC), k);
   state.mousse.lerp(new THREE.Vector3(...gl.mousse), k);
-  state.confit.lerp(new THREE.Vector3(...gl.confit), k);
+  state.confit.lerp(new THREE.Vector3(...tConfit), k);
   state.cremeux.lerp(new THREE.Vector3(...gl.cremeux), k);
   state.sponge.lerp(new THREE.Vector3(...gl.sponge), k);
   state.bgA.lerp(new THREE.Vector3(...gl.bgA), k);
@@ -846,7 +937,7 @@ function animate(now) {
   if (hudDirty || Math.abs(hintA - lastHintA) > 0.015) {
     drawHud(hintA); hudDirty = false; lastHintA = hintA;
   }
-  if (!document.body.classList.contains('photo-mode')) {
+  if (!document.body.classList.contains('photo-mode') && !document.body.classList.contains('zz-photo-mode')) {
     renderer.clearDepth();
     renderer.render(hudScene, hudCam);
   }

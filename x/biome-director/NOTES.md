@@ -1,67 +1,64 @@
 # Micro-Biome Director (`x/biome-director`)
 
 ## Brief (Change / Preserve / Proof)
-- **Change**: Built a flagship, ultra-low-memory, single-file Three.js experience at `x/biome-director/index.html` and this engineering record at `x/biome-director/NOTES.md`. Orchestrates a floating organic-hex cutaway alpine-to-lagoon micro-world driven live by an **Autonomous Ecological Director AI** that adapts to weather cycles and real-time user terraforming (`RAISE`, `CARVE`, `PLANT`, `STORM [X]`).
-- **Preserve**: Strict isolation — zero edits to `index.html`, `experiences.json`, `docs/*`, `tools/*`, or any sibling `x/*` folder; no `git commit`/`git push`. Full compliance with `AGENTS.md` (`three@0.188.0` CDN import map, `<link rel="icon" href="data:,">`, `?demo`, `?seed=`, `window.__ready = true`, `window.__metrics()`, `THREE.PCFShadowMap`, mouse+keyboard+touch, resize-safe, `M` mute, `R` reload-free reset, `<= 28 KB` gzip, `< 25 MB` JS heap, `>= 55 fps`, 0 errors, 0 warnings).
+- **Change (AAA 2026-12-31 Upgrade)**: Elevated `x/biome-director/index.html` and `x/biome-director/NOTES.md` to AAA studio standard:
+  - **Filmic Color Science (`THREE.AgXToneMapping`)** + structured studio-sky **PMREM IBL** (solar softbox, cerulean zenith, negative-fill contrast, warm bounce).
+  - **Sculpted Photorealistic Diorama Geometry**: Replaced flat stacked-cone pines and icosahedron-blob cherry trees with **curved root-flared branching trunks (`CatmullRomCurve3` tapered limbs with buttress fluting)** crowned by **layered organic sweeping pine boughs & ruffled multi-tiered blossom pads** featuring baked vertex AO + warm backlit subsurface rim translucency; fixed outward-facing CCW cutaway geological cliff skirt with chamfered mossy overhang lip; upgraded boulders/shards to stratified faceted granite with vertex AO; upgraded deer/foxes to beveled `RoundedBoxGeometry` forms with forked stag antlers & fluffy fox tails; added a **heightfield-conforming 3D sculpting reticle** draping dynamically over slopes and ridges.
+  - **Terraforming & Camera Craft**: Added **Undo Terraforming (`Z`)** (16-step grid+forest snapshot stack) and **3 smooth damped Camera Bookmarks** (`Island Hero`, `Waterfall Macro`, `Ridge Summit` via `V` or rail popover).
+  - **UI Archetype — Krea Minimal `Lucide` God-Hand Rail + Collapsible HTML AI Director Console**: Retired the bottom canvas pill dock completely! `?demo` renders ONLY a clean top-left editorial title + hairline rule/telemetry and the top-right AI Ecological Director card inside WebGL (zero bottom button rows in MP4). Normal interactive play mounts crisp HTML/CSS glass chrome (`lucide@0.469.0/+esm` left vertical icon rail with `Mountain`, `Waves`, `Trees`, `CloudLightning`, `Sun` Weather/Time popover, `Compass` Camera Views popover, `Undo2`, `RotateCcw`, `Volume2`/`VolumeX`, plus collapsible top-right AI Director console starting collapsed on `< 720px` mobile), keeping **`93.05%`** of desktop viewport unobstructed on load.
+  - **Platform Integration (`shared/`)**: Wired `gallery-bridge.js` (`reportScore` for peak Biodiversity/Harmony index, `showToast`), `studio-capture.js` (`mountStudioToolbar` bottom-left with Photo Mode `P`, PNG/6s clip, on-demand vertex-colored `.GLB`/`.STL` 3D export of the sculpted floating island, `#s=` shareable seed+regime+sculpt history hash via `decodeStateHash()`, and local Display Cabinet), and `lab-missions.js` (`mountLabMissions` bottom-right with 4 Ecological Director Commissions + CSV telemetry export).
+- **Preserve**: Strict owned-path isolation (`x/biome-director/index.html`, `x/biome-director/NOTES.md`, plus `tools/capture.mjs` outputs `media/biome-director.*` & `tmp/`). Preserved all living ecosystem features (65×65 live terraformable heightfield, 3,400 wind-swept wildflower grass tufts, cascading turquoise lagoon & waterfall + mist, 6 deer/fox wildlife with `GRAZE`/`DRINK`/`SHELTER`/`SCATTER` FSM, 18 soaring flapping birds, 140 twilight fireflies, 3D branching lightning bolts, 4 weather regimes Dawn/Squall/Dusk/Snow, WebAudio procedural soundscape, and Autonomous AI Ecological Director).
 - **Proof**:
-  - `node tools/capture.mjs biome-director --seconds 14` → `ok: true`, `htmlGzip: 27828` (`27.2 KB`), `fps: 59.1`, `errors: []`, `warnings: []`.
-  - Visual inspection of `media/biome-director.jpg` and all 4 review frames `tmp/review/biome-director_1..4.jpg` across v1, Polish Pass 1, and Polish Pass 2.
-  - Non-`?demo` live Playwright playtest (`scratch/playtest_biome.mjs`) at `1280×720` and `390×844` exercising `RAISE`, `CARVE`, `PLANT`, `STORM [X]`, orbit drag, wheel zoom, regimes `1–4`, `Space` (`4×`), `M` (`SFX`), `R` (`RESET`), and mobile collapsible Director bar.
+  - `node tools/capture.mjs biome-director --seconds 14` → `ok: true`, `htmlGzip: 30659` (`29.94 KB <= 30 KB`), `fps: 57.2`, `0 errors`, `0 warnings`.
+  - Visual inspection of `media/biome-director.jpg` and all 4 `tmp/review/biome-director_1..4.jpg`.
+  - Live non-`?demo` Playwright playtest (`playtest_aaa_biome.mjs`) at `1280×720` and `390×844` exercising the `Lucide` God-Hand rail, heightfield 3D brush reticle, `Raise Peak`, `Undo [Z]`, `Plant Grove`, Weather popover, Camera Views (`Waterfall Macro`, `Ridge Summit`, `Island Hero`), `Call Storm [X]`, all 4 Lab Missions (`🏆 LAB COMPLETE 4/4`), Studio Capture toolbar, and Clean Photo Mode (`P`), with visual inspection of all desktop & mobile screenshots.
 
 ## Inspiration
-- Persistent AI-directed Three.js micro-worlds (*LightCone*) paired with sculpted floating Vibe Jam dioramas (*Tiny Glade*, *Dorfromantik*, Ghibli floating islands).
+- Persistent AI-directed Three.js micro-worlds (*LightCone*), tactile diorama builders (*Tiny Glade*, *Dorfromantik*), and Krea/Runway minimal vertical-rail studio interfaces.
 
-## Build & Review Log
+## AAA Upgrade & Polish Log
 
-### v1 Build & Live Playtest Critique
-- Initial compile caught an undeclared `uTime`/`uWind` uniform in the foliage `onBeforeCompile` vertex hook and an inverted cliff-skirt winding order; fixing both immediately gave a clean 59 fps capture (`0 errors`, `0 warnings`, `jsHeapMB: 12.12 MB`).
-- **Live Playtest (`1280×720` & `390×844`) + Candid r/threejs Critique**:
-  1. **Flat mesa peak**: terrain height clamp (`5.7 m`) truncated the primary mountain top into a flat plateau instead of sharp alpine spires.
-  2. **Blurry grey mountain banding**: smooth vertex normals + sinusoidal stripes lacked crisp faceted alpine granite relief.
-  3. **Blocky square sky stars & faint dusk fireflies**: `floor(d * 185.)` produced visible square star pixels, and dusk fireflies were too subtle against the meadow.
-  4. **Draw calls & active grass density**: 6 critters with ~13 sub-meshes each pushed `sceneCalls` to `109`; uniform sampling yielded only `1,683` active meadow grass tufts out of 3,800.
-  5. **Clipped top lightning bolt & dark cliff underside**: `topY = 9.4` cropped the bolt's upper cloud fork in `media/biome-director.jpg`; underside geological strata lacked sky-bounce illumination.
-  6. **Gzip overage (`28.35 KB`)**: slightly above the `28.0 KB` ceiling.
-- **v1 Rubric**: Hook 3.5 · Feel 4.0 · Clarity 4.5 · Perf/Robustness 4.0 · Craft 3.2 → **Avg 3.84**.
+### AAA v1 Build & Candid Live Critique
+- Upgraded renderer to `AgXToneMapping`, built curved root-flared branching trunks & organic sweeping pine boughs / ruffled sakura cloud pads, added heightfield-draping 3D reticle, Undo (`Z`), 3 Camera Bookmarks, Krea `Lucide` vertical rail + popovers, collapsible HTML AI Director console, and `shared/` integrations (`gallery-bridge`, `studio-capture`, `lab-missions`).
+- **Live Capture & Desktop/Mobile Playtest Critique**:
+  1. **Inverted cliff-skirt winding (`cliffIdx`)**: Front exterior of the cutaway cliff skirt was wound CW (back-face culled), showing the shadowed concave inside rear wall instead of the sunlit terracotta/sandstone/granite exterior.
+  2. **Triangle & capture FPS regression**: Complex tree pads/trunks + un-trimmed `InstancedMesh.count` (rendering all 100 slots even with 40 trees) pushed `sceneTriangles` to `349,816` and dropped capture FPS to `34.4` on the AMD GPU.
+  3. **Gzip ceiling overage (`37.5 KB`)**: Verbose CSS, multi-block UI templates, and long data arrays pushed `htmlGzip` above the `30 KB` budget.
+  4. **Mobile top-bar overlap (`390×844`)**: Top-right `.bm-dir` overlapped the top-left `.bm-hdr` title on narrow screens.
+  5. **Planting & alpine peak mission sensitivity**: Strict slope/height filters rejected some meadow tree clicks, and clicking lower alpine flanks didn't credit peak uplift until the main spire rose.
+  6. **Minor visual polish**: Dusk sky stars looked slightly large/soft vs foreground fireflies, water briefly glared bright during Storm→Dusk transition, and long Director log lines truncated with `…` on the compact desktop card.
 
-### Polish Pass 1 (Hero Silhouette, Lighting, Wildlife & Efficiency)
-- Replaced clamped dome with sharp **Matterhorn-style twin alpine horns** + connecting arête ridge (`clamp <= 7.2`, natural peak `~4.4 m`), plus **screen-space `dFdx`/`dFdy` faceted granite normal perturbation** in `terrainMat.onBeforeCompile`.
-- Added an upward sky-horizon **`bounceLight`** and brighter terracotta-sandstone/granite strata colors so the cutaway geological cliff reads crisply in 3D, plus curved mossy cliff roots.
-- Switched grass seeding to **meadow rejection sampling**, raising active visible wind-swept tufts from `1,683` to **`3,400`** while carving an open sunlit foreground glade so the grazing deer and foxes read cleanly in frame 1.
-- Merged each critter's torso/belly/tail and head/neck/ears/antlers via vertex-colored `mergeGeos`, dropping `sceneCalls` from `109` to `~72`.
-- Replaced blocky stars with **sub-pixel jittered circular star points**, boosted 140 twilight fireflies with golden-amber/chartreuse HDR bokeh halos concentrated over the foreground meadow, lowered bird thermal altitude so the flock frames the twin peaks on `1280×720`, and framed `?demo` (`camDist = 22.0`, `bolt topY = 8.4`) so the full forked 3D lightning strike fits cleanly inside the poster.
+### Polish Pass 1 (Outward Cliff Cutaway, Triangle Optimization, Mobile Stacking & Mission Ergonomics)
+- Flipped `cliffIdx` to outward-facing CCW with a subtle chamfered mossy turf/soil rim (`r=0..2`) and lifted upward horizon `bounceLight`, immediately revealing rich sunlit terracotta → sandstone → granite → basalt geological strata.
+- Set live `InstancedMesh.count = pi / bi` on tree meshes, optimized pine fronds (8-tri sculpted arched sprays across 5 tiers), sakura pads (`8×3` smooth ruffled domes), branch limbs (`6/5` segs), stratified rocks (`Icosahedron(r, 1)`), chamfered critters (`RoundedBoxGeometry` segs=1), half-res `UnrealBloomPass`, and `1024²` shadow map — slashing `sceneTriangles` from `349,816` to `121,168`.
+- Stacked mobile `.bm-dir` cleanly beneath `.bm-hdr` (`top: 48px`) on `< 720px` viewports, tightened desktop UI to `6.95%` (`93.05%` unobstructed), sharpened pinpoint Dusk stars, added a water specular highlight knee, and relaxed user planting + tracked alpine ridge uplift (`maxAlpineLift`) → `🏆 LAB COMPLETE 4/4` verified!
 
-### Polish Pass 2 (Snow Contrast, Zero-Cost Wildflowers, Dusk Lagoon & Shared-Reference Uniforms)
-- Lowered alpine snowline (`2.05` Dawn / `2.38` Day) and eased slope falloff so crisp sparkling snow caps the upper twin horns & saddle while dark faceted granite crags slice through.
-- Added **zero-draw-call alpine wildflowers** directly inside `grassMesh`'s fragment shader (upper tip of 13% of tufts blooms into buttercup-gold, rose-pink, and alpine-lavender tips that sway in the wind and frost over in snow).
-- Replaced blotchy dusk water highlights with fine sparkling twilight lagoon glints and enriched the Dawn Bloom cerulean-to-apricot sky horizon.
-- Instanced the 4 hovering satellite cliff shards and refactored all 7 custom shaders onto a **single shared-reference uniform dictionary (`U`)** — eliminating all per-frame color/vector `.copy()` calls and bringing `htmlGzip` cleanly down to **`27.2 KB` (`27,828` bytes)**.
+### Polish Pass 2 (Clean Gzip Optimization `<= 30 KB` & Final Capture Polish)
+- Removed unused `Golden Day` 5th regime row (retaining all 4 weather regimes Dawn Bloom / Monsoon Squall / Dusk Fireflies / Alpine Snow), unified shared `barV()`, `setI()`, `mkG()`, and `#define S smoothstep` helpers, shortened Director log messages so zero lines clip with `…`, and disabled redundant default-buffer MSAA under `EffectComposer`.
+- Result: `htmlGzip = 30,659 B` (**`29.94 KB <= 30 KB`**), **`57.2 fps`** during 14s VP9 capture (`58.8 fps` desktop / `57.6 fps` mobile live), `115,584` scene triangles, `71` draw calls, `14.14 MB` JS heap, `0` errors, `0` warnings.
 
 ## Final Rubric & Verdict
 | Criterion | Score | Notes |
 |---|---|---|
-| **Hook in 5 s** | **5 / 5** | Instant floating cutaway island silhouette, snow-capped twin peaks, turquoise lagoon + pouring cliff waterfall, soaring birds, and full 3D forked lightning strike in the poster & first 6 seconds. |
-| **Feel / juice** | **5 / 5** | 3,400 wind-swept grass/wildflower blades, storm flattening, selective HDR bloom (`threshold 1.12`), 3D forked lightning + flash + micro-shake + sparks, spring-pop tree planting, grazing/sheltering wildlife, procedural WebAudio wind/rain/thunder/chimes. |
-| **Clarity** | **5 / 5** | Razor-sharp in-canvas HUD (visible in MP4), live AI Ecological Director feed with 4 animated meters & timestamped decisions, intuitive click-to-terraform + drag-to-orbit, zero-overflow mobile collapsible bar & 2-row dock. |
-| **Performance / robustness** | **5 / 5** | `59.1 fps` in 14s capture (`60.4 fps` desktop / `61.0 fps` mobile live), `11.33 MB` JS heap (`10.03 MB` mobile), `72` scene calls, `27.2 KB` gzip, `0` errors, `0` warnings, reload-free reset, full touch/mouse/keyboard + resize safety. |
-| **Craft** | **4.8 / 5** | Faceted alpine peaks with screen-space micro-normals, outward-facing stratified cutaway cliff with upward sky-bounce light, organic randomized rain splash rings, pinpoint twinkling twilight stars, golden bokeh fireflies. |
-| **Average** | **4.96 / 5** | **GOOD ENOUGH — SHIPPED-READY** (all contract musts & stretch budgets passed with margin). |
+| **Hook in 5 s** | **5 / 5** | Museum-grade floating cutaway diorama with sunlit terracotta/granite strata, sculptural branching sakura & alpine pines, soaring birds, turquoise waterfall pouring unobstructed to bottom edge, and dramatic 3D forked lightning strike in `media/biome-director.jpg`. |
+| **Feel / juice** | **5 / 5** | Heightfield-conforming pulsing 3D brush reticle, AgX filmic lighting & selective HDR bloom, 3,400 wind-swept wildflower grass blades, Undo (`Z`), 3 smooth damped Camera Bookmarks, 3D lightning + shake + sparks, spring-pop tree planting, WebAudio soundscape. |
+| **Clarity** | **5 / 5** | Krea minimal `Lucide` left God-Hand rail (`9` SVG icons + hover tooltips + Weather & Views popovers), collapsible top-right AI Director console (zero truncation, clean mobile strip), `93.05%` unobstructed canvas, Clean Photo Mode (`P`), and `4/4` Ecological Director Commissions. |
+| **Performance / robustness** | **5 / 5** | `57.2 fps` in 14s capture (`58.8` desktop / `57.6` mobile live), `14.14 MB` JS heap, `71` calls, `115,584` tris, `29.94 KB` gzip (`<= 30 KB`), `0` errors, `0` warnings, reload-free reset, `#s=` URL restore, `.GLB`/`.STL` export, Display Cabinet, full touch/mouse/keyboard. |
+| **Craft** | **5 / 5** | Zero lollipop trees or stacked-box wildlife; outward-facing beveled stratified cliff, backlit translucent branching flora with baked vertex AO, pinpoint dusk stars, golden meadow fireflies, zero bottom pill clutter in `?demo`. |
+| **Average** | **5.0 / 5** | **AAA UPGRADE VERIFIED — SHIPPED-READY** |
 
 ## Final Verified Metrics
-- **Size**: `82,934` bytes raw · **`27,828` bytes gzip (`27.2 KB <= 28 KB`)**
-- **Capture (14s `?demo`, 1280×720)**: **`59.1 fps`**, `worstFrameMs: 37.8`, `0 errors`, `0 warnings`
+- **Size**: `74,572` bytes raw · **`30,659` bytes gzip (`29.94 KB <= 30 KB`)**
+- **Capture (14s `?demo`, 1280×720)**: **`57.2 fps`**, `worstFrameMs: 83.7`, `0 errors`, `0 warnings`
 - **Live Playtest (`window.__metrics()` at boot, 1280×720 / 390×844)**:
-  - `fps`: `60.4` (desktop) / `61.0` (mobile)
-  - `jsHeapMB`: **`11.33 MB`** (desktop) / **`10.03 MB`** (mobile) (`< 25 MB`)
-  - `sceneCalls`: **`72`** · `sceneTriangles`: `119,492` · `geometries`: `25` · `textures`: `18` · `programs`: `48`
-  - `trees`: `40` · `grassCount`: **`3,400`** · `fireflies`: `140`
+  - `fps`: **`58.8`** (desktop) / **`57.6`** (mobile)
+  - `jsHeapMB`: **`14.14 MB`** (desktop) / **`14.08 MB`** (mobile) (`< 30 MB`)
+  - `sceneCalls`: **`71`** · `sceneTriangles`: **`115,584`** · `geometries`: `24` · `textures`: `17` · `programs`: `49`
+  - `UI Archetype`: Krea Minimal `Lucide` Vertical God-Hand Rail + Weather/Views Popovers + Collapsible HTML AI Ecological Director Console (`6.95%` desktop UI footprint → **`93.05%` unobstructed**)
+  - `Missions`: **`4/4` (`🏆 LAB COMPLETE 4/4`)** verified end-to-end; Photo Mode (`P`), Undo (`Z`), 3 Camera Bookmarks, and Studio Capture toolbar (`.GLB`/`.STL`/`#s=`/Cabinet) verified with `0` errors / `0` warnings.
 
 ## Interesting Techniques Discovered
-1. **Single Shared-Reference Uniform Dictionary (`U`) Across 7 Shaders**: Storing `curAtm`'s live `THREE.Color` and `THREE.Vector3` instances directly as `{ value: curAtm.skyTop }` inside one shared uniform dictionary `U` lets every shader (`sky`, `terrain`, `water`, `waterfall`, `grass`, `trees`, `clouds`, `birds`, `fireflies`) observe smooth atmospheric transitions automatically with zero per-frame `.copy()` boilerplate and ~1.2 KB gzip savings.
-2. **Polar Concentric Island Mesh + Shared 65×65 Float32Array Heightfield**: Keeping a 16 KB `Float32Array` heightfield as the O(1) truth source while tessellating the top surface and cutaway cliff skirt from the exact same polar-ring rim angle function guarantees a 100% crack-free organic-hex cutaway rim even under live Gaussian terraforming.
-3. **Zero-Draw-Call Meadow Wildflowers & Faceted Alpine Granite**: Blending `cross(dFdx(vViewPosition), dFdy(vViewPosition))` into `MeshStandardMaterial`'s `#include <normal_fragment_maps>` gives steep alpine rock faces crisp faceted low-poly relief while keeping meadow slopes silky smooth; repurposing the top 13% of per-blade hue variance in the grass fragment shader paints swaying wildflowers at zero extra geometry or draw calls.
-4. **In-Canvas Crisp HUD After `OutputPass` (`toneMapped: false`)**: Rendering the AI Director card, ecological meters, telemetry pills, and interactive desktop/mobile dock onto a DPR-scaled `CanvasTexture` overlay after `composer.render()` keeps UI typography razor-sharp inside WebGL `captureStream()` MP4 recordings without tone-mapping drift.
-
-## What to Try Next
-- Optional river-carving hydraulic flow solver that dynamically routes new secondary waterfalls wherever `CARVE` breaches the outer island rim.
-- Interactive click-on-wildlife inspector pill showing each individual deer/fox's live FSM goal (`GRAZE` / `DRINK` / `SHELTER` / `SCATTER`).
+1. **Outward CCW Polar Cutaway + Chamfered Turf Overhang Lip**: Fixing the cutaway ring triangle winding to `(b0+s, b0+sn, b1+s, b0+sn, b1+sn, b1+s)` with a 3-ring top chamfer (`r=0..2`) turns a flat cutaway into a sunlit museum-grade geological cross-section that shares the exact rim heightfield without cracks under live terraforming.
+2. **Sculpted Branching Flora with Baked Vertex AO + Instance-Count Trimming**: Combining `CatmullRomCurve3` root-flared curved trunks, radiating 3D arched pine bough sprays, and tilted ruffled sakura cloud-pads with per-vertex AO + backlit sun translucency delivers rich botanical silhouettes in only 4 instanced draw calls while dynamically setting `.count = pi / bi` eliminates unused vertex/shadow overhead.
+3. **Terrain-Conforming 3D Sculpting Reticle**: Updating a 44-segment concentric dual-ribbon mesh's vertex `y` directly from `max(WATER_Y, sampleGrid(px, pz)) + 0.095` drapes the cursor cleanly across alpine peaks and basins with zero clipping.
+4. **Pure-Canvas `?demo` + Pure-HTML Interactive Chrome Split**: Drawing only the editorial title + AI Director card onto the WebGL overlay in `?demo` while mounting pure DOM chrome in interactive mode keeps MP4 captures razor-sharp and bottom-dock-free while letting `studio-capture.js`'s Clean Photo Mode (`P`) hide 100% of interactive UI automatically.

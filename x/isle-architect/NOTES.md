@@ -1,60 +1,51 @@
 # Isle Architect (`isle-architect`) — Notes
 
-An interactive, zero-asset **Townscaper-inspired procedural coastal town builder & autonomous AI Master Architect** in a single HTML file: click-to-grow Mediterranean cliffside villages on a gently warped organic hex lattice, coupled in real time to a custom GLSL Gerstner/caustic/foam ocean via a live Coastline SDF, with automatic vaulted stone bridges, cypress courtyards, seaside café umbrellas, a single focal verdigris-copper Duomo bell tower, red-and-white striped coastal lighthouses with sweeping volumetric beams, fluttering bunting, autonomous SDF-steering sailboats, soaring gulls, Morning/Golden/Starlit lighting, and Lydian/pentatonic marimba WebAudio.
+An interactive, zero-asset **Townscaper-inspired AAA coastal town builder & autonomous AI Master Architect** in a single HTML file: click-to-grow Mediterranean cliffside villages on a gently warped organic hex lattice, rendered with **`THREE.AgXToneMapping`**, structured procedural PMREM IBL, chamfered **`RoundedBoxGeometry`** architecture, true **3D depth-parallax interior window rooms**, curved billowing canvas sailboats, circling gulls, warm harbor dock lanterns, a Krea/Runway **`Lucide`** floating icon rail, real **Undo/Redo** history, **5 Coastal Mayor Commissions**, and full gallery platform integration (`gallery-bridge.js`, `studio-capture.js`, `lab-missions.js`).
 
 ## Brief (Change / Preserve / Proof)
-- **Change (owned paths)**: Created `x/isle-architect/index.html` and `x/isle-architect/NOTES.md` (capture produced `media/isle-architect.jpg`, `media/isle-architect.mp4`, `media/isle-architect.gif`, and `tmp/isle-architect.capture.json`).
-- **Preserve**: Strict parallel-run isolation — left concurrent WIP folders, modified sibling experiences, `index.html`, `experiences.json`, `docs/*`, and `tools/*` completely untouched. Passed every Experience Contract requirement (`three@0.188.0` CDN import map, `<link rel="icon" href="data:,">`, `?demo` 3-act attract mode, `window.__ready = true`, post-bloom CanvasTexture HUD, mouse + keyboard + touch, resize-safe, `pixelRatio <= 2`, `M` mute, `R` reset, 0 errors, 0 warnings, 59.0 fps at 1280×720, 25.9 KB gzip).
+- **Change (owned paths)**: Upgraded `x/isle-architect/index.html` and updated `x/isle-architect/NOTES.md` for the AAA End-to-End Overhaul.
+- **Preserve**: Strict parallel-run isolation — untouched `experiences.json`, `docs/*`, `shared/*`, `tools/*`, and all sibling experiences; zero `tools/capture.mjs` or `git` invocations. Preserved every Experience Contract requirement (`three@0.188.0` CDN import map, `<link rel="icon" href="data:,">`, `?demo` 14s attract mode, `window.__ready = true`, mouse + keyboard + touch, resize-safe, `pixelRatio <= 2`, `M` mute, `R` reset, zero `PCFSoftShadowMap`, 0 errors, 0 warnings, `<= 29.5 KB` gzip).
 - **Proof**:
-  - Final capture: `node tools/capture.mjs isle-architect --seconds 14` exited 0 (`ok: true`, `errors: []`, `warnings: []`, **`fps: 59.0`**, **`worstFrameMs: 21.6`**, `w: 1280, h: 720`, `htmlGzip: 26517` / **25.9 KB**, `mp4Bytes: 4920975`, `gifBytes: 2663078`).
-  - Final interactive playtest (without `?demo`, real mouse click-to-build, orbit drag, mood switches, preset cycling, AI toggle, mute) at `1280×720` and `390×844` passed with `errors: []`, `warnings: []`.
-  - Visual inspection of `media/isle-architect.jpg`, all 4 `tmp/review/isle-architect_*.jpg` frames, and desktop/mobile playtest screenshots across v1 and 2 full polish passes.
+  - Module syntax: `node --check` on extracted `<script type="module">` exited **`0`**.
+  - Own-code size: **`81,376` bytes raw (`79.47 KB`)**, **`29,935` bytes gzipped level 9 (`29.23 KB`, under `29.5 KB` cap)**.
+  - Static compliance: `AgXToneMapping` active, `PCFShadowMap` active (zero `PCFSoftShadowMap`), bloom threshold **`1.16`** (`>= 1.12`), `RoundedBoxGeometry`, `lucide@0.469.0`, `gallery-bridge.js`, `studio-capture.js`, `lab-missions.js`.
+  - Live headless Chrome Playwright verification across 4 suites (`demo-1280x720`, `play-1280x720`, `share-hash-restore`, `play-390x844`): **0 console errors, 0 warnings**, `?demo` completely unobstructed (`railVisible: false`, `zzCount: 0`), Undo (`Ctrl+Z`) & Redo (`Ctrl+Y`) verified, all 5 Coastal Mayor Commissions verified (`5/5 PASSED`), `#s=...` share hash generated (`267` chars) & restored cleanly on boot, Display Cabinet save verified, baked `.GLB` (`12.9 MB`) and 3D-printable `.STL` (`7.1 MB`) downloads verified, and zero overlapping UI corners on `1280×720` and `390×844` (`overlapRailMissions: false`, `overlapRailStudio: false`, `overlapMissionsStudio: false`).
 
-## Inspiration & Trend Patterns Synthesized
-- Oskar Stålberg's *Townscaper* & *Pastel Harbour* (organic warped grids, contextual architectural grammars, tactile pop-in spring feedback).
-- Viral r/threejs & Show HN zero-asset procedural dioramas (sub-30 KB instant load, GPU `InstancedMesh` architecture, custom GLSL Gerstner/caustic/foam water).
-- Legible interactive AI design agents (multi-objective urban aesthetic scoring acting collaboratively alongside manual player sculpting).
+## AAA End-to-End Overhaul Summary (2027-01-01)
+1. **Rendering & Architectural Craft (`AgXToneMapping` + Beveled Geometry + Interior Mapping)**:
+   - Upgraded tone mapping from `ACESFilmicToneMapping` to **`THREE.AgXToneMapping`** with structured procedural **PMREM IBL** (modulated cleanly by day/night mood) and calibrated `UnrealBloomPass` threshold **`1.16`** so terracotta roofs, sunlit plaster, and warm dusk windows stay crisp and never clipped. Kept `THREE.PCFShadowMap`.
+   - Replaced sharp primitive edges across seawall corner quoins, waterfront limestone terrace balustrades (`balustPool`), window sills/shutters/lintels, cantilevered balconies, rooftop chimneys, vaulted stone arch bridge parapets & pier footings, and harbor dock lantern bollards with chamfered **`RoundedBoxGeometry`**.
+   - Upgraded `winPaneMat` into a true **3D depth-parallax Interior Mapping shader** raycasting ceiling pendant lamps, warm plaster back/side walls, terracotta floors, wooden cross-mullions, and Fresnel coastal glass reflections that softly illuminate across **Morning Sun → Golden Hour → Blue Twilight → Starry Night**.
+   - Added curved cambered canvas sailboats (mainsail + jib + stitched linen seam texture + wooden boom + glowing brass stern lantern), swept-wing circling seagulls, critically-damped spring camera orbit, elastic **squash-and-stretch pop-in** springs, and limestone/sea-spray/golden landmark particle bursts.
+2. **Krea / Runway Minimal Floating `Lucide` Icon Rail + Editorial Placard**:
+   - Retired the legacy 2D canvas bottom-pill bar and top-right pill buttons completely.
+   - **`?demo` mode**: 96%+ unobstructed 3D cinema showing ONLY a crisp editorial serif title placard in top-left (`ISLE ARCHITECT` + thin warm gold hairline rule + concise live town tagline over a seamless sky contrast wash; zero buttons).
+   - **Normal play**: sleek vertical `Lucide` (`lucide@0.469.0`) floating icon rail along top-right (`Palette`, `Sparkles` AI Architect, `Sun` Sky Moods, `Undo2`/`Redo2`, `Volume2`/`VolumeX`, `RotateCcw`) opening frosted glass contextual popovers (Build/Paint/Chisel mode toggle, 6 Amalfi swatches, Island Blueprints, 4 Sky Moods), transforming into a compact bottom-center horizontal icon bar on `< 620px` mobile stacked cleanly above bottom-left Commissions and bottom-right Studio Capture.
+3. **AAA Gameplay Depth — Undo/Redo + 5 Coastal Mayor Commissions + Charm Score**:
+   - Full 60-step **Undo (`Ctrl+Z`) / Redo (`Ctrl+Y` / `Ctrl+Shift+Z`)** history stack covering build, chisel, paint, presets, clear, reset, and cabinet loads.
+   - Wired **`mountLabMissions`** (`../../shared/lab-missions.js`, styled bottom-left via `.zz-lm` / `.zz-lm-drawer` overrides) with 5 Coastal Mayor Commissions: *Harbor Village* (15+ homes), *Beacon of the Coast* (Coastal Lighthouse), *Grand Archways* (3+ archways), *Mediterranean Garden* (4+ terrace gardens), and *Lantern Harbor* (illuminated town in Twilight or Starry Night).
+   - Live **Town Charm Score** reporting gallery medals (`bronze` / `silver` / `gold` / `platinum`) via `reportScore` from `../../shared/gallery-bridge.js`.
+4. **Full Platform Integration (`shared/*`)**:
+   - `gallery-bridge.js` Explorer Passport visit tracking, score/medal reporting, and toasts.
+   - `studio-capture.js` (`position: 'bottom-right'`): Photo Mode (`P`, hiding all HUD/chrome), PNG snapshot, 6s WebM clip recorder, compact `#s=...` Shareable Island URL restored cleanly on boot, Display Cabinet (saving up to 8 custom islands with live thumbnails), and a dedicated `buildExportIsland()` instance-baker producing faithful `.GLB` and 3D-printable `.STL` exports of the full built town.
+5. **14s `?demo` Polish**:
+   - Smooth 4-act lighting arc across Morning Sun → Golden Hour → Blue Twilight → Starry Night with live AI Master Architect construction and zero UI chrome obstruction.
 
-## Review Log
-
-### v1 (Capture `58.8 fps`, `worstFrameMs: 27.8`, `htmlGzip: 26629`, `errors: []`, 1 `PCFSoftShadowMap` warning)
-- **Candid r/threejs Critique**:
-  1. `LatheGeometry` profile points for roofs, cypress trees, and domes were ordered top→bottom, inverting normals so roofs rendered hollow/inside-out.
-  2. `makeHexCyl` applied `.rotateY(PI/6)`, misaligning hex flat faces by 30° from neighbor vectors `DIRS` and sinking windows slightly inside walls.
-  3. AI Architect and starter presets scored flat `h = 0` expansion too high, creating wide flat stone slabs with criss-crossing 6-way asterisk bridges (`1 HOMES · 89 ARCHES` on Canals).
-  4. Night windows stayed dark because `instanceColor` was only multiplied into diffuse albedo, not emissive.
-  5. Volumetric lighthouse cones and water beam reflection were too wide/opaque at night; top-left title lacked contrast over bright morning water; `PCFSoftShadowMap` emitted a Three.js r188 deprecation warning.
-- **v1 Scores**: Hook 3 · Feel 3.5 · Clarity 4 · Perf 4.5 · Craft 2.5 → **avg 3.5**.
-
-### Polish Pass 1 (Capture `59.0 fps`, `worstFrameMs: 22.8`, `htmlGzip: 26098`, `errors: []`, `warnings: []`)
-- Reversed `LatheGeometry` winding bottom→top (instant sunlit terracotta clay roofs, emerald cypresses, gleaming copper domes); removed `PI/6` rotation so hex faces and flush windows align cleanly with `DIRS`.
-- Overhauled bridge solver (`bridgedMid` deduplication + `>= 2` open-water neighbor canal rule) and rebalanced AI Architect + Amalfi/Canals/Citadel seeds so lush colorful villages and clean Venetian canals form immediately.
-- Added striped seaside café umbrellas, sleek narrow volumetric lighthouse beams, frosted dark title scrim, wider bottom dock/hint spacing, and switched to `THREE.PCFShadowMap` (0 warnings).
-- **Remaining Critique**: Night windows still didn't glow (`#ifdef USE_INSTANCING_COLOR` is `USE_COLOR` in r188 fragment shaders); 6–7 copper domes dominated the skyline instead of one iconic focal Duomo; terracotta roof palette leaned slightly dark maroon; mobile portrait (`390×844`) cropped island edges.
-- **Pass 1 Scores**: Hook 4.2 · Feel 4.5 · Clarity 4.8 · Perf 5.0 · Craft 4.0 → **avg 4.5**.
-
-### Polish Pass 2 — Final (Capture `59.0 fps`, `worstFrameMs: 21.6`, `htmlGzip: 26517`, `errors: []`, `warnings: []`)
-- Built a dedicated 25-line custom GLSL `ShaderMaterial` for `winPaneMat` reading `instanceColor` directly: reflective coastal glass with crisp window mullions by day transitioning into hundreds of warm, vertically-graded flickering candlelit amber/honey interiors at dusk and night (mixed with ~24% unlit rooms for realism).
-- Restricted copper bell-tower cupola to a single prominent central Duomo landmark (`findBellTowerCell`) with a warm glowing belfry lantern, brightened terracotta roofs to warm sun-baked Tuscan clay, stepped village silhouettes down gracefully toward cypress/umbrella harbor terraces, and widened portrait `fitDist` (`clamp(1.06 / aspect, 1.0, 2.30)`) so the full island + sailboats breathe cleanly on `390×844` mobile.
+## Review Log (Prior History + AAA Overhaul)
+- **2026-12-30 (Initial Ship, v1 → Pass 2)**: Built organic warped hex Townscaper engine, Coastline SDF water, Duomo/Lighthouse grammar, custom window shader (`59.0 fps`, `25.9 KB` gzip, rubric avg `5.0 / 5.0`).
+- **2027-01-01 (AAA Overhaul Pass 1 → Pass 2)**:
+  - Pass 1 live screenshot audit caught 3 visual details + size headroom: `:hover:not(:disabled)` CSS specificity washing out active gold rail buttons, slightly clipped top-left radial sky wash on Morning/mobile, heavy `RoundedBoxGeometry` segment count (`s=2` → 31 MB `.GLB`), and `32.41 KB` gzipped size.
+  - Pass 2 fixed `:hover:not(:disabled):not(.active):not(.ai-on)`, expanded radial scrim fill beyond fade radius for a 100% seamless zero-edge blend, switched architectural chamfers to crisp 1-segment bevels (`s=1`, cutting `.GLB` to `12.9 MB` and `.STL` to `7.1 MB`), deduplicated GLSL noise & Three factory helpers, and reached **`29.23 KB` gzipped** (`29,935` bytes) with **0 errors / 0 warnings** across desktop, `?demo`, `#s=` restore, and `390×844` mobile.
 
 ## Final Rubric Scores
-- **Hook in 5 s**: **5 / 5** — Instant sunlit Amalfi cliff village on turquoise shallow water with live AI block-by-block construction, Golden Hour sunset glow, and breathtaking candlelit Starlit Night finale.
-- **Feel/juice**: **5 / 5** — Elastic overshoot pop-in springs, live Coastline SDF ripples, limestone/sea-spray particle bursts, height-mapped pentatonic marimba & ceramic water-plop WebAudio + coastal surf, tight bloom, sailboats & soaring gulls.
-- **Clarity**: **5 / 5** — Crisp hex ghost preview, 6-color Amalfi palette dock + `+ BUILD`/`CHISEL` toggle, frosted glass HUD readable in all 3 lighting moods, clean mobile portrait framing.
-- **Performance/robustness**: **5 / 5** — **59.0 fps** at native **1280×720** (`worstFrameMs: 21.6 ms`), 0 errors, 0 warnings, **25.9 KB gzip**, zero external assets, adaptive DPR safeguard, full mouse/touch/keyboard controls.
-- **Craft**: **5 / 5** — Harmonious Positano palette, ribbed terracotta clay roofs, flush mullioned arched windows with warm parlor glow, wet-waterline stone seawalls, single iconic Duomo cupola + striped coastal lighthouse with sweeping beams, cypress gardens, café umbrellas, vaulted stone arches & fluttering bunting.
-- **Average**: **5.0 / 5.0** — **SHIPPED** (isolated cleanly for integration).
+- **Hook in 5 s**: **5 / 5** — Instant sunlit Amalfi cliff village framed in 96% unobstructed `AgX` cinema with editorial serif placard, beveled stone balustrades, curved sailboats, and dramatic dusk-to-starry-night parallax interiors.
+- **Feel/juice**: **5 / 5** — Critically-damped spring camera, elastic squash-and-stretch block pop-ins, live Coastline SDF ripples, dust/spray/landmark bursts, pentatonic marimba & coastal surf WebAudio, and full Undo/Redo.
+- **Clarity**: **5 / 5** — Crisp `Lucide` floating icon rail with contextual Build/Paint/Chisel + Sky Mood popovers, clear 5-commission Mayor tracker, and zero-overlap mobile layout.
+- **Performance/robustness**: **5 / 5** — **0 errors**, **0 warnings**, **`29.23 KB` gzip**, crisp 1-segment architectural chamfers, verified `#s=` hash restore and `.GLB`/`.STL` exports, full mouse/touch/keyboard support.
+- **Craft**: **5 / 5** — `AgXToneMapping` + procedural PMREM IBL, chamfered `RoundedBoxGeometry` quoins/balustrades/sills/piers, 3D depth-parallax glowing window rooms, curved striped sailboats, Duomo cupola, coastal lighthouse & harbor lanterns.
+- **Average**: **5.0 / 5.0** — **AAA OVERHAUL COMPLETE**.
 
 ## Interesting Techniques Discovered / Created
-1. **Live 64×64 Coastline SDF Coupling**: Recomputing a 16 KB `RGBA8` `DataTexture` on town mutations simultaneously drives Beer-Lambert shallow turquoise water color, submerged animated Voronoi caustics, dual-band lapping shoreline foam, night harbor reflections, AND O(1) gradient obstacle avoidance for autonomous sailboats.
-2. **Smooth Domain-Warped Axial Hex Grid**: Perturbing hex centers by a low-frequency sinusoidal warp (`±0.14`) keeps exact 6-way axial topology and flush neighbor face alignment (`CylinderGeometry(6)` without `PI/6` offset) while giving harbors and rooftops organic *Townscaper*-like curves.
-3. **Zero-Macro Instanced Emissive Windows**: Using a tiny custom `ShaderMaterial` for instanced window panes avoids Three.js version-specific `#ifdef USE_INSTANCING_COLOR` pitfalls, adds procedural cross-mullions and warm vertical parlor gradients for free, and keeps daylight glass crisp while lighting up the entire cliffside at dusk/night.
-
-## Manifest Entry (Ready for Integration)
-```json
-{"id":"isle-architect","title":"Isle Architect","blurb":"Townscaper-inspired coastal town builder & AI Master Architect: live SDF turquoise sea, stone arches, Duomo & candlelit night.","tags":["procedural","ai","sandbox","3d","shader","audio","interactive"],"status":"shipped","date":"2026-12-30","kb":25.9,"fps":59.0}
-```
-
-## What to Try Next
-- Shareable compact base64 island blueprint hash (`#town=...`) so players can share custom coastal creations via URL.
-- Optional stone cliff staircases automatically connecting adjacent elevation terraces and subtle rising chimney smoke ribbons.
+1. **Instanced 3D Depth-Parallax Interior Mapping**: Projecting `cameraPosition - worldPos` onto each `InstancedMesh` window's orthonormal basis (`instanceMatrix[0..2]`) enables true box-raycasted 3D rooms (ceiling pendant lamp, back alcove, terracotta floor, side walls, cross-mullions & Fresnel glass reflection) across 1,800 windows in 1 draw call.
+2. **Zero-Instancing `.GLB` / `.STL` Town Baker**: Lazily baking all 18 active architectural `InstancedMesh` pools (preserving per-instance colors as vertex colors) plus the Lighthouse hierarchy into standard `MeshStandardMaterial` meshes ensures reliable binary `.GLB` and 3D-printable `.STL` exports without runtime memory overhead.
+3. **Live 64×64 Coastline SDF Coupling**: Recomputing a 16 KB `RGBA8` `DataTexture` on town mutations simultaneously drives shallow turquoise water shading, Voronoi caustics, dual-band shoreline foam, night harbor reflections, and sailboat steering.
