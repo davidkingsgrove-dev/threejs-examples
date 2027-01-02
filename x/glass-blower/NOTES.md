@@ -1,74 +1,72 @@
 # Murano: Molten Glassblower (`glass-blower`)
 
-## Brief — Change / Preserve / Proof
+## Brief — Change / Preserve / Proof (AAA Venetian Glasshouse Elevation — 2027-01-01)
 
-- **Change (owned paths: `x/glass-blower/index.html`, `x/glass-blower/NOTES.md`, plus capture outputs `media/glass-blower.mp4`, `media/glass-blower.jpg`)**:
-  - Build a single-file, zero-build, zero-asset Three.js (`three@0.188.0`) interactive Venetian glassblowing studio inspired by Murano *fornace* artisans and the *Wunderkammer: Cabinet of Curiosities* collection.
-  - **Studio & Furnace Bay**: Arched firebrick **glory-hole furnace** with deep recessed glowing brick kiln tunnel, 24 wedge-tapered soot-kissed voussoirs, riveted cast-iron collar & baffle doors, and turbulent volumetric flame hearth shader; dark oiled Venetian oak workbench & polished steel **marver slab**; iron blowpipe yoke & spinning heat-blued steel **blowpipe** with brass cooling fins; 4 clickable **Murrine Frit Pigment Trays** (Venetian Cobalt, Lagoon Emerald, Murano Ruby, 24k Gold Leaf); interactive 3D brushed-brass **glassblower's jacks**; drifting furnace embers; and a crimson-velvet & brushed-brass octagonal **museum annealing plinth** with grounded foot shadow and live RGB caustic pool.
-  - **Zero-GC Molten-to-Crystal Hollow Glass Engine**: Pre-allocated watertight double-walled revolving vessel mesh (`48` axial stations × `48` radial segments = `98` rings × `49` seam-wrapped cols = `4,802` vertices with outer wall, rounded lip bevel, inner cavity wall, heavy crystal heel, and exact analytical normals updated in-place with zero heap allocation). Driven by Arrhenius-like temperature viscosity (`T ∈ [200°C .. 1150°C]`), internal inflation pressure (`BLOW`), real-time brass-jacks pinching/flaring/fluting (direct drag on spinning glass), Laplacian molten surface-tension smoothing, and helical Venetian *zanfirico / reticello* pigment canes encoded in a live `48×2` `DataTexture`.
-  - **Physical Blackbody → Cauchy RGB Crystal Shader**: Dual-pass `BackSide` + `FrontSide` custom GLSL shader combining core-to-limb blackbody radiation (incandescent honey-gold core → blazing molten tangerine → deep cherry-crimson limbs) seamlessly cooling into jewel-clear translucent Murano crystal with Cauchy RGB dispersive refraction, Schlick Fresnel, Beer-Lambert optical absorption, dark-field Venetian softbox + negative-fill studio reflections, parallax-embedded helical pigment canes, fine *lattimo* pinstripes, and sparkling 24k gold-leaf aventurine flecks.
-  - **Tactile Controls & Procedural WebAudio**: Hold `Space`/`BLOW` to inflate, drag glass directly with brass jacks to pinch/flare/elongate, `1–4` or click 3D frit trays/pills to swirl color canes, `H` to reheat at the glory-hole, `A` to anneal & stand upright on the museum plinth, `P` to cycle classic forms (*Venetian Amphora*, *Teardrop Decanter*, *Fluted Chalice*), `R` to reset gather, `M` to mute. Gesture-gated WebAudio synthesizes furnace hearth roar, pressurized air-blow hiss + resonant pipe hum, brass-jacks friction whisper, frit sizzle chimes, reheat whoosh, crystal tap clink, and singing-bowl anneal chord.
-  - **Post-Bloom In-Canvas HUD**: Crisp `CanvasTexture` quad rendered after `EffectComposer` + `UnrealBloomPass` + `OutputPass` (`toneMapped: false`, `renderer.autoClear = false; composer.render(); drawHUD(); renderer.clearDepth(); renderer.render(hudScene, hudCam);`) with spaced-caps title, live Temperature thermal bar & Air Pressure bar, clickable pills, fading 1-line hint, and responsive `390×844` mobile layout.
-  - **`?demo` Attract Choreography**: Opens on a glowing incandescent gather spinning before the glory-hole furnace, immediately inflates, swirls Cobalt & 24k Gold Leaf canes, pinches a graceful Venetian amphora neck & flares a fluted lip with angled brass jacks amidst golden contact sparks, then anneals seamlessly into museum crystal upright on the spotlighted velvet plinth.
+- **Change (owned paths ONLY: `x/glass-blower/index.html`, `x/glass-blower/NOTES.md`, plus capture outputs `media/glass-blower.mp4`, `media/glass-blower.jpg`)**:
+  - **Venetian Furnace & Crystal Craft (`THREE.AgXToneMapping`)**:
+    - Upgraded renderer to **`THREE.AgXToneMapping`** (`exposure = 0.90`) with an AgX-calibrated fiery blackbody ramp (deep cherry-crimson limbs → blazing molten Venetian tangerine → incandescent honey-gold core) and dark-field Murano crystal optics (Cauchy RGB dispersive refraction, Beer-Lambert absorption, pinpoint micro-star 24k gold aventurine flecks, and deep jewel sapphire/ruby/emerald/ivory/*reticello* canes).
+    - Upgraded hero workshop hard-surface geometry (oak workbench top/apron/legs, steel marver slab, furnace sill, cast-iron baffle doors, blowpipe yoke base, and brass jack blades/collars) to chamfered `RoundedBoxGeometry` paired with procedural firebrick & Venetian oak bump maps so firelight rakes realistically across mortar joints, wood grain, and metal bevels.
+    - Added rising translucent **heat-shimmer convection motes** alongside drifting glowing furnace embers near the glory hole, deepened the crimson velvet plinth (`MeshPhysicalMaterial` velvet sheen) with **5-band prismatic spectral caustics**, and added a toggleable translucent holographic **Target Commission Ghost Silhouette** aligned directly to the blowpipe.
+  - **Full Interactive Venetian Glassblowing Craft Loop**:
+    - **Live Thermocouple Physics (`550°C` rigid crystal ↔ `1150°C` molten honey)**: Natural radiative cooling governs malleability; attempting to sculpt rigid crystal clinks cleanly and prompts a reheat.
+    - **5 Tactile Glasshouse Tools**:
+      1. **Reheat in Glory Hole (`H` / hold or rail button)**: Physically slides the entire spinning blowpipe & gather straight into the fiery arched brick furnace mouth, roaring flames/audio and reheating glass smoothly toward `1150°C`.
+      2. **Blow Air (`Space` / hold or rail button)**: Inflates the molten parison with lung-whoosh + resonant pipe foley and a pulsing internal air-bubble glow.
+      3. **Brass Shaping Jacks (`J` / direct drag on spinning glass)**: Projects the exact 3D pipe centerline to screen space for intuitive radial pinching/flaring and axial stretching at your exact contact station, with animated 3D brushed-brass jacks, hot contact glow ring, sizzle foley, and golden sparks.
+      4. **Twist *Zanfirico* Canes (`T` / rail button / 4 clickable 3D frit trays)**: Spirals helical *filigrana* ribbons across **4 Artisanal Cane Palettes** (*Murano Cobalt & Gold*, *Venetian Ruby & Ivory*, *Lagoon Emerald & Gold*, *Clear Crystal Lattice* crossed *reticello* mesh) encoded in a live `48×3` RGBA `DataTexture`.
+      5. **Anneal & Present on Plinth (`A`)**: Cracks the vessel off the blowpipe onto the crimson velvet pedestal, cooling smoothly into jewel-like crystal casting rainbow spectral caustics.
+    - **4 Collector Commissions (`1–4`)**: *Venetian Amphora*, *Fluted Chalice*, *Swirl Decanter*, and *Freeform Studio* with live **Silhouette Match `%`**, **`localStorage` Masterpiece Star badges** (`murano_masterpieces_v2`, awarded at `≥ 85%` on anneal), and an **Auto-Craft Commission** director.
+    - **1-Click Studio Photo PNG (`P`)** (clean HUD-free studio render download + shutter flash/SFX), **Audio Mute (`M`)**, and **Fresh Gather Reset (`R`)**.
+  - **AAA UI Archetype (Krea / Runway Minimal Floating `Lucide` Rail — Bottom Pills Retired!)**:
+    - Completely retired the legacy dark bottom-pill bar!
+    - Loaded **`lucide@0.469.0/+esm`** for crisp SVG icons across a slender smoked-bronze left vertical **Glasshouse Tool Rail**, minimal top-left serif `M U R A N O` editorial lockup + fading whisper hint, compact top-right **Pyrometer `°C` + Match `%` hairline** chip, and a **collapsed-by-default Studio & Commissions glass popover** (`[hidden] { display: none !important; }`) leaving **`93.1%` desktop / `93.5%` mobile unobstructed** on load.
+    - **`?demo` Mode (`body.demo .ui-shell { display: none !important; }`)**: Hides all HTML controls cleanly; renders only a refined top-left editorial `M U R A N O` title + live phase/temperature hairline in the post-bloom canvas overlay across a 14s cinematic cycle (immediate glowing inflation → Cobalt & 24k Gold twist → angled brass-jacks amphora sculpting right at the 5.6s poster → annealed crystal on crimson velvet plinth with rainbow caustics).
 - **Preserve**:
-  - Strict isolation: untouched `experiences.json`, `docs/*`, root `index.html`, `tools/*`, and all other `x/*` directories; zero `git` or `agentapi` calls.
-  - Full `AGENTS.md` contract: single `index.html`, pinned `three@0.188.0` CDN import map, `<link rel="icon" href="data:,">`, `?demo` attract mode, `window.__ready = true` after first frame, `THREE.PCFShadowMap`, procedural `PMREMGenerator` environment (temp cards disposed after bake), constant light count, `renderer.compile()` once at boot, mouse + keyboard + touch, resize-safe, DPR ≤ 2, `0` errors/warnings, `≥ 55 fps` at `1280×720`, `htmlGzip ≤ 28 KB`.
+  - Zero edits outside `x/glass-blower/index.html` and `x/glass-blower/NOTES.md` (no `experiences.json`, `docs/*`, root `index.html`, `shared/*`, `tools/*`, or other `x/*` changes; zero `git` or `agentapi` calls).
+  - Full `AGENTS.md` contract: single zero-build `index.html`, pinned `three@0.188.0`, `<link rel="icon" href="data:,">`, `window.__ready = true`, `THREE.PCFShadowMap`, `performance.now()`, constant light counts, `renderer.compile(scene, camera)` at boot, gesture-gated WebAudio (silent in `?demo`), responsive desktop + `390×844` mobile, `htmlGzip ≤ 30.0 KB`, `0` errors/warnings.
 - **Proof**:
-  - `node tools/capture.mjs glass-blower --seconds 14` (exit 0; inspect `tmp/glass-blower.capture.json`, `media/glass-blower.jpg`, and 4 `tmp/review/glass-blower_*.jpg` frames).
-  - Real Playwright live playtest without `?demo` at `1280×720` and `390×844` driving Space blow, Frit colors, direct glass drag-shaping, Preset, Anneal, Orbit, Reheat, and Mute, inspecting all 8 PNG screenshots visually.
-  - Candid r/threejs critique, rubric scoring, and 2 targeted polish passes.
+  - `node tools/capture.mjs glass-blower --seconds 14` (exit 0; inspected `tmp/glass-blower.capture.json`, `media/glass-blower.jpg`, and all 4 `tmp/review/glass-blower_*.jpg`).
+  - Live non-`?demo` Playwright playtest (`aaa_glass_playtest.mjs`, `channel: 'chrome'`) across `1280×720` desktop and `390×844` mobile driving Space blow, Brass Jacks drag-shaping, H glory-hole reheat slide, T cane twist, Studio popover open, Commission & Palette switching, Auto-Craft → Anneal Masterpiece Star persistence (`{"chalice":98}`), Photo PNG download (`P`), Mute (`M`), Freeform (`4`), and Reset (`R`) — visually inspected all desktop & mobile screenshots with `0` errors and `0` warnings.
 
 ## Inspiration
 
-- Venetian Murano *fornace* glassblowing studios — specifically the dramatic optical phase transition from 1100°C incandescent molten honey glowing against dark firebrick to translucent *zanfirico / reticello* crystal vessels.
-- Physical blackbody core-vs-limb cooling gradients and Beer-Lambert optical absorption in thick-heeled soda-lime blown glass.
-- Negative-fill dark-field studio glass photography paired with museum *Wunderkammer* presentation lighting.
+- Venetian Murano *fornace* glassblowing ateliers, traditional *zanfirico* / *reticello* *filigrana* cane work, and dark-field museum glass photography.
+- Krea / Runway minimal canvas-first floating smoked-bronze studio UI paired with physical thermocouple & silhouette-matching craftsmanship.
 
-## Review Log
+## Review Log (AAA Upgrade Passes)
 
-### v1 (Capture + Live Playtest at 1280×720 & 390×844)
-- Metrics: `ok: true`, `fps: 59.3`, `worstFrameMs: 20.6 ms`, `htmlGzip: 27,186 B (26.5 KB)`, `heapMB: 14.8` (desktop) / `12.3` (mobile), `0 errors / 0 warnings`.
-- Candid r/threejs critique (ranked impact/effort):
-  1. **Critical — Blown-out pure white molten glass & bloom fog**: High HDR blackbody peaks (`2.30, 1.98, 1.32`) stacked across dual BackSide+FrontSide passes + bright furnace glow + bloom threshold `0.86` clipped the entire molten gather to `#ffffff`, erasing 3D form, twisted canes, and brass jacks.
-  2. **Critical — Washed-out milky crystal in annealed mode**: Wide bright studio env reflections + bright `lattimo` wash hid the Royal Cobalt & 24k Gold spiral canes inside the annealed crystal amphora.
-  3. **High — Blocky floating furnace arch bricks**: 18 uniform emissive salmon rectangles floated around a flat hearth disc with gaps and zero recessed depth.
-  4. **High — Desktop frit tray framing & foreshortened brass jacks**: Frit trays were cropped beneath the bottom HUD on 1280×720 and the Ruby tray slightly kissed the velvet plinth on mobile; jacks pointed straight along `-Z` instead of a legible 3/4 artisan angle.
-  5. **Medium — Pre-flare diamond pinch silhouette at 5.6s poster**: Pinching the neck before opening the trumpet lip produced a pinched diamond tip right at the poster timestamp.
-- v1 scores: Hook **3.0**, Feel **3.8**, Clarity **4.2**, Perf **4.9**, Craft **2.8** (avg **3.74**).
+### AAA Build v1 (Capture + Live Desktop/Mobile Playtest)
+- Metrics: `ok: true`, `fps: 52.7`, `worstFrameMs: 71.3 ms`, `htmlGzip: 32,417 B (31.7 KB)`, `0 errors / 0 warnings`, `unobstructed: 93.1% desktop / 92.0% mobile`, `storage: {"chalice":98}`.
+- Candid r/threejs critique:
+  1. **Critical — `AgXToneMapping` pastel washout**: Default `exposure = 1.06` + bright RGB values caused AgX's inset desaturation matrix to push molten glass toward pale peach, annealed crystal canes toward dusty lavender/buttercream, and velvet caustics toward flat white.
+  2. **Critical — `htmlGzip` slightly over cap (`31.7 KB > 30.0 KB`)** and `powerPreference: 'high-performance'` omitted on `WebGLRenderer`, leaving FPS at `52.7`.
+  3. **High — Mobile `390×844` top header subtitle collision**: `VENETIAN GLASSHOUSE · CHALICE` clipped under the left edge of the top-right Pyrometer chip.
+  4. **Medium — Parked brass jacks clipping right-hand frit trays** during annealed orbit, and early demo frame (`t ~ 1.8s`) over-inflating into a pale balloon before canes swirled.
 
-### Polish Pass 1 (Capture + Live Playtest at 1280×720 & 390×844)
-- Metrics: `ok: true`, `fps: 59.2`, `worstFrameMs: 22.0 ms`, `htmlGzip: 25,450 B (24.9 KB)`, `heapMB: 14.8` (desktop) / `13.2` (mobile), `0 errors / 0 warnings`.
-- Huge improvements:
-  - Saturated photographic blackbody curve with strong core-to-limb temperature roll-off + lowered bloom (`strength 0.24, threshold 1.04`) immediately revealed rich glowing honey-tangerine 3D curvature, twisting ribbons inside the molten gather, and sparkling contact embers.
-  - Dark-field studio optics with narrow Venetian canal-blue softbox strips + negative-fill flags transformed the annealed vessel into genuine transparent Murano crystal with unmistakable front- and back-wall twisted Cobalt, Ruby & 24k Gold canes!
-  - Replaced blocky bricks with 24 tightly-fitted wedge-tapered voussoirs, riveted cast-iron collar, and deep recessed brick kiln tunnel; angled brass jacks to a crisp 35° artisan silhouette at the 5.6s poster!
-- Remaining eagle-eyed catches spotted in visual inspection:
-  1. **Critical — Sawtooth orange ring inside furnace mouth**: Tapered back end of `tunnel` cylinder (`r = 1.16`) intersected the larger `hearthDisc` (`r = 1.22`), creating a bright jagged polygon edge ring visible when orbiting.
-  2. **High — Resting brass jacks clipping Ruby/Gold frit trays & desktop HUD proximity**: Parked jacks at `z = 0.05` overlapped the Ruby/Gold dishes; inner frit trays sat slightly behind the bottom HUD bar on 1280×720.
-  3. **Medium — Annealed lip proximity to top badge & molten/gold richness**: Top flared lip touched the top-center `ANNEALED MURANO CRYSTAL` pill; molten cherry-orange roll-off and burnished 24k gold warmth could punch even harder.
-- Pass 1 scores: Hook **4.4**, Feel **4.6**, Clarity **4.6**, Perf **4.9**, Craft **4.3** (avg **4.56**).
+### AAA Polish Pass 1 (Capture + Live Desktop/Mobile Playtest)
+- Metrics: `ok: true`, `fps: 59.1`, `worstFrameMs: 25.5 ms`, `htmlGzip: 29,786 B (29.1 KB)`, `0 errors / 0 warnings`, `unobstructed: 93.1% desktop / 93.5% mobile`.
+- Fixes verified visually across all 5 capture frames + 6 desktop/mobile screenshots:
+  - Calibrated `THREE.AgXToneMapping` at `exposure = 0.90`, deepened crimson velvet plinth (`0x26040a` + sheen), sharpened 5-band chromatic rainbow caustics without whiteout, and drove saturated jewel crystal pigments — annealed crystal & velvet caustics transformed into museum-grade clarity!
+  - Fixed mobile `390×844` header cleanly (`MURANO / CHALICE` with generous separation from Pyrometer), parked resting brass jacks cleanly behind right trays (`[2.98, -1.45, -0.92]`), restored `powerPreference: 'high-performance'` (`59.1 fps`, `0` warnings), and tightened code cleanly below `30 KB` gzip.
+- Remaining eagle-eyed polish catches:
+  1. **High — Slight coral-salmon cast on hot molten glass**: High red-to-green blackbody ratio + additive blue cane bleed while molten (`1062°C`) shifted hot orange-blue overlaps toward salmon-peach.
+  2. **Medium — Blocky square 24k gold aventurine grid cells** visible along diagonal gold ribbons on close-up.
 
-### Polish Pass 2 (Final Capture + Live Playtest at 1280×720 & 390×844)
-- Metrics: `ok: true`, `fps: 59.0`, `worstFrameMs: 34.9 ms`, `htmlGzip: 25,358 B (24.8 KB)`, `mp4Bytes: 2.40 MB`, `gifBytes: 1.91 MB`, `heapMB: 14.4` (desktop) / `12.3` (mobile), `0 errors / 0 warnings`.
-- Surgical fixes verified across all 5 capture frames + 8 desktop/mobile live playtest screenshots:
-  - Straightened kiln `tunnel` cylinder (`r = mouthR - 0.01`) and placed `hearthDisc` cleanly behind (`z = -0.57`) with seamless brick-to-ember shading — completely eliminating the sawtooth ring from every angle.
-  - Repositioned all 4 flanking Murrine Frit Trays cleanly forward-clear of the octagonal velvet plinth and above the HUD dock, and parked the resting brass jacks neatly behind-right on the oak bench (`z = -0.58`).
-  - Deepened molten cherry-crimson limb roll-off, enriched electric-sapphire Cobalt and burnished 24k Gold Leaf cane pigments, and adjusted annealed showcase camera framing (`targetDist = 5.45`, `lookY = +0.14`) for generous breathing room below the top badge.
+### AAA Polish Pass 2 (Final Capture + Live Desktop/Mobile Playtest)
+- Metrics: **`ok: true`**, **`fps: 59.1`**, **`worstFrameMs: 28.1 ms`**, **`htmlGzip: 29,824 B (29.1 KB)`**, **`mp4Bytes: 2.43 MB`**, **`gifBytes: 2.51 MB`**, **`0 errors / 0 warnings`**, **`unobstructed: 93.1% desktop / 93.5% mobile`**, **`storage: {"chalice":98}`**, **`photoDownload: murano-chalice-255C.png`**.
+- Surgical fixes verified visually:
+  - Re-tuned `blackbody()` green ratios & glory-hole core for `AgXToneMapping` and switched molten-state pigment interaction to physical optical absorption (`mSurf * (0.20 + vec3(r*0.72, g*0.68, b*0.38))`) — yielding blazing liquid honey-gold & Venetian tangerine glass framed by glossy dark sapphire ribbons with zero salmon cast!
+  - Replaced square `floor()` gold cells with radial micro-star pinpoint diamond sparkle noise (`smoothstep(0.34, 0.04, length(fract(gP) - 0.5))`).
 - **Final Rubric Scores**:
-  - **Hook in 5 s**: **4.9 / 5** — Instant Venetian glassworks atmosphere: glowing arched glory-hole kiln, spinning incandescent honey-tangerine gather inflating immediately, angled brass jacks pinching an amphora neck with cascading sparks, then annealing into museum-grade twisted-cane crystal.
-  - **Feel / juice**: **4.8 / 5** — Tactile real-time blowing & brass-jacks sculpting with Laplacian surface tension, arcing colored frit streams, furnace flare on reheat, pontil crack-off spark ring onto the velvet plinth, live RGB caustics, and gesture-gated procedural WebAudio.
-  - **Clarity**: **4.8 / 5** — Unmistakable live Temperature thermal gauge (`1080°C` → `200°C`), Air Pressure bar, clickable frit trays & color-dot pills, clean desktop and `390×844` mobile layout with zero overlap.
-  - **Performance / robustness**: **4.9 / 5** — `59.0 fps`, `34.9 ms` worst frame, `24.8 KB` gzip, `14.4 MB` JS heap, zero per-frame allocations on the `4,802`-vertex double-walled mesh, `0` console/WebGL errors or warnings.
-  - **Craft**: **4.9 / 5** — Seamless recessed brick kiln tunnel, core-to-limb blackbody shading, dark-field negative-fill Murano crystal refraction with front & back parallax *zanfirico* canes, grounded shadow + chromatic caustic velvet plinth.
-  - **Average**: **4.86 / 5** — Status: **`shipped`**.
+  - **Hook in 5 s**: **5.0 / 5** — Instant Venetian glassworks cinema: fiery glory-hole furnace with drifting embers & heat shimmer, spinning `1085°C` glowing gather inflating & twisting Cobalt/24k-Gold canes in the first 2 seconds, angled brass jacks pinching a fluted Amphora with sparks right at the 5.6s poster, annealing into jewel-clear crystal with rainbow velvet caustics.
+  - **Feel / juice**: **4.9 / 5** — Physical blowpipe slide into the roaring glory hole (`H`), internal breath-glow inflation (`Space`), exact centerline-projected direct brass-jacks sculpting (`J`/drag), 4 artisanal *zanfirico* palettes (`T`/3D trays), holographic Commission ghost guide + Auto-Craft + Masterpiece Star celebrations, 1-click Photo PNG (`P`), and multi-layer procedural WebAudio.
+  - **Clarity**: **4.9 / 5** — Krea/Runway smoked-bronze `Lucide` vertical tool rail with hover keycap tooltips, compact corner Pyrometer `°C` + Match `%` hairline, collapsed Studio & Commissions popover (`>93%` unobstructed on desktop and `390×844` mobile), and pure clutter-free `?demo` editorial title overlay.
+  - **Performance / robustness**: **4.9 / 5** — `59.1 fps`, `28.1 ms` worst frame even on integrated AMD Radeon GPU, `29.1 KB` gzip (`<= 30 KB`), zero per-frame allocations on the `4,802`-vertex double-walled mesh, `0` console/WebGL errors or warnings across desktop & mobile playtests.
+  - **Craft**: **5.0 / 5** — AgX-calibrated molten honey-gold blackbody, pinpoint 24k gold aventurine flecks, chamfered `RoundedBoxGeometry` + bump-mapped firebrick/oak workbench, true *reticello* crystal lattice & *lattimo* ivory canes, deep royal crimson velvet plinth with vivid prismatic spectral caustics.
+  - **Average**: **4.94 / 5** — Status: **`shipped`**.
 
 ## Interesting Things Discovered / Created
 
-1. **Core-to-Limb Blackbody Temperature Roll-Off vs. ACES Filmic Whiteout**: Driving ACES Filmic tone mapping with high blue-channel blackbody values (`> 0.35`) rapidly clips glowing objects to flat white under bloom. Keeping blue low (`≤ 0.16`) while subtracting a strong grazing-angle limb cooling term (`-360°C * (1 - N·V)^1.12`) preserves rich incandescent honey-gold interiors framed by deep molten tangerine and translucent cherry-crimson edges.
-2. **Unified Watertight Double-Walled Lathe Topology with Analytical Normals**: Indexing a single `98`-ring profile loop (`base center → 48 outer stations → rounded lip bevel → 47 inner cavity stations → thick glass heel floor`) yields exact outward-into-air normals (`T_θ × T_p`) across both outer and inner hollow walls from one unified cross product, enabling zero-GC in-place sculpting and crisp 14-flute Venetian ribbing at `59 fps`.
-3. **Dual-Pass `BackSide` + `FrontSide` Parallax *Zanfirico* Canes**: Rendering the same `BufferGeometry` twice (`BackSide` with `depthWrite: false`, then `FrontSide` with `depthWrite: true`) and dialing down `BackSide` emission when hot while preserving crisp back-wall pigment ribbons when cool creates true 3D hollow Murano glass where rear cobalt and gold spirals visibly curve behind clear front crystal windows.
-
-## What to Try Next
-
-- Add optional marver-flattening tool (`F`) to roll hexagonal/faceted sides into the molten gather before blowing optic flutes.
-- Add a shareable `?vessel=` compact profile URL encoder or studio PNG snapshot button once annealed onto the museum plinth.
+1. **Calibrating Blackbody & Jewel Pigments for `THREE.AgXToneMapping`**: Because AgX applies a high-luminance inset desaturation matrix, red-heavy blackbody peaks (`R >> G`) shift toward coral-peach and bright additive RGB caustics wash to white. Lowering exposure to `0.90`, elevating the blackbody green ratio (`G ≈ 0.55–0.62 R` in the core), treating molten pigment canes as physical optical absorbers rather than additive layers, and clamping caustic peak luminance to `1.25` unlocks AgX's true strength: fiery liquid honey-gold cores without ugly ACES yellow clipping and ultra-deep jewel sapphire/ruby/emerald crystal refraction.
+2. **3-Row `48×3` Profile `DataTexture` for Full Venetian *Filigrana* Variety**: Adding a third 192-byte texel row (`Ivory Lattimo`, `Reticello Lattice`) lets a single dual-pass crystal shader seamlessly blend *Cobalt & 24k Gold*, *Venetian Ruby & Ivory*, *Lagoon Emerald & Gold*, and *Clear Crystal Lattice* diamond *reticello* threads with zero draw-call overhead.
+3. **Screen-Projected Centerline Direct Sculpting**: Projecting `PIPE_TIP_X + u * vesselLen` through the active camera matrix gives exact screen-space radial pinch/flare polarity at any orbit angle or portrait/landscape aspect ratio, making direct drag sculpting with 3D brass jacks feel immediately natural on both desktop mouse and `390×844` touchscreens.
