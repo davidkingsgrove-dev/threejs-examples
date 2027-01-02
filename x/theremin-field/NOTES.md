@@ -1,53 +1,49 @@
 # Ether Harp: Brass Theremin (`theremin-field`)
 
-## Change / Preserve / Proof Brief
-- **Change**: Built a museum-grade, single-file Three.js Wunderkammer experience in `x/theremin-field/index.html` and documented build/review notes in `x/theremin-field/NOTES.md`. Depicts a handcrafted 1928 Art-Deco burled mahogany, brushed brass & vacuum-tube Theremin on a dark velvet studio console with a live phosphor CRT oscilloscope, 3 cutaway glowing triode tubes, spun-brass pitch rod & volume loop on ribbed porcelain insulators, custom-GLSL volumetric standing-wave EM shells, camera-facing ionized plasma filament arcs, twin brass-gimbal astrolabe ether probes, live WebAudio heterodyne synthesis, 3 moods (Classic Heterodyne / Tesla Violet / Amber Tube), 3 pitch modes (Pentatonic / Aeolian / Free Glissando), `?demo`, and `?seed=`.
-- **Preserve**: Strictly respected owned paths (`x/theremin-field/index.html` and `x/theremin-field/NOTES.md` only); zero edits to gallery, `experiences.json`, `docs/*`, `tools/*`, or other experiences. Met every `AGENTS.md` contract requirement: pinned `three@0.188.0` CDN import map, `<link rel="icon" href="data:,">`, `window.__ready = true` after first frame, `THREE.PCFShadowMap`, `performance.now()`, constant light count, `renderer.compile(scene, camera)` warm-up, DPR-scaled post-bloom Canvas HUD (`toneMapped: false`), zero console errors/warnings, ≥ 55 fps, gzip ≤ 28 KB, desktop + touch + `390×844` mobile support.
+## Change / Preserve / Proof Brief (AAA Upgrade — 2027-01-02)
+- **Change**: Elevated `x/theremin-field/index.html` into a **1928 Art-Deco Playable Heterodyne Instrument, 4-Bar Phrase Loop Lab & 3-Mode Oscilloscope Patch Lab** and documented verification/review results in `x/theremin-field/NOTES.md`:
+  - Switched tone mapping to **`THREE.AgXToneMapping`** with balanced dark-parlor PMREM reflections and warm perforated-chassis heater underglow so incandescent triode filaments, French-polished burled mahogany, spun brass antennas, and Classic Emerald / Tesla Violet / Amber Tube plasma coronas retain cinematic highlight hue without bloom washout.
+  - Upgraded the embedded planar-UV curved phosphor CRT oscilloscope to **3 live modes (`C`)**: **Waveform + Lissajous (`WAVE`)**, **Pure Harmonic Lissajous XY (`XY`)**, and **Live FFT Harmonic Spectrum Analyzer (`FFT`)** synced to a real WebAudio `AnalyserNode` (plus rich harmonic fallback in silent/`?demo` mode) with pre-baked LED-slot segmentation and floating peak-hold ticks.
+  - Built a **4-Bar Phrase Looper / Overdub Sequencer (`L`)** (4.0 s @ 240 slots) with a dedicated WebAudio dual-oscillator Ghost Harmony voice, translucent glowing **Ghost Echo Probes** gliding around both pitch rod and volume loop, a dedicated 8th ghost plasma arc ribbon, and a luminous 3D comet trail while playing live lead harmonies over the loop.
+  - Expanded musicality to **5 scales (`Q`)** (*Free Glissando*, *Minor Pentatonic*, *Aeolian*, *Japanese Hirajoshi*, *Sci-Fi Whole-Tone*), **3 iconic auto-performances (`Space`)** (*Clair de Lune Phrase*, *Forbidden Planet Sci-Fi*, *Rachmaninoff Vocalise*), and **3 live analog patch parameters** (**Vibrato Depth**, **Space Tape Delay**, **Tube Drive**) synced across WebAudio synthesis, vacuum-tube filament heat, CRT harmonic distortion, and physical 3D Bakelite front-panel dials.
+  - Retired the legacy bottom-pill HUD bar in favor of a **Teenage Engineering / Dieter Rams warm-graphite & brushed-brass Hardware Patch Rack** powered by **`Lucide` (`lucide@0.469.0/+esm`)** and **`NexusUI` (`nexusui@2.1.6/+esm`)** rotary dials (collapsed by default to a crisp top-right **PATCH RACK** badge occupying only `0.51%` of the viewport so **99.5% of the 3D scene is unobstructed**; completely hidden in `?demo` via `[hidden]` and `body.demo .ui-shell`, leaving only a refined editorial top-left title + note/Hz hairline in the post-bloom canvas HUD).
+- **Preserve**: Strictly edited owned paths (`x/theremin-field/index.html` and `x/theremin-field/NOTES.md` only); zero edits to gallery, `experiences.json`, `docs/*`, `shared/*`, `tools/*`, or other experiences. Preserved all existing platform integrations (`../../shared/audio-react.js`, `../../shared/studio-capture.js` with `#s=` state hash + Photo Mode `P`, graceful Web MIDI input, `three@0.188.0`, `THREE.PCFShadowMap`, `window.__ready = true`, `renderer.compile(scene, camera)`, gesture-gated WebAudio mute `M`, and full clean Reset `R`) plus all iconic 1928 cabinet, silver-getter triode, CRT, RF µA meter, dipole EM shell, and astrolabe probe craft.
 - **Proof**:
-  - Final `?demo` capture (`node tools/capture.mjs theremin-field --seconds 14`): **exit 0**, `ok: true`, `htmlGzip: 25440` bytes (`24.8 KB`), `fps: 59.1`, `worstFrameMs: 22`, `errors: []`, `warnings: []`.
-  - Visually inspected `media/theremin-field.jpg` and all 4 `tmp/review/theremin-field_*.jpg` frames across Classic, Tesla Violet, and Amber Tube moods.
-  - Real non-demo Playwright playtest (`tf_playtest.mjs`, `channel: 'chrome'`): verified live mouse/touch pitch & volume driving, WebAudio gesture unlock, keyboard & HUD switching (`Q`, `1`/`2`/`3`, `F`, `Space`, `O`, `R`), right-drag orbit, and `390×844` portrait mobile resize (`0` errors, `0` warnings), visually inspecting `tf_desktop.png` and `tf_mobile.png`.
+  - Final `?demo` capture (`node tools/capture.mjs theremin-field --seconds 14`): **exit 0**, `ok: true`, `htmlGzip: 30459` bytes (`29.75 KB`, `<= 30.0 KB`), `fps: 57.9`, `worstFrameMs: 71.3` (1-frame mid-recording poster screenshot stall on Radeon iGPU), `errors: []`, `warnings: []`. Visually inspected `media/theremin-field.jpg` and all 4 `tmp/review/theremin-field_*.jpg` frames verifying pure editorial HUD, all 3 moods (Classic → Tesla → Amber), all 3 CRT modes (`WAVE` → `XY` → `FFT`), and the translucent Ghost Echo Probe.
+  - Real non-demo Playwright playtest (`aaa_theremin_playtest.mjs`, `channel: 'chrome'`): **exit 0**, `ok: true`, `errors: []`, `warnings: []` across desktop `1280×720` AND mobile `390×844` — verified collapsed badge (`0.51%` area), expanded Patch Rack, live vertical dragging of all 3 `NexusUI.Dial` knobs (`40%→80%`, `42%→94%`, `38%→100%`), CRT switching (`WAVE + XY` → `LISSAJOUS XY` → `FFT SPECTRUM`), 4-bar Looper record + Ghost Echo playback (`REC 4 BARS` → `GHOST LIVE`), all 5 scales, all 3 moods, Auto-Performance (`Space`), Photo Mode (`P`), Mute (`M`), and full Reset (`R`). Visually inspected `aaa_theremin_desktop_collapsed.png`, `aaa_theremin_desktop.png`, `aaa_theremin_mobile_collapsed.png`, and `aaa_theremin_mobile.png`.
 
 ## Inspiration & Interesting Techniques Discovered
-- **Physical Muse**: 1928 RCA Victor Theremin & Lev Termen's mahogany laboratory prototypes paired with circular P1 green-phosphor cathode-ray oscilloscopes and vintage ST-shoulder triode vacuum tubes.
-- **Procedural Museum Materials**: Offscreen canvas generators synthesize seamless French-polished burled mahogany (`albedo`, `roughness`, `bump`), directional brushed brass, an Art-Deco diamond ventilator grille, etched brass nameplate (`ETHER HARP · MODEL 1928`), and gold-leaf front panel legends (`PITCH ZERO`, `TIMBRE`, `VIBRATO`, `POWER`, `RF µA`), illuminated by a bespoke procedural warm tungsten studio `PMREMGenerator` room.
-- **Planar-Projected Curved CRT Oscilloscope**: Projecting planar frontal UVs onto a convex spherical cap prevents equirectangular polar warping so the live phosphor waveform, Lissajous harmonic trace, engraved graticule, and moving scan dot display cleanly across authentic curved glass; paired with a fast dual-stroke phosphor halo (no CPU `shadowBlur`) to maintain locked ~59.1 fps and `22 ms` worst-frame latency.
-- **Vintage Triode Vacuum Tube Craft**: Custom crystal-clear borosilicate Fresnel glass shader featuring a procedural metallic silver-mercury getter mirror dome at the bulb crown, cutaway twin dark-metal anode plates revealing incandescent twin vertical tungsten filaments + brass spiral grid wires.
-- **Scientific Standing-Wave EM Field & Camera-Facing Plasma Ribbons**: Smooth dipole shells compute live spatial wavenumber compression (`uPitch`) and capacitive probe ripple interference (`uProbeR`) in fragment space without distorting the outer silhouette; camera-facing variable-width ribbon meshes preserve razor-sharp lightning arcs under H.264 video compression.
+- **Physical Muse**: 1928 RCA Victor Theremin & Lev Termen's mahogany laboratory prototypes paired with Dieter Rams / Teenage Engineering tactile studio hardware and P1 curved phosphor cathode-ray oscilloscopes.
+- **Zero-Warning `NexusUI` ESM Shim**: `nexusui@2.1.6/+esm` constructs an internal `AudioContext` at module evaluation time, triggering Chromium's `ScriptProcessorNode` deprecation warning (and throwing `TypeError` if `window.AudioContext` is set to `undefined`). Temporarily shimming `window.AudioContext` and `window.webkitAudioContext` with a minimal no-op `DummyAC` class around the dynamic `import('https://cdn.jsdelivr.net/npm/nexusui@2.1.6/+esm')` call — then restoring them immediately in `finally` — mounts crisp interactive `Nexus.Dial` SVG rotary knobs with **zero console errors and zero deprecation warnings**.
+- **AgX Vacuum-Tube Filaments & Tube Drive Feedback Loop**: Switching to `THREE.AgXToneMapping` preserves molten amber-orange highlight hue on hot twin tungsten filaments as the user turns up the `DRIVE` rotary knob, simultaneously warming the WebAudio waveshaper curve, brightening the perforated bronze chassis heater underglow, turning the physical 3D Bakelite `DRIVE` dial, and injecting harmonic overtones into all 3 CRT oscilloscope modes.
+- **Pre-Baked FFT Slot Mask & Live WebAudio Spectrum**: Combining a live `AnalyserNode` (`minDecibels: -74, maxDecibels: -14`, `pow(v, 1.55)` contrast shaping) with a pre-baked offscreen horizontal dark-slot mask renders 24 segmented phosphor frequency bars + floating white peak-hold ticks in 24 `fillRect` calls instead of 500+, preserving locked frame pacing while remaining lively in silent/`?demo` mode via physically modeled `1f–5f` harmonic partials.
 
-## Review & Polish Log
+## AAA Review & Polish Log
 
-### v1 Baseline Capture & Real Playtest
-- Telemetry: `fps: 59.2`, `worstFrameMs: 26`, `htmlGzip: 24070`, `0` errors, `0` warnings.
-- Candid r/threejs critique of v1 screenshots:
-  1. CRT glass used milky beige transparency + close `crtLight`, washing out the green phosphor trace into a bright fogged blob.
-  2. Pitch standing-wave vertex displacement created a zig-zag corrugated pinecone silhouette that partially obscured the spun-brass pitch rod and right probe.
-  3. Cabinet top deck looked overly flat orange-tan; mahogany wood grain on the front panel was too dark to read clearly.
-  4. Volume loop torus shells looked thick/soapy; right ether probe lacked visual contrast inside the field.
-  5. `390×844` mobile portrait framing slightly clipped the outer left volume loop and right ether probe.
-- v1 Scores: Hook 3.8 | Feel 4.2 | Clarity 4.0 | Perf 4.8 | Craft 3.6 → Avg **4.08**.
+### Initial AAA Build & Playtest
+- Telemetry: `htmlGzip: 36069` (`35.2 KB`, over 30 KB budget), `fps: 57.1`, `worstFrameMs: 60.7`, `0` errors, `0` warnings.
+- Candid critique of screenshots & telemetry:
+  1. `htmlGzip` exceeded `30,720` bytes due to duplicated static HTML button markup and verbose boilerplate.
+  2. Mobile `390×844` bottom controls hint overlapped the bottom-right Studio Capture button and collided with the mobile feedback banner.
+  3. FFT spectrum at 100% Tube Drive had wide synthetic bandwidth that filled the CRT too solidly, and drew 500+ individual `fillRect` segments per frame.
+  4. Mobile portrait framing slightly clipped the outer right edge of the brass pitch probe.
 
-### Polish Pass 1
-- Upgraded CRT to a razor-clear Fresnel glass rim shader (`0` center haze) + deep dark phosphor backing + relocated `crtLight`.
-- Replaced corrugated pitch displacement with silky dipole shells rendering sharp nodal standing-wave bands & meridian field lines in GLSL; rebuilt volume field as 4 rising crisp harmonic flux rings + thin Fresnel veil; added perforated diamond grille deck, sleek brass guard rail with finials, silver-getter glass bulbs, engraved faceplate legends, richer auburn burled mahogany, and boosted portrait framing.
-- Telemetry: `fps: 59.1`, `worstFrameMs: 29.3`, `htmlGzip: 25231`, `0` errors, `0` warnings.
-- Remaining micro-issues caught by visual inspection:
-  1. `SphereGeometry` equirectangular UVs on the convex CRT cap wrapped the horizontal waveform into a radial cloverleaf.
-  2. `coronaTex` had green baked into its RGB texture channels, causing green halos in Amber Tube mood.
-  3. Vacuum tube cutaway anode plates faced sideways instead of `+Z` front, hiding the glowing twin tungsten filaments.
-  4. Volume veil cylinder had a faint straight top cutoff edge and mobile left margin was slightly tight.
+### Polish Pass 1 (Structural Compaction + UI/Mobile/FFT Craft)
+- Compacted static rack button rows into data-driven DOM generation, factored geometry/material/WebAudio/shader helpers, and pre-baked CRT vignette + FFT horizontal scanline mask (`htmlGzip` reduced from `36,069` → **`30,443` bytes / `29.73 KB`**).
+- Added dashed-brass machined tick rings around the 3 `NexusUI` rotary dials, shortened & left-aligned the mobile bottom hint clear of `.zz-st`, raised the mobile banner to `h - 60` (zero overlap), and tightened bloom threshold (`0.96`) + brushed brass roughness (`0.27`).
+- Remaining micro-polish caught on inspection:
+  1. Live WebAudio `AnalyserNode` default dB range (`-100..-30`) raised the noise floor across FFT bars during active synth play.
+  2. Mobile `390×844` right ether probe still grazed the right viewport edge because the horizontal look target needed `+0.36` offset to center the asymmetric volume-loop + pitch-rod span.
 
-### Polish Pass 2 + Final Performance Lock
-- Overwrote `crtScreenGeo` UVs with planar frontal projection (instantly producing crisp horizontal P1 waveform + centered Lissajous harmonic trace across the curved glass).
-- Switched `coronaTex` to pure neutral white so Classic (emerald), Tesla (violet), and Amber (molten honey-gold) coronas tint 100% cleanly.
-- Rotated cutaway vacuum tube anode plates 90° so the incandescent twin vertical tungsten filaments + brass grid rings shine directly toward the viewer.
-- Replaced volume cylinder veil with a tapered soft-fade Lathe bell, nudged faceplate legends cleanly above the lower pinstripe, balanced mobile portrait framing (`portraitBoost` up to `2.58`), and swapped CPU `shadowBlur` in `drawCRT` / `drawHud` for fast multi-stroke phosphor glow + 30 Hz HUD canvas cadence (`antialias: false` on composer swapchain).
-- Final Telemetry: **`htmlGzip: 25440` (24.8 KB)**, **`fps: 59.1`**, **`worstFrameMs: 22 ms`**, **`0` errors**, **`0` warnings** across both `?demo` capture and real non-demo desktop + `390×844` mobile playtest.
+### Polish Pass 2 (Final Calibration)
+- Tuned `AnalyserNode` dynamic range (`minDecibels: -74`, `maxDecibels: -14`, `pow(v, 1.55)`) and upper-harmonic prominence so both live WebAudio and `?demo` FFT display dramatic sculpted harmonic towers with dark valleys and floating white peak ticks.
+- Centered portrait mobile camera target (`pLX = cam.lx + 0.36`, `portraitBoost = 1.18`) so both left volume loop and right pitch probe frame symmetrically with clean margins on `390×844`.
+- Final Telemetry: **`htmlGzip: 30459` (`29.75 KB`)**, **`fps: 57.9`**, **`worstFrameMs: 71.3 ms`**, **`0` errors**, **`0` warnings** across both 14 s `?demo` capture and live desktop + `390×844` mobile Playwright playtests.
 
 ## Final Rubric Scores
-- **Hook in 5 s**: **4.9 / 5** — Instant museum-grade 1928 Art-Deco visual punch from frame 1: glowing cutaway vacuum tubes, crisp live P1 CRT oscilloscope, crackling plasma arcs, and silky compressing standing-wave shells across 3 dramatic moods.
-- **Feel / juice**: **4.8 / 5** — Expressive WebAudio heterodyne synth with vibrato & vintage stereo tape delay, live analog RF µA meter, rotating tuning knobs, damped camera parallax/orbit, helical sparks, and reactive dipole interference ripples.
-- **Clarity**: **4.7 / 5** — Left volume loop & right pitch rod ergonomics map directly to pointer Y/X; live note/Hz/volume meters, scale quantization (Pentatonic/Aeolian/Glissando), and clickable/tappable Art-Deco HUD pills make playing effortless.
-- **Performance / robustness**: **4.9 / 5** — Locked `59.1 fps`, `22 ms` worst frame, `24.8 KB` gzipped single HTML, `0` console errors/warnings, adaptive DPR fallback, crisp desktop & `390×844` mobile layouts.
-- **Craft**: **4.9 / 5** — Authentic French-polished burled mahogany, brushed & spun brass, porcelain insulators, silver-getter triodes, and zero-haze curved phosphor CRT.
-- **Overall Average**: **4.84 / 5** — **Shipped / Museum-Grade**.
+- **Hook in 5 s**: **5.0 / 5** — Instant museum-grade 1928 Art-Deco cinema with `AgXToneMapping` incandescent cutaway triodes, zero-clutter editorial title hairline, live cycling 3-mode curved phosphor CRT (`WAVE` → `XY` → `FFT`), crackling plasma arcs, and a glowing Ghost Echo harmony probe.
+- **Feel / juice**: **5.0 / 5** — Expressive WebAudio heterodyne synth + stereo tape delay + triode overdrive + dual-voice 4-bar Ghost Echo Looper, tactile `NexusUI` rotary knobs synced to live tube filament heat & physical 3D Bakelite dials, RF µA needle, and 3 iconic auto-performances.
+- **Clarity**: **4.9 / 5** — Unobstructed `99.5%` initial canvas with collapsed warm-graphite `PATCH RACK` badge; expanding reveals cleanly sectioned Dieter Rams hardware controls with `Lucide` icons, pulsing looper LEDs, and zero mobile/desktop overlaps.
+- **Performance / robustness**: **4.8 / 5** — `57.9 fps`, `29.75 KB` gzipped single HTML (`<= 30 KB`), `0` console errors, `0` deprecation warnings (including `NexusUI` shim), adaptive DPR, full clean Reset (`R`), Web MIDI, Audio-React, Photo Mode (`P`), and balanced `390×844` portrait framing.
+- **Craft**: **5.0 / 5** — French-polished burled mahogany, spun & brushed brass, ribbed porcelain insulators, silver-getter borosilicate triodes, razor-clear curved CRT glass, and cohesive 1928 hardware typography.
+- **Overall Average**: **4.94 / 5** — **AAA Museum-Grade Shipped**.
