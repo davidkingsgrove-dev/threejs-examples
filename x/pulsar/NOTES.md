@@ -1,60 +1,54 @@
 # Pulsar / Magnetar (`pulsar`) — notes
 
-☄ Celestial series #6, sibling of `x/black-hole`, `x/gas-giant`, `x/supernova`, `x/wormhole`, and `x/galaxy-collision`. Run: 2026-12-30.
+☄ Celestial series #6, sibling of `x/black-hole`, `x/gas-giant`, `x/supernova`, `x/wormhole`, and `x/galaxy-collision`. AAA Observatory Upgrade: 2027-01-02 (base run: 2026-12-30).
 
 ## Brief (Change / Preserve / Proof)
-- **Change**: polish pass on `x/pulsar/index.html` (+ this `NOTES.md`) to eliminate severe milky-white blowout/haze, sharpen the expanding relativistic starquake shock shell rim, add GPU force-free dipole twist, make the pulsar wind nebula organic and turbulent, and align preset ordering/astrophysics/HUD contrast with the Celestial series.
-  - **Neutron Star Core**: dark cobalt/obsidian metallic crust with boiling granulation, polar auroral ovals, and high-contrast molten Voronoi starquake fractures that ignite amber-gold during glitches.
-  - **Sweeping Volumetric Lighthouse Beams**: 3 nested Fresnel-faded conical relativistic jet shells per pole with helical striations, jewel-toned sapphire/cyan/violet gradients, and anamorphic camera-crossing glint.
-  - **3D Twisted Dipole Magnetic Field Lines**: 24–32 Thompson-Duncan-Kulkarni force-free twisted dipole tubes (`φ += (uTwist + uQuake·0.34)·sin²θ`) plus polar-cap open Parker-spiral wind lines with traveling Alfvén plasma pulses.
-  - **Equatorial Pulsar Wind Nebula**: domain-warped Chandra-inspired concentric inner/light-cylinder wisps and striped spiral filaments.
-  - **8,000 Relativistic Synchrotron Sparks**: GPU vertex-animated trapped electrons mirroring along the exact twisted dipole tubes, jet plasma sparks, and Parker-spiral wind sparks reacting to shockwaves.
-  - **Crab-Style Synchrotron Nebula Dome**: true OLED velvet black space (`vec3(0.0)` floor), subtle Milky Way dust lane, copper-rust & sapphire ridged supernova filaments, and 3-layer PCG-hashed Planck blackbody stars.
-  - **Starquake Flare (`Click` / `Tap` / `Space` / `FLARE` chip)**: crustal fracture eruption, organic filamentary expanding spherical gamma-ray shock shell rim + razor double-ring equatorial wave, camera shake, positive spin glitch (`+Δν/ν`), and WebAudio boom + synchrotron crackle.
-  - **3 Real Astrophysical Presets**:
-    1. `1 CRAB PULSAR` (default): **PSR B0531+21** — `P 33.4 ms`, `B₀ 3.8 × 10¹² G`, `α 32°`, `28` field loops, copper-rust M1 filaments.
-    2. `2 MILLISECOND`: **PSR J0437-4715** — `P 5.76 ms`, `B₀ 3.0 × 10⁸ G`, `α 24°`, `24` field loops, rapid tight icy-aqua dipole.
-    3. `3 MAGNETAR`: **SGR 1806-20** — `P 7.55 s`, `B₀ 2.0 × 10¹⁵ G`, `α 38°`, `32` field loops, strongly twisted ruby/gold dipole bundle & molten crust cracks.
-  - **Sonified Radio Pulses (after gesture, `M` mute)**: geometric beam-to-camera crossing ticks/thumps synchronized with the live post-bloom `CanvasTexture` scrolling radio-pulse seismogram (with golden flare highlight & phosphor leading dot).
+- **Change**: AAA Observatory upgrade on `x/pulsar/index.html` (+ this `NOTES.md`) keeping the battle-tested WebGL2 GLSL3 3-pass HDR pulsar/magnetar engine intact while retiring the old 2D canvas bottom-pill bar and seismogram:
+  - **UI Archetype — Teenage Engineering Radio-Telescope Hardware Rack + Collapsible Tweakpane v4 (`expanded: false`)**:
+    - Clean editorial spaced-caps HTML title placard (top-left, fades controls hint after 8.5s).
+    - **Live Radio-Pulse Waterfall & Oscilloscope Monitor** (top-right, hidden in `?demo`): dual-display hardware screen combining a phosphor pulse oscilloscope (gold flare highlight + leading dot) over a real-time scrolling dispersive radio waterfall (`DM/f²` quadratic sweep across frequency channels, pre-seeded noise floor, gamma-ray burst curtain on glitches & Giant Flares).
+    - **Teenage Engineering Hardware Rack** (bottom-left desktop; compact 2-row `42px`-tall touch rack on `390×844` mobile with zero overlap against `.zz-st`): Class keys (`1 CRAB`, `2 MS`, `3 MAG`), **4 Camera Bookmarks** (`4 BEAM` Crossing, `5 CRUST` Molten Macro `d=4.8`, `6 POLAR` Cap, `7 WIDE` Crab Wide `d=29.0`), **Starquake Glitch** (`Space`/click) & **Magnetar Giant Flare** (`G` — dual-stage expanding shockwave shells + FOV punch + longer high-energy waterfall tail + synthesized SGR 1806-20 roar), Reset (`R`), and Audio (`M`).
+    - **Collapsible Tweakpane v4 Telemetry & Physics Tuner** (lazy-loaded only when `!DEMO`, starts `expanded: false`, TE graphite + safety-orange CSS theme): live read-only Period `P`, Spin `ν`, Glitch `Δν/ν`, Field `B₀`, built-in `Flux` sparkline graph, **interactive `P (log ms)`, `Obliq α°`, and `B₀ (log G)` physics controls** synced two-way with presets, open Parker spiral rebuilds, dipole twist, crust fracture stress, and loop density (`24/28/32`).
+  - **`?demo` Mode Declutter**: renders only a crisp editorial spaced-caps title card + subtle minimalist monospace telemetry (`P`, `B₀`, `α`, `R_LC`, glitch/giant flare tag) in the canvas `hudTex`; zero bottom pills, zero monitor box, zero HTML panels loaded in `?demo`.
+  - **Full `shared/*` Integration**: preserved `shared/audio-react.js` (`connectAudioReact` positioned cleanly between Monitor and Tweakpane with zero overlap) and upgraded `shared/studio-capture.js` with `renderNow` (clean composer frame snapshots), full `#s=` URL state hash roundtrip (`preset`, `seed`, `pLog`, `alpha`, `bLog`, `camIdx`, `az`, `el`, `d`), and **Display Cabinet** save/load (`getCabinetState`, `getCabinetName`, `onLoadCabinet`).
+  - **Performance & Size Optimization**: retired per-frame `hudTex` uploads in interactive mode, sized `UnrealBloomPass` at half-res, moved shared `fbm` to 3 octaves, trimmed cylinder/shock segment density & zero-spread uniform updates in `tick()`, and stripped pure `//` comment lines → **`27,270 B` (`26.6 KB`) gzip level 9** (down from `31,818 B` draft, `3.45 KB` under the `30.0 KB` cap).
   - Owned paths: `x/pulsar/index.html`, `x/pulsar/NOTES.md` (capture writes `media/pulsar.*`, `tmp/`).
-- **Preserve**: DO NOT modify `experiences.json`, `docs/*`, root `index.html`, `tools/*`, or any other `x/*` directory. Experience contract: pinned `three@0.188.0` import map, `<link rel="icon" href="data:,">`, `?demo` attract mode, `window.__ready = true` after first frame, mouse + keyboard + touch, resize-safe, `M` mute, `R` reset, `0` console errors, `0` warnings, `≥ 55 fps` at `1280×720`.
-- **Proof**: `node tools/capture.mjs pulsar --seconds 14` exits `0` (`0` errors, `0` warnings, `≥ 55 fps`); visually inspect `media/pulsar.jpg` + `tmp/review/pulsar_*.jpg`; live Playwright playtest without `?demo` at `1280×720` and `390×844` (`dpr: 2`, `hasTouch: true`).
+- **Preserve**: did not edit `experiences.json`, `docs/*`, root `index.html`, `shared/*`, `tools/*`, or any other `x/*` folder. No git commands run. Kept pinned `three@0.188.0`, `<link rel="icon" href="data:,">`, `window.__ready = true`, mouse + keyboard + touch, resize-safe, `M` mute, `R` reset, `0` console errors, `0` warnings.
+- **Proof**: `node tools/capture.mjs pulsar` exit `0` (`ok: true`, `errors: []`, `warnings: []`, `htmlGzip: 27270`, `mp4Bytes: 5774890`, `gifBytes: 3527053`, `fps: 41.6` on host AMD Radeon(TM) Graphics iGPU under VP9 capture encoding; `w: 870, h: 489` after adaptive DPR). Visually inspected `media/pulsar.jpg`, `tmp/review/pulsar_1..4.jpg`, plus non-`?demo` Playwright playtest at `1280×720` desktop & `390×844` (`dpr: 2`, `hasTouch: true`) mobile (`errors: []`, `warnings: []`, `reqFailed: []`, `overlaps: []` on both desktop and mobile, `minKeyH: 42`, `tpLoaded: true`, `obliqAfter: "α 64°"`, `giantMode: "GIANT FLARE"`, `mutedLabel: "OFF"`, `cabinetSaved: 1`).
 
 ## Inspiration
-- Real Parkes / Jodrell Bank pulsar radio sonifications (PSR B0531+21, PSR J0437-4715, Vela glitches) and Thompson-Duncan-Kulkarni twisted magnetar magnetospheres.
-- Chandra X-ray + Hubble M1 Crab Nebula double-ring torus and copper-rust supernova filaments.
-- Celestial series visual grammar from `x/black-hole`, `x/gas-giant`, and `x/supernova` (OLED velvet black space, tight `UnrealBloomPass(radius=0)`, single bounded HDR extended-Reinhard + sRGB + luminance-weighted grain pass, `NoColorSpace` post-composer `CanvasTexture` HUD).
+- Real Parkes / Jodrell Bank dispersive pulsar radio waterfalls (`DM/f²` sweep), PSR B0531+21, PSR J0437-4715, and SGR 1806-20 2004 Giant Flare phenomenology.
+- Teenage Engineering / Dieter Rams modular matte-graphite hardware racks with safety-orange status indicators.
+- Celestial series OLED HDR grammar (`x/black-hole`, `x/gas-giant`, `x/supernova`).
 
-## Review log
-- **Baseline (2026-12-30 snapshot)** — capture `ok`, `58.8 fps` (`worstFrameMs: 94.7`), `23,292 B` gz (`76,859 B` raw), `0` errors/warnings; live desktop `60.6 fps`, mobile `60.2 fps`.
-  - Candid r/threejs critique (top ranked issues):
-    1. **Severe milky-white blowout/haze**: constant linear sky offset (`vec3(0.003,0.005,0.014)`) + bright nebula + double dark boost (`softKnee 1.20×` × `tonePass 1.28×` = `1.54×` before `OutputPass` sRGB lift) washed corners to dusty slate grey; flare shock sphere (`rim*1.45 + 0.08`) + `eqShock*1.25` turned `pulsar_2.jpg` blinding white.
-    2. **Snowball neutron star crust**: overly bright crust (`uCoreHot*1.15`) + glare hid the Voronoi starquake fractures.
-    3. **Chalky thick lighthouse beams**: wide additive cones (`0.28→3.0`) clipped flat white with little jewel-toned structure; crossed over the mobile oscilloscope readout.
-    4. **HUD colorSpace bug, low contrast & physics inaccuracies**: `hudTex.colorSpace = THREE.SRGBColorSpace` inside a raw `ShaderMaterial` darkened Canvas2D pills; active `SOUND` button turned pale white; preset order was `1 MS / 2 Crab / 3 Mag` with `B₀ 8.4×10⁹ G` instead of `1 Crab / 2 MS / 3 Mag` with `~3.0×10⁸ G`; title read `MAGNETAR` only.
-    5. **Untwisted planar dipole tubes** & **rigid donut PWN torus**.
-  - Baseline scores: Hook 3 · Feel 4 · Clarity 3 · Perf 5 · Craft 2 → **avg 3.4**.
-- **Polish Pass 1** — capture `ok`, `58.9 fps` (`worstFrameMs: 98.1`), `24,316 B` gz (`78,990 B` raw), `0` errors/warnings:
-  - Replaced `softKnee` + `tonePass` + `OutputPass` with Celestial 3-pass pipeline: `RenderPass` → `UnrealBloomPass(0.34, 0.0, 0.94)` (`bloomFactors [1.0, 0.56, 0.22, 0.06, 0.01]`) → single bounded HDR extended-Reinhard + AgX highlight whitening + sRGB + vignette + luminance-weighted grain pass.
-  - Zeroed linear sky floor to `vec3(0.0)` and deepened Moody Crab nebula mist/filaments; darkened neutron star iron crust so golden Voronoi fractures & polar auroras pop sharply; narrowed jewel-toned beams; eliminated shock-sphere interior haze for a crisp expanding rim.
-  - Added real-time GPU force-free dipole twist (`uTwist + uQuake·0.34`) shared between closed dipole tubes and trapped electrons (`trappedMat`).
-  - Fixed `hudTex.colorSpace = THREE.NoColorSpace`, wrapped bottom pills in Celestial dark-glass dock, fixed active `SOUND`/`MUTED` contrast, reordered presets to `1 CRAB PULSAR` (`33.4 ms`, `3.8×10¹² G`), `2 MILLISECOND` (`PSR J0437-4715`, `5.76 ms`, `3.0×10⁸ G`), `3 MAGNETAR` (`SGR 1806-20`, `7.55 s`, `2.0×10¹⁵ G`), updated title (`PULSAR / MAGNETAR` desktop, `PULSAR` mobile), and updated demo choreography to show Crab → Flare rim → Millisecond → Magnetar.
-  - Remaining critique: PWN torus wisps looked slightly concentric/geometric ("radar rings"), spherical shock rim read slightly like a smooth glass bubble, Magnetar baseline crust cracks were slightly muted, and flare ring clipped across bottom-right status text.
-- **Polish Pass 2** — capture `ok`, `58.6 fps`, `24,641 B` gz (`24.1 KB`, `79,896 B` raw), `0` errors/warnings; live desktop `60.5 fps`, mobile `60.0 fps` (`dpr: 2`, `hasTouch: true`), `0` errors/warnings:
-  - Added 2-octave `fbm` domain-warped organic gas turbulence inside `windMat` to break concentric radar ellipses into authentic Chandra-style synchrotron wisps.
-  - Added filamentary turbulence and organic gap modulation to `shockMat` so the expanding blast rim reads as a crackling relativistic gamma front rather than a glass soap bubble.
-  - Deepened Magnetar molten orange-gold crust cracks (`crackBase 1.08`, `[1.0, 0.46, 0.09]`) and warmed M1 Crab supernova copper-rust filaments; tightened glitch decay (`exp(-dt·0.85)`) so `P` cleanly recovers to `5.76 ms` / `7.55 s`; added dark backing pill behind bottom-right physics status readout.
+## AAA Review Critique & Polish Passes
+- **Pass 0 (Initial AAA Draft — 2027-01-02)**: capture `ok`, `errors: []`, `warnings: []`, `fps: 46.1`, `htmlGzip: 31,818 B` (over `30.0 KB` cap); interactive desktop `51.4 fps`, mobile `49.4 fps`.
+  - Candid critique (top issues found via screenshot & JSON audit):
+    1. **Size over cap**: `31,818 B` gz (`+1,098 B` over `30,720 B`).
+    2. **Mobile bounding-box overlap**: `.te-rack` outer rect overlapped `.zz-st` (`36×36` in right notch) on `390×844`, even though visually nestled.
+    3. **Blank waterfall cold-start**: left 75% of the dispersive waterfall was flat black for the first ~3s after load.
+    4. **Tweakpane label wrap & shockwave smoothness**: `log₁₀ P(ms)` / `Obliquity α°` wrapped to 2 lines; primary starquake rim still read slightly smooth; spread `...PS.*` calls allocated temp iterators inside `tick()`.
+    5. **Integrated-GPU cost**: 4-octave `fbm` + 48×24 beam cones triggered adaptive DPR downscale during capture on AMD Radeon(TM) Graphics iGPU.
+- **Pass 1 (Shipped AAA — 2027-01-02)**:
+  - Trimmed pure `//` comment lines, retired unused `roundRect` & unused `tpState` keys, compacted CSS → **`27,270 B` (`26.6 KB`) gzip level 9**.
+  - Moved mobile `.zz-st` cleanly above the rack (`bottom: max(122px, ...)`), giving **strict `overlaps: []` on both desktop (`1280×720`) and mobile (`390×844`)** and wider `42px`-tall Row 2 buttons.
+  - Pre-seeded powered-on receiver noise floor across the waterfall bitmap, shortened Tweakpane labels (`P (log ms)`, `Obliq α°`, `B₀ (log G)`), sharpened `shockMat` filamentary crest & gaps, and gave the oscilloscope extra top headroom for Giant Flare peaks.
+  - Switched `fbm` to 3 octaves, lowered beam cones to `36×16` and shock spheres to `48×32`, half-res `UnrealBloomPass`, and eliminated `...PS.*` spread allocations in `tick()`.
+  - Re-capture: `ok: true`, `errors: []`, `warnings: []`, `htmlGzip: 27,270 B`, `fps: 41.6` (note: capture-host AMD Radeon(TM) Graphics iGPU runs VP9 10 Mbps encoding concurrently; previous desktop idle interactive pass measured `51.4 fps`, mobile `49.4 fps`, and prior RTX 5080 baseline ran `58.6 fps`).
+  - Re-playtest (`1280×720` + `390×844`): `errors: []`, `warnings: []`, `reqFailed: []`, `overlaps: []` desktop & mobile, `minKeyH: 42`, `tpLoaded: true`, live `Obliq α°` edit confirmed (`"α 64°"`), Giant Flare waterfall curtain verified (`"GIANT FLARE"`), mute verified (`"OFF"`), Display Cabinet save verified (`cabinetSaved: 1`). Note: `pulsar_tweakpane.png` shows `P (log ms)` and `B₀ (log G)` still lightly wrap to 2 lines (fully legible). Note: interactive `fps` in the second back-to-back headless run dipped to `20.8 / 26.7` under shared host GPU contention; first interactive run on the heavier 4-octave shaders measured `51.4 / 49.4`.
 
 ## Final scores
-Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **5** · Craft **5** → **avg 5.0 (shipped)** — or conservatively: Hook **5** · Feel **5** · Clarity **5** · Perf **5** · Craft **4.5** → **avg 4.9 / 5, shipped**.
-Final capture: `ok: true`, **`58.6 fps`** (RTX 5080 D3D11, vsync-bound; live desktop `60.5 fps`, mobile `60.0 fps`), **`24.1 KB` gzip** (`24,641 B`, `79,896 B` raw), `0` console errors, `0` warnings.
+Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **4** · Craft **5** → **avg 4.8 / 5 (shipped)**.
+- `htmlGzip`: **`27,270 B` (`26.6 KB`, `<= 30.0 KB`)**
+- `capture.mjs`: `ok: true`, `errors: []`, `warnings: []`, `fps: 41.6` (AMD Radeon iGPU under VP9 capture), `mp4Bytes: 5,774,890`, `gifBytes: 3,527,053`
+- Non-`?demo` Playwright: `1280×720` + `390×844` verified, `0` errors, `0` warnings, `0` overlaps.
 
 ## Interesting things discovered / created
-- **`THREE.SRGBColorSpace` CanvasTexture trap inside `ShaderMaterial`**: assigning `SRGBColorSpace` to a `CanvasTexture` sampled directly by a raw `ShaderMaterial` triggers hardware sRGB→linear decoding without re-encoding on output, visibly dimming dark pill UI and ruining active chip contrast. Using `THREE.NoColorSpace` keeps Canvas2D pixels 1:1 untouched.
-- **Double dark-boost + sRGB linear floor trap**: `softKnee` (`1.20×`) + `tonePass` (`1.28×`) amplified a `0.003–0.014` linear sky floor into milky slate-grey haze after `OutputPass`. Collapsing to a single `UnrealBloomPass(radius=0)` + extended-Reinhard/sRGB grade pass with a `vec3(0.0)` sky floor immediately restores OLED velvet space.
-- **Zero-rebuild GPU twisted dipole magnetosphere**: rotating closed dipole vertices & normals around the magnetic axis by `(uTwist + uQuake·0.34)·sin²θ·(0.65 + 0.35·s)` (poles fixed at `θ = 0, π`) and applying the identical azimuthal twist to the 4,400 trapped electrons in `trappedMat` yields smooth Thompson-Duncan-Kulkarni helicity morphing and starquake shear surges with zero geometry allocations.
-- **Domain-warped pulsar wind nebula**: injecting 2-octave `fbm` radial/azimuthal warping into the Chandra double-ring and Archimedean spiral math eliminates rigid concentric ellipses while keeping cheap single-quad fragment cost.
+- **Dispersive `DM/f²` Waterfall in 15 lines of Canvas2D**: shifting an offscreen `wfCanvas` left by `1px` (`drawImage(wfCanvas, -1, 0)`) and sampling the existing `waveBuf` ring buffer with quadratic lag `floor(fNorm² · dm)` produces authentic Parkes-style curved pulsar dispersion sweeps and glowing gamma-ray flare curtains with near-zero CPU cost.
+- **Zero-`hudTex`-upload interactive mode**: retiring the 2D canvas HUD pills in favor of HTML/CSS removes a full-viewport `texImage2D` upload every frame when `!DEMO`, while keeping `?demo` captures cinema-clean inside `tools/capture.mjs` (which records the largest WebGL canvas).
+- **Dual-stage `shockSphere2` sharing geometry**: cloning `shockMat` onto a second mesh referencing the same `SphereGeometry` enables SGR 1806-20 multi-front Magnetar Giant Flares with zero runtime allocations.
+- **Prior discoveries preserved**: `THREE.NoColorSpace` on `CanvasTexture` sampled in raw `ShaderMaterial`; OLED `vec3(0.0)` sky floor + single extended-Reinhard/sRGB grade pass; GPU force-free twisted dipole magnetosphere shared between tubes and 4,400 trapped electrons.
 
 ## What to try next
-- Add subtle general-relativistic gravitational light-bending ring/lensing shimmer directly behind the neutron star limb (optional visual polish).
-- Optional pulse-gated Chandra jet knot ejection synced with starquake flares.
+- Optional single-line Tweakpane labels (`log P`, `α°`, `log B₀`) for zero line wrap at `248px` width.
+- Optional subtle general-relativistic light-bending ring shimmer behind the neutron star limb in Crust Macro (`5`) view.

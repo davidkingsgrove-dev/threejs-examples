@@ -1,58 +1,45 @@
 # Total Eclipse — notes
 
-## Brief (Change / Preserve / Proof)
-- **Change**: new single-file Celestial series experience `x/eclipse/index.html` (+ this `NOTES.md`).
-  Real-time physically inspired **Total Solar Eclipse** viewed across three interactive locations (*Alpine Lake*, *Desert Mesa*, *High-Altitude Orbit*), matching the `x/black-hole` Celestial visual language (deep velvet space backdrop, `HalfFloatType` HDR `EffectComposer` + tight `UnrealBloomPass`, hue-preserving soft-knee extended Reinhard grade, luminance-weighted film grain, post-composer `CanvasTexture` HUD with restrained spaced-caps typography and fading controls hint).
-  Features:
-  - Lunar orbital glide (`t = 0.0 -> 1.0`, non-linear astrophysical time warp across `C1 -> C2 -> TOTALITY -> C3 -> C4`).
-  - Harmonic-matched **lunar limb crater topography** shared between CPU (exact 192-sample limb visibility & top 6 Baily's bead uniforms) and GPU (crisp per-pixel occultation & subtle Earthshine maria).
-  - Blinding **Diamond Ring** & sparkling **Baily's beads** starburst diffraction flares bursting cleanly out of lunar valleys at 2nd & 3rd contact.
-  - Feathered **pearlescent polar-plume & helmet-streamer solar corona** shader + razor-thin crimson H-alpha **chromosphere** rim & sculpted pink **solar prominences** occluded accurately by the dark lunar limb.
-  - Real-time logarithmic **sky darkening** from cobalt twilight to deep indigo-violet totality revealing multi-layer blackbody stars, Milky Way band, **Venus & Mercury** (+ Mars), and a **360° warm sunset horizon ring**.
-  - 3 locations (`1` Alpine Lake with 3-layer parallax jagged snow peaks & mirror-rippled Fresnel lake reflection; `2` Desert Mesa with stratified sandstone buttes & salt-flat rain mirror; `3` High-Altitude Orbit with curved Earth cloud deck, glowing cyan Rayleigh limb & moving umbral eclipse shadow cone).
-  - Interactive scrub bar (`C1 → C2 → TOTALITY → C3 → C4`), `Space` play/pause, `1`–`3` locations, subtle drag/touch camera pan, scroll/pinch telephoto zoom, `M` audio mute, `R` reset.
-  - Gesture-gated procedural WebAudio soundscape: alpine wind softening into a hushed resonant D-sus2/add9 cathedral awe drone during totality + crystalline harmonic chime at Diamond Ring contact.
-- **Preserve**: strict parallel-run isolation — ONLY `x/eclipse/*` was created/edited. `experiences.json`, `docs/*`, root `index.html`, `AGENTS.md`, `tools/`, and all other `x/*` folders remain untouched. Contract: `three@0.188.0` jsDelivr import map, `<link rel="icon" href="data:,">`, `?demo` attract mode, `window.__ready`, mouse + keyboard + touch, resize-safe, `M` mute, `R` reset, 0 console errors, ≥ 55 fps at 1280×720, ≤ 30 KB gzip.
-- **Proof**: `node tools/capture.mjs eclipse --seconds 14` exited 0 (`58.7 fps`, `worstFrameMs: 18.2`, `0` errors, `0` WebGL warnings, `20.0 KB` gzip); inspected `media/eclipse.jpg`, `tmp/review/eclipse_*.jpg`, and non-`?demo` Playwright playtests at `1280×720` and `390×844` (temp script & screenshots deleted after review).
+## AAA Observatory Upgrade Brief (Change / Preserve / Proof)
+- **Change**: Upgraded `x/eclipse/index.html` (+ this `NOTES.md`) into an Editorial Observatory edition:
+  - **UI Archetype**: Editorial Observatory Placard + lazy-loaded `<ninja-keys@1.2.2>` (`Cmd/Ctrl+K`, `openHotkey=''`, zero single-letter item hotkeys) + minimal hairline totality scrubber (`C1 → C2 → TOTALITY → C3 → C4`), retiring the chunky 2D canvas bottom-pill dock. In `?demo`, renders ONLY the restrained spaced-caps editorial title card, hairline rule, and subtle live totality telemetry directly into the WebGL `CanvasTexture` HUD (zero buttons/pills/HTML chrome).
+  - **4 Viewing Vantages (`1`–`4`)**:
+    1. `Alpine Mirror Lake · 2,480 M` — serrated peaks, refined diagonal glacial facets, mirror lake reflection, pre-totality shadow bands.
+    2. `Red Rock Mesa · 1,620 M` — stratified sandstone buttes, salt-flat mirror pool, warm desert 360° horizon ring.
+    3. `Stratosphere Jet · 15 KM` *(new)* — curved Earth horizon with horizon-aligned Rayleigh sapphire/amber limb glow, billowing sunlit cloud deck punched by the dark lunar umbral shadow wave & fiery penumbra edge, distant wingtip strobe & muffled jet-hush audio layer.
+    4. `Lunar Shadow · 408 KM Orbit` — seamless planar-tangent Earth cloud deck, cyan Rayleigh limb, moving umbral shadow cone, pure vacuum stars & boosted corona.
+  - **HDR Exposure Bracket Mode (`E` / palette / chip)**: `AUTO HDR (EV 0.0)`, `1/4000s · PROMINENCES (EV −2.2)`, `1/250s · INNER CORONA (EV −0.8)`, and `2.0s · 8 R☉ STREAMERS (EV +1.8)` revealing outer equatorial helmet streamers & luminous blue-slate Earthshine lunar maria, complete with shutter micro-SFX and subtle bracket frame ticks.
+  - **Click-to-Highlight Solar Features (`F` / click-tap / palette)**: Interactive angular-matched projection and shader reticle + floating glass Observatory placard with gold SVG leader line for Baily's Beads, Magnetic Loop Prominence (10:30), Active Flame Plume (4:30), H-Alpha Chromosphere, Equatorial Helmet Streamers, Polar Plume Brushes, and Venus — with `Prev / Zoom / Next` controls.
+  - **Platform `shared/*` Wiring**: `shared/studio-capture.js` (`mountStudioToolbar` with `photoHotkey: false` so typing `p`/`r` inside `<ninja-keys>` Shadow DOM never leaks into Photo Mode or Reset, `renderNow` fresh PNG snapshots, `#s=` totality moment share & decode on boot, Display Cabinet), `shared/audio-react.js` (`connectAudioReact` live beat/energy modulation of coronal shimmer, bloom & drone filter, harmonized `.zz-ar` corner styling), and `shared/gallery-bridge.js` (`recordVisit('eclipse')`).
+- **Preserve**: Kept the battle-tested WebGL2 harmonic-matched lunar limb (`lunarH`), 192-sample CPU↔GPU Baily's beads (`uBeads[6]`), Diamond Ring diffraction flares, crimson H-alpha chromosphere & ruby prominences, Alpine/Mesa mirror reflections, Orbit umbral cone, `three@0.188.0` jsDelivr import map, `<link rel="icon" href="data:,">`, `?demo`, `window.__ready`, mouse/keyboard/touch, resize-safe `hudTex` disposal, `M` mute, `R` reset, zero console errors/warnings, and strict ownership (ONLY `x/eclipse/*` edited).
+- **Proof**:
+  - `node tools/capture.mjs eclipse` exited `0`: `ok: true`, **`59.1 fps`** at full **`1280×720`** on **AMD Radeon(TM) Graphics**, `worstFrameMs: 25.1 ms`, `errors: []`, `warnings: []`, **`htmlGzip: 29202` B (`28.5 KB` ≤ 30.0 KB)**, `mp4Bytes: 637976`, `gifBytes: 767274`.
+  - Non-`?demo` Playwright playtest (`1280×720` desktop + `390×844` touch mobile) verified `0` errors / `0` warnings, `dOverlaps: []`, `mOverlaps: []`, `palOpen1: true`, `photoAfterPR: false`, `photoOn: true`, `shareOk: true`, `R` reset, `M` mute, Stratosphere Jet, HDR Brackets, Feature Inspector, Orbit, Mesa, and visually inspected `media/eclipse.jpg`, `tmp/review/eclipse_1..4.jpg`, and all playtest screenshots.
 
-## Inspiration
-- `x/black-hole` (Celestial series sibling visual language: velvet backdrop, `radius = 0` tight HDR bloom, post-composer `CanvasTexture` HUD, luminance-weighted grain).
-- Real HDR stacked total solar eclipse astrophotography (Miloslav Druckmüller, Fred Espenak): feathered equatorial helmet streamers, delicate icy polar plumes, fiery H-alpha crimson chromosphere & looped prominences, Baily's beads glowing inside Bailly/Dörfel lunar valleys, and subtle Earthshine maria.
-- High-altitude eclipse flights & alpine totality landscapes (2017 Oregon / 2024 Texas / 2026 Greenland & Iceland): 360° amber-rose horizon glow under deep indigo zenith, Venus blazing bright beside the crown, and the eerie hush/chill drop as totality arrives.
+## AAA Review & Polish Log
+- **Pass 0 (initial upgrade capture `44.4 fps` @ `860×484`, `readyMs: 15147 ms`, `29074 B` gz)**:
+  - Critique:
+    1. Heavy `fbm3` Milky Way + full-octave water reflections dropped AMD iGPU resolution to `860×484` at `44.4 fps`.
+    2. Half-res `UnrealBloomPass` with wide `bloomFactors` spilled a grey veil over the sky Moon disk.
+    3. Uniform `sin(ab * 26.0)` polar plumes read like radial eyelashes.
+    4. Stratosphere cloud deck was over-scaled (flat orange-brown sheet) with a boxy corner wingtip and a flat horizontal limb cutoff.
+    5. `EV +1.8` clipped inner equatorial corona wings into bright white squares.
+    6. Mobile `390×844` `.obs-card` slightly overlapped `.obs-tel`.
+    7. `<ninja-keys@1.2.2>` uses `.visible` (not `.opened`), causing `isPaletteOpen()` to return `false`.
+- **Pass 1 (`49.6 fps` @ `1049×590`, `readyMs: 7465 ms`, `29170 B` gz)**:
+  - Replaced `fbm3`/`n3` with fast planar `fbm2` Milky Way; tightened `bloomFactors` to `[0.54, 0.16, 0.04, 0, 0]` (`bThr: 1.48`) restoring obsidian-black Moon disk; switched polar plumes to organic multi-scale `fbm2` tufts; rescaled Stratosphere cloud perspective + localized glowing umbral shadow wave + sleek wingtip; restrained `EV +1.8` inner corona with radial-masked `far` streamer boost; fixed mobile `.obs-card`/`.obs-tel` widths (`mOverlaps: []`); fixed `ninja-keys` `pal.visible` check (`palOpen1: true`, `photoAfterPR: false`).
+  - Remaining issues spotted in Pass 1 inspection: faint straight horizon haze line in Stratosphere Jet, slight dark Milky Way dust blotches & faint far-left `r = 11` dotted arc in Orbit mode, slightly puffy Alpine snow bands, and room to push AMD iGPU FPS cleanly from `49.6` to `≥ 55 fps` at full `1280×720`.
+- **Pass 2 (final capture **`59.1 fps` @ `1280×720`**, `worstFrameMs: 25.1 ms`, `0` errors, `0` warnings, `29202 B` gz)**:
+  - Bent Stratosphere sky twilight glow to match curved Earth horizon `hArc` (eliminating flat line); softened Milky Way dust lane floor and smoothly faded outer corona boundary `outerEnv` (eliminating far-left Orbit arc & ink blotches); sharpened Alpine glacial facets; trimmed redundant reflection octaves (`isRefl`) so AMD Radeon iGPU hits locked **`59.1 fps` at full native `1280×720`**.
 
-## Review log
-- **v1** (import map typo fixed `/build/` -> capture ok, `58.9 fps`, `22.8 KB` gz, 1 D3D11 X4000 warning in `orbitScene`):
-  - **Critique** (from capture frames + non-`?demo` Playwright across Alpine, Mesa, Orbit, Zoom, Diamond C2 & Mobile `390×844`):
-    1. Orbit mode had pole-pinch starburst streaks at screen center + an upper sky ceiling glow band (`tca = max(..., 0)` lit up `alt < 1.35` above the planet).
-    2. Moon disk looked flat medium-grey (`~110/255`) and sky washed out pink-brown instead of deep velvet indigo-violet (caused by `bloom` `radius = 0.28` + wide upper corona blowout).
-    3. Inner corona clipped into a fat white donut erasing the crimson chromosphere and looped pink prominences.
-    4. Reflected eclipsed Sun sat half-hidden behind the bottom scrub dock.
-    5. Alpine peaks looked rounded with a neon-orange contour edge; Diamond Ring spikes were fat/muddy; Venus/Mars overlapped the top-left hint text.
-  - **v1 scores**: Hook 4 · Feel/juice 3.5 · Clarity 4.5 · Perf/robustness 4 · Craft 2.5 → **avg 3.7**.
-- **Polish Pass 1** (capture ok, `59.1 fps`, `20.0 KB` gz, 1 X4000 warning):
-  - Deepened totality sky to velvet indigo-violet with tight burnt-amber 360° horizon ring; switched to `UnrealBloomPass` `radius = 0` + higher threshold (`1.25`) + steep `bloomFactors [1, 0.48, 0.18, 0.04, 0.01]` for a pitch-black Moon; restrained inner corona radiance so fiery crimson chromosphere & ruby loop prominences POP; lowered `sunElev`/`basePitch` & tightened desktop dock so the mirror lake reflection sits 100% unobstructed; sharpened serrated crags/mesas; thinned Diamond Ring diffraction blades; moved planets cleanly clear of HUD; fixed Orbit pole-pinch & upper glow ceiling.
-  - **Remaining issues found in Pass 1 playtest**:
-    1. Vertical `atan(nr.x, nr.z)` wrap seam straight down center of Earth in `3 ORBIT`!
-    2. 1D `crag(az, ...)` painted vertical snow stripes on Alpine peaks.
-    3. Minor D3D11 X4000 shader warning from early `return`s inside `orbitScene` + hard 1px Earth limb step.
-    4. Polar plumes read slightly too uniform like comb spokes; Baily's beads flares slightly wide.
-- **Polish Pass 2** (final capture ok, **`58.7 fps`**, `worstFrameMs: 18.2 ms`, **`0` errors**, **`0` warnings**, **`20.0 KB` gzip**):
-  - Switched Orbit Earth clouds to seamless planar-tangent normal coords `vec2(n.x, n.z)` (zero wrap seam!), moved umbral shadow cone forward over sunlit clouds, added smooth `hitW` limb anti-aliasing, and removed early `return`s (eliminating D3D11 X4000).
-  - Replaced 1D Alpine snow mask with true 2D diagonal glacial gullies & facets (`fbm2` + `n2`).
-  - Widened sweeping equatorial helmet streamers and tapered organic fbm-modulated polar plume brushes; tightened `diamondFlare` core for crisper Baily's bead pearls.
-  - Final Playwright verification (`1280×720` and `390×844`) confirmed seamless Orbit, unobstructed Alpine/Mesa mirror lake reflections, clean Baily's beads & Diamond Ring transitions, and crisp mobile touch layout with `0` console errors.
+## Final Rubric Scores
+- **Hook in 5 s**: **5.0** — Obsidian totality with ruby loop prominence, organic polar plumes, mirror lake reflection, and Baily's beads burst.
+- **Feel / juice**: **4.8** — Smooth HDR exposure bracketing with shutter SFX, adaptive wind/jet/cathedral drone audio + `audio-react.js`, micro-pan/zoom, click-to-highlight reticle, shadow bands.
+- **Clarity**: **4.9** — Unobstructed Editorial Observatory UI, hairline C1→C4 scrubber, `⌘K` command palette, `0` desktop & mobile overlaps, clean feature callout cards.
+- **Performance / robustness**: **5.0** — `59.1 fps` @ `1280×720` on AMD Radeon iGPU, `worstFrameMs: 25.1 ms`, `0` errors, `0` warnings, `28.5 KB` gzip, touch + keyboard + `#s=` share + Photo Mode verified.
+- **Craft**: **4.9** — Druckmüller-inspired multi-bracket astrophotography fidelity across 4 distinct altitudes/vantages with zero placeholder visuals.
+- **Average**: **4.92 / 5.0** (`shipped`).
 
-## Final scores
-Hook **5** · Feel/juice **4.5** · Clarity **5** · Perf/robustness **5** · Craft **4.5** → **avg 4.8, shipped**.
-Capture: `ok: true`, **`58.7 fps`** (`worstFrameMs: 18.2 ms`), `0` errors, `0` WebGL warnings, **`20.0 KB` gzip** (`59,946` B raw), `1280×720`, RTX 5080.
-
-## Interesting things discovered / created
-- **Harmonic-matched CPU↔GPU lunar limb topography (`lunarH`)**: running the exact same deterministic Fourier + crater-valley formula across 192 angular samples on CPU once per frame lets us extract discrete contiguous sunlight gaps into `uBeads[6]` uniforms, computing exact area-based `visibleFrac` and positioning needle-sharp aperture starburst flares at the *exact* lunar valley notches where Baily's beads burst through — zero extra GPU loop cost and 100% sync between phase readout, audio hush, sky darkening, and visuals.
-- **Non-linear astrophysical scrub warp (`C1 → C2 → TOTALITY → C3 → C4`)**: a C1-smooth quartic-power warp expands the ~4% geometric totality window cleanly into 43% of the timeline (`0.285 .. 0.715`) so users can savor Baily's beads, chromosphere shifts, and 04:28 totality while preserving authentic partial-eclipse approach/departure.
-- **Exact planar mirror reflection in one shader pass**: reflecting the camera ray across multi-directional capillary ripples and routing it through the *same* `evalTerrain()` and `celestial()` functions reflects the inverted serrated mountains, crimson prominences, polar plumes, Diamond Ring starburst, Venus, stars, and 360° sunset ring with zero extra render target pass.
-- **Eliminating `radius > 0` bloom haze & D3D11 wrap/warning pitfalls**: setting `UnrealBloomPass` `radius = 0` with steep factors `[1, 0.48, 0.18, 0.04, 0.01]` keeps the eclipsed Moon deep obsidian velvet black; replacing spherical `atan` cloud mapping with planar-tangent normal coords eliminated the central seam in Orbit mode; removing early `return`s silenced ANGLE D3D11 `warning X4000`.
-
-## What to try next
-- Subtle drifting shadow bands rippling across foreground snow/mesa dust in the 30 seconds right before C2 & after C3.
-- Optional `?seed=` or historical eclipse presets (`2017 Oregon`, `2024 Texas`, `2026 Iceland`) varying coronal dipole tilt, solar-max vs solar-min streamer geometry, and prominence placement.
-- Optional thin solar-max prominence animation (subtle rising/falling magnetic arch plasma).
+## Previous Notes Preserved (Summary)
+- Original `v1`–`Pass 2` WebGL2 engine established harmonic CPU↔GPU `lunarH` crater valleys (`uBeads[6]`), non-linear C1→C4 scrub warp, single-pass planar mirror reflection, seamless planar-tangent Orbit clouds, and zero-warning D3D11 shaders (`4.8` avg, `20.0 KB` gz, RTX 5080).
+- **What to try next**: Historical eclipse presets (`2017 Oregon`, `2024 Texas`, `2026 Iceland`) via `?seed=` varying solar-cycle streamer geometry, prominence layouts, and dipole tilt.

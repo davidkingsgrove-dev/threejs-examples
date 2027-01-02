@@ -57,3 +57,37 @@ Hook **5** · Feel/juice **4** · Clarity **5** · Perf/robustness **5** · Craf
 - Volumetric god-ray crepuscular shafts slicing between the hero spires from the OB cluster above.
 - Subtle embedded ruby-orange evaporating gaseous globule (EGG) knots glowing right inside pillar fingertips.
 - Optional pointer-drag banking & roll-trim toggle for cockpit-style VR/cinema cruising.
+
+---
+
+## AAA Observatory Upgrade (2027-01-02)
+
+### Change / Preserve / Proof
+- **Change**: owned paths strictly `x/nebula-flight/index.html` and `x/nebula-flight/NOTES.md`.
+  - Retired the 2D canvas bottom-pill dock; switched to **Editorial Observatory Placard** (bottom-left serif + monospace catalog readout + spectral badge, auto-dimming while dragging) + **Minimal Lucide Corner Rail** (top-left pure icon rail, 42×42 px touch targets on mobile, clean popovers for Regions & Spectral Filters) + **`<ninja-keys>` Command Palette** (`openHotkey=''`, single `Cmd/Ctrl+K` handler, capture-phase keyboard guard preventing Shadow DOM typing from triggering Photo Mode `P` or Reset `R`, obsidian midnight backdrop blur).
+  - Kept the battle-tested WebGL2 GLSL3 `64³` `Data3DTexture` volumetric nebula raymarcher; upgraded to **4 Deep-Space Regions** morphing smoothly via `vec4 uRW`: *Pillars of Creation* (`M16`), *Carina Cosmic Cliffs* (`NGC 3324`), *Helix Planetary Eye* (`NGC 7293`), and new *Orion Trapezium* (`M42` sculpted amphitheater cavern bowl + 4-star diamond cluster).
+  - Added **3 Spectral Filters** (`F`/`V` toggle, popover, `⌘K`): **Hubble SHO** (narrowband), **True-Color** (broadband natural H-α rose/umber), and **JWST Mid-Infrared** (obsidian/sapphire high-contrast IR piercing dust with brighter starfield spikes).
+  - Added **Protostar Ignition Burst** on sky click/tap, `B` key, Gamepad `A`, or `⌘K`: real inverse-square `uBurst` light illuminating dust pillars from within + razor-thin shockwave ring + 6-point JWST needle flare + 80 bipolar Herbig-Haro plasma jet sparks + synthesized WebAudio gravitational-collapse & harmonic chord SFX.
+  - Wired **`shared/gamepad.js`** full 6-DOF spaceship flight (inertial damping, yaw/pitch/roll banking via `Z`/`X` or `LB`/`RB`, sticks/triggers/D-pad) + minimal **Cockpit Heading Compass** SVG tape (top-center).
+  - Clean **`?demo` mode**: skips Lucide & `<ninja-keys>` network loads, renders only a crisp canvas editorial spaced-caps title card + hairline rule + subtle live telemetry (zero bottom button bars), touring all 4 regions + Hubble SHO / JWST Mid-IR + two clean ignition bursts.
+  - AMD iGPU & r188 optimizations: half-res `UnrealBloomPass`, hoisted scratch vectors (zero per-frame `Vector3` allocs), throttled CPU star optical-depth march, adaptive `rayScale` (`0.30–0.76`), and `n3` consolidated into `n2` to remove 33% of 3D noise fetches.
+- **Preserve**: 100% of existing `shared/audio-react.js` (`position: 'top-right-below'`) and `shared/studio-capture.js` (`position: 'bottom-right'`, Photo Mode `P`, PNG snapshot, 6s clip) wired with full `#s=` state hash (`reg/flt/x/y/z/yaw/pitch/roll/spd`) and **Display Cabinet** (`getCabinetState` / `getCabinetName` / `onLoadCabinet`). Zero overlap with `.zz-ar`, `.zz-st`, `#rail`, `#compass`, or `#placard` at `1280×720` and `390×844`. Kept `three@0.188.0` CDN import map, `<link rel="icon" href="data:,">`, `R` reset, `M` mute, `touch-action: none`, `<= 30 KB` gzip.
+- **Proof**: `node tools/capture.mjs nebula-flight --seconds 12` exited 0 (`ok: true`, `errors: []`, `warnings: []`, `htmlGzip: 27,575 B / 26.93 KB`, `48.7 fps` on AMD Radeon iGPU); non-`?demo` Playwright playtest verified `1280×720` desktop + `390×844` mobile (`overlaps: []`, `minTouchBtn: 42`, `lucideLoaded: true`, `ninjaLoaded: true`, `openHotkey: ""`, `photoTriggeredInNinja: false`, `cabinetVisible: true`, `shareHashRestored: "NGC 7293 · HELIX EYETRUE-COLOR"`).
+
+### AAA Review Log & Candid Critique
+- **Initial AAA capture** (`9.4 fps` on AMD Radeon iGPU, `27.4 KB` gz, `0` errors/warnings, playtest `overlaps: []`):
+  1. *Protostar Ignition Burst nuclear blowout* on `media/nebula-flight.jpg` & `review_2.jpg`: `burstStrength = 4.6`, `bloom += 0.37`, `uFlash * 0.18` washed out the right foreground spire into solid white.
+  2. *AMD iGPU framerate (`9.4 fps`)*: starting `rayScale = 0.72` with `64` steps × `3` 3D noise fetches + `sampleLight` overloaded D3D11 integrated shaders and slowed demo `t` to half-speed (never reaching Orion/Helix in 12s).
+  3. *JWST Mid-IR too milky/pastel*: lowering `sigma` to `0.66` with high `uSun` faded obsidian cores into cream fog (`orion_jwst.png`, `ninja.png`).
+  4. *Tiny `⌘K` keycap overlapped Lucide magnifying glass* in `#b-cmd`.
+  5. *`ninja-keys` white backdrop haze* washed out the scene behind the command modal.
+- **Polish Pass 1** (`23.8 fps`, `27.6 KB` gz, `0` errors/warnings): dialed burst down (`1.25`, razor-thin shock ring + crisp needle flare centered in open canyon), darkened JWST MIRI to dramatic obsidian + copper-amber + sapphire, widened Orion Trapezium amphitheater bowl (`pxScale 1.24`, arch `18.2`), removed overlapping `data-k` badges, darkened `<ninja-keys>` footer, tightened JWST star diffraction spikes, cut steps `64 → 42` + started `rayScale = 0.46`, throttled CPU star occlusion. Resulted in **all 4 regions** rendering cleanly in capture (`review_3` Orion JWST + ignition ring jaw-dropping!).
+- **Polish Pass 2** (**`48.7 fps`** on AMD Radeon iGPU — **5.2× speedup!**, **`27,575 B / 26.93 KB` gz**, `0` errors/warnings): consolidated `n3` into `n2` (cutting 33% of 3D noise fetches + eliminating `t=20` transition seam), smoothly blended `maxT` shadow fallback, tuned `ign` jitter (`0.58`) + `sampleRaySmooth` (`1.15` texels) for silky stipple-free gas, set `38` max steps + `rayScale = 0.44` desktop / `0.36` coarse, and added `--ninja-overflow-background: rgba(2,4,10,.62)` + `--ninja-backdrop-filter: blur(6px)`. Visual inspection confirmed silky gas across `media/nebula-flight.jpg`, `review_1..4.jpg`, and stunning frosted midnight `<ninja-keys>`, desktop, Orion JWST, and mobile screenshots.
+
+### Final AAA Rubric Scores
+- **Hook in 5 s**: **5** — Iconic Pillars → Carina → Orion Trapezium (JWST Mid-IR w/ razor-thin shockwave ring & bipolar jets) → Helix Eye in 12s.
+- **Feel / juice**: **5** — Smooth 6-DOF flight + gamepad roll banking, dynamic ignition burst illuminating dust from within, WebAudio reverb pad + collapse/chord burst SFX, audio-react glow.
+- **Clarity**: **5** — Museum-grade Editorial Placard, pure Lucide icon rail with clean popovers, heading compass, `⌘K` palette, fading concise hint.
+- **Perf / robustness**: **4.5** — **`48.7 fps`** on AMD Radeon iGPU (`worstFrameMs 102.3`, **5.2× faster**), `0` errors, `0` warnings, `0` desktop/mobile overlaps, `42 px` mobile touch targets, `26.93 KB` gz (`<= 30 KB`), `#s=` + Display Cabinet verified.
+- **Craft**: **5** — Silky stipple-free volumetric scattering, stark JWST MIRI obsidian-and-copper contrast, crisp 6-point diffraction stars, cohesive obsidian `<ninja-keys>` glass.
+- **Average**: **4.9 / 5.0** — shipped (`verified_desktop_mobile: true`).

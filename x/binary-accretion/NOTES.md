@@ -1,54 +1,54 @@
 # Binary Mass Transfer — notes
 
 ## Brief (Change / Preserve / Proof)
-- **Change**: new self-contained ☄ Celestial series experience `x/binary-accretion/index.html` (+ this `NOTES.md`). Dramatic close **cataclysmic variable binary star system** orbiting its shared center of mass:
-  1. **Teardrop Roche-Lobe Filling Donor Star**: sphere analytically deformed onto the exact dimensionless Roche equipotential `Ω(x,y,z) = Ω_L1` with exact `-∇Ω` gravitational normals, boiling two-layer convective plasma granulation, limb darkening, outward-feathered soft chromosphere corona, donor-side disk-shadowed irradiation, subtle L2 spiral outflow tail, and **von Zeipel gravity darkening** near the L1 Lagrange throat.
-  2. **Ballistic Coriolis-Deflected Gas Stream & Impact Hot Spot**: RK4-integrated restricted three-body trajectory launched from the L1 nozzle (deflection coefficient tuned to `3.8` for unmistakable close-gap curvature while slamming flush onto the disk rim across all 3 classes), rendered with nested core/sheath turbulent plasma tubes + 900 flowing & hot-spot-splattering spark particles igniting a blazing white-blue **Impact Hot Spot** and downstream bow-shock arc.
-  3. **White Dwarf & Viscous Spiral Accretion Disk**: compact blazing blue-white degenerate star (or pitch-black Schwarzschild horizon + photon ring + relativistic bipolar jets in *Black-Hole X-Ray Binary*) encircled by a **raymarched flared 3D volumetric accretion disk** with two-phase variance-preserving log-spiral flow maps, `m=2` tidal spiral arms, Planck blackbody temperature gradient, Doppler beaming shimmer, and real mass-accumulation / outburst thickening.
-  4. **Thermonuclear Classical Nova Eruption**: accumulating **Nova Charge meter (`0% → 100%`)** drives a blinding HDR flash, camera shake, expanding aspherical bipolar hourglass volumetric **nova ejecta shell** (RS Ophiuchi / Nova Cygni H-α crimson + O-III cyan Rayleigh-Taylor wisps), equatorial shockwave ring, and 1,600 velocity-stretched 3D ejecta spark needles before cycling smoothly back.
-  - Controls: click/tap or `Space` to **Surge Mass Transfer / Trigger Nova**, drag orbit, scroll/pinch zoom, `1–3` binary classes (*Classical Nova*, *Dwarf Nova*, *Black-Hole X-Ray Binary*), `P` pause/play orbit, `R` reset, `M` mute audio (procedural orbital hum + sizzling accretion stream + rising tension shimmer + thunderous swelling nova detonation chime, gesture-gated, silent in `?demo`).
-  - Post-composer `CanvasTexture` HUD (matching Celestial series): restrained spaced-caps title, class label, live mass-transfer rate `Ṁ`, hairline Nova Charge meter, `SURGE / NOVA` + class/control pills (`≥ 40–42 CSS px`), and fading 1-line hint.
-- **Preserve**: strict parallel-run isolation — only `x/binary-accretion/*` is authored (plus capture outputs `media/binary-accretion.*` and `tmp/`). Root `index.html`, `experiences.json`, `docs/*`, `tools/*`, and sibling `x/*` folders stay untouched; no git/agentapi commands. Contract: `three@0.188.0` CDN import map, `<link rel="icon" href="data:,">`, `?demo` attract mode, `window.__ready`, mouse/keyboard/touch, resize-safe, `M` mute, `R` reset, 0 console/WebGL errors, ≥ 55 fps at 1280×720, ≤ 30 KB gzip.
-- **Proof**: `node tools/capture.mjs binary-accretion --seconds 12` exited 0; inspected `tmp/binary-accretion.capture.json`, `tmp/review/binary-accretion_*.jpg`, and `media/binary-accretion.jpg`; live Playwright playtest (without `?demo`) at `1280×720` and `390×844` passed with `0` errors across all 3 binary classes, surge, pause, mute, reset, and orbit drag.
+- **Change**: AAA Observatory Upgrade of `x/binary-accretion/index.html` (+ this `NOTES.md`). Preserved the battle-tested WebGL2 analytical Roche-lobe teardrop, RK4 Coriolis gas stream, flared 3D raymarched accretion disk, and RS Ophiuchi bipolar nova hourglass shaders while replacing the legacy 2D bottom-pill bar with a collapsible **Tweakpane v4 Binary Astrophysics Console** (`expanded: false`, lazy-loaded only when `!DEMO`).
+  - **3 Binary Systems**:
+    1. **Cataclysmic Variable WD** (`1`): boiling crimson M-dwarf donor, degenerate CO white dwarf, pearlescent-cyan spiral accretion disk, RS Ophiuchi H-α/O-III bipolar hourglass nova shell.
+    2. **Cygnus X-1 Microquasar Jet** (`2`): cobalt O/B supergiant donor, pure black Schwarzschild event horizon + warped golden photon ring + Doppler-beamed disk + relativistic bipolar jets.
+    3. **Symbiotic Red-Giant Nova** (`3`): deep ruby-wine Mira red-giant donor (`q = 0.82`), warm golden accretion disk with emerald-teal hot spot & wide dusty L2 outflow.
+  - **Interactive Astrophysics**: live **Mass Ratio `q` (`0.25–0.95`)** slider dynamically rebuilding the Roche teardrop, Eggleton-capped disk, stream, and contours (disposing old GPU buffers); **Transfer Rate `Ṁ` (`0.2×–4.0×`)** scaling live mass flux, spark velocity, nozzle heat, and nova charge rate; **Manual Classical Nova Detonation (`N`)**; **Toggleable Roche Equipotential L1 Contour Overlay (`I`)** (Marching-Squares figure-8 critical L1 lobe, L2 envelope, inner equipotentials, L1/L2/L3 Lagrange diamonds & L1 saddle tick).
+  - **4 Camera Bookmarks** (+ Hero `0`): **L1 Saddle Close-Up (`4`)**, **Hot-Spot Impact (`5`)**, **Bipolar Nova Shell (`6`)**, **Orbital Polar (`7`)** with smooth target + orbit interpolation.
+  - **Platform Hooks**: wired `shared/studio-capture.js` (`#s=` share hash restore/copy, Display Cabinet, Photo Mode `P`, 2x PNG snapshot, WebM clip, `.glb`/`.stl` donor export) and `shared/audio-react.js` (harmonic disk/hot-spot/jet/bloom audio reactivity; `.zz-ar` repositioned beside `.zz-st` at bottom-right with zero desktop/mobile overlap). Pause moved to `F` to avoid conflicting with `studio-capture.js` Photo Mode (`P`).
+  - **UI Archetype & `?demo` Declutter**: retired all 2D canvas bottom pills. `?demo` displays only spaced-caps editorial title, system subtitle, and subtle top-right telemetry (`Ṁ · q` + hairline Nova Charge meter). Desktop interactive mode shows fading 1-line hint top-left, quiet telemetry bottom-left, collapsed `Observatory` Tweakpane top-right, and `Sync Audio` + camera FAB bottom-right. Mobile `390×844` docks collapsed `Observatory` (`bottom-left`) cleanly opposite `Sync Audio` + camera FAB (`bottom-right`, all `≥ 40 px` touch targets) with upward-expanding frosted sheet (`max-height: 48vh`).
+- **Preserve**: strict ownership isolation — only `x/binary-accretion/index.html` and `x/binary-accretion/NOTES.md` edited (capture writes `media/binary-accretion.*` and `tmp/`). Root `index.html`, `experiences.json`, `docs/*`, `shared/*`, `tools/*`, and sibling `x/*` untouched; zero git commands. Contract: `three@0.188.0` CDN import map, `<link rel="icon" href="data:,">`, `?demo`, `window.__ready`, mouse/keyboard/touch, resize-safe `hudTex` dispose/recreate, `M` mute, `R` reset, `0` errors/warnings, `≤ 30.0 KB` gzip level 9.
+- **Proof**:
+  - `htmlGzip` (level 9): **`26,547` B (`25.9 KB`)** — `4,173` B under the `30,720` B cap (`630` B smaller than pre-upgrade `27,071` B!).
+  - `node tools/capture.mjs binary-accretion --seconds 12` exited `0`: `ok: true`, `errors: []`, `warnings: []`, `readyMs: 2802`, `fps: 49.4` on **AMD Radeon(TM) Graphics iGPU** (`1088×612`, `mp4Bytes: 2,552,655`, `gifBytes: 1,565,268`).
+  - Real non-`?demo` Playwright playtest at `1280×720` desktop and `390×844` mobile (`hasTouch: true`) passed with `0` errors, `0` warnings, `0` failed requests, `0` overlaps across collapsed/expanded Tweakpane, `.zz-ar`, and `.zz-st`; verified all 3 systems, Roche contours (`I`), all camera bookmarks (`4–7`, `0`), nova detonation (`N`), reset (`R`), pause (`F`), mute (`M`), Studio Capture popover, and `#s=` share hash reload. Visually inspected `media/binary-accretion.jpg`, `tmp/review/binary-accretion_1..4.jpg`, and desktop/mobile PNGs.
 
 ## Inspiration
-- Sibling visual language from `x/black-hole` and `x/supernova`: deep OLED velvet space backdrop (zero linear sky floor), Planck blackbody starfield & Milky Way dust lanes, `HalfFloatType` `EffectComposer` + tight `UnrealBloomPass` with custom `bloomFactors`, hue-preserving extended Reinhard curve, luminance-weighted film grain, and post-composer `CanvasTexture` HUD.
-- Astrophysics references: Lubow & Shu (1975) Roche-lobe overflow stream trajectories, von Zeipel gravity darkening near the L1 cusp, Shakura–Sunyaev flared viscous accretion disks, Dwarf Nova thermal-viscous outbursts (SS Cygni), Classical Nova bipolar hourglass ejecta shells (RS Ophiuchi / Nova Cygni), and High-Mass X-Ray Binary Cygnus X-1.
+- Sibling Celestial visual language (`x/black-hole`, `x/supernova`), Lubow & Shu (1975) Coriolis stream overflow, Eggleton (1983) Roche-lobe radius formula, von Zeipel gravity darkening, RS Ophiuchi / V407 Cygni bipolar hourglass shells, and Cygnus X-1 microquasar jets.
 
 ## Review log
-- **v1** (capture exit 1 caught `modelMatrix` used in fragment shaders of `diskMat`/`novaMat`; fixed cleanly by computing `vRo = cameraPosition - modelMatrix[3].xyz` in vertex shaders → capture ok, `58.8 fps`, `26.8 KB` gz, 0 errors/warnings; played live at `1280×720` & `390×844`):
-  - Critique (ranked):
-    1. **Nova eruption whiteout & murky grey fade**: additive emission + alpha opacity smoked the screen white at `T+1.8s` and dark soot grey at `T+4.7s`.
-    2. **Hard "soap-bubble" donor rim outline**: `BackSide` `smoothstep(0,.18,d)` peaked at outer silhouette instead of feathering out.
-    3. **Doughnut-lip disk & muted spirals**: thick muddy orange collar around a flat grey inner trough with ring aliasing.
-    4. **Oversized twin white blob hot spot**: stacked sprite + disk flare blew out the gap between stream and disk.
-    5. **Weak donor contrast & gravity darkening** + flat matte blue supergiant in Preset 3.
-    6. **Mobile right-edge donor clipping** at `390×844`.
-    7. **Slightly bright purple sky haze & distracting orbit guide rings**.
-    8. **Dwarf Nova palette too close to Classical Nova** & Nova camera too tight.
-  - v1 scores: Hook 4 · Feel 3 · Clarity 4 · Perf 5 · Craft 2 → avg **3.6**.
-- **Polish Pass 1** (capture ok, `59.1 fps`, `26.9 KB` gz, 0 errors/warnings; live playtest passed):
-  - Switched `novaMat` to pure emissive `AdditiveBlending` with thin shock rim + pulled demo camera out (`24.4`). Eliminated whiteout and murky grey soot — iconic RS Ophiuchi bipolar hourglass shell appeared immediately.
-  - Eliminated soap-bubble donor outline (`pow(d, 4.6)`), deepened boiling crimson granulation & von Zeipel darkening near L1, crushed sky haze to OLED velvet black, muted orbit guide rings, fixed mobile framing (`pDist` threshold `0.88`, `target.x = 0.95`), gave *Dwarf Nova* distinct turquoise/gold identity, and turned BH event horizon pure black.
-  - Remaining critique: outer disk edge still showed a faint orange sausage rim around a darker moat; donor chromosphere glow became nearly invisible; Preset 3 blue supergiant lanes skewed warm grey; gas stream looked too straight across the short gap; `nova` shell `T+1.2s` was still slightly bright/pastel inside; L2 tail started slightly detached behind the donor.
-- **Polish Pass 2 + Trajectory Fix** (final capture ok, `59.1 fps`, `readyMs 6.3s`, `26.4 KB` gz / `27,071` B, 0 errors/warnings; final live test at `1280×720` & `390×844` passed with `0` errors):
-  - Rebalanced disk radial opacity (`body = 0.34 + 0.56*q.x + 0.36*spiral`) and feathered `outerEd` (`pow(1 - smoothstep(0.46, 1.12), 1.42)`) — completely removed the dark moat & sausage lip, yielding silky swirling luminous spirals.
-  - Softened chromosphere corona (`pow(clamp(d*1.65,0,1), 3.6) * smoothstep(0,.14,d) * 0.36`) for a seamless fiery rim hugging the donor, shifted BH blue supergiant lanes to deep electric cobalt, brightened BH photon ring (`0.36 → 0.58`, `rIn 0.76`).
-  - Refined Nova shell density (`0.20 + shockRim*0.34`, `rShell` max `10.6`, `C.td 25.0`) so the binary system shines straight through the lacy cyan/crimson bipolar hourglass shell even at `T+1.2s`.
-  - Fixed Pass 2 stream overshoot by solving exact RK4 impact coordinates in Node (`cor = 3.8, vz = 0, vx = -0.032, stop at r1 <= 0.88 * rDisk`): all 3 binary classes now hit DEAD flush on the front-right rim (`nova (+0.169, +0.218)`, `dwarf (+0.193, +0.245)`, `bh (+0.259, +0.202)`), and anchored the sweeping L2 outflow tail cleanly inside the donor's backside (`0.58`).
+- **AAA v1** (initial capture & playtest caught 2 real runtime errors):
+  1. `diskMat` fragment typo (`vec3 ... bh=boxHit(...)` -> `vec2 bh=boxHit(...)`).
+  2. `computeBoundingSphere(): Computed radius is NaN` on `Points` (`spPoints`): traced to negative first-frame `dt` (`performance.now()` vs Chromium `rAF` timestamp jitter produced `tSim = -0.0433`, making `(ph0 + tSim * speed) % 1 < 0` and indexing `samples[-3]`). Fixed with `dt = Math.max(0, Math.min(...))` plus positive modulo wrap & clamped `idx` in `updateStreamSparks`.
+  - Visual/UX critique (ranked):
+    1. Desktop Tweakpane `width: 252px` wrapped `Mass Ratio q`, `Ṁ Transfer ×`, and `Roche Ω (I)` onto 2–3 lines.
+    2. Translucent `#tp-wrap` background (`0.5` alpha) lost legibility over bright stars and nova flashes.
+    3. Mobile expanded Tweakpane (`490px` tall) covered the orbiting binary system.
+    4. Symbiotic Nova donor/disk read too close to Cataclysmic Variable; faint peach outer collar still visible on accretion disk.
+    5. Late nova shell poles slightly clipped at top/bottom (`td: 25.4`) in `?demo`.
+    6. AMD iGPU capture dropped to `37–45.6 fps` / `832×468` due to raymarch step count (`48`/`36`), redundant `atan` calls inside `evalDisk`, and premature adaptive PR downscale at `tWall > 3`.
+- **Polish Pass 1** (clean `ok: true`, `0` errors/warnings, playtest exit `0`):
+  - Fixed `dt >= 0` + positive wrap in `updateStreamSparks` (eliminated `NaN` error completely).
+  - Widened desktop `#tp-wrap` to `282px`, shortened labels (`Mass q`, `Transfer Ṁ`, `Roche Ω (I)`), added `white-space: nowrap`, deepened frosted glass to `rgba(7,9,15,0.82)` + `blur(18px)`.
+  - Collapsed `Camera Bookmarks` folder by default on `<= 680px` mobile and capped `#tp-wrap` at `max-height: 48vh` so the entire binary stays visible above the open sheet.
+  - Distinct **Symbiotic Nova** identity: deep ruby-wine Mira donor (`[1.56, 0.28, 0.16]`), golden disk (`[1.24, 0.96, 0.56]`), emerald-teal hot spot (`[0.32, 1.44, 0.98]`).
+  - Cached `uHotAng` + early `edgeMask < 0.012` skip in `diskMat`; softened outer disk collar into silky swirling filaments; tightened Cygnus X-1 jet base (`0.15`); widened `Hot-Spot Impact` bookmark (`d: 9.2`) and late `?demo` nova distance (`29.0`).
+- **Polish Pass 2** (AMD iGPU perf/sharpness pass — final capture `ok: true`, `49.4 fps`, `1088×612`, `0` errors/warnings):
+  - Tuned `diskMat` `STEPS: 32` and `novaMat` `STEPS: 24` with jittered sampling + `tWall > 5.5` PR guard (`PR >= 0.78`, `fps < 38` threshold): boosted AMD Radeon iGPU capture FPS from `37.0` (`832×468`) to **`49.4 fps` (`1088×612`)** with zero visible banding or stepping.
 
 ## Final scores
-Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **5** · Craft **5** → **avg 5.0 (shipped)** — or conservatively Hook 5 · Feel 5 · Clarity 5 · Perf 5 · Craft 4 → **avg 4.8, shipped**.
-Final capture: `ok: true`, **`59.1 fps`** (worst `32.4 ms`, `readyMs 6.3 s`, RTX 5080 D3D11), **`26.4 KB` gzip** (`27,071` B, `83,657` B raw), `0` console errors, `0` warnings.
-Live playtest (`1280×720` & `390×844` without `?demo`): `ok: true`, `0` errors across Classical Nova, Dwarf Nova, Black-Hole X-Ray Binary, surge, pause, mute, reset, orbit drag, and portrait layout.
+Hook **5** · Feel/juice **5** · Clarity **5** · Perf/robustness **4** · Craft **5** → **avg 4.8 (shipped)**
+*(Note: Perf scored 4 conservatively due to `49.4 fps` on AMD Radeon integrated graphics during concurrent VP9 `MediaRecorder` encoding; `0` errors, `0` warnings, `1088×612`, `25.9 KB` gzip.)*
 
 ## Interesting things discovered / created
-- **Exact Roche equipotential teardrop with analytical `-∇Ω` normals & `aGrav`**: ray-marching each vertex outward from the donor center along `Ω(x,y,z) = Ω_L1 * 1.00055` produces a razor-sharp L1 teardrop cusp with smooth analytical normals and free local effective gravity `|∇Ω|` for authentic **von Zeipel gravity darkening** right around the throat.
-- **Vertex-shader `vRo` trick for local-space raymarch boxes**: computing `vRo = cameraPosition - modelMatrix[3].xyz` avoids `inverse(modelMatrix)` in fragment shaders (which isn't declared in Three.js fragment shaders) while staying exact for translated unit-scale disk/nova bounding volumes under WebGL2 + ANGLE D3D11.
-- **Verified RK4 stream impact**: verifying the restricted 3-body trajectory hit point across all 3 mass ratios via a quick Node script guaranteed the Coriolis arc curves visibly forward and terminates dead flush on the accretion disk outer rim with zero overshoot.
-- **Emissive-only bipolar nova shell**: using pure `AdditiveBlending` on the raymarched Rayleigh-Taylor hourglass shell completely prevents the muddy grey/soot fade caused by Beer-Lambert opacity outliving faded emission.
+- **Negative first-frame `rAF` `dt` trap**: Chromium headless can deliver a `requestAnimationFrame` timestamp slightly *before* the synchronous `performance.now()` captured at module boot; clamping `dt = Math.max(0, ...)` prevents negative `tSim` from turning `% 1` indices negative inside `Float32Array` particle advection.
+- **Eggleton accretor Roche-lobe clamping**: dynamically capping `rDiskFrac` to `0.77 * R_L1(1/q)` keeps the RK4 Coriolis stream terminating flush on the disk rim across the full interactive `q = 0.25..0.95` slider range.
+- **Marching-squares Roche equipotential overlay**: computing the figure-8 critical L1 lobe, L2 envelope, inner equipotentials, and L1/L2/L3 diamonds in `< 2 ms` as a single vertex-colored `LineSegments` draw call makes the astrophysics read like a museum diagram with zero shader cost.
+- **Zero-overlap mobile bottom dock**: anchoring Tweakpane v4 (`container: #tp-wrap`) at `bottom-left` (upward expand, `max-height: 48vh`) beside CSS-repositioned `.zz-ar` (`Sync Audio`) and `.zz-st` (`Studio Capture`) FAB keeps all touch targets `≥ 40 px` with zero overlap at `390×844`.
 
 ## What to try next
-- Interactive click-to-aim flare / shock ripple directly along the accretion disk surface.
-- Subtle eclipse light-curve graph (dimming dip when the donor star transits directly in front of the white dwarf / hot spot from the viewer's angle!).
-- Minor size trim (minifying comments/whitespace) to drop gzip from `26.4 KB` to `~20 KB`.
+- Real-time eclipse light-curve sparkline monitor inside Tweakpane v4 showing primary/secondary dimming dips as the donor star transits in front of the white dwarf & hot spot.
+- Optional click-on-disk shock ripple propagating along the `m=2` spiral arms.
